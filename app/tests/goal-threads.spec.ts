@@ -157,3 +157,53 @@ test("reading a goal preserves the ordinary chat's message position", async ({ p
   await expect(page.getByTestId("agent-talk").getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
   await expect.poll(top).toBeCloseTo(1600, 0);
 });
+
+test("holding a goal or Space previews links until release and restores a previous solo", async ({ page }) => {
+  await page.goto(`${APP}#/talk/ag-1`);
+  await openList(page);
+  const before = page.url(), row = goal(page, "G1"), panel = list(page).getByTestId("goal-solo");
+  await row.hover();
+  await page.mouse.down();
+  await expect(panel).toBeVisible();
+  await page.mouse.up();
+  await expect.soft(panel).toHaveCount(0, { timeout: 800 });
+  await expect(page).toHaveURL(before);
+  await page.keyboard.press("Escape");
+  const other = list(page).locator('[data-goal="G2"] button');
+  await other.click();
+  await row.focus();
+  await expect(panel).toContainText("결제 화면 개편");
+  const rowTop = () => row.evaluate(el => el.getBoundingClientRect().top);
+  const top = await rowTop();
+  await page.keyboard.down("Space");
+  await expect.soft(panel).toContainText("릴리스 노트 정리", { timeout: 800 });
+  expect(await rowTop()).toBeCloseTo(top, 0);
+  await page.keyboard.up("Space");
+  await expect(panel).toContainText("결제 화면 개편");
+  await expect(other).toHaveAttribute("aria-pressed", "true");
+  expect(await rowTop()).toBeCloseTo(top, 0);
+  const contrast = await list(page).locator('[data-muted]').last().evaluate(row => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const lum = () => ctx.getImageData(0, 0, 1, 1).data.slice(0, 3).reduce((sum, v, i) => {
+      const c = v / 255;
+      return sum + (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i];
+    }, 0);
+    return [...row.querySelectorAll("span,small")].map(node => {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = getComputedStyle(row.closest("nav")!).backgroundColor; ctx.fillRect(0, 0, 1, 1);
+      const bg = lum();
+      ctx.globalAlpha = Number(getComputedStyle(row).opacity);
+      ctx.fillStyle = getComputedStyle(node).color; ctx.fillRect(0, 0, 1, 1);
+      const fg = lum();
+      return (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05);
+    });
+  });
+  console.log("Solo contrast (title, state)", contrast);
+  expect(Math.min(...contrast)).toBeGreaterThanOrEqual(4.5);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await row.click();
+  await expect(page.getByTestId("goal-thread")).toBeVisible();
+  await backToList(page);
+  await expect(panel).toHaveCount(0);
+});

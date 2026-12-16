@@ -1330,7 +1330,14 @@ const drivers = {
       if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
       const list = page.getByTestId("goal-list");
       await list.getByLabel("Pesk 목표만 보기").click();
-      await list.locator('[data-goal="G1"] a').click();
+      const row = list.locator('[data-goal="G1"] a'), before = page.url();
+      await row.focus();
+      await page.keyboard.down("Space");
+      await list.getByTestId("goal-solo").getByText("릴리스 노트 정리", { exact: true }).waitFor();
+      await page.keyboard.up("Space");
+      await list.getByTestId("goal-solo").waitFor({ state: "detached" });
+      check(page.url() === before, "releasing the goal preview navigated away");
+      await row.click();
       const thread = page.getByTestId("goal-thread");
       await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       check((await list.isVisible()) === !phone, "the wrong number of panes remained open");

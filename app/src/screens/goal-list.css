@@ -44,12 +44,15 @@
 .goal-agent a { gap: 7px; flex: 1; min-width: 0; padding: 6px 7px; }
 .goal-agent small { margin-left: auto; color: var(--label-2); }
 .goal-row { margin-left: 14px; padding-left: 9px; border-left: var(--line) solid var(--separator); }
-.goal-row a { flex: 1; min-width: 0; padding: 7px 8px; }
+.goal-row a { flex: 1; min-width: 0; padding: 7px 8px; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .goal-row span, .goal-row small { display: block; overflow-wrap: anywhere; }
 .goal-row small { margin-top: 3px; color: var(--label-2); font-size: var(--text-small); }
 .goal-row .is-decision { color: var(--accent); }
-.goal-row[data-muted] { opacity: .5; }
-.goal-row:focus-within, .goal-row:hover { opacity: 1; }
+.goal-row[data-muted]:not(:focus-within,:hover) :is(a,small,button) { color: color-mix(in srgb, var(--label) 76%, var(--bg-2)); }
+/* Preserve the previous solo's space so holding a row never moves the list. */
+.goal-solo[aria-hidden=true] { visibility: hidden; }
+.goal-list .goal-solo[data-preview] { position: fixed; z-index: 5; top: var(--toolbar); left: calc(var(--sidebar-width) + 8px); width: min(340px, 90vw); max-height: 65dvh; overflow: hidden; pointer-events: none; background: var(--bg); box-shadow: var(--shadow-float); border: var(--line) solid var(--separator); }
+.stack .goal-list .goal-solo[data-preview] { inset: auto 12px 12px; width: auto; max-height: 40dvh; }
 .goal-solo { display: grid; gap: 6px; padding: 10px; border-radius: var(--r-card); background: var(--soft); overflow-wrap: anywhere; margin-bottom: 8px; }
 .goal-solo a, .goal-solo button, .thread-context a { color: var(--accent); }
 .thread-head { min-width: 0; flex: 1; gap: 10px; }
