@@ -168,6 +168,7 @@ impl Session {
             system_prompt,
             tools: package.tools,
             agents: package.agents,
+            edit: package.edit,
             // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).
             compaction: true,
             worker_activity: true,
@@ -539,7 +540,8 @@ impl Session {
 
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
         let handle = &self.worker.handle;
-        let args = Value::Object(call.arguments);
+        // The core may keep the arguments (an act's content) or send them on (a search's query), so no value leaves.
+        let args = secrets::masked_value(gate.secrets, Value::Object(call.arguments));
         let (answer, failed) = match call.tool.as_str() {
             "lina_recall" | "lina_open" => (
                 gate.core.worker_read(gate.held, &call.tool, &args).await,

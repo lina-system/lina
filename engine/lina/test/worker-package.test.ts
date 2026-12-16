@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { getBundledModels, getBundledProviders } from "@lina-engine/catalog/models";
 import {
 	call,
 	HOST_SEARCH,
@@ -83,21 +82,17 @@ test("a worker and its subagent use the supplied kit and reads without loading t
 
 const addFruit = call("edit", { input: "*** Begin Patch\n*** Add File: fruit.txt\n+pear\n*** End Patch" });
 
-function patchModelId() {
-	const row = getBundledProviders()
-		.flatMap(getBundledModels)
-		.find(m => m.applyPatchToolType === "freeform");
-	if (!row) throw new Error("The catalog has no patch model");
-	return row.id;
-}
+// The id is in no catalog: only the package's edit table can give it the patch tool.
+const PATCH_MODEL = "patch-trained-model";
+const EDIT = { "patch-trained": "apply_patch" };
 
-test("a worker whose model takes patches edits a file with a patch", async () => {
-	const id = patchModelId();
+test("a worker whose model the package's edit table names edits a file with a patch", async () => {
 	const layout = await makeLayout();
 	const engine = await h.open(layout, {
-		model: id,
-		models: [modelSpec(h.recorder, { id })],
+		model: PATCH_MODEL,
+		models: [modelSpec(h.recorder, { id: PATCH_MODEL })],
 		tools: [{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" }],
+		edit: EDIT,
 	});
 	h.recorder.script(addFruit, { text: "Done." });
 	engine.send(say("Create the fruit list."));
@@ -106,8 +101,8 @@ test("a worker whose model takes patches edits a file with a patch", async () =>
 	expect((await fs.readFile(path.join(layout.project, "fruit.txt"), "utf8")).trim()).toBe("pear");
 }, 120_000);
 
-test("a worker subagent uses patches when only its model takes them", async () => {
-	const id = patchModelId();
+test("a worker subagent uses patches when the edit table names only its model", async () => {
+	const id = PATCH_MODEL;
 	const layout = await makeLayout();
 	const prompt = "You delegate the fruit list.";
 	const engine = await h.open(layout, {
@@ -115,6 +110,7 @@ test("a worker subagent uses patches when only its model takes them", async () =
 		models: [modelSpec(h.recorder), modelSpec(h.recorder, { id })],
 		subagents: { ...SUBAGENT_LIMITS, models: { S: { model: id, reasoning_effort: "none" } } },
 		tools: [{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" }],
+		edit: EDIT,
 	});
 	h.recorder.scriptOnlyFor(prompt);
 	h.recorder.script(
