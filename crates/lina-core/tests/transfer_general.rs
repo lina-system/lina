@@ -31,10 +31,13 @@ const DATA: [&str; 8] = [
     "The pears must be shipped from Rome.",
 ];
 async fn submit(core: &Core, text: &str) -> reqwest::Response {
+    submit_to(core, "alpha", text).await
+}
+async fn submit_to(core: &Core, agent: &str, text: &str) -> reqwest::Response {
     let mut body = typed(text);
     body["id"] = json!(Uuid::new_v4());
     client()
-        .post(format!("{}/agents/alpha/talk", api(core)))
+        .post(format!("{}/agents/{agent}/talk", api(core)))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
         .json(&body)
@@ -71,6 +74,7 @@ enum Case {
     After,
     Words,
     Late,
+    PriorCost,
     CorrectionFirst,
     AcceptanceFirst,
 }
@@ -339,7 +343,7 @@ async fn verify_overlap(admin: &Client, goal: Uuid, mode: Case, shown: &Value) {
 async fn exercise(name: &str, mode: Case) {
     let db = alpha_db(name);
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
-    if mode == Case::Race {
+    if matches!(mode, Case::Race | Case::PriorCost) {
         db.lina_core(&["agent", "set", "gamma", "--model", "test-model"]);
     }
     let admin = owner(&db).await;
@@ -365,6 +369,8 @@ async fn exercise(name: &str, mode: Case) {
         .0;
     let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let (release, gate) = std::sync::mpsc::channel();
+    const RETURN_SCOPE: &str = "Return the snack plan to its original keeper.";
+    let mut remembered = false;
     let mut n = 0;
     let (release_second, second) = std::sync::mpsc::channel();
     let mut gates = std::iter::once(gate).chain((mode == Case::Race).then_some(second));
@@ -394,6 +400,13 @@ async fn exercise(name: &str, mode: Case) {
                 Some(g) => Reply::Gated(vec![reply.to_string()], g),
                 None => says(reply),
             };
+        }
+        if mode == Case::PriorCost
+            && !remembered
+            && r.body["messages"].to_string().contains(RETURN_SCOPE)
+        {
+            remembered = true;
+            return call1("return_scope", "remember", json!({"text":RETURN_SCOPE}));
         }
         if n < DATA.len() * 2 {
             let k = n / 2;
@@ -426,7 +439,12 @@ async fn exercise(name: &str, mode: Case) {
     }
     let active = if matches!(
         mode,
-        Case::Driver | Case::Outward | Case::Late | Case::CorrectionFirst | Case::AcceptanceFirst
+        Case::Driver
+            | Case::Outward
+            | Case::Late
+            | Case::PriorCost
+            | Case::CorrectionFirst
+            | Case::AcceptanceFirst
     ) {
         Some(start_work(&s, goal).await)
     } else {
@@ -513,6 +531,52 @@ async fn exercise(name: &str, mode: Case) {
         assert!(seen.try_recv().is_err());
         return;
     }
+    let receipt = |id: Uuid| {
+        let output = db.lina_core(&["goal", "receipt", &id.to_string()]);
+        let value: Value = serde_json::from_str(&output).unwrap();
+        println!("handoff-proof {id} {value}");
+        value
+    };
+    let worker = "INSERT INTO public.model_calls(agent_id,purpose,run_id,model,usage,started_at,duration_ms,failed) VALUES($1,'turn',$2,'test',$3,now(),1,false)";
+    let measured = if mode == Case::PriorCost {
+        let (run, _) = active.unwrap();
+        let response = client()
+            .post(format!("{}/goals/items/{goal}/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .json(&json!({"parts":[{"type":"text","text":"Check the menu."}],"id":Uuid::new_v4()}))
+            .send()
+            .await
+            .unwrap();
+        done(&frames(&whole(response).await));
+        let turn:Uuid=db_one(&db,"SELECT t.turn_id FROM talk.turns t JOIN goals.goals g USING(conversation_id) WHERE t.state='complete' ORDER BY t.seq DESC LIMIT 1").await;
+        assert_eq!(
+            admin
+                .execute(
+                    "UPDATE public.model_calls SET usage=$2 WHERE turn_id=$1",
+                    &[&turn, &json!({"total_tokens":6,"cost":2})]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        let chat = receipt(goal);
+        assert_eq!(chat["missing_sessions"], json!([run.0]));
+        println!("handoff-proof worker={} goal_turn={turn}", run.0);
+        assert_eq!((&chat["tokens"], &chat["cost"]), (&json!(6), &json!(2)));
+        admin
+            .execute(
+                worker,
+                &[&"alpha", &run.0, &json!({"total_tokens":10,"cost":3})],
+            )
+            .await
+            .unwrap();
+        let total = receipt(goal);
+        assert_eq!((&total["tokens"], &total["cost"]), (&json!(16), &json!(5)));
+        Some((turn, run, total))
+    } else {
+        None
+    };
     let first = if mode == Case::Race {
         request.replace("beta", "gamma")
     } else {
@@ -665,6 +729,115 @@ async fn exercise(name: &str, mode: Case) {
         for item in DATA {
             assert!(!prompt.contains(item));
         }
+    }
+    if let Some((turn, run, before)) = measured {
+        admin
+            .execute(
+                worker,
+                &[&"gamma", &run.0, &json!({"total_tokens":555,"cost":555})],
+            )
+            .await
+            .unwrap();
+        let after = receipt(goal);
+        let private_rows = "SELECT (SELECT count(*) FROM talk.turns WHERE turn_id=$1)
+            + (SELECT count(*) FROM talk.messages WHERE turn_id=$1)
+            + (SELECT count(*) FROM public.model_calls WHERE turn_id=$1 OR run_id=$2)";
+        let visible: i64 = common::sq1(&s, "beta", private_rows, &[&turn, &run.0]).await;
+        assert_eq!(visible, 0);
+        let (other, _, _) = common::open_goal(&s, "alpha", "Other goal", "Other work", &[]).await;
+        let chat="WITH t AS (INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort,ended_at)
+            SELECT gen_random_uuid(),agent,conversation_id,'complete','test','medium',now() FROM goals.goals WHERE goal_id=$1 RETURNING agent_id,turn_id)
+            INSERT INTO public.model_calls(agent_id,purpose,turn_id,model,usage,started_at,duration_ms,failed)
+            SELECT agent_id,'goal_turn',turn_id,'test',$2,now(),1,false FROM t";
+        admin
+            .execute(chat, &[&other.0, &json!({"total_tokens":99,"cost":99})])
+            .await
+            .unwrap();
+        let grants = "SELECT count(*) FROM pg_proc p, LATERAL aclexplode(p.proacl) a
+            WHERE p.oid='goals.goal_receipts(uuid[])'::regprocedure
+              AND a.grantee NOT IN (p.proowner,'lina_app'::regrole)";
+        assert_eq!(db_one::<i64>(&db, grants).await, 0);
+        let readable = "SELECT goal_id FROM goals.goal_receipts(ARRAY[$1::uuid,$2::uuid,$1])";
+        for (agent, expected) in [
+            ("beta", vec![goal]),
+            ("alpha", vec![other.0]),
+            ("gamma", vec![]),
+        ] {
+            let found: Vec<Uuid> = common::scol1(&s, agent, readable, &[&goal, &other.0]).await;
+            assert_eq!(found, expected);
+        }
+        let separate = receipt(other.0);
+        assert_eq!(
+            (&separate["tokens"], &separate["cost"]),
+            (&json!(99), &json!(99))
+        );
+
+        admin
+            .execute(chat, &[&goal, &json!({"total_tokens":7,"cost":4})])
+            .await
+            .unwrap();
+        let next = receipt(goal);
+
+        admin
+            .execute(
+                worker,
+                &[&"beta", &run.0, &json!({"total_tokens":11,"cost":6})],
+            )
+            .await
+            .unwrap();
+        let total = receipt(goal);
+        done(&frames(
+            &whole(submit_to(&core, "beta", RETURN_SCOPE).await).await,
+        ));
+        let scope: i64 = q1(
+            &db,
+            "SELECT line_id FROM memory.lines WHERE text=$1",
+            &[&RETURN_SCOPE],
+        )
+        .await;
+        let back = self::request(goal, &[scope; 6], mode).replace("beta", "alpha");
+        done(&frames(&whole(submit_to(&core, "beta", &back).await).await));
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await != 2 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let returned = receipt(goal);
+        let former: i64 = common::sq1(
+            &s,
+            "beta",
+            "SELECT count(*) FROM goals.goal_receipts(ARRAY[$1::uuid])",
+            &[&goal],
+        )
+        .await;
+        assert_eq!(former, 0);
+        assert_eq!(after, before);
+        assert_eq!((&next["tokens"], &next["cost"]), (&json!(23), &json!(9)));
+        assert_eq!((&total["tokens"], &total["cost"]), (&json!(34), &json!(15)));
+        assert_eq!(returned, total);
+        assert_eq!(receipt(other.0), separate);
+        let partial_call = "INSERT INTO public.model_calls(agent_id,purpose,turn_id,model,usage,started_at,duration_ms,failed)
+            VALUES('alpha','summary',$1,'test',$2,now(),1,false)";
+        admin
+            .execute(partial_call, &[&turn, &json!({"total_tokens":1})])
+            .await
+            .unwrap();
+        let mut partial = json!({"tokens":35,"cost":15,"at_least":true,"failed_calls":0,
+            "missing_price":[],"missing_tokens":[],"missing_sessions":[]});
+        assert_eq!(receipt(goal), partial);
+        admin
+            .execute(partial_call, &[&turn, &json!({"cost":1})])
+            .await
+            .unwrap();
+        partial["cost"] = json!(16);
+        assert_eq!(receipt(goal), partial);
+        let unmeasured = "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort,ended_at)
+            SELECT gen_random_uuid(),agent_id,conversation_id,'complete','test','medium',now()
+            FROM talk.turns WHERE turn_id=$1";
+        assert_eq!(admin.execute(unmeasured, &[&turn]).await.unwrap(), 1);
+        assert_eq!(receipt(goal), partial);
     }
     if mode == Case::After {
         for withdrawn in [false, true] {
@@ -984,4 +1157,9 @@ async fn agent_intake_pass_keeps_the_original_reporter() {
         "handoff-proof HTTP agent intake pass alpha->beta answered, keeper alpha before/after, reporters={:?}, returned answers={returned}",
         reported().await
     );
+}
+
+#[tokio::test]
+async fn prior_cost_survives_acceptance_without_sharing_private_turns() {
+    exercise("prior_cost", Case::PriorCost).await;
 }
