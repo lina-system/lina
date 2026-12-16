@@ -76,8 +76,6 @@ macro_rules! item_select {
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
                         'expected', g.expected,
-                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
-                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(jsonb_build_object(
                                     'sentence', ", super::drift::history_sentence!(), ", 'data', ", decision_data!(), ", 'origin', d.origin, 'tier', d.tier)
                                 || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb

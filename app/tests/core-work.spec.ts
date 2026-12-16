@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
+import type { GoalItem } from "../src/api/client";
 import { coreEnv, coreShot, expectCounts, expectTexts, noCodes, runSql, seedSql, sendChat, settledAnimations, withToken } from "./helpers";
 
 const { token, store } = coreEnv();
@@ -91,6 +92,56 @@ test.describe("endable-follows-core", () => {
     await expect(page.getByRole("alert")).toHaveText("이 기기에서는 바꿀 수 없음");
     await expect(page.locator("body")).not.toContainText("다시 시도");
     await coreShot(page, info, `rename-refused-${info.project.name}.png`);
+  });
+});
+
+test.describe("goal-finish", () => {
+  test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
+  const GOAL = "12500000-0000-4000-8000-000000000125";
+  test.beforeEach(async ({ page }) => { seedSql(store!, "goal-finish.sql", import.meta.url, `SELECT count(*) FROM goals.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
+
+  test("a done goal's card opens its report by keyboard, the report reads the stored finish before and after a reload, and Escape returns to the chat", async ({ page, request }, info) => {
+    const { title, goal: { finish, decisions } } = (await (await request.get(`/api/lina/goals/items/${GOAL}`, { headers })).json()) as GoalItem;
+    if (!finish) throw new Error("The stored goal has no finish");
+    const unshown = decisions.filter((each) => each.held_todo), told = decisions.filter((each) => !each.held_todo);
+    expect([finish.proven, finish.not_proven, finish.decisions, unshown].map((part) => part.length)).toEqual([1, 1, 3, 1]);
+    const report = page.getByTestId("screen-goal"), checked = (id: string) => report.getByTestId(id).getByRole("link");
+    const readsStored = async () => {
+      await expectTexts([
+        [report.getByTestId("item-expected").locator(".box-text"), finish.expected!], [report.getByTestId("finish-result").locator(".box-text"), finish.result!],
+        [checked("finish-proven"), finish.proven.map((each) => each.title + each.done_when)], [checked("finish-not_proven"), finish.not_proven.map((each) => each.title + each.done_when)],
+        [report.locator(".decision-text"), told.map((each) => (each.origin === "default" ? `기본값 · ${each.sentence}` : each.sentence!))],
+      ]);
+      await expectCounts([[report.getByTestId("open-decision"), 1]]);
+      await expect(report).not.toContainText(unshown[0].sentence!);
+    };
+
+    await page.goto("/app/#/talk/mock");
+    const card = page.getByTestId("item-card").filter({ hasText: title }), line = card.locator(".item-card-status .one-line");
+    await expect(line).toHaveText(finish.result!, { timeout: 30_000 });
+    expect(await line.evaluate((el) => el.clientHeight < 2 * parseFloat(getComputedStyle(el).fontSize))).toBe(true);
+    await expect(card).not.toContainText(finish.proven[0].done_when);
+
+    await card.getByRole("button", { name: title, exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await readsStored();
+    await page.reload();
+    await readsStored();
+    seen(info, "report", await report.innerText());
+    await report.getByTestId("finish-proven").scrollIntoViewIfNeeded();
+    await coreShot(page, info, `goal-finish-${info.project.name}.png`);
+
+    await report.locator(".plan-step").last().focus();
+    await page.keyboard.press("Tab");
+    await expect(checked("finish-proven")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("screen-item").locator(".detail-title")).toContainText(finish.proven[0].title);
+    await page.getByTestId("side-back").click();
+    await readsStored();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/#\/talk\/mock$/);
+    await expectCounts([[page.getByTestId("side-panel"), 0]]);
+    await expect(card).toBeVisible();
   });
 });
 

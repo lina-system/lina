@@ -117,6 +117,12 @@ paths:
       operationId: reopenItem
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/undo:
+    post:
+      operationId: undoGoalDone
+      description: 'The person takes back their own done mark on a goal within ten minutes of it (lina#54): the goal is open again and the files the mark accepted are not accepted. 409 undo_expired after ten minutes; 409 not_undoable when the person''s mark is not what ended the goal, a goal already follows it, or the mark handed a part back to its parent goal.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/take-over:
     post:
       operationId: takeOverBranch
@@ -651,7 +657,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [purpose, area, direction, expected, decided, decisions, finish, tasks_verified, tasks_planned, waits, follows, followed_by, since, nowLine, workers, flag]
+          required: [purpose, area, direction, expected, decisions, finish, tasks_verified, tasks_planned, waits, follows, followed_by, since, nowLine, workers, flag]
           properties:
             follows: { type: string, format: uuid, nullable: true, description: 'The done goal this goal follows (lina#54): a goal is never opened again, a new one is opened that names it.' }
             followed_by: { type: array, items: { type: string, format: uuid }, description: 'The goals that follow this one, oldest first.' }
@@ -672,7 +678,6 @@ components:
                 missing_price: { type: array, items: { type: string, format: uuid } }
                 missing_tokens: { type: array, description: Runs or turns with incomplete token counts on a successful request., items: { type: string, format: uuid } }
                 missing_sessions: { type: array, items: { type: string, format: uuid } }
-            decided: { type: array, items: { type: string } }
             decisions:
               type: array
               items:

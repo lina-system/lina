@@ -215,6 +215,47 @@ async fn a_goal_keeps_why_the_person_wants_it_apart_from_its_direction() {
 }
 
 #[tokio::test]
+async fn goal_open_names_the_done_goal_it_follows_and_refuses_one_that_is_not_done() {
+    let (db, s) = store("goal_open_follows").await;
+    let (old, _, _) = open_goal(&s, "alpha", EARLIER, DIRECTION, &[]).await;
+    let (running, _, _) = open_goal(&s, "alpha", "Sort the photos", DIRECTION, &[]).await;
+    assert!(
+        shared(&s, async |tx| goals::goal_done(tx, old, None, &[], &[])
+            .await)
+        .await
+    );
+    let follows = |goal: GoalId, title: &str| json!({"title": title, "purpose": PURPOSE, "direction": DIRECTION, "how": "proceed", "follows": goal.0});
+    let m = keyed(vec![
+        ("app", call_id("open", "goal_open", follows(running, LATER))),
+        ("app", call_id("done", "goal_open", follows(old, LATER))),
+        ("app", text("The goal is open.")),
+        ("goal", text("Nothing to plan yet.")),
+    ]);
+    let core = driver(&db, &m);
+    talk(&core, "Buy chairs again.").await;
+    wait_asked(&m, "app", 3).await;
+
+    let app = asked(&m, "app");
+    let refused = tool_result(&app[1], "open");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("is not a done goal"),
+        "{refused}"
+    );
+    let opened = tool_result(&app[2], "done");
+    let new: Uuid = opened["goal"].as_str().unwrap().parse().unwrap();
+    assert_eq!(item(&core, new).await["goal"]["follows"], json!(old.0));
+    assert_eq!(
+        item(&core, old.0).await["goal"]["followed_by"],
+        json!([new])
+    );
+    let count = "SELECT count(*) FROM goals.goals";
+    assert_eq!(q1::<i64>(&s, count, &[]).await, 3);
+}
+
+#[tokio::test]
 async fn goal_open_refuses_a_goal_with_no_purpose() {
     let omit = json!({"title": "Buy chairs", "direction": DIRECTION, "how": "proceed"});
     let blank =
