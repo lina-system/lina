@@ -150,7 +150,7 @@ flowchart TB
 
 - **Placement belongs to the core alone.** Only the core decides which store holds each piece of data. Local disks used for caches, staging, and scratch work are temporary and never serve as source-of-truth storage.
 - **Large files always use pointers and temporary signed URLs regardless of backend.** File payloads above the size threshold live in the large-file store by content hash, while the database and forge store only pointers. Workers and clients transfer large files only through temporary signed URLs issued by the core, either directly with external object storage or streamed through core-issued signed endpoints when using the built-in local store.
-- **The core handles backups, consistency checks, and cleanup.** The core backs up the database, forge, and built-in local large-file store, and after restore verifies that references and payloads match across all three stores. Unreferenced objects and unverified staging files are garbage-collected periodically, failing closed whenever reference enumeration is incomplete. Backup schedule and retention live in install configuration.
+- **The core handles backups, consistency checks, and cleanup.** The core backs up the database, forge, and built-in local large-file store, and after restore verifies that references and payloads match across all three stores. Unreferenced objects and unverified staging files are garbage-collected periodically, failing closed whenever reference enumeration is incomplete. Each server has its own settings for the backup destination, schedule, and retention period.
 
 > Detailed docs: [docs/README.md#storage-layout](README.md#storage-layout)
 

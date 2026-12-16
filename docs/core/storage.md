@@ -103,7 +103,9 @@ The core owns writes. A future read can use a database replica or Forge mirror. 
 
 ## Recovery and forgetting design
 
-A recovery point pairs the database dump and Forge bundles with the matching large-file snapshot. The core will include the built-in store in that set under the install's schedule and retention policy (#587). `storage backup` does not copy the built-in store. Until #587, copy `LINA_HOME/large-files/files/` and `LINA_HOME/large-files/brain/` with the core stopped, and keep the copy with the dump and bundles of the same point. For external storage, use a daily whole-store snapshot retained for 30 days. Pause writes and cleanup across the snapshot, dump, and bundles. Record the snapshot name and time with the set. Off-site copies are outside this design.
+**Planned server settings.** The [recorded decision for issue 587](https://github.com/lina-system/lina/issues/587#issuecomment-7643965571) specifies a destination (`backup.target`), schedule (`backup.schedule`) and retention in days (`backup.keep_days`) in `public.settings` for each server. The design leaves backups off on a new install until a target is configured. Once enabled, the defaults are daily backups and 30 days of retention. These are design defaults. The current [manual command](#lina-core-storage-backup) neither schedules backups nor implements those settings.
+
+A recovery point pairs the database dump and Forge bundles with the matching large-file snapshot. The [backup design](https://github.com/lina-system/lina/issues/587) includes the built-in store in that set. The current `storage backup` command does not copy it. For now, copy `LINA_HOME/large-files/files/` and `LINA_HOME/large-files/brain/` with the core stopped, and keep the copy with the dump and bundles of the same point. For external storage, use a daily whole-store snapshot retained for 30 days. Pause writes and cleanup across the snapshot, dump, and bundles. Record the snapshot name and time with the set. Off-site copies are outside this design.
 
 External storage needs only per-key permissions. The design works without object versioning, object lock, tags, or bucket policies. Lifecycle rules can expire objects and abort incomplete multipart uploads. Never expire live objects by age alone.
 
@@ -138,7 +140,7 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
    on `PATH`, the backup stops and names the flag.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
 
-Cleans leftover `*.partial` folders, folders older than `--keep` (default `30` days), and `db.dump` / `brain.bundle` older than `30` days. Nothing runs `storage backup` on a schedule yet; owner-configured backup schedules are tracked in #587.
+After a successful backup, the [command](../../crates/lina-core/src/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. This cleanup runs when the command runs. The [planned server schedule and retention](#recovery-and-forgetting-design) are separate from this flag and from retention of undo copies.
 
 ## `lina-core storage check`
 
