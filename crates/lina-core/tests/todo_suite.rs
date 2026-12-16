@@ -2452,6 +2452,45 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
 }
 
 #[tokio::test]
+async fn a_question_merged_into_a_judgement_loses_its_recommendation_its_wait_and_its_pushed_choice()
+ {
+    let (_db, s) = store("todo_merge_into_judgement").await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut asked = new_todo(None, None, "Which wood?", &opts);
+    (asked.why, asked.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, asked).await;
+    shared(&s, async |tx| {
+        goals::todo_wait(tx, todo, SystemTime::now() + Duration::from_secs(300)).await
+    })
+    .await;
+    let attention = "SELECT count(*) FROM public.outgoing WHERE item_id = $1::uuid::text AND attention IS NOT NULL";
+    assert_eq!(
+        one_id::<i64>(&s, attention, todo.0).await,
+        1,
+        "the question's push carries no choice"
+    );
+    let mut judged = new_todo(None, None, "Which wood, then?", &opts);
+    (judged.why, judged.judgement) = ("It is the person's money.", true);
+    let merged = shared(&s, async |tx| {
+        goals::todo_same(tx, &AgentId::new(AGENT), todo, judged).await
+    })
+    .await;
+    assert!(matches!(merged, Same::Merged(t) if t == todo));
+    let row = "SELECT judgement, recommend, auto_at IS NULL FROM goals.todos WHERE todo_id = $1";
+    let got: (bool, String, bool) = shared(&s, async |tx| {
+        let r = tx.query_one(row, &[&todo.0]).await?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    })
+    .await;
+    assert_eq!(got, (true, String::new(), true));
+    assert_eq!(
+        one_id::<i64>(&s, attention, todo.0).await,
+        0,
+        "the judgement's push still recommends"
+    );
+}
+
+#[tokio::test]
 async fn silence_never_settles_a_judgement_even_one_that_carries_a_recommendation_and_a_wait() {
     let (_db, s) = store("todo_default_tier").await;
     let (goal, _, _) = desk(&s, &[]).await;
