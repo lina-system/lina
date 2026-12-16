@@ -61,12 +61,34 @@ function unique(ids, name) {
   return id;
 }
 
+function containers(text, parts) {
+  const lines = text.split(/\r?\n/);
+  const list = /^ {0,3}(?:[-*+]|\d+[.)])\s/;
+  const groups = [];
+  for (let i = 0; i < parts.length;) {
+    const first = parts[i++];
+    if (!list.test(first.raw)) {
+      groups.push(first);
+      continue;
+    }
+    const items = [first];
+    while (i < parts.length && (list.test(parts[i].raw) || /^\s/.test(parts[i].raw))) {
+      const next = parts[i++];
+      if (list.test(next.raw)) items.push(next);
+    }
+    const raw = lines.slice(first.line - 1, parts[i] ? parts[i].line - 1 : lines.length).join('\n');
+    groups.push({ line: first.line, raw, items });
+  }
+  return groups;
+}
+
 export function edition(text, version, lang) {
   const heads = [],
     ids = new Set();
   const parts = splitBlocks(text);
-  for (const block of parts) {
-    block.id = unique(ids, `p-${digest(block.raw).slice(0, 16)}`);
+  for (const part of parts) part.id = unique(ids, `p-${digest(part.raw).slice(0, 16)}`);
+  const groups = containers(text, parts);
+  for (const block of groups) {
     parse(block.raw, {
       heading(html, { level }) {
         const label = plain(html);
@@ -81,7 +103,7 @@ export function edition(text, version, lang) {
       },
     });
   }
-  return { text, parts, version, lang, heads, ids, hash: digest(text) };
+  return { text, parts, groups, version, lang, heads, ids, hash: digest(text) };
 }
 
 export function sameOutline(a, b) {
@@ -137,10 +159,16 @@ export function markdown(byPath, files, problems) {
         `<h${level} id="${esc(id)}" data-peer-id="${esc(peer ?? '')}">${html}</h${level}>`
       );
     };
-    return page.parts
-      .map(({ line, id, raw }) => {
-        const marker = `<span id="L${line}" class="line-target"></span>`;
-        return `${marker}<section class="passage" id="${id}">${parse(raw, handlers)}</section>`;
+    const marker = (line) => `<span id="L${line}" class="line-target"></span>`;
+    return page.groups
+      .map(({ line, id, raw, items }) => {
+        const html = parse(raw, handlers);
+        if (!items) return `${marker(line)}<section class="passage" id="${id}">${html}</section>`;
+        let index = 0;
+        return html.replace(/<li>/g, () => {
+          const item = items[index++];
+          return item ? `<li class="passage" id="${item.id}">${marker(item.line)}` : '<li>';
+        });
       })
       .join('');
   };

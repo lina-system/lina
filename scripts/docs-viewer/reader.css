@@ -325,9 +325,9 @@ pre{white-space:pre-wrap}
 
 
 .passage:target { background:var(--tint); outline:4px solid var(--tint); }
-.passage { display:flow-root; }
-.passage > :first-child:not(h1,h2,h3), .passage > .copy-link + :not(h1,h2,h3) { margin-top:.35em; }
-.passage > :last-child { margin-bottom:.4em; }
+section.passage { display:flow-root; }
+section.passage > :first-child:not(h1,h2,h3), section.passage > .copy-link + :not(h1,h2,h3) { margin-top:.35em; }
+section.passage > :last-child { margin-bottom:.4em; }
 .source { white-space:pre-wrap; }
 .subtypes { flex-wrap:wrap; }
 .views button { color:var(--blue); font-size:13px; }

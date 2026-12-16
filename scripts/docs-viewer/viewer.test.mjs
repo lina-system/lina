@@ -121,3 +121,16 @@ test('supplied passages must account for every edit', () => {
   hunks.push({ oldStart: 3, newStart: 3, before: 'Two', after: 'More', group: 'Second' });
   expect(checkedHunks({ ...doc, hunks })).toHaveLength(2);
 });
+
+test('nested conditions, continuation paragraphs and code stay inside their parent list item', () => {
+  const text =
+    '1. Begin\n2. Check\n   - First\n   - Second\n\n   More context.\n\n   ```\n   sample\n   ```\n\n3. Finish';
+  repository({ 'docs/list.md': text }, (build) => {
+    const page = build('site').read('doc-docs--list.html').split('</template>')[0];
+    expect(page.match(/<ol\b/g)).toHaveLength(1);
+    expect(page).toMatch(
+      /Check[\s\S]*<ul>[^]*id="L3"[^]*First[^]*Second[^]*<\/ul>[^]*More context[^]*<pre>[^]*sample[^]*<\/pre>\s*<\/li>/,
+    );
+    expect(page).toMatch(/id="L12"[^]*Finish/);
+  });
+});
