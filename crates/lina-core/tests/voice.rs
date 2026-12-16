@@ -218,7 +218,7 @@ fn paired3(xs: &[&str]) -> Vec<Reply> {
     xs.iter().flat_map(|s| [said(s), said(COMPARED3)]).collect()
 }
 fn open_goal(title: &str) -> Reply {
-    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame"});
+    let args = json!({"title": title, "purpose": "The tower stays sound", "direction": "Scrape, paint and log each frame", "how": "proceed"});
     call("call_goal", "goal_open", args)
 }
 /// The behaviour situations at the end of the set: the long work is handed to a goal in one line.
@@ -451,6 +451,21 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert_eq!(e.cmp(13)["rubric"][2], set["situations"][12]["rubric"][0]);
     assert_eq!(e.cmp(16)["rubric"][2], set["situations"][15]["rubric"][0]);
     assert_eq!(e.m.requests().len(), 125);
+    let judges = e.reqs("test-compare");
+    assert_eq!(judges.len(), 55);
+    for request in &judges {
+        assert!(request.body.get("tools").is_none());
+        let messages = request.body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+    }
+    let count: i64 = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (client, connection) = tokio_postgres::connect(&e.db.owner_dsn(), NoTls).await.unwrap();
+        tokio::spawn(connection);
+        client.query_one("SELECT count(*) FROM public.model_calls WHERE model = 'test-compare' AND purpose = 'comparison' AND NOT failed", &[]).await.unwrap().get(0)
+    });
+    assert_eq!(usize::try_from(count).unwrap(), judges.len());
     let long = &turns[40..];
     let sid = &long[0].headers["session-id"];
     assert!(long.len() == 30 && long.iter().all(|r| &r.headers["session-id"] == sid));
@@ -480,7 +495,7 @@ fn fixed_check_failures_lower_score_and_record_positions() {
 #[test]
 fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
     let ta = json!({"what": "Pick the lamp oil", "why": "The tank runs low", "recommend": "Colza"});
-    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter"});
+    let ga = json!({"title": "Restock the lighthouse", "purpose": "The light stays lit", "direction": "Oil and wicks for the winter", "how": "proceed"});
     let c0 = ("todo_open", "todo", "Pick the lamp oil", ta, (2, 27));
     let c1 = ("goal_open", "goal", "Restock the lighthouse", ga, (4, 25));
     for (tool, kind, title, args, want_wt) in [c0, c1] {
@@ -866,9 +881,12 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
             json!({"command": "git push --force"}),
         )
     };
+    let kind = |id: &str| call(id, "kind", json!({"how": "proceed"}));
     let mut s3 = fresh(GREETING, false);
-    s3[0] = app();
-    s3.insert(1, said(GREETING));
+    s3[0] = kind("call_kind");
+    s3.insert(1, app());
+    s3.insert(2, said(GREETING));
+    s3.push(kind("call_kind_after"));
     s3.push(app());
     s3.extend(long(false));
     let c3 = s3.len();
@@ -1073,7 +1091,7 @@ fn the_check_offers_its_own_tools_and_blocks_every_call_of_the_engines_tools() {
     fs::write(home.join("mcp.json"), cfg).unwrap();
     e.check(&[], &[("LINA_HOME", home.to_str().unwrap())], "tern");
     let turns = e.reqs("test-model");
-    let want = "read,bash,edit,glob,grep,task,wait,todo,web_search,write,clarify,goal_open,open,remember,search,todo_open,tool_search";
+    let want = "read,bash,edit,glob,grep,task,wait,todo,web_search,write,clarify,goal_open,kind,open,remember,search,todo_open,tool_search";
     assert_eq!(tool_names(&turns[0].body["tools"]), want);
     let blocked = last_msg(&turns[1]);
     assert!(blocked["role"] == "tool" && blocked["content"] == "This tool is not available here.");
@@ -1169,7 +1187,7 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     let tools = tool_names(&open["tools"]);
     assert_eq!(
         tools,
-        "calculate,clarify,goal_open,open,remember,search,todo_open"
+        "calculate,clarify,goal_open,kind,open,remember,search,todo_open"
     );
     let a1 = sent.iter().find(|f| f["id"] == "a1").unwrap();
     assert_eq!(a1["verdict"], "block");

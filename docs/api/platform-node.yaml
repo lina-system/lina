@@ -615,6 +615,11 @@ components:
               parameters: {type: object}
               load_mode: {type: string, enum: [essential, discoverable]}
         kit: {$ref: '#/components/schemas/Skills'}
+        edit:
+          type: object
+          default: {}
+          additionalProperties: {type: string, enum: [apply_patch]}
+          description: 'The file edit tool by model pattern, which the node passes to the engine in open. A model whose id contains no pattern keeps the default edit tool.'
         agents:
           type: array
           default: []

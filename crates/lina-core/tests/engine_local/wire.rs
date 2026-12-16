@@ -103,6 +103,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     prompt: "You check one claim.".into(),
                     route: None,
                 }],
+                edit: Default::default(),
                 compaction: false,
                 worker_activity: false,
                 worker_commands: false, request_ids: false,

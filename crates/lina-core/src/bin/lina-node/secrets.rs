@@ -107,6 +107,27 @@ pub fn masked(secrets: &[Handed], line: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Masks every string in `value`, at any depth, as [`masked`] masks a line.
+pub fn masked_value(secrets: &[Handed], value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => Value::String(masked(secrets, &text)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| masked_value(secrets, item))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, item)| (key, masked_value(secrets, item)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 pub struct Search<'a> {
     secrets: &'a [Handed],
     keep: usize,
@@ -190,6 +211,16 @@ pub async fn snapshot<'a>(
 mod tests {
     use super::*;
     use crate::test_support::{TempDir, handed};
+
+    #[test]
+    fn a_value_in_a_calls_arguments_is_masked_at_any_depth_and_nothing_else_changes() {
+        let secrets = [handed("MAIL_PASSWORD", b"mail-pass-7f3k")];
+        let args = serde_json::json!({"call": "begin", "kind": "message", "ok": true, "content": {
+            "to": "ops@example.com", "lines": ["sign in with mail-pass-7f3k", 3]
+        }});
+        assert_eq!(masked_value(&secrets, args), serde_json::json!({"call": "begin", "kind": "message", "ok": true,
+            "content": {"to": "ops@example.com", "lines": ["sign in with [secret MAIL_PASSWORD]", 3]}}));
+    }
 
     #[test]
     fn a_value_split_at_any_byte_is_found_and_only_where_it_is() {

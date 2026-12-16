@@ -60,7 +60,7 @@ async fn a_new_conversation_names_each_other_served_agent_and_a_plan_hands_work_
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Move the office", "purpose": "A new office", "direction": "Have the boxes delivered."}),
+        json!({"title": "Move the office", "purpose": "A new office", "direction": "Have the boxes delivered.", "how": "proceed"}),
     );
     let hand = call1(
         "hand",
