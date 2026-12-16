@@ -165,12 +165,17 @@ test("holding a goal or Space previews links until release and restores a previo
   await row.hover();
   await page.mouse.down();
   await expect(panel).toBeVisible();
+  if (!phoneViewport(page)) {
+    const edge = await list(page).evaluate(el => el.getBoundingClientRect().right);
+    expect(await panel.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(edge);
+  }
   await page.mouse.up();
   await expect.soft(panel).toHaveCount(0, { timeout: 800 });
   await expect(page).toHaveURL(before);
   await page.keyboard.press("Escape");
   const other = list(page).locator('[data-goal="G2"] button');
   await other.click();
+  await expect(panel.getByTestId("goal-plan").getByRole("list", { name: "계획" })).toBeVisible();
   await row.focus();
   await expect(panel).toContainText("결제 화면 개편");
   const rowTop = () => row.evaluate(el => el.getBoundingClientRect().top);

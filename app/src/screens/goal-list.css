@@ -51,7 +51,7 @@
 .goal-row[data-muted]:not(:focus-within,:hover) :is(a,small,button) { color: color-mix(in srgb, var(--label) 76%, var(--bg-2)); }
 /* Preserve the previous solo's space so holding a row never moves the list. */
 .goal-solo[aria-hidden=true] { visibility: hidden; }
-.goal-list .goal-solo[data-preview] { position: fixed; z-index: 5; top: var(--toolbar); left: calc(var(--sidebar-width) + 8px); width: min(340px, 90vw); max-height: 65dvh; overflow: hidden; pointer-events: none; background: var(--bg); box-shadow: var(--shadow-float); border: var(--line) solid var(--separator); }
+.goal-list .goal-solo[data-preview] { position: fixed; z-index: 5; top: var(--toolbar); left: calc(var(--rail) + var(--goals) + 8px); width: min(340px, 90vw); max-height: 65dvh; overflow: hidden; pointer-events: none; background: var(--bg); box-shadow: var(--shadow-float); border: var(--line) solid var(--separator); }
 .stack .goal-list .goal-solo[data-preview] { inset: auto 12px 12px; width: auto; max-height: 40dvh; }
 .goal-solo { display: grid; gap: 6px; padding: 10px; border-radius: var(--r-card); background: var(--soft); overflow-wrap: anywhere; margin-bottom: 8px; }
 .goal-solo a, .goal-solo button, .thread-context a { color: var(--accent); }
