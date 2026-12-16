@@ -41,6 +41,13 @@ impl Pending {
         for piece in pieces {
             match piece {
                 Piece::Start => {
+                    // A new bubble also settles a trailing period in the previous one.
+                    if let [previous] = self.bubbles.as_slice()
+                        && addressed(language, previous, false)
+                    {
+                        out.push(Piece::Start);
+                        out.push(Piece::Text(self.bubbles.pop().expect("one pending bubble")));
+                    }
                     self.streaming = false;
                     self.bubbles.push(String::new());
                 }
@@ -86,23 +93,24 @@ fn ready(language: Language, text: &str, offset: usize) -> bool {
     if language == Language::English {
         return text.starts_with(|c: char| c.is_ascii()) && !narration(text, true);
     }
-    text[offset..].contains(ENDS) && addressed(language, text)
+    (text[offset..].contains(ENDS) || text[..offset].ends_with('.'))
+        && addressed(language, text, true)
 }
 
-fn addressed(language: Language, text: &str) -> bool {
+fn addressed(language: Language, text: &str, partial: bool) -> bool {
     // A Markdown block quote speaks in the source's language, not the agent's.
     if text.starts_with('>') {
         return true;
     }
     // A version or domain can precede the first word in the person's language.
-    let text = text
-        .match_indices(ENDS)
-        .find_map(|(at, mark)| {
-            let (sentence, rest) = text.split_at(at + mark.len());
-            (mark != "." || rest.is_empty() || rest.starts_with(char::is_whitespace))
-                .then_some(sentence)
-        })
-        .unwrap_or(text);
+    let sentence = text.match_indices(ENDS).find_map(|(at, mark)| {
+        let (sentence, rest) = text.split_at(at + mark.len());
+        (mark != "." || rest.starts_with(char::is_whitespace)).then_some(sentence)
+    });
+    if partial && sentence.is_none() {
+        return false;
+    }
+    let text = sentence.unwrap_or(text);
     let Some(found) = checks::tongue(text) else {
         return true;
     };
@@ -224,7 +232,7 @@ impl Splitter {
         };
         let mut out = self.pending.push(language, self.pieces);
         for text in self.pending.bubbles {
-            if !calls || addressed(language, &text) {
+            if !calls || addressed(language, &text, false) {
                 out.extend([Piece::Start, Piece::Text(text)]);
             }
         }
@@ -459,6 +467,20 @@ mod tests {
             assert_eq!(messages(blank, &[&reply[..cut], &reply[cut..]]), whole, "cut at {cut} of {reply:?}");
         }
         whole
+    }
+
+    #[test]
+    fn pre_tool_bubbles_agree_at_every_delta_boundary() {
+        let reply = "한국어 자료는 example.org에서 찾아봐야겠다.[next]결과는 두 개예요.[next]다음 안내예요.";
+        for (cut, _) in reply.char_indices() {
+            let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
+            let mut pieces = s.push(&reply[..cut]);
+            pieces.extend(s.push(&reply[cut..]));
+            pieces.extend(s.finish(true));
+            assert_eq!(collect(pieces), ["결과는 두 개예요.", "다음 안내예요."], "cut at {cut}");
+        }
+        let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
+        assert_eq!(collect(s.push("결과는 두 개예요.[next]다음")), ["결과는 두 개예요."]);
     }
 
     #[test]
