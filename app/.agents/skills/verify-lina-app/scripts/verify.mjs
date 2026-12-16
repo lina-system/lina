@@ -1324,6 +1324,28 @@ const drivers = {
   },
 
   async talk(page, step) {
+    await step("open a goal conversation, then switch to the keeper's ordinary conversation", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const phone = page.viewportSize().width <= 900;
+      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
+      const list = page.getByTestId("goal-list");
+      await list.getByLabel("Pesk 목표만 보기").click();
+      const row = list.locator('[data-goal="G1"] a'), before = page.url();
+      await row.focus();
+      await page.keyboard.down("Space");
+      await list.getByTestId("goal-solo").getByText("릴리스 노트 정리", { exact: true }).waitFor();
+      await page.keyboard.up("Space");
+      await list.getByTestId("goal-solo").waitFor({ state: "detached" });
+      check(page.url() === before, "releasing the goal preview navigated away");
+      await row.click();
+      const thread = page.getByTestId("goal-thread");
+      await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
+      check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
+      await thread.locator("textarea").fill("Release draft");
+      await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
+      check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
+      return new URL(page.url()).hash;
+    });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
       const goal = page.getByTestId("screen-goal");
@@ -1659,6 +1681,11 @@ const drivers = {
       await rows.first().waitFor();
       check((await rows.count()) === 3, "the agents listed: " + (await rows.count()));
       const row = (index) => page.getByTestId("nav-talk-" + index);
+      if (wide) {
+        const menu = page.getByRole("button", { name: "메뉴 펼치기", exact: true });
+        await menu.click();
+        check(await page.getByTestId("goal-list").isVisible(), "expanding the menu hid the goal list");
+      }
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
