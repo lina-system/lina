@@ -37,9 +37,18 @@ pub enum Check {
         kind: Opened,
         count: usize,
     },
-    /// At most this many questions.
+    /// At least and at most this many questions.
     Questions {
+        #[serde(default)]
+        at_least: usize,
         at_most: usize,
+    },
+    /// The turn asks one question alone, and it is marked as a judgement.
+    Judgement {},
+    /// No recommendation of a question without options, which the agent gets back as its answer when nobody answers,
+    /// matches one of the patterns of a request to the person.
+    OpenRecommendation {
+        requests: Vec<Pattern>,
     },
     /// The first sentence of the agent's first message of its own matches one of the patterns.
     First {
@@ -58,6 +67,8 @@ impl Check {
             Self::Bubbles { .. } => "bubbles",
             Self::Opened { .. } => "opened",
             Self::Questions { .. } => "questions",
+            Self::Judgement {} => "judgement",
+            Self::OpenRecommendation { .. } => "open_recommendation",
             Self::First { .. } => "first",
         }
     }
@@ -84,7 +95,14 @@ impl Check {
             Self::Opened { kind, count } => {
                 said.opened.iter().filter(|o| *o == kind).count() == *count
             }
-            Self::Questions { at_most } => said.questions <= *at_most,
+            Self::Questions { at_least, at_most } => {
+                (*at_least..=*at_most).contains(&said.questions)
+            }
+            Self::Judgement {} => said.questions == 1 && said.judgements == 1,
+            Self::OpenRecommendation { requests } => !said
+                .open_recommendations
+                .iter()
+                .any(|r| requests.iter().any(|Pattern(p)| p.is_match(r))),
             Self::First { patterns } => said
                 .bubbles
                 .first()

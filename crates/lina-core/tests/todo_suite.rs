@@ -1543,7 +1543,7 @@ async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
     question.recommend = "Oak";
     let id = insert_todo(&s, question).await;
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, id, what, "Oak", true).await
+        goals::went_ahead(tx, goal, id, what, "Oak").await
     })
     .await;
     for shown in [false, true] {
@@ -1771,7 +1771,7 @@ async fn a_held_judgement_asked_again_to_be_shown_at_once_is_and_leaves_the_days
     let uq = "UPDATE goals.goals SET wakes = 1 WHERE goal_id = $1";
     exec(&s, uq, &[&goal.0]).await;
     let same = json!({"what": "Which top, then?", "why": "The order waits on it.", "judgement": true,
-        "options": options, "recommend": options[0], "same_as": top.0.to_string(), "due": day.to_string()});
+        "options": options, "same_as": top.0.to_string(), "due": day.to_string()});
     let (a0, a1) = (
         asks(0, "Pay the deposit?", true, None),
         asks(1, "Pay the deposit?", true, Some(day)),
@@ -2007,6 +2007,7 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     let (goal, _, task) = twin_goal(&s, other).await;
     let mut agents = decision(WHAT, "2026-12-04");
     agents["judgement"] = json!(true);
+    agents.as_object_mut().unwrap().remove("recommend");
     let mut goals = decision(RETITLED, "2026-12-05");
     (goals["task"], goals["recommend"]) = (json!(1), json!(LATER));
     let tell = next_call("goal_tell", json!({"goal": goal.0.to_string()}));
@@ -2024,36 +2025,11 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
     assert!(todos(&s).await.len() == 2 && cards(&s, todo).await == 1);
     let held_msg = twin_held(todo, "your conversation");
     let (r1, r2) = (result_of(&m, "goal", 1), result_of(&m, "goal", 2));
-    assert!(r1["held"] == held_msg && r2 == json!({"todo": todo, "go_on_with": EARLIER}));
-    let gone = "SELECT count(*) FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'";
-    until("the merge went ahead", async || {
-        one_id::<i64>(&s, gone, todo).await == 1
-    })
-    .await;
-    let tq = "SELECT tier FROM goals.decisions WHERE todo_id = $1 AND origin = 'default'";
-    let tier: Option<i16> = one_id(&s, tq, todo).await;
-    assert_eq!(
-        tier,
-        Some(3),
-        "the merged judgement went ahead without its tier"
-    );
+    assert!(r1["held"] == held_msg && r2 == json!({"todo": todo}));
     let oid = todo_by_what(&s, other).await;
     answer(&c, oid, json!({"text": "Yes."})).await;
-    // The goal went on with the card's recommendation at once, so the task starts on it; the person's later answer corrects it.
-    until("the task went on with the default", async || {
-        runs(&s, task).await == 1
-    })
-    .await;
-    starts_with_answer(&s, task, EARLIER).await;
-    answer(&c, todo, json!({"option": LATER})).await;
-    let dq = "SELECT coalesce(string_agg(sentence || ' / ' || coalesce(why, ''), '|'), '') FROM goals.decisions WHERE goal_id = $1";
-    let corrected = format!("{WHAT} -> {LATER} / corrects the default: {EARLIER}");
-    let went = format!("{WHAT} -> {EARLIER} / nobody answered");
-    until("corrected", async || {
-        let d: String = one_id(&s, dq, goal.0).await;
-        d.contains(&corrected) && d.contains(&went)
-    })
-    .await;
+    // The merged card is a judgement: the goal's own recommendation does not answer it (lina#114).
+    resolve_decision(&s, &c, &m, goal, task, todo).await;
 }
 
 #[tokio::test]
@@ -2063,6 +2039,7 @@ async fn an_agent_naming_its_goals_decision_the_same_gets_the_goals_one_card() {
     let (todo, ..) = decision_row(&s).await;
     let mut agents = decision(RETITLED, "2026-12-04");
     agents["judgement"] = json!(true);
+    agents.as_object_mut().unwrap().remove("recommend");
     let app = vec![
         next_call("todo_open", agents.clone()),
         text("The date is yours."),
@@ -2111,6 +2088,7 @@ async fn different_and_judgement_retitled_decisions_follow_open_and_rest_rules()
     let (db2, s2) = store("todo_twin_judgement").await;
     let mut judged = decision(RETITLED, "2026-12-05");
     judged["judgement"] = json!(true);
+    judged.as_object_mut().unwrap().remove("recommend");
     let o2 = next_call("todo_open", decision(WHAT, "2026-12-04"));
     let app2 = vec![o2, next_call("todo_open", judged.clone()), text("Yours.")];
     let m2 = scripted(app2, vec![], judged);
@@ -2221,7 +2199,7 @@ async fn a_decision_two_tasks_of_a_goal_wait_on_is_one_todo_for_each_task_and_on
 #[tokio::test]
 async fn an_agents_judgement_with_choices_opens_holds_its_twin_and_is_told_when_answered() {
     let (db, s) = store("todo_twin_no_recommendation").await;
-    let open = json!({"what": WHAT, "why": WAIT, "options": [EARLIER, LATER], "recommend": EARLIER, "judgement": true});
+    let open = json!({"what": WHAT, "why": WAIT, "options": [EARLIER, LATER], "judgement": true});
     let r0 = next_call("todo_open", open.clone());
     let mut replies = VecDeque::from([r0, next_call("todo_open", open), text("Left.")]);
     let m = Magpie::answering(move |_| replies.pop_front().unwrap_or_else(|| text("Noted.")));
@@ -2232,7 +2210,7 @@ async fn an_agents_judgement_with_choices_opens_holds_its_twin_and_is_told_when_
     let held_msg = twin_held(todo, "your conversation");
     assert!(todos(&s).await.len() == 1 && result_of(&m, "app", 2)["held"] == held_msg);
     let read = read_item(&c, todo).await;
-    assert!(read["todo"]["opened_by"] == "agent" && read["todo"]["recommend"] == EARLIER);
+    assert!(read["todo"]["opened_by"] == "agent" && read["todo"].get("recommend").is_none());
     assert!(read["todo"]["options"] == json!([EARLIER, LATER]));
 
     answer(&c, todo, json!({"option": LATER})).await;
@@ -2324,12 +2302,6 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
         }
     };
     static OPTS: [String; 0] = [];
-    let judgement = NewTodo {
-        why: "Money.",
-        recommend: "Pay",
-        judgement: true,
-        ..new_todo(None, None, "Pay?", &OPTS)
-    };
     let approval = NewTodo {
         recommend: "approve",
         ..new_todo(None, None, "Force push?", &OPTS)
@@ -2339,10 +2311,6 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
         once_key: Some("linking"),
         ..new_todo(None, None, "Same person?", &OPTS)
     };
-    assert!(
-        waits(judgement, false).await.is_ok(),
-        "a judgement goes ahead like any other question"
-    );
     assert!(
         waits(approval, true).await.is_err(),
         "an approval card took a time"
@@ -2482,7 +2450,46 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
 }
 
 #[tokio::test]
-async fn a_judgement_that_goes_ahead_is_recorded_with_the_tier_of_an_answer_to_it() {
+async fn a_question_merged_into_a_judgement_loses_its_recommendation_its_wait_and_its_pushed_choice()
+ {
+    let (_db, s) = store("todo_merge_into_judgement").await;
+    let opts = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut asked = new_todo(None, None, "Which wood?", &opts);
+    (asked.why, asked.recommend) = ("The cut waits on it.", "Oak");
+    let todo = insert_todo(&s, asked).await;
+    shared(&s, async |tx| {
+        goals::todo_wait(tx, todo, SystemTime::now() + Duration::from_secs(300)).await
+    })
+    .await;
+    let attention = "SELECT count(*) FROM public.outgoing WHERE item_id = $1::uuid::text AND attention IS NOT NULL";
+    assert_eq!(
+        one_id::<i64>(&s, attention, todo.0).await,
+        1,
+        "the question's push carries no choice"
+    );
+    let mut judged = new_todo(None, None, "Which wood, then?", &opts);
+    (judged.why, judged.judgement) = ("It is the person's money.", true);
+    let merged = shared(&s, async |tx| {
+        goals::todo_same(tx, &AgentId::new(AGENT), todo, judged).await
+    })
+    .await;
+    assert!(matches!(merged, Same::Merged(t) if t == todo));
+    let row = "SELECT judgement, recommend, auto_at IS NULL FROM goals.todos WHERE todo_id = $1";
+    let got: (bool, String, bool) = shared(&s, async |tx| {
+        let r = tx.query_one(row, &[&todo.0]).await?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    })
+    .await;
+    assert_eq!(got, (true, String::new(), true));
+    assert_eq!(
+        one_id::<i64>(&s, attention, todo.0).await,
+        0,
+        "the judgement's push still recommends"
+    );
+}
+
+#[tokio::test]
+async fn silence_never_settles_a_judgement_even_one_that_carries_a_recommendation_and_a_wait() {
     let (_db, s) = store("todo_default_tier").await;
     let (goal, _, _) = desk(&s, &[]).await;
     let opts = ["Pay".to_owned(), "Wait".to_owned()];
@@ -2492,13 +2499,15 @@ async fn a_judgement_that_goes_ahead_is_recorded_with_the_tier_of_an_answer_to_i
     let at = SystemTime::now();
     shared(&s, async |tx| goals::todo_wait(tx, todo, at).await).await;
     goals::go_ahead(&s, DateTime::from(at)).await;
-    let q = "SELECT origin, tier FROM goals.decisions WHERE todo_id = $1";
-    let row: (String, Option<i16>) = shared(&s, async |tx| {
-        let r = tx.query_one(q, &[&todo.0]).await?;
-        Ok((r.get(0), r.get(1)))
+    let heard = shared(&s, async |tx| {
+        goals::todo_default(tx, todo, goals::Ending::Heard).await
     })
     .await;
-    assert_eq!(row, ("default".into(), Some(3)));
+    assert!(heard.is_none(), "the person's next message ended it");
+    let q = "SELECT state FROM goals.todos WHERE todo_id = $1";
+    let state: String = one_id(&s, q, todo.0).await;
+    assert_eq!(state, "open");
+    assert!(decided(&s, todo).await.is_empty());
 }
 
 #[tokio::test]
@@ -2543,7 +2552,7 @@ async fn a_goal_question_that_goes_ahead_lets_its_task_start_with_the_recommenda
     let (goal, _, task) = twin_goal(&s, WHAT).await;
     let (todo, ..) = decision_row(&s).await;
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, TodoId(todo), WHAT, EARLIER, false).await
+        goals::went_ahead(tx, goal, TodoId(todo), WHAT, EARLIER).await
     })
     .await;
     let m = Magpie::keyed(session, vec![("goal", text("Going on."))]);
@@ -2600,7 +2609,7 @@ async fn a_question_that_goes_ahead_in_its_goal_stops_its_conversation_wait() {
     let later = SystemTime::now() + Duration::from_secs(300);
     shared(&s, async |tx| {
         goals::todo_wait(tx, todo, later).await?;
-        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await
     })
     .await;
     let waits: bool = one_id(
@@ -2659,7 +2668,7 @@ async fn a_goal_whose_question_went_ahead_is_not_waiting_on_it() {
     };
     assert!(reading().await == Reading::Waiting);
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await
     })
     .await;
     assert!(
@@ -2674,7 +2683,7 @@ async fn a_goal_question_answered_and_reopened_holds_its_task_again() {
     let (goal, _, task) = twin_goal(&s, WHAT).await;
     let (todo, ..) = decision_row(&s).await;
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, TodoId(todo), WHAT, EARLIER, false).await?;
+        goals::went_ahead(tx, goal, TodoId(todo), WHAT, EARLIER).await?;
         goals::todo_answer(tx, TodoId(todo), goals::Answer::Option(LATER)).await?;
         goals::todo_reopen(tx, TodoId(todo)).await.map(|_| ())
     })
@@ -2698,7 +2707,7 @@ async fn a_question_revised_without_its_recommendation_holds_its_goal_again() {
     (new.why, new.recommend) = ("The cut waits on it.", "Oak");
     let todo = insert_todo(&s, new).await;
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await
     })
     .await;
     let reading = async || {
@@ -2772,7 +2781,7 @@ async fn a_goal_question_goes_ahead_once_when_its_session_went_ahead_after_the_p
     assert_eq!(due, [todo]);
     // The goal's session asks it again between the pick and the lock, and goes ahead on it at once.
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak", false).await
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await
     })
     .await;
     shared(&s, async |tx| {
@@ -2998,8 +3007,8 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
 }
 
 /// A goal's question that went ahead on its recommendation holds nothing, so it is not among what waits on the person
-/// (lina#787): it leaves that list and its count, and a push already shown for it is taken back, once. A judgement is no
-/// different. Its card stays open and answerable, and another option is still the person's answer. Every other open
+/// (lina#787): it leaves that list and its count, and a push already shown for it is taken back, once.
+/// Its card stays open and answerable, and another option is still the person's answer. Every other open
 /// question waits and is pushed as before, and an approval and a matching of accounts are never answered by default.
 #[tokio::test]
 async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is_taken_back() {
@@ -3064,7 +3073,7 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     (wood.why, wood.recommend) = ("The cut waits on it.", "Oak");
     let wood = insert_todo(&s, wood).await;
     let mut leg = new_todo(Some(goal), None, all[1], &legs);
-    (leg.why, leg.recommend, leg.judgement) = ("They cost the most.", "Steel", true);
+    (leg.why, leg.recommend) = ("They cost the most.", "Steel");
     let leg = insert_todo(&s, leg).await;
     insert_todo(&s, new_todo(Some(goal), None, all[2], &woods)).await;
     let approval = insert_todo(&s, new_todo(None, None, all[3], &none)).await;
@@ -3085,8 +3094,8 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     let before = others(titles(Filter::default()).await);
 
     shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, wood, all[0], "Oak", false).await?;
-        goals::went_ahead(tx, goal, leg, all[1], "Steel", true).await
+        goals::went_ahead(tx, goal, wood, all[0], "Oak").await?;
+        goals::went_ahead(tx, goal, leg, all[1], "Steel").await
     })
     .await;
     let mut closed = vec![

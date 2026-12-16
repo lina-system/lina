@@ -150,12 +150,13 @@ The current watcher can call `goals::drift::undo` with the open goal and the cor
 
 ## Questions nobody answers
 
-Ordinary questions that can proceed by default require a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
+Ordinary questions that can proceed by default require a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses an ordinary decision with options without one. A judgement carries none: both tools refuse `recommend` on it, and neither silence nor the person's next message ends it (lina#114). Its reason, `reason` in `clarify` and `why` in `todo_open`, gives the premise and the cost of getting it wrong. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
 
 | Where it was asked | Wait (`goals.todos.auto_at`) | When nobody answers | Record |
 | --- | --- | --- | --- |
 | A goal's session (`todo_open`) | none | The call's result carries `go_on_with`, the recommendation; the to-do stays open and its card stays answerable, and it does not wait on the person (below). | A `goals.decisions` row with origin `default`. |
 | A conversation (`clarify`, `todo_open`) | `LINA_QUESTION_WAIT_SECS` (300 by default), counted from when the card is shown, or the person's next message, whichever comes first | `drive::pass` (or the next message) ends the to-do with `ended_by = 'core'` and the recommendation as its answer, and the agent gets a turn that says so. The card stays answerable. | On a goal, a `goals.decisions` row with origin `default`; otherwise the to-do alone. |
+| A judgement, anywhere | never | The question and the task that names it wait for the person's own answer. Merging a judgement into an open card clears that card's recommendation. | None until the person answers. |
 | An approval card, or a matching of people's accounts (`linking`) | never | The question waits for the person; the store refuses an `auto_at` on it (`todos_gated_wait`). | None. |
 
 - **The next message.** A clarification card is answered by a message sent as a reply to it, or one whose whole text is one of its options by label or number when no other open card has that option. Any other next message ends the wait: the question goes ahead on its recommendation, and the turn of that message is told so, to follow the message if it means another answer.
