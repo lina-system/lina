@@ -7,7 +7,8 @@ name: CI
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64), and saves the core tests' Postgres
+# Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
+# It also saves the core tests' Postgres
 # image to dev's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
@@ -835,7 +836,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -843,6 +844,31 @@ jobs:
       - uses: ./.github/actions/engine-native
         with:
           target: darwin-arm64
+      - name: Build the Apple Silicon worker
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          rustup toolchain install
+          cargo build --release --locked --bin lina-node
+      - name: Check the unpacked worker and engine
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-engine
+          mkdir "$RUNNER_TEMP/worker"
+          tar -xzf lina-darwin-arm64.tar.gz -C "$RUNNER_TEMP/worker"
+          cd "$RUNNER_TEMP/worker"
+          for bin in lina-node lina-engine; do
+            lipo -verify_arch arm64 "$bin"
+            version=$("./$bin" --version)
+            test -n "$version"
+            echo "$version"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        with:
+          name: lina-darwin-arm64
+          path: lina-darwin-arm64.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   engine-test-lina:
     # Static bucket jobs (not a matrix) so skipped runs report exact check names, and Linux test

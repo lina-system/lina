@@ -110,10 +110,19 @@ def test_a_failed_detect_skips_nothing():
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
+        "engine-native-darwin-arm64",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
     } | _ENGINE_NATIVE_JOBS
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "merge_group"])
+def test_mac_worker_artifact_is_for_push_and_manual_runs_only(event):
+    job = _JOBS["engine-native-darwin-arm64"]
+    uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == "lina-darwin-arm64"]
+    [upload] = uploads
+    assert gha.condition(upload["if"], {"github": {"event_name": event}}) == (event in {"push", "workflow_dispatch"})
 
 
 def test_engine_jobs_skip_cleanly_when_engine_lane_is_off():
