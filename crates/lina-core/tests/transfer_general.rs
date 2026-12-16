@@ -77,6 +77,9 @@ enum Case {
     PriorCost,
     CorrectionFirst,
     AcceptanceFirst,
+    Output,
+    FileAccepted,
+    Schedule,
 }
 
 type Active = (goals::RunId, goals::Claim);
@@ -112,6 +115,170 @@ async fn start_work(s: &Store, goal: Uuid) -> Active {
     .unwrap();
 
     (claimed.run, claimed.claim)
+}
+const VERIFIED: &str = "Supplier confirmed delivery on 2027-03-18.";
+const DRAFTS: [&str; 2] = [
+    "Draft two of the delivery notes.",
+    "Draft three of the delivery notes.",
+];
+const ROUTINE: &str = "Check the snack order.";
+const OUTSIDE: [&str; 3] = [
+    "Water the garden",
+    "Garden schedule notes.",
+    "Check the garden hose.",
+];
+fn sha(text: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+async fn claim_task(s: &Store, goal: Uuid, title: &str, machine: &str) -> Active {
+    let (machine, _) = common::join_machine(s, machine, &["claude"], &[]).await;
+    // One transaction, so the goal driver cannot queue the new task first.
+    let claimed = common::shared(s, async |tx| {
+        let task = goals::plan_change(
+            tx,
+            GoalId(goal),
+            &[common::new_task(title, common::other())],
+            &[],
+        )
+        .await?[0];
+        goals::run_queue(
+            tx,
+            task,
+            common::NewRun {
+                brief: title,
+                started_by: common::StartedBy::Plan,
+                tool: Some("claude"),
+            },
+        )
+        .await?;
+        common::claim_started(tx, machine, &["claude".into()], Duration::from_secs(900)).await
+    })
+    .await
+    .unwrap();
+    (claimed.run, claimed.claim)
+}
+async fn keep(s: &Store, home: &std::path::Path, (run, claim): Active, name: &str, text: &str) {
+    assert!(
+        lina_core::artifacts::keep(s, home, run, claim, name, text.as_bytes().to_vec())
+            .await
+            .unwrap()
+    );
+}
+/// A verified notes.md, a later draft of it in a running task, and a routine in the goal conversation. Another goal
+/// of the same keeper has its own file and routine, which the recipient must not see.
+async fn existing_work(
+    s: &Store,
+    home: &std::path::Path,
+    goal: Uuid,
+    (run, claim): Active,
+) -> Active {
+    keep(s, home, (run, claim), "notes.md", VERIFIED).await;
+    assert!(common::end_run(s,run,claim,Some("artifacts: notes.md\nresult: done\ntitle: Check delivery\nstands: Date confirmed.\nnext: Revise the notes.\n\nDelivery date saved.")).await);
+    common::until("the core did not verify the date artifact", async || {
+        common::shared(s, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT state='proven' FROM goals.runs WHERE run_id=$1",
+                    &[&run.0],
+                )
+                .await?
+                .get::<_, bool>(0))
+        })
+        .await
+    })
+    .await;
+    let revising = claim_task(s, goal, "Revise the delivery notes", "m2").await;
+    keep(s, home, revising, "notes.md", DRAFTS[0]).await;
+    schedule(s, goal, "Snack order", "0 9 * * *", ROUTINE).await;
+    let (other, _, _) = common::open_goal(s, "alpha", "Garden care", OUTSIDE[0], &[]).await;
+    let garden = claim_task(s, other.0, OUTSIDE[0], "m3").await;
+    keep(s, home, garden, "garden.md", OUTSIDE[1]).await;
+    schedule(s, other.0, "Garden hose", "0 7 * * *", OUTSIDE[2]).await;
+    revising
+}
+async fn schedule(s: &Store, goal: Uuid, name: &str, cron: &str, prompt: &str) {
+    let a = AgentId::new("alpha");
+    s.scoped(&a, async |tx| {
+        let conv: Uuid = tx
+            .query_one(
+                "SELECT conversation_id FROM goals.goals WHERE goal_id=$1",
+                &[&goal],
+            )
+            .await?
+            .get(0);
+        let change = lina_core::scheduler::RoutineChange {
+            cron: Some(cron),
+            zone: Some("UTC"),
+            prompt: Some(prompt),
+            ..Default::default()
+        };
+        let set = lina_core::scheduler::routine_set(
+            tx,
+            &a,
+            conv,
+            name,
+            change,
+            std::time::SystemTime::now().into(),
+        )
+        .await?;
+        assert!(set.is_ok(), "{set:?}");
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+/// What the recipient's review input names of the goal's files, their verification and its pending schedules.
+fn check_work(shown: &Value, raw: &Value, draft: &str, accepted: bool, cron: &str) {
+    let work = &shown["work"];
+    println!("handoff-proof review work={work}");
+    let outputs = work["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 2, "{work}");
+    let file = |text: &str, accepted: bool| json!([{"name":"notes.md","sha256":sha(text),"bytes":text.len(),"accepted":accepted}]);
+    assert_eq!(
+        (
+            &outputs[0]["task"],
+            &outputs[0]["status"],
+            outputs[0]["verified_by"].is_string(),
+            &outputs[0]["files"]
+        ),
+        (
+            &json!("Verify delivery date"),
+            &json!("proven"),
+            true,
+            &file(VERIFIED, accepted)
+        )
+    );
+    // A later version of the same file is its own unverified result. It does not take the proven run's status.
+    assert_eq!(
+        (
+            &outputs[1]["task"],
+            &outputs[1]["status"],
+            &outputs[1]["verified_by"],
+            &outputs[1]["files"][0]["sha256"]
+        ),
+        (
+            &json!("Revise the delivery notes"),
+            &json!("running"),
+            &Value::Null,
+            &json!(sha(draft))
+        )
+    );
+    assert_eq!(work["schedules"].as_array().unwrap().len(), 1, "{work}");
+    assert_eq!(
+        (&work["schedules"][0]["name"], &work["schedules"][0]["cron"]),
+        (&json!("Snack order"), &json!(cron))
+    );
+    let text = raw.to_string();
+    for private in [VERIFIED, DRAFTS[0], DRAFTS[1], ROUTINE, "Garden", "garden"]
+        .into_iter()
+        .chain(OUTSIDE)
+    {
+        assert!(!text.contains(private), "the review exposed {private}");
+    }
 }
 async fn begin(s: &Store, (run, claim): Active, content: &Value) -> (String, goals::Begun) {
     common::shared(s, async |tx| {
@@ -199,7 +366,7 @@ async fn check_action(db: &Database, s: &Store, active: Active, draft: &Value) {
 fn check_display(mode: Case, shown: &Value, raw: &Value, goal: Uuid) {
     let text = raw.to_string();
     assert_eq!(shown["items"].as_object().unwrap().len(), 6);
-    assert_eq!(shown.as_object().unwrap().len(), 2);
+    assert_eq!(shown.as_object().unwrap().len(), 3);
     assert!(
         !text.contains(DATA[6])
             && !text.contains(DATA[7])
@@ -455,16 +622,32 @@ async fn exercise(name: &str, mode: Case) {
             | Case::PriorCost
             | Case::CorrectionFirst
             | Case::AcceptanceFirst
+            | Case::Output
+            | Case::FileAccepted
+            | Case::Schedule
     ) {
         Some(start_work(&s, goal).await)
     } else {
         None
     };
-    if mode == Case::Driver {
+    if matches!(
+        mode,
+        Case::Driver | Case::Output | Case::FileAccepted | Case::Schedule
+    ) {
         drop(core);
         args.extend(["--goal-driver".to_owned(), "on".to_owned()]);
         core = start(&args);
     }
+    let running = if matches!(mode, Case::Output | Case::FileAccepted | Case::Schedule) {
+        let running = existing_work(&s, &core.home, goal, active.unwrap()).await;
+        common::until("the original keeper is still busy", async || {
+            q1::<bool>(&db, "SELECT NOT EXISTS(SELECT FROM talk.turns t JOIN goals.goals g USING(conversation_id) WHERE t.state IN ('queued','running'))", &[]).await
+        })
+        .await;
+        Some(running)
+    } else {
+        None
+    };
     let draft = json!({"to":"meeting-room", "text":"Menu confirmed"});
     if mode == Case::Outward {
         approve(&s, "alpha", begin(&s, active.unwrap(), &draft).await.1).await;
@@ -607,11 +790,80 @@ async fn exercise(name: &str, mode: Case) {
         .unwrap()
         .unwrap();
     assert_eq!(
-        db_one::<String>(&db, "SELECT agent FROM goals.goals").await,
+        q1::<String>(
+            &db,
+            "SELECT agent FROM goals.goals WHERE goal_id=$1",
+            &[&goal]
+        )
+        .await,
         "alpha"
     );
-    check_display(mode, &shown, &raw, goal);
-    if matches!(mode, Case::CorrectionFirst | Case::AcceptanceFirst) {
+    if running.is_none() {
+        check_display(mode, &shown, &raw, goal);
+    }
+    if let Some(revising) = running {
+        let (mut cron, mut draft) = ("0 9 * * *", DRAFTS[0]);
+        match mode {
+            Case::Output => {
+                draft = DRAFTS[1];
+                keep(&s, &core.home, revising, "notes.md", draft).await;
+            }
+            Case::FileAccepted => {
+                common::shared(&s, async |tx| {
+                    goals::artifact_accept(tx, "inbox", goal, "notes.md").await
+                })
+                .await
+            }
+            _ => {
+                cron = "30 10 * * *";
+                schedule(&s, goal, "Snack order", cron, ROUTINE).await;
+            }
+        }
+        let lines = "SELECT count(*) FROM memory.lines WHERE line_id=ANY($1) AND state='current'";
+        assert_eq!(q1::<i64>(&db, lines, &[&ids]).await, 8);
+        release.send(()).unwrap();
+        common::until("the recipient did not reply to the first review", async || {
+            q1::<bool>(&db, "SELECT EXISTS(SELECT FROM talk.turns WHERE agent_id='beta' AND state='complete')", &[]).await
+        })
+        .await;
+        let stale = "SELECT g.agent, (SELECT count(*) FROM goals.handoff_receipts) FROM goals.goals g WHERE goal_id=$1";
+        let row = admin.query_one(stale, &[&goal]).await.unwrap();
+        println!(
+            "handoff-proof {mode:?} stale acceptance keeper={} receipts={}",
+            row.get::<_, String>(0),
+            row.get::<_, i64>(1)
+        );
+        assert_eq!(
+            (row.get::<_, String>(0), row.get::<_, i64>(1)),
+            ("alpha".into(), 0)
+        );
+        check_display(mode, &shown, &raw, goal);
+        check_work(&shown, &raw, DRAFTS[0], false, "0 9 * * *");
+        input(&core, &db, &request).await;
+        let (fresh, fresh_raw) = tokio::time::timeout(Duration::from_secs(8), seen.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        check_work(&fresh, &fresh_raw, draft, mode == Case::FileAccepted, cron);
+        assert_eq!(fresh["items"], shown["items"]);
+        assert_eq!(q1::<i64>(&db, lines, &[&ids]).await, 8);
+        common::until(
+            "the fresh acceptance did not transfer the goal",
+            async || db_one::<i64>(&db, "SELECT count(*) FROM goals.handoff_receipts").await == 1,
+        )
+        .await;
+        // Accepting the goal grants nothing: the routines keep their keeper and conversation.
+        let kept = "SELECT count(*) FROM public.routines WHERE keeper<>'alpha'";
+        assert_eq!(db_one::<i64>(&db, kept).await, 0);
+        assert_eq!(
+            db_one::<i64>(
+                &db,
+                "SELECT count(*) FROM public.routines WHERE keeper='alpha' AND state='on'"
+            )
+            .await,
+            2
+        );
+    } else if matches!(mode, Case::CorrectionFirst | Case::AcceptanceFirst) {
         overlap(&core, &db, &admin, goal, mode, release).await;
     } else if mode == Case::Race {
         input(&core, &db, &request).await;
@@ -1010,6 +1262,31 @@ async fn exercise(name: &str, mode: Case) {
             1
         );
     }
+    if matches!(mode, Case::Output | Case::FileAccepted | Case::Schedule) {
+        assert!(
+            common::shared(&s, async |tx| goals::goal_stop(
+                tx,
+                GoalId(goal),
+                "Waiting on the menu"
+            )
+            .await)
+            .await
+        );
+        let reports = "SELECT m.agent_id FROM talk.messages m JOIN talk.turns t USING(turn_id,agent_id) JOIN talk.messages a USING(turn_id,agent_id) WHERE a.role='assistant' AND m.native->'ended'->>'goal'=$1 AND t.state='complete'";
+        common::until("missing final report", async || {
+            !admin
+                .query(reports, &[&goal.to_string()])
+                .await
+                .unwrap()
+                .is_empty()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let rows = admin.query(reports, &[&goal.to_string()]).await.unwrap();
+        let reporters: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+        println!("handoff-proof {mode:?} final reporters={reporters:?}");
+        assert_eq!(reporters, ["beta"]);
+    }
     println!("handoff-proof mode={mode:?} keeper/receipt/new={result:?}");
     assert_eq!(
         result,
@@ -1132,6 +1409,19 @@ async fn overlap_correction_first() {
 #[tokio::test]
 async fn overlap_acceptance_first() {
     exercise("transfer_accept_first", Case::AcceptanceFirst).await;
+}
+
+#[tokio::test]
+async fn file_version_changed_during_review() {
+    exercise("transfer_output", Case::Output).await;
+}
+#[tokio::test]
+async fn acceptance_changed_during_review() {
+    exercise("transfer_file_accepted", Case::FileAccepted).await;
+}
+#[tokio::test]
+async fn schedule_changed_during_review() {
+    exercise("transfer_schedule", Case::Schedule).await;
 }
 
 #[tokio::test]
