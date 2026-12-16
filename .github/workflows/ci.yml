@@ -666,6 +666,10 @@ jobs:
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
           npx playwright install --with-deps chromium webkit
 
+      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
+
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         run: npx playwright test
 
