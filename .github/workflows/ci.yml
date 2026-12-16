@@ -126,6 +126,15 @@ jobs:
       - name: Architecture sections and detailed docs stay linked
         run: python3 scripts/ci/check_arch_doc_links.py
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Check the documentation viewer
+        run: |
+          bun test scripts/docs-viewer
+          bun scripts/docs-viewer/build.mjs --check
+
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
 

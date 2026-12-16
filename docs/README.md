@@ -93,6 +93,7 @@ For each architecture topic, read the **Primary** documents first. The other lin
 - Follow [delivery](development/delivery.md) for issues and pull requests. Use [CI](development/ci.md) to find required checks.
 - Choose an [evaluation tool](development/README.md#evaluation-tools) for scripted runs, voice, goal verification, browser tasks, or turn latency.
 - After changing this map, [check the links in both directions](development/README.md#check-the-documentation-map).
+- [Review documentation changes offline](development/docs-viewer.md) in Korean or English.
 
 ## Operations and delivery
 
