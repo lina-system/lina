@@ -72,6 +72,8 @@ mod input;
 mod intake;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/kinds.rs"]
+mod kinds;
 #[path = "talk/marked_file.rs"]
 mod marked_file;
 #[path = "talk/mcp_servers.rs"]
