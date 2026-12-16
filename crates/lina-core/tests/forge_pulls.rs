@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use lina_core::forge::sync::OutsideSync;
 use lina_core::forge::{Git, pulls};
 use lina_core::goals::{
-    self, Check, Checked, End, GoalId, NewRun, NewTask, Opened, PullRequest, Reviewer, RunId,
-    StartedBy, TaskId, TaskKind, Verdict, verify,
+    self, Check, Checked, End, GoalId, Merged, NewRun, NewTask, Opened, PullRequest, Reviewer,
+    RunId, StartedBy, TaskId, TaskKind, Verdict, verify,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
@@ -820,6 +820,7 @@ async fn a_verdict_that_arrives_late_changes_nothing() {
         repo: "album",
         branch: &branch,
         base: "main",
+        base_tip: None,
     };
     let record = async |c: &Ctx, run: RunId, head: &str| {
         c.shared(async |tx| {
@@ -892,6 +893,7 @@ async fn a_verdict_waits_for_a_write_in_flight_and_then_finds_the_run_moved() {
             repo: "album",
             branch: &branch,
             base: "main",
+            base_tip: None,
         };
         c.shared(async |tx| {
             goals::pull_request_record(tx, run, &head, opened, &green, Check::Proven).await
@@ -974,6 +976,7 @@ async fn a_second_branch_of_one_task_opens_a_second_pull_request_and_leaves_the_
         repo: "album",
         branch: "lina/later",
         base: "main",
+        base_tip: None,
     };
     let recorded = c
         .shared(async |tx| {
@@ -1079,6 +1082,7 @@ async fn a_verdict_worked_out_before_the_person_took_the_branch_over_never_lands
         repo: "album",
         branch: &branch,
         base: "main",
+        base_tip: None,
     };
 
     let taken = c
@@ -1198,6 +1202,190 @@ async fn the_core_opens_the_pull_request_by_itself_and_serves_it_and_the_branche
         let (status, _) = get(&base, path, false).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
+}
+
+/// What the core did with each approved head of the pull request: the head and either the base's tip that holds it or
+/// the reason it was refused.
+fn merges(pr: &PullRequest) -> Vec<(String, Result<String, String>)> {
+    pr.merges
+        .iter()
+        .map(|m| {
+            let outcome = match &m.outcome {
+                Merged::Into(tip) => Ok(tip.clone()),
+                Merged::Refused(why) => Err(why.clone()),
+            };
+            (m.head.clone(), outcome)
+        })
+        .collect()
+}
+
+impl Ctx {
+    fn parents(&self, commit: &str) -> Vec<String> {
+        let listed = git(&self.work, &["rev-list", "--parents", "-n", "1", commit]);
+        listed.split(' ').skip(1).map(str::to_owned).collect()
+    }
+
+    fn main_file(&self, file: &str) -> String {
+        git(&self.work, &["show", &format!("origin/main:{file}")])
+    }
+
+    /// A code task whose run pushed one commit on `start` and passed its checks.
+    async fn checked_run(
+        &mut self,
+        start: &str,
+        file: &str,
+        text: &str,
+    ) -> (RunId, String, String) {
+        let task = self.code_task(&self.repo_url("album"), None).await;
+        let branch = format!("lina/{}", task.0);
+        let head = self.push_branch(start, &branch, file, text);
+        let run = self.run_ended(task, &head, Some(RESULT)).await;
+        self.drive().await;
+        let seen = self.seen(run).await;
+        assert_eq!(seen.state, "unverified", "{}", seen.cause);
+        (run, head, seen.pull_request.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn an_approved_head_merges_into_the_base_only_while_its_checks_hold() {
+    let mut c = Ctx::setup("merge").await;
+    let before = c.main_tip();
+    let (run, head, link) = c.checked_run(&before, "b.txt", "two\n").await;
+    let pr = c.pull_request(&link).await;
+    assert!(
+        pr.checks
+            .iter()
+            .all(|k| k.base_tip.as_deref() == Some(before.as_str()))
+    );
+    c.drive().await;
+    assert_eq!(c.main_tip(), before, "green checks are no verdict");
+
+    // A push after the checks voids them, even under an approving verdict.
+    let branch = pr.branch.clone();
+    let later = c.push_branch(&head, &branch, "c.txt", "three\n");
+    c.accept(run).await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), before);
+    let refused = merges(&c.pull_request(&link).await);
+    assert!(
+        matches!(&refused[..], [(h, Err(why))] if *h == head && why.starts_with("required check red: pushed")),
+        "{refused:?}"
+    );
+
+    // The run that pushed the new head is checked and approved in its turn, and only then merged.
+    let task = c
+        .shared(async |tx| {
+            let q = "SELECT task_id FROM goals.runs WHERE run_id = $1";
+            Ok(TaskId(tx.query_one(q, &[&run.0]).await?.get(0)))
+        })
+        .await;
+    let next = c.run_ended(task, &later, Some(RESULT)).await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), before);
+    c.accept(next).await;
+    c.drive().await;
+
+    let merged = c.main_tip();
+    assert_eq!(c.parents(&merged), [before.clone(), later.clone()]);
+    assert_eq!(c.main_file("c.txt"), "three");
+    let pr = c.pull_request(&link).await;
+    assert_eq!(
+        merges(&pr).last(),
+        Some(&(later.clone(), Ok(merged.clone())))
+    );
+    assert_eq!(pr.merges.last().unwrap().base_tip, before);
+
+    c.drive().await;
+    assert_eq!(c.main_tip(), merged, "a merged head is merged once");
+    assert_eq!(c.pull_request(&link).await.merges.len(), 2);
+}
+
+#[tokio::test]
+async fn a_moved_base_is_checked_again_and_a_new_conflict_leaves_it_where_it_was() {
+    let mut c = Ctx::setup("merge_moved").await;
+    let start = c.main_tip();
+    let (first, first_head, first_link) = c.checked_run(&start, "a.txt", "first\n").await;
+    let (second, second_head, second_link) = c.checked_run(&start, "a.txt", "second\n").await;
+    let (third, third_head, third_link) = c.checked_run(&start, "z.txt", "third\n").await;
+    for run in [first, second, third] {
+        c.accept(run).await;
+    }
+
+    c.drive().await;
+
+    let main = c.main_tip();
+    let first_merge = c.parents(&main)[0].clone();
+    assert_eq!(c.parents(&first_merge), [start.clone(), first_head.clone()]);
+    assert_eq!(c.parents(&main), [first_merge.clone(), third_head.clone()]);
+    assert_eq!(
+        (c.main_file("a.txt"), c.main_file("z.txt")),
+        ("first".to_owned(), "third".to_owned())
+    );
+    // Each pass was checked on the pair it ran on, and the base had moved since.
+    let second_pr = c.pull_request(&second_link).await;
+    assert!(
+        second_pr
+            .checks
+            .iter()
+            .all(|k| k.passed && k.base_tip.as_deref() == Some(start.as_str()))
+    );
+    assert_eq!(
+        merges(&second_pr),
+        [(
+            second_head,
+            Err("required check red: merges: conflicts with main".to_owned())
+        )]
+    );
+    assert_eq!(second_pr.merges[0].base_tip, first_merge);
+    assert_eq!(
+        merges(&c.pull_request(&first_link).await),
+        [(first_head, Ok(first_merge.clone()))]
+    );
+    let third_pr = c.pull_request(&third_link).await;
+    assert_eq!(merges(&third_pr), [(third_head, Ok(main.clone()))]);
+    assert_eq!(third_pr.merges[0].base_tip, first_merge);
+
+    c.drive().await;
+    assert_eq!(c.main_tip(), main);
+    assert_eq!(c.pull_request(&second_link).await.merges.len(), 1);
+}
+
+#[tokio::test]
+async fn a_base_that_holds_the_head_is_recorded_once_and_a_red_run_never_merges() {
+    let mut c = Ctx::setup("merge_held").await;
+    let start = c.main_tip();
+    let (run, head, link) = c.checked_run(&start, "b.txt", "two\n").await;
+    c.accept(run).await;
+    // The base moved to the head and the record of it was lost, as on a restart between the two.
+    let held = format!("{head}:refs/heads/main");
+    git(&c.work, &["push", "--quiet", "origin", &held]);
+
+    c.drive().await;
+    c.drive().await;
+
+    assert_eq!(c.main_tip(), head);
+    assert_eq!(
+        merges(&c.pull_request(&link).await),
+        [(head.clone(), Ok(head.clone()))]
+    );
+
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let red = c.push_branch(&start, &format!("lina/{}", task.0), "b.txt", "other\n");
+    let rejected = c.run_ended(task, &red, Some(RESULT)).await;
+    c.drive().await;
+    assert_eq!(c.seen(rejected).await.state, "rejected");
+    let by = AgentId::new("alpha");
+    let overruled = c
+        .shared(async |tx| {
+            goals::run_verdict(tx, rejected, &by, Verdict::Accepted, "the conflict is fine").await
+        })
+        .await;
+    assert!(!overruled);
+    c.drive().await;
+    assert_eq!(c.main_tip(), head);
+    let link = c.seen(rejected).await.pull_request.unwrap();
+    assert!(c.pull_request(&link).await.merges.is_empty());
 }
 
 fn bare(dir: &Path, repo: &str, hash: &str) {

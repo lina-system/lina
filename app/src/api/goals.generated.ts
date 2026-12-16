@@ -1294,19 +1294,31 @@ export interface components {
             head: components["schemas"]["CommitId"];
             /** Format: uuid */
             id: string;
+            merges: components["schemas"]["PullRequestMerge"][];
             opened_at: number;
             repo: string;
             reviews: components["schemas"]["PullRequestReview"][];
             runs: components["schemas"]["PullRequestRun"][];
         };
-        /** @description One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core's own words and is null for a check that passed. */
+        /** @description One check of one run, as it ran on the head that run pushed against the base at base_tip; a result is never read for another run, another head or another base. base_tip is null for a check kept before the core recorded it, and such a check never counts toward a merge. The detail is in the core's own words and is null for a check that passed. */
         PullRequestCheck: {
             at: number;
+            base_tip: components["schemas"]["CommitId"] | null;
             detail: string | null;
             head: components["schemas"]["CommitId"];
             /** @enum {string} */
             name: "pushed" | "changes" | "merges";
             passed: boolean;
+            /** Format: uuid */
+            run: string;
+        };
+        /** @description What the core did with an approved head, checked again against the base at base_tip. Exactly one of merged and refused is set: merged is the base's tip that holds the head, refused is the core's reason for leaving the base as it was. A refused head is checked again once the base moves. */
+        PullRequestMerge: {
+            at: number;
+            base_tip: components["schemas"]["CommitId"];
+            head: components["schemas"]["CommitId"];
+            merged: components["schemas"]["CommitId"] | null;
+            refused: string | null;
             /** Format: uuid */
             run: string;
         };

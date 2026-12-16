@@ -31,18 +31,37 @@ const OPEN: &str = "INSERT INTO goals.pull_requests (pull_request_id, task_id, r
     ON CONFLICT (repo, branch) DO UPDATE SET base = EXCLUDED.base, head = EXCLUDED.head,
         head_at = CASE WHEN pull_requests.head = EXCLUDED.head THEN pull_requests.head_at ELSE now() END
     RETURNING pull_request_id";
-const CHECKED: &str =
-    "INSERT INTO goals.pull_request_checks (run_id, name, pull_request_id, head, passed, detail)
-    VALUES ($1, $2, $3, $4, $5, $6)";
+const CHECKED: &str = "INSERT INTO goals.pull_request_checks
+        (run_id, name, pull_request_id, head, passed, detail, base_tip)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const LINKED: &str = "UPDATE goals.runs SET pull_request = $2 WHERE run_id = $1";
 const ONE: &str = "SELECT repo, branch, base, head, floor(extract(epoch FROM opened_at))::bigint
     FROM goals.pull_requests WHERE pull_request_id = $1";
 const CHECKS: &str =
-    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint
+    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE pull_request_id = $1 ORDER BY at, name";
 const RUN_CHECKS: &str =
-    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint
+    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";
+/// A pull request is up for merging when the newest of its runs to change state has an approving verdict on the head
+/// the pull request is at, and that head is not merged yet. A later run, approved or not, takes its place.
+const MERGE_READY: &str = "SELECT p.pull_request_id, p.repo, p.branch, p.base, p.head, r.run_id, m.base_tip
+    FROM goals.pull_requests p
+    JOIN LATERAL (SELECT run_id, head, state FROM goals.runs
+        WHERE pull_request = '/forge/pulls/' || p.pull_request_id::text ORDER BY state_at DESC LIMIT 1) r ON true
+    LEFT JOIN goals.pull_request_merges m ON m.pull_request_id = p.pull_request_id AND m.head = p.head
+    WHERE r.state IN ('proven', 'accepted') AND r.head = p.head AND m.merged IS NULL
+    ORDER BY p.head_at";
+/// A merged head stays merged: a refusal never replaces it, and a merge replaces a refusal.
+const MERGE_RECORD: &str = "INSERT INTO goals.pull_request_merges
+        (pull_request_id, head, run_id, base_tip, merged, refused)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (pull_request_id, head) DO UPDATE SET run_id = EXCLUDED.run_id, base_tip = EXCLUDED.base_tip,
+        merged = EXCLUDED.merged, refused = EXCLUDED.refused, at = now()
+    WHERE pull_request_merges.merged IS NULL";
+const MERGES: &str =
+    "SELECT run_id, head, base_tip, merged, refused, floor(extract(epoch FROM at))::bigint
+    FROM goals.pull_request_merges WHERE pull_request_id = $1 ORDER BY at";
 const RUNS: &str = "SELECT run_id, head FROM goals.runs WHERE pull_request = $1 ORDER BY state_at";
 /// A review is the verdict of a run that was checked on this pull request, so it stays with the pull request it was
 /// given on whatever branch the task pushes to later.
@@ -91,6 +110,8 @@ pub struct Opened<'a> {
     pub repo: &'a str,
     pub branch: &'a str,
     pub base: &'a str,
+    /// The commit the base was at when the checks ran; none when the Forge holds no such branch.
+    pub base_tip: Option<&'a str>,
 }
 
 pub struct Checked {
@@ -141,7 +162,15 @@ pub async fn pull_request_record(
     for c in checks {
         tx.execute(
             CHECKED,
-            &[&run.0, &c.name, &id, &head, &c.passed, &c.detail],
+            &[
+                &run.0,
+                &c.name,
+                &id,
+                &head,
+                &c.passed,
+                &c.detail,
+                &pr.base_tip,
+            ],
         )
         .await?;
     }
@@ -181,6 +210,95 @@ pub struct PullRequest {
     pub runs: Vec<RunHead>,
     pub checks: Vec<RunCheck>,
     pub reviews: Vec<Review>,
+    pub merges: Vec<Merge>,
+}
+
+/// What the core did with one approved head of a pull request.
+pub struct Merge {
+    pub run: RunId,
+    pub head: String,
+    /// The base's tip the head was checked against.
+    pub base_tip: String,
+    pub outcome: Merged,
+    pub at: i64,
+}
+
+pub enum Merged {
+    /// The base's tip that holds the head.
+    Into(String),
+    Refused(String),
+}
+
+/// An approved head of a pull request that is not merged yet, with the checks of the run that was approved.
+pub struct MergeReady {
+    pub id: Uuid,
+    pub repo: String,
+    pub branch: String,
+    pub base: String,
+    pub head: String,
+    pub run: RunId,
+    pub checks: Vec<RunCheck>,
+    /// The base's tip of the last refusal of this head, if it was refused.
+    pub refused_on: Option<String>,
+}
+
+pub async fn merge_ready(tx: &Transaction<'_>) -> Result<Vec<MergeReady>, StoreError> {
+    let rows = tx.query(MERGE_READY, &[]).await?;
+    let mut ready = Vec::with_capacity(rows.len());
+    for r in rows {
+        let (id, head, run): (Uuid, String, Uuid) = (r.get(0), r.get(4), r.get(5));
+        ready.push(MergeReady {
+            id,
+            repo: r.get(1),
+            branch: r.get(2),
+            base: r.get(3),
+            checks: query_map(tx, RUN_CHECKS, &[&run, &id, &head], check_of).await?,
+            head,
+            run: RunId(run),
+            refused_on: r.get(6),
+        });
+    }
+    Ok(ready)
+}
+
+/// Keeps what the core did with `ready`'s head against the base at `base_tip`. A head already merged keeps its merge.
+pub async fn merge_record(
+    tx: &Transaction<'_>,
+    ready: &MergeReady,
+    base_tip: &str,
+    outcome: &Merged,
+) -> Result<(), StoreError> {
+    let (merged, refused) = match outcome {
+        Merged::Into(tip) => (Some(tip.as_str()), None),
+        Merged::Refused(why) => (None, Some(why.as_str())),
+    };
+    tx.execute(
+        MERGE_RECORD,
+        &[
+            &ready.id,
+            &ready.head,
+            &ready.run.0,
+            &base_tip,
+            &merged,
+            &refused,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+fn merge_of(r: &Row) -> Merge {
+    let (merged, refused): (Option<String>, Option<String>) = (r.get(3), r.get(4));
+    Merge {
+        run: RunId(r.get(0)),
+        head: r.get(1),
+        base_tip: r.get(2),
+        outcome: merged.map_or_else(
+            || Merged::Refused(refused.unwrap_or_default()),
+            Merged::Into,
+        ),
+        at: r.get(5),
+    }
 }
 
 /// The commit a run reported as the end of its branch.
@@ -197,6 +315,8 @@ pub struct RunCheck {
     pub passed: bool,
     pub detail: Option<String>,
     pub at: i64,
+    /// The commit the base was at when the check ran; none on a check kept before the Forge recorded it.
+    pub base_tip: Option<String>,
 }
 
 pub enum Reviewer {
@@ -222,6 +342,7 @@ fn check_of(r: &Row) -> RunCheck {
         passed: r.get(3),
         detail: r.get(4),
         at: r.get(5),
+        base_tip: r.get(6),
     }
 }
 
@@ -263,5 +384,6 @@ pub async fn pull_request(
         .await?,
         checks: query_map(tx, CHECKS, &[&id], check_of).await?,
         reviews: query_map(tx, REVIEWS, &[&link], review_of).await?,
+        merges: query_map(tx, MERGES, &[&id], merge_of).await?,
     }))
 }
