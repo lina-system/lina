@@ -105,6 +105,13 @@ fn relay(
                         }
                         (_, event) => event,
                     };
+                    // The stream flushed its pending text at the stop, before it knew about calls.
+                    let rows = rows.map(|mut rows| {
+                        if after == Stop::ToSent {
+                            rows.cut = rows.cut.stopped();
+                        }
+                        rows
+                    });
                     let kept = tokio::select! {
                         kept = keep(&store, &session, rows, fresh, &event) => kept,
                         // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.

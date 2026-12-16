@@ -28,6 +28,8 @@ mod asked_again;
 mod awaiting;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/bubbles.rs"]
+mod bubbles;
 #[path = "talk/cache_breaks.rs"]
 mod cache_breaks;
 #[path = "talk/calculate.rs"]

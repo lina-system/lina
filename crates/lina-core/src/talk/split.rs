@@ -1,7 +1,108 @@
 //! Splits a streamed reply into messages at `[next]` outside code and, in a turn the person opened, at a blank line
 //! between two blocks. Holds back a reply that may be only a bare marker such as `[read]` before tool calls.
 
+use crate::voice::checks::{self, Language};
+
 pub const MARKER: &str = "[next]";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cut {
+    blank: bool,
+    language: Option<Language>,
+}
+
+impl Cut {
+    pub(crate) fn new(blank: bool, person: &str) -> Self {
+        Self {
+            blank,
+            language: blank.then(|| checks::tongue(person)).flatten(),
+        }
+    }
+
+    pub(crate) fn stopped(self) -> Self {
+        Self {
+            language: None,
+            ..self
+        }
+    }
+}
+
+// A line tells us whether tools followed only after the last delta. Once a possible
+// aside is held, later bubbles wait behind it so a final answer keeps its order.
+#[derive(Default)]
+struct Pending {
+    bubbles: Vec<String>,
+    streaming: bool,
+}
+
+impl Pending {
+    fn push(&mut self, language: Language, pieces: Vec<Piece>) -> Vec<Piece> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Start => {
+                    self.streaming = false;
+                    self.bubbles.push(String::new());
+                }
+                Piece::Text(text) if self.streaming => out.push(Piece::Text(text)),
+                Piece::Text(text) => {
+                    let first = self.bubbles.len() == 1;
+                    let bubble = self.bubbles.last_mut().expect("text follows a start");
+                    let offset = bubble.len();
+                    bubble.push_str(&text);
+                    if first && ready(language, bubble, offset) {
+                        self.streaming = true;
+                        out.push(Piece::Start);
+                        out.push(Piece::Text(self.bubbles.pop().expect("one pending bubble")));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn narration(text: &str, partial: bool) -> bool {
+    const ASIDES: &[&str] = &[
+        "let me ",
+        "i need to ",
+        "i should ",
+        "i'll try ",
+        "try other ",
+    ];
+    let prefix: String = text
+        .chars()
+        .take(12)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    ASIDES
+        .iter()
+        .any(|s| prefix.starts_with(s) || (partial && s.starts_with(&prefix)))
+}
+
+const ENDS: [char; 4] = ['.', '!', '?', '。'];
+
+fn ready(language: Language, text: &str, offset: usize) -> bool {
+    if language == Language::English {
+        return text.starts_with(|c: char| c.is_ascii()) && !narration(text, true);
+    }
+    text[offset..].contains(ENDS) && addressed(language, text)
+}
+
+fn addressed(language: Language, text: &str) -> bool {
+    let text = text.split_inclusive(ENDS).next().unwrap_or(text);
+    let Some(found) = checks::tongue(text) else {
+        return true;
+    };
+    if found != language {
+        return false;
+    }
+    match language {
+        Language::Korean => !text.trim_end_matches(['.', '!', '…']).ends_with("야겠다"),
+        Language::English => !narration(text, false),
+        _ => true,
+    }
+}
 
 pub enum Piece {
     Start,
@@ -30,6 +131,8 @@ enum Block {
 
 #[derive(Default)]
 pub struct Splitter {
+    language: Option<Language>,
+    pending: Pending,
     /// Reply so far while it could still be a bare marker line; nothing has been emitted.
     bare: Option<String>,
     /// Whether a blank line between blocks ends the message.
@@ -52,10 +155,11 @@ pub struct Splitter {
 }
 
 impl Splitter {
-    pub fn new(blank: bool) -> Self {
+    pub fn new(cut: Cut) -> Self {
         Self {
             bare: Some(String::new()),
-            blank,
+            blank: cut.blank,
+            language: cut.language,
             ..Default::default()
         }
     }
@@ -73,7 +177,11 @@ impl Splitter {
             }
         }
         self.flush();
-        std::mem::take(&mut self.pieces)
+        let pieces = std::mem::take(&mut self.pieces);
+        match self.language {
+            Some(language) => self.pending.push(language, pieces),
+            None => pieces,
+        }
     }
 
     /// Ends the reply. A reply that ended with tool calls and said only a bare marker says nothing.
@@ -99,7 +207,16 @@ impl Splitter {
         let mark = std::mem::take(&mut self.mark);
         self.pass(&mark);
         self.flush();
-        self.pieces
+        let Some(language) = self.language else {
+            return self.pieces;
+        };
+        let mut out = self.pending.push(language, self.pieces);
+        for text in self.pending.bubbles {
+            if !calls || addressed(language, &text) {
+                out.extend([Piece::Start, Piece::Text(text)]);
+            }
+        }
+        out
     }
 
     fn release(&mut self) {
@@ -318,7 +435,7 @@ mod tests {
     use super::*;
 
     fn messages(blank: bool, deltas: &[&str]) -> Vec<String> {
-        let mut s = Splitter::new(blank);
+        let mut s = Splitter::new(Cut::new(blank, ""));
         let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
         pieces.extend(s.finish(false));
         collect(pieces)

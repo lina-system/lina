@@ -33,7 +33,7 @@ use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::running::Running;
-use crate::talk::split::{Piece, Splitter};
+use crate::talk::split::{Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
 use crate::wire::engines::{Engines, Priority};
@@ -282,7 +282,7 @@ struct Stream<'a> {
     frames: &'a UnboundedSender<Frame>,
     running: &'a Running,
     turn: &'a Turn,
-    talk: bool,
+    cut: Cut,
     scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
@@ -353,7 +353,7 @@ impl<'a> Stream<'a> {
             frames,
             running,
             turn,
-            talk: false,
+            cut: Cut::default(),
             scope: None,
             answer: None,
             started: HashSet::new(),
@@ -401,7 +401,7 @@ impl<'a> Stream<'a> {
                 self.finish_answer(earlier, false);
                 Answering {
                     id: answer,
-                    splitter: Splitter::new(self.talk),
+                    splitter: Splitter::new(self.cut),
                     bubbles: 0,
                 }
             }
@@ -475,7 +475,7 @@ impl<'a> Stream<'a> {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
         }
-        let rows = lines::derive(line, Some(self.talk));
+        let rows = lines::derive(line, Some(self.cut));
         let (mut calls, mut answer) = (Vec::new(), false);
         for row in &rows {
             match row {
@@ -631,7 +631,7 @@ pub async fn run(
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
-            stream.talk = setup.talk;
+            stream.cut = Cut::new(setup.talk, super::words(&turn.content));
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
             let scratch = (setup.kind == Kind::App).then(|| {
                 let f = secrets::scratch(&services.home, turn.conversation);
@@ -683,7 +683,7 @@ pub async fn run(
             if stopped {
                 let rows = Rows {
                     turn: turn.id,
-                    blank: c.setup.talk,
+                    cut: c.stream.cut.stopped(),
                     fresh: c.setup.kind == Kind::Goal,
                 };
                 kept = Some((rows, c.setup.model.clone()));
@@ -938,7 +938,7 @@ async fn launch(
     let session = turn.session();
     let rows = Rows {
         turn: turn.id,
-        blank: setup.talk,
+        cut: Cut::new(setup.talk, super::words(&turn.content)),
         fresh: setup.kind == Kind::Goal,
     };
     let priority = if setup.talk {

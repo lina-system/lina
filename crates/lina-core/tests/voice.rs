@@ -388,6 +388,21 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert_eq!(e.cmp(13)["rubric"][2], set["situations"][12]["rubric"][0]);
     assert_eq!(e.cmp(16)["rubric"][2], set["situations"][15]["rubric"][0]);
     assert_eq!(e.m.requests().len(), 62);
+    let judges = e.reqs("test-compare");
+    assert_eq!(judges.len(), 28);
+    for request in &judges {
+        assert!(request.body.get("tools").is_none());
+        let messages = request.body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+    }
+    let count: i64 = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (client, connection) = tokio_postgres::connect(&e.db.owner_dsn(), NoTls).await.unwrap();
+        tokio::spawn(connection);
+        client.query_one("SELECT count(*) FROM public.model_calls WHERE model = 'test-compare' AND purpose = 'comparison' AND NOT failed", &[]).await.unwrap().get(0)
+    });
+    assert_eq!(usize::try_from(count).unwrap(), judges.len());
     let long = &turns[19..];
     let sid = &long[0].headers["session-id"];
     assert!(long.len() == 15 && long.iter().all(|r| &r.headers["session-id"] == sid));
