@@ -339,13 +339,14 @@ impl Magpie {
         }
     }
 
-    /// Sends a worker's request on. `sent` is called once the client reads the body to write it to an open connection:
-    /// the gateway may or may not have received the request after that; before it, it has not.
+    /// Sends a worker's request on. `sending` runs once the client reads the body to write it to an open connection, and
+    /// no byte of the body leaves before it is done: the gateway may or may not have received the request after that;
+    /// before it, it has not. When it fails, the request is not sent.
     pub async fn relay(
         &self,
         body: Vec<u8>,
         session: &str,
-        sent: impl FnOnce() + Send + 'static,
+        sending: impl Future<Output = std::io::Result<()>> + Send + 'static,
     ) -> Result<Response, Refused> {
         let session = session_header(session).map_err(|_| Refused {
             status: 500,
@@ -355,8 +356,8 @@ impl Magpie {
         })?;
         let length = body.len();
         let read = futures_util::stream::once(async move {
-            sent();
-            Ok::<_, std::convert::Infallible>(body)
+            sending.await?;
+            Ok::<_, std::io::Error>(body)
         });
         let mut response = self
             .http

@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
@@ -304,7 +303,8 @@ struct Sent {
     run: Uuid,
     id: Uuid,
     began: Instant,
-    out: Arc<AtomicBool>,
+    /// Settled once: the body may leave, or this was dropped first and it never does.
+    out: Arc<OnceLock<bool>>,
     answer: Answer,
     status: Option<u16>,
 }
@@ -382,13 +382,21 @@ impl Answer {
 }
 
 impl Sent {
-    /// Called when the request goes out: kept at once, so a core that stops here still knows it.
-    fn going_out(&self) -> impl FnOnce() + Send + 'static {
+    /// Runs before the body leaves, and lets it leave only once the reservation says so: a core that stops at any point
+    /// knows of every request the gateway can have.
+    fn going_out(&self) -> impl Future<Output = io::Result<()>> + Send + 'static {
         let (store, run, id) = (self.store.clone(), self.run, self.id);
         let out = Arc::clone(&self.out);
-        move || {
-            out.store(true, Ordering::SeqCst);
-            tokio::spawn(async move { keep(&store, run, id, Some(json!({"sent": true}))).await });
+        async move {
+            store
+                .shared(async |tx| requests::note(tx, run, id, &json!({"sent": true})).await)
+                .await
+                .map_err(io::Error::other)?;
+            if *out.get_or_init(|| true) {
+                Ok(())
+            } else {
+                Err(io::Error::other("the relay let go of the request"))
+            }
         }
     }
 }
@@ -396,7 +404,7 @@ impl Sent {
 impl Drop for Sent {
     fn drop(&mut self) {
         let (store, run, id) = (self.store.clone(), self.run, self.id);
-        let seen = self.out.load(Ordering::SeqCst).then(|| {
+        let seen = self.out.get_or_init(|| false).then(|| {
             let named = self.answer.model();
             let ended = self.answer.ended;
             requests::seen(self.began.elapsed(), ended, named.as_deref(), self.status)
@@ -483,9 +491,10 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
     let relayed = app
         .services
         .model
-        .relay(body, &run.to_string(), move || {
-            if let Some(going_out) = going_out {
-                going_out();
+        .relay(body, &run.to_string(), async move {
+            match going_out {
+                Some(going_out) => going_out.await,
+                None => Ok(()),
             }
         })
         .await;

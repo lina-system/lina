@@ -1,10 +1,12 @@
 //! The model requests of a run that have no usage report yet (lina#1408), in `goals.runs.requests` under the id the
 //! engine sent each with. The relay reserves a request in the statement that checks the claim, before it asks the
-//! gateway, and notes when the request went out. The run's report of the request takes it off in the transaction that
-//! writes its `public.model_calls` row. What is still there once the run has ended can get no report, as its claim is
-//! gone: a request that went out becomes a failed row with no kind, as a call the core stops waiting for does; one whose
-//! whole answer the relay passed on becomes an answered row with no token count, which the sums count as unmeasured; and
-//! one nobody saw go out stays here, counted nowhere and never sent again.
+//! gateway, and notes that it goes out before the gateway can have it. The run's report of the request takes it off in
+//! the transaction that writes its `public.model_calls` row. What is still there once the run has ended can get no
+//! report, as its claim is gone: a request that went out becomes a failed row with no kind, as a call the core stops
+//! waiting for does; one whose whole answer the relay passed on becomes an answered row with no token count, which the
+//! sums count as unmeasured; and one with no such note never reached the gateway: it stays here, counted nowhere and
+//! never sent again. A core that stops between the note and the send leaves a request the gateway does not have with
+//! the note of one it may have, so that one becomes a failed row too.
 //! A run that waits for a usage limit keeps its requests: its next claim still reports them under their ids.
 
 use std::time::{Duration, SystemTime};
