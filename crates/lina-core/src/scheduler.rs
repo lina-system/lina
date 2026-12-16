@@ -5,6 +5,7 @@
 mod check;
 pub mod cron;
 mod outcome;
+pub(crate) mod period;
 mod routine;
 mod script;
 pub mod tick;

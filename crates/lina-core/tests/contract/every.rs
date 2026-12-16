@@ -618,6 +618,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .map(|(f, o, _)| ((*f).to_owned(), (*o).to_owned())),
     );
     named.extend(mail_recovery::OPERATIONS.map(|(file, op)| (file.to_owned(), op.to_owned())));
+    named.extend(mail_recovery::COUNT_OPERATIONS.map(|op| ("platform".to_owned(), op.to_owned())));
     let unique: BTreeSet<_> = named.iter().cloned().collect();
     let mut answers = Vec::new();
     seq! {
