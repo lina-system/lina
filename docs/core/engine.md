@@ -143,6 +143,8 @@ A subagent that the `task` tool starts is its session narrowed (lina#582):
 
 ### Compaction
 
+A normal goal keeps its current wake's lines in memory, including rewrites. At three quarters of the model window the core holds the next request at a tool boundary. It shortens tool text longer than 384 characters to its head, tail and a verified `msg:` reference, then resumes with the remaining rounds. After a length refusal it retries only if that cut freed space. This costs no summary request. The original message rows stay whole, and the next wake starts from its own digest. The three-round final record does not compact.
+
 How long a conversation or a goal session grows is the core's to hold: their `open` has no `compaction`, so the engine's compaction stays off, and the core compacts a conversation between its turns ([talk.md](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery)). A worker run is one long turn, which the core cannot cut between turns, so the node opens it with `compaction: true` and the engine compacts that session itself (lina#588):
 
 - **Before a request.** When the session nears the `context_window` that `open.models` gives for the turn's model, the engine summarises the older part between two model requests and goes on with the summary and the recent messages, so no request it sends is larger than that window.
