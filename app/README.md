@@ -6,6 +6,10 @@ UI changes start by updating the canonical prototype in docs/design/prototype/ a
 
 The **LINA web app** for [LINA](../README.md). It shows conversations, goals and to-dos, questions and results, and talks to **LINA server** (`lina-server`) only through LINA's client protocol. The web client is TypeScript and Preact, built with Vite, and installs on a phone Home Screen. Available under the GNU Affero General Public License v3.0 ([LICENSE](LICENSE)); the shared repository policy is in [lina-system/.github](https://github.com/lina-system/.github/blob/main/POLICY.md).
 
+## Standalone design demo
+
+Run `npm run build:prototype` in `app/` to produce `dist-prototype/index.html`. Serve that file on a static site dedicated to the [prototype](../docs/design/prototype/README.md). The demo uses local fixtures. The release client and work-only builds keep their own output directories and server connection.
+
 ## Development
 
 The app version is `package.json`'s `version`, the same as the Rust workspace's ([versioning](../docs/development/versioning.md)). `npm test` generates one TypeScript module per core schema file it reads (`../docs/api/{talk,goals,world,permissions,platform}.yaml`, in this checkout) into `src/api/`, checks that tracked files contain no personal data, typechecks, runs the tests, and checks that renaming a field the screen reads fails the build. `npm run build` produces the client. `npm run capture` takes captures of every screen at 1280 (light and dark) and 390 wide on the synthetic scene. A web server serves the build under `/app/` on the origin that passes `/api/lina` to the core ([Install](../docs/operations/install.md#install)); `npm run dev` and `npm run preview` serve it there too, and `/app/?source=synthetic` draws the synthetic scene instead of reading the core.

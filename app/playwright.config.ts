@@ -51,7 +51,7 @@ export default defineConfig({
     },
     {
       name: "phone-webkit",
-      testMatch: /(talk-chat|views)\.spec\.ts/,
+      testMatch: /(talk-chat|views|prototype)\.spec\.ts/,
       use: { browserName: "webkit", viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
     },
   ],

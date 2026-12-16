@@ -7,8 +7,8 @@ const css = readFileSync(new URL('tokens.css', import.meta.url))
 const appCss = readFileSync(new URL('../../../app/src/design/tokens.css', import.meta.url))
 assert(css.equals(appCss), 'Prototype tokens differ from the app')
 assert.match(read('index.html'), /<link [^>]*rel="stylesheet" href="tokens\.css"/)
-const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map(m => m[1]))
-const styles = read('styles.css')
+const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map((m) => m[1]))
+const styles = read('styles.css') + read('threads.css')
 assert.doesNotMatch(styles, /url\s*\(/i, 'Use approved item images instead of CSS backgrounds')
 for (const [, name] of styles.matchAll(/--([\w-]+)\s*:/g))
   assert(!shared.has(name), 'Prototype overrides shared token --' + name)
@@ -89,17 +89,53 @@ for (const phone of [false, true]) {
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
-    const html = run(`m4=${m4};screen(parse('${path}'))`)
+    const html = run(`m4=${m4};current=parse('${path}');screen(current)`)
     check(path, html)
     const links = [...html.matchAll(/data-do="(go|talk):([^"]+)"/g)].map(([, kind, value]) =>
       kind === 'talk' ? 'talk' : value,
     )
-    const top = m4 ? ['search', 'todo', 'desk', 'feed'] : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
-    assert.deepEqual(links, [...top, ...Array(6).fill('talk'), 'settings', 'nodes', 'account'])
-    assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화<\/h4>/)
+    const top = m4
+      ? ['search', 'todo', 'desk', 'feed']
+      : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
+    if (phone || m4) {
+      assert.deepEqual(links, [
+        ...top,
+        ...(phone && !m4 ? ['goals'] : []),
+        ...Array(6).fill('talk'),
+        'settings',
+        'nodes',
+        'account',
+      ])
+      assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
+    } else {
+      const rail = run('goalSidebar.mini()')
+      const tree = run('goalSidebar.tree()')
+      check('rail', rail)
+      check('goals', tree)
+      assert.deepEqual(
+        [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
+        [...top, 'settings', 'nodes', 'account'],
+      )
+      assert.deepEqual(
+        [...tree.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
+        [0, 1, 2, 3, 4, 5],
+      )
+      assert.equal((tree.match(/data-g="show:/g) || []).length, 8)
+      assert.match(rail, /data-g="reset"[^>]+aria-pressed="true"/)
+      assert.match(tree, /data-g="pin"[^>]+aria-pressed="true"/)
+    }
     assert(!html.includes('data-do="layout:'))
   }
   run('m4=false')
+  if (phone) {
+    for (const path of ['goals', 'related/1']) check(path, run(`current=parse('${path}');screen(current)`))
+  }
+  for (const id of run('goals.map(g=>g.id)')) {
+    const html = run(`current=parse('goal/${id}');screen(current)`)
+    check('goal/' + id, html)
+    assert(html.includes(run(`goals[${id}].title`) + '에 메시지'))
+    assert(html.includes('id="goal-send"'))
+  }
   for (const path of paths) {
     const html = run(`current=parse('${path}');more='';screen(current)`)
     const s = check(path, html)
@@ -148,7 +184,9 @@ for (const phone of [false, true]) {
     ),
   )
   assert(run(`articles.filter(x=>x.hero).length===1&&events.every(x=>!x.photo)`))
-  console.log(`${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`)
+  console.log(
+    `${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`,
+  )
 }
 const blocked =
   /[\u2013\u2014]|\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
