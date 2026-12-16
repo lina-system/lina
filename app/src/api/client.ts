@@ -114,7 +114,7 @@ export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const talkSourcesPath = (agent: string) => `${agentTalkPath(agent)}/sources`;
-export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
+export const agentTalkStopPath = (agent: string, message?: string) => `${agentTalkPath(agent)}/stop${message === undefined ? "" : `?message_id=${encodeURIComponent(message)}`}`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
 export const reportImagePath = (id: string, position: number, version: number) => `${BOARD_BASE}/reports/${encodeURIComponent(id)}/images/${position}?version=${version}`;
 

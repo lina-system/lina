@@ -1088,7 +1088,7 @@ async fn ask(
             .collect();
         let (frames, mut received) = mpsc::unbounded_channel();
         let mut asking = false;
-        let run = talk::run::run(services, engine, admitted, frames, future::pending());
+        let run = talk::run::run(services, engine, admitted, frames, future::pending(), || {});
         tokio::join!(run, async {
             while let Some(frame) = received.recv().await {
                 match frame {

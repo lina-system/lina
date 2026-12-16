@@ -70,7 +70,12 @@ paths:
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/TalkReferences'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/talk/stop:
     parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
-    post: {operationId: stopAgentTalk, responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+    post:
+      operationId: stopAgentTalk
+      description: 'With message_id, stop the pending reply opened by that user message and its current queue. A stale, empty or unknown target does nothing. Omitting message_id stops all turns for the agent.'
+      parameters:
+        - {name: message_id, in: query, required: false, schema: {type: string}, description: 'Opening talk.started message_id or the first running user message id in history.'}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}
   /agents/{agent}/notebook:
     parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
     get:

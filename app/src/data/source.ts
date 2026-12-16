@@ -57,7 +57,7 @@ export interface Source {
   searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
-  stopAgentTalk(agent: string): Promise<WriteResult<null>>;
+  stopAgentTalk(agent: string, message?: string): Promise<WriteResult<null>>;
   agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>>;
   talkImage(agent: string, message: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   talkReferences(agent: string, q: string, signal?: AbortSignal): Promise<ReadResult<TalkReferences>>;

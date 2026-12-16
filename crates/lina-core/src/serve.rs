@@ -142,6 +142,7 @@ struct App {
     reports: Mutex<node::live::Reports>,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     stops: broadcast::Sender<AgentId>,
+    replies: talk::Replies,
     tickets: Tickets,
     token: String,
     driving: Mutex<()>,
@@ -341,6 +342,7 @@ pub async fn serve_with_routine_clock(
         started: Instant::now(),
         reports: Mutex::new(node::live::Reports::new(core.hold)),
         stops: broadcast::Sender::new(talk::STOPS),
+        replies: talk::Replies::default(),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,
         driving: Mutex::default(),

@@ -39,13 +39,18 @@ pub struct Candidate {
     pub input: Input,
 }
 
+pub struct Stops {
+    pub agent: broadcast::Receiver<AgentId>,
+    pub conversation: broadcast::Receiver<()>,
+}
+
 pub struct Steer {
     pub agent: AgentId,
     pub target: Target,
     pub id: Uuid,
     pub input: Input,
     pub frames: UnboundedSender<Frame>,
-    pub stops: broadcast::Receiver<AgentId>,
+    pub stops: Stops,
     outcome: watch::Sender<Outcome>,
 }
 
@@ -56,7 +61,7 @@ impl Steer {
         id: Uuid,
         input: Input,
         frames: UnboundedSender<Frame>,
-        stops: broadcast::Receiver<AgentId>,
+        stops: Stops,
     ) -> Self {
         let (outcome, _) = watch::channel(Outcome::Pending);
         Self {
@@ -93,11 +98,7 @@ impl Steer {
         let _ = self.outcome.send(Outcome::Committed);
     }
 
-    pub fn opened(
-        self,
-        conversation: Uuid,
-        message_id: String,
-    ) -> (UnboundedSender<Frame>, broadcast::Receiver<AgentId>) {
+    pub fn opened(self, conversation: Uuid, message_id: String) -> (UnboundedSender<Frame>, Stops) {
         let started = Frame::TalkStarted {
             agent: self.agent.as_str().to_owned(),
             session_id: conversation.to_string(),
@@ -209,9 +210,12 @@ impl Steers {
     }
 }
 
-fn stopped(stops: &mut broadcast::Receiver<AgentId>, agent: &AgentId) -> bool {
+fn stopped(stops: &mut Stops, agent: &AgentId) -> bool {
+    if !stops.conversation.is_empty() {
+        return true;
+    }
     loop {
-        match stops.try_recv() {
+        match stops.agent.try_recv() {
             Ok(stopped) if stopped == *agent => return true,
             Ok(_) => {}
             Err(broadcast::error::TryRecvError::Empty) => return false,
@@ -386,7 +390,10 @@ mod tests {
             id,
             Input::from_words(Client::Web, words),
             frames,
-            stops,
+            super::Stops {
+                agent: stops,
+                conversation: broadcast::channel(1).1,
+            },
         );
         (steer, msg_id, rx)
     }

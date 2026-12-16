@@ -270,6 +270,8 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(calls.at(-1)?.url).toBe("/api/lina/agents/ag-1/talk/stop");
     expect(calls.at(-1)?.init.method).toBe("POST");
     expect(calls.at(-1)?.init.body).toBeUndefined();
+    expect(await http.stopAgentTalk("ag-1", "agent:ag-1:a&b")).toEqual({ ok: true, data: null });
+    expect(calls.at(-1)?.url).toBe("/api/lina/agents/ag-1/talk/stop?message_id=agent%3Aag-1%3Aa%26b");
   });
 
   test("a source names its client once: the header goes out on talk, agentTalk, answer, addItem and rename, and the parts body on talk and agentTalk", async () => {
