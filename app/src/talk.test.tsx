@@ -228,8 +228,9 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     expect(groups[0].querySelector(".mark")).toBeNull();
     expect(groups[1].querySelectorAll(".mark")).toHaveLength(1);
     expect(groups[1].querySelector("[data-testid=talk-name]")?.textContent).toBe(v1.getByTestId("agent-talk-name").textContent);
-    expect(groups.map((g) => g.querySelectorAll("[data-testid=talk-time]").length)).toEqual([1, 1]);
-    expect(groups[1].querySelector("[data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
+    // The owner's message shows no time; the reply's time sits in its name row.
+    expect(groups.map((g) => g.querySelectorAll("[data-testid=talk-time]").length)).toEqual([0, 1]);
+    expect(groups[1].querySelector(".talk-by > [data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
     vi.useRealTimers();
     v1.unmount();
 

@@ -1749,7 +1749,7 @@ const drivers = {
       const groups = await box()
         .getByTestId("talk-group")
         .evaluateAll((all) => all.map((group) => ({ agent: group.classList.contains("is-agent"), marks: group.querySelectorAll(".mark").length, names: group.querySelectorAll("[data-testid=talk-name]").length, times: group.querySelectorAll("[data-testid=talk-time]").length })));
-      check(groups.every((group) => group.times === 1 && group.marks === (group.agent ? 1 : 0) && group.names === (group.agent ? 1 : 0)), "the groups read " + JSON.stringify(groups));
+      check(groups.every((group) => [group.times, group.marks, group.names].every((count) => count === (group.agent ? 1 : 0))), "the groups read " + JSON.stringify(groups));
       const turns = await box().locator(".agent-talk-turns").innerText();
       for (const word of ["글 입력 대기", "보내는 중", "답하는 중"]) check(!turns.includes(word), "the window reads " + word);
       const send = box().getByRole("button", { name: "보내기", exact: true });
@@ -2085,7 +2085,7 @@ const drivers = {
           title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, face: `${Math.round(face.width)}x${Math.round(face.height)}`, faceFirst: status.firstElementChild.classList.contains("mark"),
         };
       });
-      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "7px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
+      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "16px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
       check(look.padding === "13px 14px" && look.gap === 12 && look.title === "17px 600" && look.status === "14px" && look.face === "18x18" && look.faceFirst, "the row reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });

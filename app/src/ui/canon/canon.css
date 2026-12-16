@@ -47,7 +47,6 @@
 .app-sidebar .person-face .mark { width: 32px; height: 32px; }
 .split.is-talk .toolbar, .navbar.is-talk { background: var(--bar); }
 .split.is-talk .talk-head { gap: 10px; }
-.split.is-talk .talk-head > h1 { font-size: 18px; }
 @media (max-height: 420px) {
   .app-sidebar .sidebar-foot .nav-head { display: none; }
   .app-sidebar .sidebar-foot { padding-top: 0; }

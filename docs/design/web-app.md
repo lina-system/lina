@@ -12,7 +12,7 @@ The [screen review](https://github.com/lina-system/lina/issues/887) found compet
 
 ## One item in the center
 
-Use **Tasks -> Conversations -> My Environment -> Me** on desktop and in the phone menu. The full [desktop navigation](prototype/shots/pc-sidebar-desk.png) starts with a 72 px menu and a pinned 220 px goal list. [Expanding the menu](prototype/shots/pc-goal-menu.png) to 180 px keeps the selected conversation, drafts and list in place. The [phone menu](prototype/shots/phone-menu-desk.png) follows the same order. [nav-order.ts](../../app/src/ui/canon/nav-order.ts) defines the full and M4 task orders.
+Use **Tasks -> Conversations -> My Environment -> Me** on desktop and in the phone menu. The full [desktop navigation](prototype/shots/pc-sidebar-desk.png) starts with a 72 px menu and a pinned 270 px goal list (244 px in a window up to 1120 px wide). [Expanding the menu](prototype/shots/pc-goal-menu.png) to 180 px keeps the selected conversation, drafts and list in place. The [phone menu](prototype/shots/phone-menu-desk.png) follows the same order. [nav-order.ts](../../app/src/ui/canon/nav-order.ts) defines the full and M4 task orders.
 
 | Section | Full design | M4 release menu |
 |---|---|---|
@@ -131,7 +131,7 @@ For the independent [exit review](#m4-exit-review), record the first choice, ste
 
 Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `app/`. The [generator](../../app/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../app/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors and the Korean font stack.
 
-Keep 15 px desktop and 17 px phone reading sizes, 44 px touch targets and visible keyboard focus. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. The app keeps `--label-2` because `light.muted` on a sidebar chip reaches only 4.31:1. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
+Read conversation text at 16 px on every layout (`--text-read`). Interface text is 14.5 px on desktop and 15 px on a phone, small text is never under 13 px on a phone, and a phone's text fields take 16 px so focus does not zoom the page (`--text-field`). Keep 44 px touch targets and visible keyboard focus: a ring outside the control with the page color as its inner edge, drawn inside for full-width rows that sit in clipping lists. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. `--on-accent` follows the accent and is dark on the dark scheme's light accent, so white words on a red or agent fill take `--on-fill`. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
 
 ## Proof
 
@@ -211,7 +211,7 @@ import { readFileSync } from 'node:fs';
 import { ratio, NORMAL, LARGE } from './app/.agents/skills/verify-lina-app/scripts/contrast.mjs';
 const { light } = JSON.parse(readFileSync('docs/design/tokens.json', 'utf8'));
 const rgb = name => light[name].match(/^#([a-f0-9]{2})([a-f0-9]{2})([a-f0-9]{2})$/i).slice(1).map(n => parseInt(n, 16));
-const panels = ['surface', 'canvas', 'subtle', 'note', 'accent-soft', 'hover-bg'];
+const panels = ['surface', 'canvas', 'raised', 'subtle', 'note', 'accent-soft', 'hover-bg'];
 function check(names, backgrounds, minimum) {
   for (const name of names) for (const bg of backgrounds) {
     const value = ratio(rgb(name), rgb(bg));
@@ -219,8 +219,8 @@ function check(names, backgrounds, minimum) {
   }
 }
 check(['text', 'muted', 'accent'], panels, NORMAL);
-check(['placeholder'], ['surface'], NORMAL);
-check(['on-accent'], ['accent'], NORMAL);
+check(['placeholder'], ['surface', 'raised'], NORMAL);
+check(['on-accent'], ['accent', 'accent-fill'], NORMAL);
 check(['error-text'], ['error-bg', 'surface'], NORMAL);
 check(['field-line', 'ring'], [...panels, 'error-bg'], LARGE);
 NODE

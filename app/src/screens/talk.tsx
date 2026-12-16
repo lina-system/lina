@@ -361,7 +361,12 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
             <li key={part.key} data-thread-key={part.lines[0].id ?? part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
               {!part.mine && <AgentMark id={part.agent ?? agent} />}
               <div class="talk-lines">
-                {!part.mine && <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>}
+                {!part.mine && (
+                  <div class="talk-by">
+                    <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>
+                    {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
+                  </div>
+                )}
                 {part.lines.map((line) => line.mine ? (
                   <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-search-hit={message && line.id === message.id ? "" : undefined} data-state={line.state === "sending" || line.state === "stopped" || line.state === "unsent" ? line.state : undefined} role={line.state === "unsent" ? "group" : undefined} aria-label={line.state === "unsent" ? W.talkUnsentTurn : undefined}>
                     {line.text ? <div class="talk-bubble">{line.text}</div> : null}
@@ -376,7 +381,6 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                     <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
                   </div>
                 ))}
-                {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
                 {after && part.lines.some((line) => line.key === after.key) ? after.line : null}
               </div>
             </li>
