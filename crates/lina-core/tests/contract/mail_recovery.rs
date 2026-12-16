@@ -27,6 +27,7 @@ struct Source {
     readable: bool,
     lists: usize,
     partial: Option<i64>,
+    fail_profile_after: Option<usize>,
     bulk: bool,
     range_calls: Vec<String>,
     gate: Option<Arc<tokio::sync::Barrier>>,
@@ -93,6 +94,7 @@ async fn launch(
         readable: period,
         lists: 0,
         partial: None,
+        fail_profile_after: None,
         bulk: false,
         range_calls: Vec::new(),
         gate: None,
@@ -109,6 +111,10 @@ async fn launch(
                 let mut state = source.lock().unwrap();
                 match uri.path() {
                     "/gmail/v1/users/me/profile" => {
+                        if let Some(left) = state.fail_profile_after.take() {
+                            if left == 0 {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+                            state.fail_profile_after=Some(left-1);
+                        }
                         if state.account.is_empty() {
                             return refused();
                         }
@@ -580,6 +586,8 @@ impl Fixture {
     }
 }
 
+#[path = "mail_check.rs"]
+mod mail_check;
 #[path = "owner_report.rs"]
 mod owner_report;
 #[path = "period_restart.rs"]

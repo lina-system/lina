@@ -7,7 +7,7 @@ use lina_core::{
 };
 use uuid::Uuid;
 
-async fn declare(f: &Fixture, id: Uuid) {
+pub(super) async fn declare(f: &Fixture, id: Uuid) {
     let body = json!({"revision":f.revision(id).await,"account":"period@example.test"});
     assert_eq!(
         f.declaration("alpha", id, true, Method::PUT, body).await,
@@ -15,7 +15,7 @@ async fn declare(f: &Fixture, id: Uuid) {
     );
 }
 
-async fn pass(f: &Fixture) {
+pub(super) async fn pass(f: &Fixture) {
     let before = f.source.lock().unwrap().lists;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(605)).await;
@@ -30,7 +30,7 @@ async fn pass(f: &Fixture) {
     tokio::time::sleep(Duration::from_millis(650)).await;
 }
 
-async fn counts(f: &Fixture) -> [i64; 4] {
+pub(super) async fn counts(f: &Fixture) -> [i64; 4] {
     let c = f.store.client().await.unwrap();
     let row=c.query_one("SELECT count(*),count(r.id),count(*) FILTER(WHERE p.gap='unrecoverable' AND r.id IS NULL),count(*) FILTER(WHERE r.value=0 AND r.backfilled AND memory.source_is_live(r.source_id)) FROM memory.routine_periods p LEFT JOIN memory.routine_records r ON p.id=r.period_id",&[]).await.unwrap();
     [0, 1, 2, 3].map(|n| row.get(n))

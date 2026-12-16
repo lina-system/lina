@@ -6,8 +6,7 @@ use crate::memory::{
     },
     routine_outputs::{self, Gap, Status},
 };
-use crate::scheduler::period::{self, Binding, Schedule};
-use crate::settings::ChannelReaderConfig;
+use crate::scheduler::period::{self, Binding};
 use crate::store::{AgentId, StoreError, scope};
 use crate::talk::Turn;
 use axum::{
@@ -16,19 +15,8 @@ use axum::{
     http::StatusCode,
 };
 use serde::Deserialize;
-use serde_json::Value;
 use std::collections::HashSet;
 use uuid::Uuid;
-
-async fn config(app: &App, s: &Schedule) -> Result<Option<ChannelReaderConfig>, StoreError> {
-    let owner = app.owner_store.client().await?;
-    let sql = "SELECT settings #> '{channel_readers,mail}' FROM public.settings WHERE rev=$1 AND rev=(SELECT max(rev) FROM public.settings) AND settings #> '{channels,mail}'='true'::jsonb";
-    Ok(owner
-        .query_opt(sql, &[&s.settings_rev])
-        .await?
-        .and_then(|r| r.get::<_, Option<Value>>(0))
-        .and_then(|v| serde_json::from_value(v).ok()))
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -135,10 +123,8 @@ async fn declare(
     if schedule.revision != input.revision {
         return Ok(false);
     }
-    let Some(cfg) = config(app, &schedule).await? else {
-        return Ok(false);
-    };
-    let Ok(token) = read_secret(app.services.secrets.as_deref(), &cfg).await else {
+    let cfg = &schedule.reader;
+    let Ok(token) = read_secret(app.services.secrets.as_deref(), cfg).await else {
         return Ok(false);
     };
     let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await else {
@@ -220,9 +206,10 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
         let mut c = app.owner_store.client().await?;
         let tx = c.transaction().await?;
         scope(&tx, &turn.agent).await?;
+        tx.execute(crate::events::LOCK, &[]).await?;
         if binding.current(&tx).await? && routine_message(&tx, turn).await?.is_some() {
             let sql="INSERT INTO public.mail_report_questions(turn_id,binding_id,notice_id,held_at,code,settings_rev)
-                SELECT f.turn_id,b.id,n.notice_id,p.held_at,p.failed_code,$6
+                SELECT f.turn_id,b.id,n.notice_id,p.held_at,p.failed_code,(SELECT max(rev) FROM public.settings)
                 FROM public.fires f JOIN memory.routine_bindings b USING(routine_id)
                 JOIN talk.messages m ON m.turn_id=f.turn_id AND m.uid=$2 AND m.role='user'
                 JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND p.told
@@ -239,7 +226,6 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
                     &notice,
                     &binding.schedule.revision,
                     &at,
-                    &binding.schedule.settings_rev,
                 ],
             )
             .await?;
@@ -258,27 +244,22 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
         }
         (e, excluded(&*tx, &binding).await?)
     };
-    let Some(cfg) = config(app, &binding.schedule).await? else {
+    let cfg = &binding.schedule.reader;
+    let Ok(token) = read_secret(app.services.secrets.as_deref(), cfg).await else {
         return Ok(Status::Held);
     };
-    let Ok(token) = read_secret(app.services.secrets.as_deref(), &cfg).await else {
-        return Ok(Status::Held);
-    };
-    let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await else {
-        return Ok(Status::Held);
-    };
-    if mail.account() != binding.account {
-        return Ok(Status::Held);
-    }
-    let Some(result) = mail
-        .count(expected.start, expected.end, &rooms, &binding.progress)
-        .await
-    else {
-        return Ok(Status::Held);
+    let result = match Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await {
+        Ok(mail) if mail.account() != binding.account => return Ok(Status::Held),
+        Ok(mail) => mail
+            .count(expected.start, expected.end, &rooms, &binding.progress)
+            .await
+            .and_then(Result::ok),
+        Err(_) => None,
     };
     let mut c = app.owner_store.client().await?;
     let tx = c.transaction().await?;
     scope(&tx, &turn.agent).await?;
+    tx.execute(crate::events::LOCK, &[]).await?;
     let Some((e, missed)) = binding.queued(&tx, turn).await? else {
         return Ok(Status::Held);
     };
@@ -296,9 +277,9 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
         return Ok(state);
     }
     let status = match result {
-        Ok(Count::Pending) => routine_outputs::mark_missing(&tx, &e, Gap::MissingValue).await?,
-        Ok(Count::Complete(value)) => binding.save(&tx, &e, turn, &message, value).await?,
-        Err(_) => routine_outputs::mark_missing(&tx, &e, Gap::ReadFailed).await?,
+        Some(Count::Pending) => routine_outputs::mark_missing(&tx, &e, Gap::MissingValue).await?,
+        Some(Count::Complete(value)) => binding.save(&tx, &e, turn, &message, value).await?,
+        None => routine_outputs::mark_missing(&tx, &e, Gap::ReadFailed).await?,
     };
     if status != Status::Held {
         tx.commit().await?;
@@ -316,10 +297,17 @@ pub(super) async fn recover(app: &App) -> Result<(), StoreError> {
             b.gaps(&tx).await?
         };
         for e in gaps {
-            let Some(cfg) = config(app, &b.schedule).await? else {
-                break;
-            };
-            let Ok(token) = read_secret(app.services.secrets.as_deref(), &cfg).await else {
+            let s = &b.schedule;
+            {
+                let mut c = app.owner_store.client().await?;
+                let tx = c.transaction().await?;
+                scope(&tx, &s.keeper).await?;
+                if !b.current(&tx).await? {
+                    break;
+                }
+            }
+            let cfg = &s.reader;
+            let Ok(token) = read_secret(app.services.secrets.as_deref(), cfg).await else {
                 break;
             };
             let Ok(mail) = Mailbox::open(&app.mail_endpoint, &token, &cfg.shared_mailboxes).await
@@ -350,6 +338,7 @@ pub(super) async fn recover(app: &App) -> Result<(), StoreError> {
             else {
                 continue;
             };
+            tx.execute(crate::events::LOCK, &[]).await?;
             if !b.current(&tx).await?
                 || excluded(&*tx, &b).await? != rooms
                 || routine_outputs::status(&tx, &e).await? != Status::Missing
