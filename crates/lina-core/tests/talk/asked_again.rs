@@ -11,6 +11,9 @@ fn day(id: &str, question: &str, choices: &[&str], extra: Value) -> Reply {
     let mut args = json!({"question": question, "choices": choices, "recommend": "Friday"});
     if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
         a.extend(e.clone());
+        if a.contains_key("judgement") {
+            a.remove("recommend");
+        }
     }
     call1(id, "clarify", args)
 }
