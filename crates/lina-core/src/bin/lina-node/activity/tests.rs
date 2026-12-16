@@ -947,15 +947,15 @@ fn each_version_of_the_progress_file_is_one_text_named_after_it_and_a_secret_in_
     assert_eq!(r.leaked(), Some("vault/a"));
 }
 
-
-/// lina#1660: each step of a running part's own progress is another \`start\` row of that part, on the model it asks now,
+/// lina#1660: each step of a running part's own progress is another `start` row of that part, on the model it asks now,
 /// so the core reads its quiet time apart from its siblings'. A part that ended or never started adds no row.
 #[test]
 fn a_part_s_own_progress_is_a_start_row_of_that_part_and_nothing_after_its_end() {
     let mut r = reducer();
     let mut s = engine();
     let now = at(Instant::now(), 0);
-    let progress = |id: &str, tokens: u64| json!({"type": "subagent_progress", "id": id, "tokens": tokens});
+    let progress =
+        |id: &str, tokens: u64| json!({"type": "subagent_progress", "id": id, "tokens": tokens});
     for event in events(
         &mut s,
         &[
@@ -975,8 +975,22 @@ fn a_part_s_own_progress_is_a_start_row_of_that_part_and_nothing_after_its_end()
         .filter(|row| row["kind"] == "subagent")
         .map(|row| {
             let d = &row["data"];
-            format!("{} {} {} {}", d["id"].as_str().unwrap(), d["state"].as_str().unwrap(), d["model"].as_str().unwrap(), d["tokens"])
+            format!(
+                "{} {} {} {}",
+                d["id"].as_str().unwrap(),
+                d["state"].as_str().unwrap(),
+                d["model"].as_str().unwrap(),
+                d["tokens"]
+            )
         })
         .collect();
-    assert_eq!(said, ["A start first 0", "A start first 5", "A start second 8", "A end second 9"]);
+    assert_eq!(
+        said,
+        [
+            "A start first 0",
+            "A start first 5",
+            "A start second 8",
+            "A end second 9"
+        ]
+    );
 }

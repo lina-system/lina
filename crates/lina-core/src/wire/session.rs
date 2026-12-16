@@ -8,8 +8,8 @@ use crate::permissions::redact;
 use crate::quoted::{self, Quoted};
 
 use super::frame::{
-    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent, SubagentProgress,
-    ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
+    Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent,
+    SubagentProgress, ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

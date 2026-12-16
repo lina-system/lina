@@ -630,8 +630,7 @@ async fn only_a_declared_bash_start_of_the_current_claim_holds_the_clock() {
     }
 }
 
-
-/// A \`subagent\` row of part \`id\` as the node sends it: a \`start\` is also each step of the part's own progress.
+/// A `subagent` row of part `id` as the node sends it: a `start` is also each step of the part's own progress.
 fn part(seq: i64, id: &str, state: &str, at: i64, tokens: u64, until: Option<i64>) -> Value {
     let mut row = json!({"seq": seq, "at": at, "kind": "subagent",
         "data": {"id": id, "agent": "research", "state": state, "model": "m", "tokens": tokens}});
@@ -642,14 +641,14 @@ fn part(seq: i64, id: &str, state: &str, at: i64, tokens: u64, until: Option<i64
 }
 
 impl Quiet {
-    /// The parts marked \`part_stalled\`, as \`part since_us\` in the order they were marked.
+    /// The parts marked `part_stalled`, as `part since_us` in the order they were marked.
     async fn paused(&self) -> Vec<String> {
         let sql = "SELECT coalesce(array_agg((data->>'part') || ' ' || (data->>'since_us') ORDER BY at, data->>'part'),
             '{}') FROM goals.decisions WHERE goal_id = $1 AND origin = 'default' AND data->>'kind' = 'part_stalled'";
         q1(&self.s, sql, &[&self.goal.0]).await
     }
 
-    /// The run goes on through another part at \`at\`, as its node's appends move \`activity_at\`.
+    /// The run goes on through another part at `at`, as its node's appends move `activity_at`.
     async fn goes_on(&self, at: i64) {
         let sql = "UPDATE goals.runs SET activity_at = to_timestamp($2::float8) WHERE run_id = $1";
         exec(&self.s, sql, &[&self.run.0, &(at as f64)]).await;
@@ -677,17 +676,36 @@ async fn a_quiet_part_is_reported_once_per_pause_while_its_sibling_goes_on() {
     assert_eq!(q.post(&core, first.clone()).await, StatusCode::NO_CONTENT);
     q.goes_on(t).await;
     q.sweep_at(at_unix(t)).await;
-    assert_eq!(q.paused().await, [since("B", t - 1740)], "only B, from its last row");
-    assert_eq!((q.marks().await, q.state().await), (0, "running".into()), "the run itself is not stalled");
+    assert_eq!(
+        q.paused().await,
+        [since("B", t - 1740)],
+        "only B, from its last row"
+    );
+    assert_eq!(
+        (q.marks().await, q.state().await),
+        (0, "running".into()),
+        "the run itself is not stalled"
+    );
 
-    assert_eq!(q.post(&core, first).await, StatusCode::NO_CONTENT, "a replay is skipped");
+    assert_eq!(
+        q.post(&core, first).await,
+        StatusCode::NO_CONTENT,
+        "a replay is skipped"
+    );
     q.sweep_at(at_unix(t + 60)).await;
     drop(core);
     let core = Core::start(&q.db, &m);
     q.sweep_at(at_unix(t + 120)).await;
-    assert_eq!(q.paused().await, [since("B", t - 1740)], "one report for one pause");
+    assert_eq!(
+        q.paused().await,
+        [since("B", t - 1740)],
+        "one report for one pause"
+    );
 
-    let rows = json!([part(5, "B", "start", t, 4, None), part(6, "A", "start", t + 1000, 10, None)]);
+    let rows = json!([
+        part(5, "B", "start", t, 4, None),
+        part(6, "A", "start", t + 1000, 10, None)
+    ]);
     assert_eq!(q.post(&core, rows).await, StatusCode::NO_CONTENT);
     q.goes_on(t + 1100).await;
     q.sweep_at(at_unix(t + 1100)).await;
@@ -716,15 +734,24 @@ async fn a_quiet_part_is_reported_once_per_pause_while_its_sibling_goes_on() {
     .expect("the run is claimed again");
     let old = std::mem::replace(&mut q.claim, again.claim);
     let t2 = unix(SystemTime::now());
-    let rows = json!([part(8, "B", "start", t2 - 1500, 0, None), part(9, "A", "start", t2, 1, None)]);
+    let rows = json!([
+        part(8, "B", "start", t2 - 1500, 0, None),
+        part(9, "A", "start", t2, 1, None)
+    ]);
     assert_eq!(q.post(&core, rows).await, StatusCode::NO_CONTENT);
     q.goes_on(t2).await;
     q.sweep_at(at_unix(t2)).await;
     assert_eq!(q.paused().await.last(), Some(&since("B", t2 - 1500)));
     let current = q.claim;
     q.claim = old;
-    let late = q.post(&core, json!([part(10, "B", "start", t2, 5, None)])).await;
-    assert_eq!(late, StatusCode::CONFLICT, "a late event of the replaced claim is refused");
+    let late = q
+        .post(&core, json!([part(10, "B", "start", t2, 5, None)]))
+        .await;
+    assert_eq!(
+        late,
+        StatusCode::CONFLICT,
+        "a late event of the replaced claim is refused"
+    );
     q.claim = current;
     q.sweep_at(at_unix(t2 + 60)).await;
     assert_eq!(q.paused().await.len(), 3);
@@ -747,7 +774,11 @@ async fn queued_waiting_budgeted_and_ended_parts_are_not_paused_and_silence_stop
     assert_eq!(q.post(&core, rows).await, StatusCode::NO_CONTENT);
     q.goes_on(t + 3000).await;
     q.sweep_at(at_unix(t + 3000)).await;
-    assert_eq!(q.paused().await, [since("A", t - 10)], "only the started part that wrote nothing");
+    assert_eq!(
+        q.paused().await,
+        [since("A", t - 10)],
+        "only the started part that wrote nothing"
+    );
 
     // Past D's budget, D is quiet from its end, and neither the run nor a part is stopped for silence.
     q.goes_on(t + 3600 + 1300).await;
@@ -758,38 +789,63 @@ async fn queued_waiting_budgeted_and_ended_parts_are_not_paused_and_silence_stop
     assert_eq!((q.marks().await, q.state().await), (0, "running".into()));
 
     // The person's open to-do holds every part, as it holds the run.
-    let card = NewTodo { task: Some(q.task), ..new_todo(Some(q.goal), "Send the vendor the order?") };
+    let card = NewTodo {
+        task: Some(q.task),
+        ..new_todo(Some(q.goal), "Send the vendor the order?")
+    };
     let todo = open_todo(&q.s, "alpha", card).await;
-    let post = json!([part(5, "A", "start", t + 9000, 2, None), part(6, "D", "start", t + 9000, 2, None)]);
+    let post = json!([
+        part(5, "A", "start", t + 9000, 2, None),
+        part(6, "D", "start", t + 9000, 2, None)
+    ]);
     assert_eq!(q.post(&core, post).await, StatusCode::NO_CONTENT);
     q.goes_on(t + 20000).await;
     q.sweep_at(at_unix(t + 20000)).await;
     assert_eq!(q.paused().await.len(), 2, "held while the person is asked");
-    let closed = shared(&q.s, async |tx| goals::todo_close(tx, todo, None, EndedBy::Core, None).await).await;
+    let closed = shared(&q.s, async |tx| {
+        goals::todo_close(tx, todo, None, EndedBy::Core, None).await
+    })
+    .await;
     assert!(closed);
 
     // The whole run goes quiet: the run-level rule wakes and stops it as before, and no part adds a report.
     q.at = at_unix(t + 20000);
     q.goes_on(t + 20000).await;
     q.sweep(21).await;
-    assert_eq!((q.marks().await, q.paused().await.len()), (1, 2), "one notice for a quiet run");
+    assert_eq!(
+        (q.marks().await, q.paused().await.len()),
+        (1, 2),
+        "one notice for a quiet run"
+    );
     q.sweep(41).await;
     assert_eq!(q.state().await, "rejected");
 }
-
 
 /// lina#1660: the goal session gets one reason to check B, with B's last confirmed row, while A goes on.
 #[tokio::test]
 async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activity() {
     let (db, s) = store("stall_part_wake").await;
     let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
-    let (goal, conv, tasks) = open_goal(&s, "alpha", "Compare sources", "Compare.", &[new_task("Compare", other())]).await;
-    let m = keyed((0..20).map(|_| ("goal", text("I keep watching the run."))).collect());
+    let (goal, conv, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Compare sources",
+        "Compare.",
+        &[new_task("Compare", other())],
+    )
+    .await;
+    let m = keyed(
+        (0..20)
+            .map(|_| ("goal", text("I keep watching the run.")))
+            .collect(),
+    );
     let _core = driver(&db, &m);
     wait_runs(&s, tasks[0], 1).await;
-    let claimed = shared(&s, async |tx| claim_started(tx, machine, &["claude".into()], LEASE).await)
-        .await
-        .expect("the driver's run is claimed");
+    let claimed = shared(&s, async |tx| {
+        claim_started(tx, machine, &["claude".into()], LEASE).await
+    })
+    .await
+    .expect("the driver's run is claimed");
     let t = unix(SystemTime::now());
     let rows = json!([
         part(1, "A", "start", t - 1800, 0, None),
@@ -802,22 +858,54 @@ async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activi
             to_timestamp(i.at) FROM goals.runs r, jsonb_to_recordset($2) AS i(seq bigint, kind text, data jsonb, at bigint)
         WHERE r.run_id = $1";
     exec(&s, sql, &[&claimed.run.0, &rows]).await;
-    exec(&s, "UPDATE goals.runs SET activity_at = now() WHERE run_id = $1", &[&claimed.run.0]).await;
+    exec(
+        &s,
+        "UPDATE goals.runs SET activity_at = now() WHERE run_id = $1",
+        &[&claimed.run.0],
+    )
+    .await;
     wait_settled(&s, conv).await;
 
-    let woken = || asked(&m, "goal").into_iter().filter(|r| opened_with(r).contains("part B of run")).collect::<Vec<_>>();
-    shared(&s, async |tx| goals::runs_stall(tx, at_unix(t), STALL).await).await;
-    until("the quiet part did not wake its goal session", async || woken().len() == 1).await;
+    let woken = || {
+        asked(&m, "goal")
+            .into_iter()
+            .filter(|r| opened_with(r).contains("part B of run"))
+            .collect::<Vec<_>>()
+    };
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, at_unix(t), STALL).await
+    })
+    .await;
+    until("the quiet part did not wake its goal session", async || {
+        woken().len() == 1
+    })
+    .await;
     let reason = opened_with(&woken()[0]);
-    assert_contains_all(&reason, &[&claimed.run.0.to_string(), "29 minutes", "4242", "evidence only"]);
+    assert_contains_all(
+        &reason,
+        &[
+            &claimed.run.0.to_string(),
+            "29 minutes",
+            "4242",
+            "evidence only",
+        ],
+    );
     assert!(!reason.contains("part A"), "{reason}");
     wait_settled(&s, conv).await;
-    shared(&s, async |tx| goals::runs_stall(tx, at_unix(t + 120), STALL).await).await;
+    shared(&s, async |tx| {
+        goals::runs_stall(tx, at_unix(t + 120), STALL).await
+    })
+    .await;
     let marks: (i64, i64) = (
         q1(&s, "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND data->>'kind' = 'part_stalled'", &[&goal.0]).await,
         q1(&s, "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND data->>'kind' = 'progress_stalled'", &[&goal.0]).await,
     );
     assert_eq!(marks, (1, 0));
-    let state: String = q1(&s, "SELECT state FROM goals.runs WHERE run_id = $1", &[&claimed.run.0]).await;
+    let state: String = q1(
+        &s,
+        "SELECT state FROM goals.runs WHERE run_id = $1",
+        &[&claimed.run.0],
+    )
+    .await;
     assert_eq!(state, "running", "A continues");
 }

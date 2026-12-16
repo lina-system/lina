@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{CallError, Core, Given, Held, Posted};
+use lina_core::goals::activity::SubagentState;
 use lina_core::goals::activity::{Activity, Line, Number, Phase};
 use lina_core::goals::progress;
-use lina_core::goals::activity::SubagentState;
 use lina_core::wire::frame::{Body, Read, Retry, Subagent, SubagentProgress, Usage};
 use lina_core::wire::session::Event;
 use masker::Masker;
@@ -177,12 +177,17 @@ impl Reducer {
         for field in [&part.id, &part.agent, &part.model] {
             self.scan(field.as_bytes());
         }
-        let (id, agent, model) = (self.ident(&part.id), self.ident(&part.agent), self.ident(&part.model));
+        let (id, agent, model) = (
+            self.ident(&part.id),
+            self.ident(&part.agent),
+            self.ident(&part.model),
+        );
         if part.state == SubagentState::Start {
             if self.parts.len() >= CALLS {
                 self.parts.clear();
             }
-            self.parts.insert(id.clone(), (agent.clone(), model.clone()));
+            self.parts
+                .insert(id.clone(), (agent.clone(), model.clone()));
         } else {
             self.parts.remove(&id);
         }
@@ -207,7 +212,9 @@ impl Reducer {
         let Some((agent, model)) = self.parts.get(&id).cloned() else {
             return;
         };
-        let until = part.until.filter(|at| *at > now.unix && *at <= 253402300799);
+        let until = part
+            .until
+            .filter(|at| *at > now.unix && *at <= 253402300799);
         self.push(
             now,
             Activity::Subagent {
