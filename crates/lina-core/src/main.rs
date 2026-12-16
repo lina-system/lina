@@ -17,6 +17,8 @@ use lina_core::forge::Git;
 use lina_core::forge::sync::OutsideSync;
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
+use lina_core::kits::evidence::{Evidence, Ran};
+use lina_core::kits::{self, refs::Library};
 use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
@@ -48,6 +50,10 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
+       lina-core library impact <changed path>...
+       lina-core library offer <kind of work> [<opened skill>...]
+       lina-core library record <results file>
+       lina-core library recheck <evidence file> <conditions file>
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -129,6 +135,10 @@ enum Error {
     Storage(String),
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
+    #[error("cannot offer the requested skills for work kind {0}")]
+    NoKit(String),
+    #[error("{0} results are to be checked again")]
+    Recheck(usize),
     #[error(transparent)]
     Keep(#[from] KeepError),
     #[error(transparent)]
@@ -531,6 +541,38 @@ async fn serve_until_stop(
         _ = terminate => end_engines().await,
         _ = interrupt => end_engines().await,
     }
+}
+
+/// Checks of the checkout's `library/`. The kits are the ones this build holds, so run it from the checkout it was
+/// built in. It prints what it found and changes nothing.
+fn library(args: &[&str]) -> Result<(), Error> {
+    fn print(found: &impl serde::Serialize) {
+        let text = serde_json::to_string_pretty(found).expect("names serialize");
+        println!("{text}");
+    }
+    fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::from)?)
+    }
+    let (library, kits) = (Library::read(Path::new("library"))?, kits::bundled());
+    match args {
+        ["impact", changed @ ..] if !changed.is_empty() => print(&library.impact(changed, kits)),
+        ["offer", kind, opened @ ..] => {
+            let opened: Vec<String> = opened.iter().map(|name| (*name).to_owned()).collect();
+            let offer = library.offer(kind, &opened, kits);
+            print(&offer.ok_or_else(|| Error::NoKit((*kind).to_owned()))?);
+        }
+        ["record", results] => print(&Evidence::of(read::<Vec<Ran>>(results)?, &library)),
+        ["recheck", evidence, conditions] => {
+            let evidence: Evidence = read(evidence)?;
+            let standing = evidence.against(&library, &read(conditions)?, kits);
+            print(&standing);
+            if !standing.again.is_empty() {
+                return Err(Error::Recheck(standing.again.len()));
+            }
+        }
+        _ => return Err(Error::Usage),
+    }
+    Ok(())
 }
 
 async fn judge_check(args: &[&str]) -> Result<(), Error> {
@@ -1033,6 +1075,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,
+        ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
