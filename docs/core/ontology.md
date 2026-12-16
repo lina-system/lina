@@ -22,7 +22,7 @@ Follow [Core domains](../ARCHITECTURE.md#core-domains). Keep one authority for e
 
 [Playbooks and skills](../WORKFLOWS.md) describe how to judge or perform work. They can refer to the same milestone type. Storing a separate definition in each playbook would leave scheduled work and direct queries with different answers. Keep the definitions in Memory. Keep task procedures in the library and execution checks in the kit. The agent world continues to own subjective state.
 
-Use PostgreSQL alongside the existing Memory records. Keyword and vector search suggest candidate references. The resolver checks identity, scope, dates, and constraints. PostgreSQL is the only authority and keeps pgvector for vector search. It needs indexed lookups in both directions and a reverse dependency lookup. An optional [Neo4j projection](#trace-the-impact-of-a-correction-with-neo4j) can serve one of those lookups from a disposable copy. Neither depends on vector width.
+The target design uses PostgreSQL and [Neo4j](#trace-the-impact-of-a-correction-with-neo4j) together from the first integration. PostgreSQL alone owns facts, evidence, amounts, bindings, and approvals. Keep keyword and pgvector search in PostgreSQL for finding candidates. The resolver checks identity, scope, dates, and constraints. The separate [embedding migration](https://github.com/lina-system/lina/issues/1533) targets 1,536 dimensions. This design must work before and after it. Neo4j follows dependencies between identified records. Changing vector width never changes a relationship.
 
 ## What the existing checks cover
 
@@ -105,48 +105,102 @@ A question outside the gate carries a recommendation. Follow [Questions nobody a
 
 ## Trace the impact of a correction with Neo4j
 
-[The follow-up issue](https://github.com/lina-system/lina/issues/1536) covers an optional Neo4j adapter and an isolated integration check for one query. Which pending actions depend on a corrected claim? PostgreSQL remains the sole source of truth. Memory keeps keyword and pgvector search for finding candidates. The graph holds a disposable copy of selected dependencies. LINA starts and answers the same query with PostgreSQL alone. The adapter, the query, and the checks in this section are proposals. None has run.
+[The M4 integration](https://github.com/lina-system/lina/issues/1536) must exercise both databases. The adapters, queries, and checks below are proposals. None has run.
+
+| Request | Normal path |
+| --- | --- |
+| What is the final deadline? | Read the identified milestone and its evidence in PostgreSQL. Use search only to resolve an uncertain reference. |
+| What depends on the corrected deadline now? | Traverse the current authorized relationships in Neo4j. PostgreSQL checks the paths and completes the impact set. |
+| What applied at an earlier cutoff? | Read the relevant versions in PostgreSQL under current access and erasure rules. |
+| May a reminder change or go out? | Each owner reads current PostgreSQL records. Goals checks the deadline and its binding. Routines and core delivery reconcile the pending occurrence and prevent duplicates. They never resend a completed occurrence. Permissions checks the actual action, recipient, and content. |
+
+LINA must start without Neo4j. When the graph cannot answer completely, PostgreSQL must supply the same authorized result. This recovery path must preserve service during bootstrap, repair, and outages.
 
 A person corrects the final deadline for an original recording. Follow incoming `DEPENDS_ON` edges from that claim to the final delivery milestone, then to its preparation task and the reminder for that task. The milestone is an intermediate record. Return exactly two pending consumers, one task and one reminder. Exclude the demo and the remix even when they share the same project and date.
 
-### Read the same impact set through either adapter
+### Compare current dependents, then build the full impact set
 
-`impact(context, changedRef, revision, validAt, knownAt) -> Complete(set of consumer references) | Unavailable` belongs to Memory. The core supplies the access context and captures the PostgreSQL snapshot, scope generation, and revision. Both adapters walk intermediate records and return only distinct pending consumers in stable order. A known empty set requires complete coverage. After an unavailable result, follow [Act on an unsettled meaning](#act-on-an-unsettled-meaning).
+`impact(context, changedRef, revision, validAt, knownAt) -> Complete(consumer references with their binding IDs) | Unavailable` belongs to Memory and returns the full impact set. Each adapter answers a narrower question: which pending consumers depend on the reference now? Both adapters walk intermediate records and must return the same current dependents for the same request. A known empty set requires complete coverage. After an unavailable result, follow [Act on an unsettled meaning](#act-on-an-unsettled-meaning).
 
-The PostgreSQL reader follows indexed links from inputs to consumers with a recursive query and a visited set. It includes dependencies that existed immediately before a correction and selectors newly matched by the change. A deleted edge must not hide the old consumer. Capture affected references in the change transaction. Keep any protected references in PostgreSQL. Use the PostgreSQL reader for historical requests outside the graph snapshot and for impacts that require removed links. Union old and new dependents before reconciliation.
+Every read follows one rule, in full comparison and in the narrower mode.
 
-The Neo4j adapter runs a fixed, parameterized Cypher query over the current authorized projection. It follows incoming `DEPENDS_ON` relationships from the changed reference. The core chooses the query. A model cannot supply or modify Cypher. Use bounded traversal with a visited set. If a depth, row, or time limit leaves an unexplored frontier, discard the partial answer. During this stage compare every graph result against the PostgreSQL set at the same revision. A difference returns the PostgreSQL result and marks the projection for repair. This checks omissions as well as extra matches.
+- Pin one PostgreSQL snapshot. Bind the request to the holder, agent, access revision, policy and definition versions, selector, direction, and both time cutoffs. For a relative request such as today, resolve both cutoffs and the next time boundary first.
+- For a read that uses Neo4j, match the graph generation and contiguous checkpoint to that snapshot. Check them again after the last level. If either view changed, discard the walk.
+- Recheck access and deletion immediately before returning a result. Recheck the binding, evidence, and Permissions immediately before an action.
 
-For each frontier the adapter can use this one-hop query. The core validates each returned hop before expanding the next frontier. A revision check surrounds the walk.
+Memory then builds the full impact set.
+
+1. In the change transaction, PostgreSQL captures the affected bindings before links disappear. Keep selectors even for previously empty matches. Evaluate newly applicable conditions against the corrected records. Memory includes the indirect dependents of both the earlier links and the new matches. A retroactive exception can affect a recording that had no previous link to it.
+2. For current dependents, both adapters start at the same authorized reference under the shared read rule. In M4, compare every Neo4j traversal with an independent PostgreSQL recursive traversal of the same current dependencies. A mismatch fails verification. In service, use the PostgreSQL result, isolate the suspect graph, and follow [Return to the graph after a fault](#return-to-the-graph-after-a-fault). If the independent expected answer also contradicts PostgreSQL in a test, fail the test even when both readers agree.
+3. Combine the verified current set with the prior uses and new matches from PostgreSQL. Show each consumer once, in stable order. Keep every binding ID that led to it, or read those bindings again from PostgreSQL. Recheck pending status, access, and erasure. Apply each change once per binding and revision. The existing action key prevents a second delivery when several bindings reach the same consumer. This set identifies work to recheck. It grants no permission to act.
+
+The core supplies fixed, parameterized Cypher. A model cannot supply or modify the query. Fetch all inputs at one depth together. Validate each hop before marking it visited. A denied path must leave a separate permitted path to the same consumer available. If a path changes which rules apply, include that context in the visited key or use PostgreSQL. Discard partial walks when a time, depth, or row limit leaves any path unexplored.
+
+The following query retrieves one level. The adapter accounts for every requested input, including inputs with no returned row.
 
 ```cypher
 MATCH (input:Ref)<-[link:DEPENDS_ON]-(consumer:Ref)
 WHERE input.id IN $frontier
   AND all(x IN [input, link, consumer]
           WHERE x.scope = $scope AND x.generation = $generation)
-RETURN DISTINCT input.id AS source, link.id AS edge, consumer.id AS dependent
+RETURN DISTINCT input.id AS source, link.id AS edge, consumer.id AS dependent,
+       link.revision AS revision, link.validFrom AS validFrom, link.validUntil AS validUntil
 ORDER BY source, edge, dependent
 ```
 
 ### Keep the projection small and replaceable
 
-Export only eligible opaque IDs, allowlisted types and edges, scope and generation keys, revisions, and interval bounds. Exclude source text, labels, embeddings, private notes, credentials, and approval data. Keep the query contract in Memory. Package the optional Neo4j integration separately and keep the database software outside the core tree. Use an isolated projection for each authorized visibility set. Disable graph reads when that boundary cannot be enforced. Do not expose hidden paths through counts, explanations, or errors.
+Export only eligible opaque IDs, allowlisted types and edges, scope and generation keys, revisions, and interval bounds. Exclude source text, labels, embeddings, private notes, credentials, and approval data. Keep the query contract in Memory. Package the Neo4j adapter separately and keep the database software outside the core tree. Use an isolated projection for each authorized visibility set. Disable graph reads when that boundary cannot be enforced. Do not expose hidden paths through counts, explanations, or errors.
 
 1. Write the source revision, affected selectors, and an outbox event in one PostgreSQL transaction. Assign a gap-free sequence under the scope lock in commit order. Include the generation and stable event ID. Delivery can repeat.
-2. Load a consistent PostgreSQL snapshot into an inactive generation at its sequence. Replay later events in order. Apply each change and advance the contiguous checkpoint in one graph transaction. Acknowledge after commit. Ignore duplicate revisions. A gap blocks the checkpoint. A deletion marker rejects older writes. Preserve only opaque suppression metadata until stale generations and replay sources expire.
+2. Load a consistent PostgreSQL snapshot into an inactive generation at its sequence. Replay later events in order. Apply every change in one event and advance the contiguous checkpoint in one graph transaction. Acknowledge after commit. Ignore an exact replay by event ID. Reject different payloads under the same ID. Distinct events may share a revision. A gap blocks the checkpoint. A deletion marker rejects older writes. Preserve only opaque suppression metadata until stale generations and replay sources expire.
 3. On withdrawal, erasure, or an access change, make the old generation ineligible in PostgreSQL immediately. Remove affected graph data from active and rebuilding copies. A retry reads the current authorized state before writing. Rebuild from a clean snapshot after damage or restore. Validate coverage and scoped edge sets, catch up through the target revision, then switch generations atomically in PostgreSQL. Discard superseded copies.
-4. Use Neo4j only when the authorized generation and contiguous checkpoint match the requested snapshot. Check visibility, effective time, and current erasure status for every node and edge, including intermediate hops. Recheck the entire supporting path in PostgreSQL. Retry once against a fresh snapshot if the scope or revision changes. Fall back to PostgreSQL on lag, partial results, timeout, outage, or an invalid path. If PostgreSQL cannot establish the answer, the result is unavailable.
+4. Use Neo4j only when the authorized generation and contiguous checkpoint match the requested snapshot. Check visibility, effective time, and current erasure status for every node and edge, including intermediate hops. Recheck the entire supporting path in PostgreSQL. If the scope or revision changes during a read, discard the result and retry once against a fresh snapshot. If either changes again, discard that result too. Read the full impact set again from PostgreSQL under the latest access. Use PostgreSQL on lag, partial results, timeout, outage, or an invalid path. If PostgreSQL cannot establish a complete and stable answer, return `Unavailable`. Run no dependent action and send no notice based on it.
 5. Treat results as candidates for reconciliation. Before changing a due date, dispatching a worker, or sending a notice, reread the current binding and evidence in PostgreSQL and apply Permissions. Reuse the existing action key. No graph record authorizes execution.
+
+### Reduce repeated traversal after M4
+
+Keep full comparison as the reference mode and the default. A narrower mode may skip the second recursive walk only for a verified query shape, scope, and generation. The following checks still apply on every such request.
+
+1. Apply the shared read rule, the single retry, and the PostgreSQL fallback above without exception.
+2. Starting at the authorized root, verify the complete eligible relationship set for each input at each depth. The core derives the next frontier itself from the validated results. It tracks terminal inputs even if the graph omits them. Batch the PostgreSQL checks for that level. Verify both endpoints, the intermediate records, and each edge under the same visibility and time rules. Continue through all permitted successors. Verify every terminal input has no further eligible edge. Missing evidence of completeness requires the recursive PostgreSQL result.
+3. Compare the actual returned relationships with authoritative entries. An exact set comparison is the baseline. A possible optimization compares counts and a versioned digest of canonically encoded, sorted tuples of source, direction, type, edge ID, target, revision, and validity bounds. Compute the observed digest from the rows actually received. Maintain the expected value from authoritative changes in the same PostgreSQL transaction, independently of graph delivery. Use it only for a scope and interval where it covers the exact eligible set. A collision-resistant digest provides probabilistic evidence. Require exact comparison where policy requires certainty. A stored digest, matching checkpoint, or equal count alone proves nothing. If an index cannot cover a rule, permission change, or time boundary, use PostgreSQL.
+4. Reuse a completed read only under the same context and revision, before its next validity boundary. Recheck the current access and deletion version before returning a result. Never cache an approval. Any correction, newly matching selector, withdrawal, or permission change invalidates affected entries, including cached empty answers. Bypass the cache during repair.
+
+For a verified root, complete expansion at each level covers every reachable consumer under the validated traversal rules. The argument fails if a frontier is skipped, an unauthorized path suppresses an authorized one, or a rule changes mid-read.
+
+### Return to the graph after a fault
+
+1. On an outage or a discrepancy, serve from PostgreSQL alone. Isolate the suspect graph and discard its answers.
+2. Repair or rebuild the projection. Then run an independent full comparison for each scope and generation. A restored connection or a matching checkpoint does not return the graph to service.
+3. After the full comparison passes, resume Neo4j traversal with full comparison on every request.
+4. Resume the narrower mode only after the correctness, recovery, performance, and cost requirements all pass again for that scope and generation.
 
 ### Verify this stage in isolation
 
 Run the real PostgreSQL and Neo4j adapters against disposable databases and synthetic records. For the healthy case, disable fallback so that no PostgreSQL lookup can replace the graph result. Require evidence that Neo4j executed the Cypher query. Still compare both sets at the same PostgreSQL snapshot. A difference fails the check. Enable fallback for fault cases. Record which adapter ran, its generation and checkpoint, and the exact expected and actual reference sets. Use a local delivery recorder with no external sends.
 
-- Verify that the three-hop example returns exactly the preparation task and its reminder, without the milestone, the demo, or the remix. Add a cycle, a duplicate path, and the first match for a previously empty selector. Include a dependency removed by the correction, which the PostgreSQL reader supplies.
-- Remove access to a middle node while leaving both endpoints visible. No result, count, or reminder may disclose that path. Repeat with two holders using the same label.
+- Compare both results to an independently specified answer. The three-hop example must return exactly the preparation task and its reminder. Exclude the milestone, demo, and remix. Matching wrong answers fail. Add a cycle, a duplicate path, the first match for an empty selector, and a removed dependency. Check the current dependents and the full impact set separately. Give one task two bindings, A and B, and remove A with the correction. Return that task once and recheck both bindings.
+- Hide a middle node while leaving both endpoints visible. No result, count, or reminder may disclose that path. Add an independent allowed path and require its result regardless of traversal order. Repeat with two holders using the same label.
 - Interrupt bootstrap and replay. Deliver duplicates, a missing event, and an older update after deletion. Change a source during rebuild. Verify that the rebuilt graph agrees with PostgreSQL and that erased data never reappears.
-- Force an incomplete path, a stale checkpoint, a missing edge at a current checkpoint, a timeout, and a stopped graph. Each must return the complete PostgreSQL set. With no authoritative read, send nothing.
+- Force an incomplete path, a stale checkpoint, a missing edge at a current checkpoint, a timeout, and a stopped graph. Each must return the complete PostgreSQL set. Change the scope again during the retry. Discard both earlier results and return the PostgreSQL impact set or `Unavailable`. Reconnect the graph and confirm that neither graph mode resumes before its required checks pass. With no authoritative read, send nothing.
+- Swap the reminder edge for a remix edge without changing the count. Omit a terminal input, reuse a stale digest, and cross an effective date without a write. Reject the incorrect results even when the revision number matches.
 - Correct the date again after lookup and revoke approval before dispatch. The stale action must not run. Replaying the valid correction must update the pending reminder once. Stop both databases and discard the test data after verification.
+
+### Decide when to reduce verification work
+
+Compare full dual traversal, the proposed narrower path, and a PostgreSQL control. Keep input records, access, time cutoffs, indexes, concurrency, warmup, and expected answers equivalent. Alternate at least five runs per path. Measure cold, repeated, and first reads after a correction separately. Record actual adapter calls, cache hits, fallbacks, errors, sample counts, and distributions. Include network round trips, access checks, and completeness checks in end-to-end latency. Report median and p95 with enough observations to estimate the tail. Track correction-to-reminder time, replication lag, rebuild time, and combined CPU, memory, storage, and write costs.
+
+Enable the narrower path only after all correctness and recovery cases pass, repeated end-to-end gains exceed run variation, and maintenance costs stay within agreed limits. Keep full comparison when evidence is insufficient. Continue independent full audits after promotion. Reset to full comparison for a new generation, changed traversal rules, or a rebuilt projection. A missing consumer, disclosure, stale action, or duplicate effect blocks promotion. In service it triggers the [fault sequence](#return-to-the-graph-after-a-fault). A speedup on repeated reads applies only to the measured workload.
+
+### Decisions left open
+
+Keep full comparison until these are decided.
+
+- Which installation types include Neo4j by default.
+- Whether the narrower mode saves enough work. A generation can end on each withdrawal or access change, and each new one needs verification again. PostgreSQL may also have to follow the indirect dependents of earlier links, which can repeat the graph traversal.
+- How often independent audits run, what they cover, how much they may cost, and who sets those limits.
+- Who decides to enable the narrower mode again after a reset.
 
 ## Withdrawal and rollout
 
@@ -173,4 +227,4 @@ A withdrawal ends the claim's applicability and invalidates its dependents. A co
 
 - **Invariant.** A definition, claim, or exception applies only within its stated scope and interval. It supplies evidence and grants no access or approval. Memory holds this boundary. Permissions decides each action.
 - **Forcing failure.** [The proposal issue](https://github.com/lina-system/lina/issues/1534) records the gap. A page and a free-text subject key cannot express which person, milestone, or period a term covers.
-- **Proof.** Existing tests cover only the behavior this proposal reuses: [contested facts](../../crates/lina-core/tests/store_rules/contested_facts.rs), [trusted sides in search and briefings](../../crates/lina-core/tests/talk/contested.rs), and [area corrections](../../crates/lina-core/tests/goal_suite/goal_watch.rs). The seven acceptance cases above are design examples. No test has run them. Each implementation issue must turn the cases it covers into tests. [The graph lookup issue](https://github.com/lina-system/lina/issues/1536) reports its integration evidence separately.
+- **Proof.** Existing tests cover only the behavior this proposal reuses: [contested facts](../../crates/lina-core/tests/store_rules/contested_facts.rs), [trusted sides in search and briefings](../../crates/lina-core/tests/talk/contested.rs), and [area corrections](../../crates/lina-core/tests/goal_suite/goal_watch.rs). The seven acceptance cases above are design examples. No test has run them. Each implementation issue must turn the cases it covers into tests. [The graph lookup issue](https://github.com/lina-system/lina/issues/1536) must report its integration evidence separately.
