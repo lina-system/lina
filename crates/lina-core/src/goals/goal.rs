@@ -58,7 +58,25 @@ const HAND_BACK: &str = "UPDATE goals.tasks t SET state = 'done', state_at = now
     RETURNING t.task_id, t.goal_id";
 const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
-const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
+/// A goal whose done mark the owner undid keeps its row, so the next end writes over it.
+const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)
+    ON CONFLICT (goal_id) DO UPDATE SET worked = excluded.worked, failed = excluded.failed, at = now()";
+/// What holds a done mark: whose it is, whether its result already went on (a goal follows it, or the mark handed a
+/// part back), and whether its ten minutes are over.
+const MARK: &str = "SELECT g.state = 'done' AND g.state_why = 'person',
+        EXISTS (SELECT FROM goals.goals f WHERE f.follows = g.goal_id)
+            OR EXISTS (SELECT FROM goals.tasks t
+                       WHERE t.task_id = g.task_id AND t.state = 'done' AND t.state_at = g.state_at),
+        g.state_at <= statement_timestamp() - interval '10 minutes'
+    FROM goals.goals g WHERE g.goal_id = $1";
+/// The files the mark accepted carry its transaction's time.
+const UNACCEPT: &str = "UPDATE goals.artifacts a SET accepted_at = NULL
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+    WHERE a.run_id = r.run_id AND g.goal_id = $1 AND a.accepted_at = g.state_at";
+const UNDO: &str =
+    "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(),
+        wake_tries = 0, wakes = 0
+    WHERE goal_id = $1";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
 const GOAL_META: &str =
@@ -573,6 +591,37 @@ pub async fn goal_done_by_person(tx: &Transaction<'_>, goal: GoalId) -> Result<M
     } else {
         Marked::Unknown
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Undone {
+    Open,
+    Unknown,
+    NotTheirs,
+    WentOn,
+    Expired,
+}
+
+/// Undoes the person's own done mark within ten minutes of it (lina#54). This corrects a slip of the hand; a result
+/// that did not turn out right gets a new goal that follows it.
+pub async fn goal_undo_done(tx: &Transaction<'_>, goal: GoalId) -> Result<Undone, StoreError> {
+    lock(tx).await?;
+    let Some(mark) = tx.query_opt(MARK, &[&goal.0]).await? else {
+        return Ok(Undone::Unknown);
+    };
+    if !mark.get::<_, bool>(0) {
+        return Ok(Undone::NotTheirs);
+    }
+    if mark.get(1) {
+        return Ok(Undone::WentOn);
+    }
+    if mark.get(2) {
+        return Ok(Undone::Expired);
+    }
+    exec(tx, UNACCEPT, &[&goal.0]).await?;
+    exec(tx, UNDO, &[&goal.0]).await?;
+    event(tx, Kind::Goal, goal.0).await?;
+    Ok(Undone::Open)
 }
 
 pub struct GoalFolder {
