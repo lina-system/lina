@@ -1947,6 +1947,23 @@ mod tests {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    // A child writes the script: a parallel test that forks while this process holds it open for writing would carry
+    // that descriptor into its child, and Linux refuses to exec a file open for writing (ETXTBSY).
+    fn write_executable(path: &Path, body: &str) {
+        use std::io::Write as _;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", r#"cat > "$1""#, "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(body.as_bytes()).unwrap();
+        drop(input);
+        assert!(child.wait().unwrap().success());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
         parse_oci_create_for_bin(Path::new("docker"), args, owner).unwrap()
     }
@@ -2484,8 +2501,7 @@ printf '%s\n' "$*" >> "{log}"
             state = state_dir.display(),
             log = log_file.display(),
         );
-        fs::write(&fake_docker, script).unwrap();
-        fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&fake_docker, &script);
 
         let run_wrap = |cmd: &[&str]| {
             let ep = endpoint.clone();
@@ -2660,8 +2676,7 @@ printf '%s\n' "$*" >> "{log}"
             state = state_dir.display(),
             log = log_file.display(),
         );
-        fs::write(&fake_docker, script).unwrap();
-        fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&fake_docker, &script);
 
         let run_wrap = |cmd: &[&str]| {
             let ep = endpoint.clone();
@@ -2696,7 +2711,10 @@ printf '%s\n' "$*" >> "{log}"
         .await
         .unwrap()
         .expect_err("mounting a removed volume must be refused");
-        assert!(matches!(err, OwnerError::Unlabelled { .. }), "{err:?}");
+        assert!(
+            matches!(&err, OwnerError::Unlabelled { reason } if reason.contains(r#"volume inspect failed for "scratch""#)),
+            "{err:?}"
+        );
 
         let log = fs::read_to_string(&log_file).unwrap();
         assert!(
@@ -2767,8 +2785,7 @@ printf '%s\n' "$*" >> "{log}"
             state = state_dir.display(),
             log = log_file.display(),
         );
-        fs::write(&fake_docker, script).unwrap();
-        fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&fake_docker, &script);
 
         let run_wrap = |cmd: &[&str]| {
             let ep = endpoint.clone();
@@ -2791,7 +2808,10 @@ printf '%s\n' "$*" >> "{log}"
         .await
         .unwrap()
         .expect_err("newly pulled image with uncovered VOLUME /data must be refused");
-        assert!(matches!(err, OwnerError::Unlabelled { .. }), "{err:?}");
+        assert!(
+            matches!(&err, OwnerError::Unlabelled { reason } if reason.contains(r#"declares VOLUME "/data""#)),
+            "{err:?}"
+        );
 
         // (b) --pull=always pulls clean image -> executes with --pull=never and immutable ID.
         let rc = run_wrap(&[
