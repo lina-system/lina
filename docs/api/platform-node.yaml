@@ -433,17 +433,32 @@ components:
             not_handed: {type: boolean, default: false, description: The approved input never reached the worker.}
     RegularPoll:
       type: object
-      required: [room, tools, claims, facts]
+      required: [tools, claims, facts]
+      anyOf:
+        - required: [room]
+        - required: [live]
       properties:
         build: {type: string, description: Node build offered for new work.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
-        room: {type: integer, minimum: 0}
+        room: {type: integer, minimum: 0, description: Legacy offer for new work. Ignored when live is present.}
+        live: {$ref: '#/components/schemas/Live'}
         free_gpus: {type: array, items: {type: integer, minimum: 0}}
         tools: {type: array, items: {type: string}}
         failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
         claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
+    Live:
+      type: object
+      description: The latest authenticated capacity report stays in core memory. With live the core renews held claims and makes no room-based placement. Report zero available memory and CPUs under backpressure or drain.
+      required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
+      properties:
+        avail_memory_mib: {type: integer, minimum: 0}
+        avail_cpus: {type: number, minimum: 0}
+        free_gpus: {type: array, items: {type: integer, minimum: 0}}
+        pressure: {type: string, enum: [ok, backpressure, drain]}
+        build_runs: {type: integer, minimum: 0}
+        unrealized_memory_mib: {type: integer, minimum: 0}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]

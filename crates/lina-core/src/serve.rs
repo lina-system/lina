@@ -139,6 +139,7 @@ struct App {
     stall: crate::goals::Stall,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
+    reports: Mutex<node::live::Reports>,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     stops: broadcast::Sender<AgentId>,
     tickets: Tickets,
@@ -329,6 +330,7 @@ pub async fn serve_with_readers(
         spool: core.spool,
         stall: core.stall,
         started: Instant::now(),
+        reports: Mutex::default(),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,

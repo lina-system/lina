@@ -51,11 +51,12 @@ const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
     RETURNING node_id";
-const SEEN: &str = "UPDATE public.nodes SET seen_at = now(),
-        tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
-    WHERE node_id = $1";
-const FACTS: &str =
-    "UPDATE public.nodes SET facts = $2 WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
+const SEEN: &str = "UPDATE public.nodes m SET seen_at = now(), tools = report.tools
+    FROM (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') AS tools
+          FROM unnest($2::text[]) AS tool) AS report
+    WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
+const FACTS: &str = "UPDATE public.nodes SET facts = $2, seen_at = now()
+    WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.node_id, m.failing AS was, m.tools AS working, (
@@ -355,14 +356,44 @@ pub(crate) async fn try_lock_snapshot_cleanup(
 
 pub(crate) async fn last_polls(
     tx: &Transaction<'_>,
-) -> Result<(Vec<Uuid>, Vec<Option<SystemTime>>), StoreError> {
-    let sql = "SELECT node_id, seen_at FROM public.nodes";
-    Ok(tx
-        .query(sql, &[])
-        .await?
-        .iter()
-        .map(|r| (r.get::<_, Uuid>(0), r.get::<_, Option<SystemTime>>(1)))
-        .unzip())
+    contacts: Option<&Contacts>,
+) -> Result<PollTimes, StoreError> {
+    let mut times = PollTimes {
+        ids: vec![],
+        seen: vec![],
+        reported: vec![],
+        revoked: vec![],
+    };
+    let sql = "SELECT node_id, seen_at, token_sha256 IS NOT NULL AND removed_at IS NULL FROM public.nodes";
+    for row in tx.query(sql, &[]).await? {
+        let id = row.get(0);
+        if let Some(all) = contacts
+            && !row.get::<_, bool>(2)
+        {
+            if all.contains_key(&id) {
+                times.revoked.push(MachineId(id));
+            }
+            continue;
+        }
+        let stored: Option<SystemTime> = row.get(1);
+        let report = contacts.and_then(|all| all.get(&id));
+        times.ids.push(id);
+        times.seen.push(match report {
+            Some((at, true)) => Some(*at),
+            _ => stored,
+        });
+        times.reported.push(contacts.is_none() || report.is_some());
+    }
+    Ok(times)
+}
+
+pub(crate) type Contacts = std::collections::HashMap<Uuid, (SystemTime, bool)>;
+
+pub(crate) struct PollTimes {
+    pub ids: Vec<Uuid>,
+    pub seen: Vec<Option<SystemTime>>,
+    pub reported: Vec<bool>,
+    pub revoked: Vec<MachineId>,
 }
 
 pub async fn machine_seen(
@@ -371,9 +402,19 @@ pub async fn machine_seen(
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
+    machine_report(tx, machine, tools, facts, true).await
+}
+
+pub(crate) async fn machine_report(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    facts: &Facts,
+    legacy: bool,
+) -> Result<(), StoreError> {
     lock(tx).await?;
-    tx.execute(SEEN, &[&machine.0, &tools]).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
+    tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
     if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 {
         event(tx, machine.0).await?;
     }
@@ -500,6 +541,16 @@ pub async fn machine_remove<'a>(
     name: &'a str,
     renew: bool,
 ) -> Result<Option<NodeChange<'a>>, StoreError> {
+    Ok(remove_with_id(tx, name, renew)
+        .await?
+        .map(|(_, change)| change))
+}
+
+pub(crate) async fn remove_with_id<'a>(
+    tx: &Transaction<'_>,
+    name: &'a str,
+    renew: bool,
+) -> Result<Option<(MachineId, NodeChange<'a>)>, StoreError> {
     lock(tx).await?;
     let code = renew.then(invite_code);
     let Some(row) = tx
@@ -511,17 +562,20 @@ pub async fn machine_remove<'a>(
     let id = row.get(0);
     let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
     event(tx, id).await?;
-    Ok(Some(match code {
-        Some(code) => NodeChange::Renewed {
-            recovered_runs,
-            invite: NodeInvite {
-                name,
-                code,
-                expires_in: INVITE_LIFE.as_secs(),
+    Ok(Some((
+        MachineId(id),
+        match code {
+            Some(code) => NodeChange::Renewed {
+                recovered_runs,
+                invite: NodeInvite {
+                    name,
+                    code,
+                    expires_in: INVITE_LIFE.as_secs(),
+                },
             },
+            None => NodeChange::Removed { recovered_runs },
         },
-        None => NodeChange::Removed { recovered_runs },
-    }))
+    )))
 }
 
 pub async fn machine_by_token(
@@ -906,7 +960,9 @@ pub struct Machine {
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
 /// name the node and the GPU of each running run (`goals::runs_running`).
 const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
-        floor(extract(epoch FROM m.seen_at))::bigint,
+        CASE WHEN $3::jsonb IS NULL THEN floor(extract(epoch FROM m.seen_at))::bigint
+            WHEN m.token_sha256 IS NOT NULL AND $3 ? m.node_id::text THEN ($3->>m.node_id::text)::bigint
+            WHEN m.seen_at >= to_timestamp(($3->>'started')::double precision) THEN floor(extract(epoch FROM m.seen_at))::bigint END,
         coalesce((m.facts->>'slots')::int, 0),
         (SELECT count(*) FROM unnest($1::uuid[]) AS r(node) WHERE r.node = m.node_id),
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
@@ -969,10 +1025,17 @@ pub async fn names(
 }
 
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
+    machines_with_contacts(tx, None).await
+}
+
+pub(crate) async fn machines_with_contacts(
+    tx: &Transaction<'_>,
+    contacts: Option<&Value>,
+) -> Result<Vec<Machine>, StoreError> {
     expire_sign_ins(tx, None).await?;
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =
         goals::runs_running(tx).await?.into_iter().unzip();
-    let rows = tx.query(MACHINES, &[&nodes, &gpus]).await?;
+    let rows = tx.query(MACHINES, &[&nodes, &gpus, &contacts]).await?;
     Ok(rows
         .iter()
         .map(|r| Machine {

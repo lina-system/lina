@@ -74,7 +74,10 @@ pub(super) fn routes() -> Router<Arc<App>> {
 }
 
 async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
-    let machines = app.shared(async |tx| nodes::machines(tx).await).await?;
+    let contacts = app.reports.lock().await.timestamps();
+    let machines = app
+        .shared(async |tx| nodes::machines_with_contacts(tx, Some(&contacts)).await)
+        .await?;
     Ok(tagged_stamped(&headers, json!({"nodes": machines})))
 }
 
@@ -182,10 +185,12 @@ async fn node_remove(
     if !fields.is_empty() {
         return Err(invalid());
     }
-    let change = app
-        .shared(async |tx| nodes::machine_remove(tx, &name, renew).await)
+    let mut reports = app.reports.lock().await;
+    let (id, change) = app
+        .shared(async |tx| nodes::remove_with_id(tx, &name, renew).await)
         .await?
         .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
+    reports.forget(id);
     Ok(Json(json!(change)))
 }
 

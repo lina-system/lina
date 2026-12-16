@@ -170,11 +170,11 @@ fn open_sql() -> &'static str {
         let gpu_ready = gpu_ready_sql("m", "t.needs->'joined'", "$4", "r");
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
-        floor(extract(epoch FROM now() - n.seen_at))::bigint AS quiet_seconds,
+        (NOT n.reported AND n.seen_at IS NULL OR n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2)) AS node_quiet,
+        floor(extract(epoch FROM now() - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-        JOIN unnest($5::uuid[], $6::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id,
+        JOIN unnest($5::uuid[], $6::timestamptz[], $7::boolean[]) AS n(node_id, seen_at, reported) ON n.node_id = r.node_id,
         public.nodes m
     WHERE m.node_id = $3 AND r.state = 'running'
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
@@ -182,8 +182,8 @@ fn open_sql() -> &'static str {
       AND {fit}
       AND {gpu_ready}
       AND (r.lease_until < now() - make_interval(secs => $2)
-               AND n.seen_at < now() - make_interval(secs => $2)
-           OR (n.seen_at IS NULL OR n.seen_at > r.lease_until)
+               AND (NOT n.reported AND n.seen_at IS NULL OR n.seen_at < now() - make_interval(secs => $2))
+           OR n.reported AND (n.seen_at IS NULL OR n.seen_at > r.lease_until)
                AND r.lease_until < now() - least(greatest(make_interval(secs => $2),
                    r.lease_until - r.state_at), interval '12 hours'))
     ORDER BY r.lease_until FOR UPDATE OF r SKIP LOCKED LIMIT 1"
@@ -317,13 +317,13 @@ const RECOVERED: &str = "SELECT successor.run_id
           AND d.data @> jsonb_build_object('choice', 'requeue',
               'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds,
+        floor(extract(epoch FROM $1::timestamptz - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
-      AND n.seen_at < $1 - make_interval(secs => $2)
+      AND coalesce(n.seen_at, r.lease_until) < $1 - make_interval(secs => $2)
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         t.brief AS task_brief
@@ -863,13 +863,33 @@ pub async fn run_take(
     hold: Duration,
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
+    take_with_contacts(tx, machine, tools, free_gpus, hold, lease, None).await
+}
+
+pub(crate) async fn take_with_contacts(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    free_gpus: &[u32],
+    hold: Duration,
+    lease: Duration,
+    contacts: Option<&nodes::Contacts>,
+) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let (ids, seen) = nodes::last_polls(tx).await?;
+    let times = nodes::last_polls(tx, contacts).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
-            &[&tools, &hold.as_secs_f64(), &machine.0, &free, &ids, &seen],
+            &[
+                &tools,
+                &hold.as_secs_f64(),
+                &machine.0,
+                &free,
+                &times.ids,
+                &times.seen,
+                &times.reported,
+            ],
         )
         .await?
     else {
@@ -1248,15 +1268,24 @@ pub async fn runs_recover_quiet(
     now: SystemTime,
     hold: Duration,
 ) -> Result<(), StoreError> {
+    recover_with_contacts(tx, now, hold, None).await.map(|_| ())
+}
+
+pub(crate) async fn recover_with_contacts(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    hold: Duration,
+    contacts: Option<&nodes::Contacts>,
+) -> Result<Vec<MachineId>, StoreError> {
     lock(tx).await?;
-    let (ids, seen) = nodes::last_polls(tx).await?;
+    let times = nodes::last_polls(tx, contacts).await?;
     for row in tx
-        .query(QUIET, &[&now, &hold.as_secs_f64(), &ids, &seen])
+        .query(QUIET, &[&now, &hold.as_secs_f64(), &times.ids, &times.seen])
         .await?
     {
         recover_quiet(tx, &row).await?;
     }
-    Ok(())
+    Ok(times.revoked)
 }
 
 pub(crate) async fn runs_recover_revoked(
