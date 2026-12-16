@@ -47,34 +47,70 @@ fn load(kept: &Path, id: Uuid) -> Option<Handle> {
     (handle.id == id).then_some(handle)
 }
 
-fn prune(kept: &Path) {
-    let (age, limit) = super::retention();
-    let mut records: Vec<_> = fs::read_dir(kept.join("remote"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            let id = Uuid::parse_str(path.file_stem()?.to_str()?).ok()?;
-            let created = super::stored(kept, id).metadata().ok()?.modified().ok()?;
-            Some((created, id))
-        })
-        .collect();
-    records.sort_unstable();
-    let mut size = super::store_size(kept);
-    for (created, id) in records {
-        let expired = created.elapsed().is_ok_and(|d| d > age);
-        if !expired && size <= limit {
-            break;
-        }
-        if let Some(handle) = load(kept, id)
-            && (expired || handle.after.is_some())
-        {
-            discard(kept, &handle);
-            let _ = fs::remove_file(record(kept, id));
-            size = super::store_size(kept);
+#[derive(Serialize, Deserialize)]
+pub struct Inventory {
+    pub snapshots: Vec<Uuid>,
+    pub expired: Vec<Uuid>,
+    pub bytes: u64,
+    pub limit: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Retention {
+    Remove(Uuid),
+    Fit,
+    Retry,
+}
+
+fn expired(kept: &Path, id: Uuid) -> Option<bool> {
+    let created = super::stored(kept, id).metadata().ok()?.modified().ok()?;
+    Some(created.elapsed().is_ok_and(|d| d > super::retention().0))
+}
+
+impl Inventory {
+    pub fn read(folder: &Path) -> Self {
+        let kept = folder.join(super::FOLDER);
+        let snapshots: Vec<_> = fs::read_dir(kept.join("remote"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                if path.extension()? != "json" {
+                    return None;
+                }
+                Uuid::parse_str(path.file_stem()?.to_str()?).ok()
+            })
+            .collect();
+        let expired = snapshots
+            .iter()
+            .copied()
+            .filter(|id| expired(&kept, *id) == Some(true))
+            .collect();
+        Self {
+            snapshots,
+            expired,
+            bytes: super::store_size(&kept),
+            limit: super::retention().1,
         }
     }
+}
+
+pub fn remove(folder: &Path, id: Uuid) -> bool {
+    let kept = folder.join(super::FOLDER);
+    let Some(handle) = load(&kept, id) else {
+        return false;
+    };
+    discard(&kept, &handle);
+    !super::stored(&kept, id).exists() && fs::remove_file(record(&kept, id)).is_ok()
+}
+
+pub(crate) fn caps() -> Caps {
+    let mut caps = Caps::from_env();
+    // A single copy that cannot fit must not evict the entire history first.
+    caps.bytes = caps.bytes.min(super::retention().1);
+    caps
 }
 
 impl Operation {
@@ -106,16 +142,13 @@ impl Operation {
                     .iter()
                     .map(|p| resolve(p, &home, &place))
                     .collect::<Option<_>>()?;
-                let local = Caps::from_env();
+                let local = caps();
                 let caps = Caps {
                     files: files.min(local.files),
                     bytes: bytes.min(local.bytes),
                 };
                 let handle = within(Target::Files(&paths), &place, caps).ok()??;
-                prune(kept);
-                if super::store_size(kept) > super::retention().1
-                    || write_json(&record(kept, handle.id), &handle).is_err()
-                {
+                if write_json(&record(kept, handle.id), &handle).is_err() {
                     discard(kept, &handle);
                     return None;
                 }
@@ -136,6 +169,9 @@ impl Operation {
                 })
             }
             Self::Undo { id } => {
+                if expired(kept, id)? {
+                    return None;
+                }
                 let handle = load(kept, id)?;
                 match restore(kept, &handle) {
                     Ok(()) => {

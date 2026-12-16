@@ -66,6 +66,36 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /snapshots/retention:
+    post:
+      operationId: nodeSnapshotRetention
+      description: A joined node reports its SSH snapshots and actual stored bytes. Remove only the returned snapshot after its removal has committed, then measure again. Retry leaves the store intact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [snapshots, expired, bytes, limit]
+              properties:
+                snapshots: {type: array, items: {type: string, format: uuid}}
+                expired: {type: array, items: {type: string, format: uuid}}
+                bytes: {type: integer, minimum: 0}
+                limit: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The store fits, a retry is needed or one removal has committed.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {type: string, enum: [fit, retry]}
+                  - type: object
+                    required: [remove]
+                    properties:
+                      remove: {type: string, format: uuid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /snapshots/next:
     post:
       operationId: nodeNextSnapshot

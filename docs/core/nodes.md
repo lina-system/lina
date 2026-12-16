@@ -119,6 +119,10 @@ After losing its local store, the same authenticated node can call `GET /api/lin
 
 For a plain SSH command, the joined node waits on `POST /api/lina/node/snapshots/next` with its node token (lina#720). The core sends literal paths for a simple `rm`, `cp`, `mv` or redirected `echo` or `printf`. The node resolves relative paths from its home directory and keeps the files under `kept` in its own node folder. It reports the snapshot ID before the command runs and fingerprints when the command ends. Only that node receives a request to undo the snapshot. This exchange carries neither file contents nor shell commands.
 
+The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
+
+The core records each removal before the node deletes the copy. Expired copies go first. If the store is still over its limit, the node removes the oldest completed copy and measures again. Files shared with a remaining copy stay available. Undo stops at expiry even if cleanup is pending. While the node is offline, the core can record expiry but the files remain on the node. On reconnect the node can retrieve the same removal decision even if a previous reply was lost.
+
 ## Joining and polling
 
 1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.

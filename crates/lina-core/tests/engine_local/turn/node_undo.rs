@@ -4,9 +4,9 @@ use lina_core::{
     store::{AgentId, Store},
 };
 
-#[tokio::test]
-async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
-    let c = TurnCtx::with_server("node_undo", &[], crate::server::owner_args).await;
+const NODE_TOKEN: &str = "test-only-node-undo";
+
+async fn joined(c: &TurnCtx) -> (std::path::PathBuf, Store, nodes::MachineId) {
     let node = fs::canonicalize(std::env::temp_dir())
         .unwrap()
         .join(format!("lina-node-undo-{}", Uuid::new_v4()));
@@ -14,7 +14,7 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
     let folder = node.join(".lina-node");
     fs::create_dir(&folder).unwrap();
     let store = Store::connect(&c.database.app_dsn(), 2).await.unwrap();
-    let token = "test-only-node-undo";
+    let token = NODE_TOKEN;
     let machine = store
         .shared(async |tx| {
             nodes::machine_invite(
@@ -37,6 +37,29 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
         json!({"core":address,"token":token,"room":1}).to_string(),
     )
     .unwrap();
+    (node, store, machine)
+}
+
+fn start_node(node: &std::path::Path, limit: u64) -> tokio::process::Child {
+    let folder = node.join(".lina-node");
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        .arg("run")
+        .arg(&folder)
+        .arg("--os-only")
+        .env("HOME", node)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LINA_KEEP_MOST_BYTES", "16")
+        .env("LINA_KEEP_STORE_BYTES", limit.to_string())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
+    let c = TurnCtx::with_server("node_undo", &[], crate::server::owner_args).await;
+    let (node, store, machine) = joined(&c).await;
+    let folder = node.join(".lina-node");
     let unauthenticated = client()
         .post(format!("{}/node/snapshots/next", api(&c.core)))
         .json(&Value::Null)
@@ -44,16 +67,8 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
         .await
         .unwrap();
     assert_eq!(unauthenticated.status(), 401);
-    let mut process = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
-        .arg("run")
-        .arg(&folder)
-        .arg("--os-only")
-        .env("HOME", &node)
-        .env("PATH", "/usr/bin:/bin")
-        .env("LINA_KEEP_MOST_BYTES", "16")
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let start = || start_node(&node, 8);
+    let mut process = start();
     wait_until("joined node polled", async || {
         c.scalar::<bool>(
             "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
@@ -123,8 +138,10 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
     }
     assert!(c.on_person().await.is_empty());
     fs::write(node.join("large"), [1; 32]).unwrap();
+    fs::write(node.join("over-store"), [2; 12]).unwrap();
     for (name, cmd) in [
         ("large", "ssh files.invalid 'rm -rf ~/large'"),
+        ("over-store", "ssh files.invalid 'rm -rf ~/over-store'"),
         ("missing", "ssh missing.invalid 'echo next > ~/edited'"),
         ("away", "ssh files.invalid 'rm -rf ~/edited'"),
     ] {
@@ -138,12 +155,147 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
         c.post(name).await;
         assert_card(&c.stand_in, name);
     }
+    use lina_core::permissions::{decision, keep};
+    let snapshot: Uuid = c.scalar("SELECT (undo->>'snapshot')::uuid FROM permissions.decisions WHERE undo ? 'ssh_node' AND spent_by IS NULL", &[]).await;
+    let saved = keep::stored(&folder.join(keep::FOLDER), snapshot);
+    assert!(saved.exists());
+    let expired = i64::MAX / 2;
+    for _ in 0..2 {
+        decision::sweep(&store, &c.core.home.join(keep::FOLDER), expired).await;
+    }
+    let removals = "SELECT count(*) FROM permissions.decisions k JOIN permissions.decisions r ON r.decision_id=k.spent_by WHERE k.undo->>'snapshot'=$1 AND r.kind='removed'";
+    assert_eq!(c.scalar::<i64>(removals, &[&snapshot.to_string()]).await, 1);
+    assert!(saved.exists());
+    let mut restarted = start();
+    wait_until("idle node collected its expired copy", async || {
+        (!saved.exists()).then_some(())
+    })
+    .await;
+    restarted.kill().await.unwrap();
+    assert_eq!(fs::read_to_string(node.join("edited")).unwrap(), "later");
+    assert_eq!(c.scalar::<i64>(removals, &[&snapshot.to_string()]).await, 1);
     fs::remove_dir_all(&node).unwrap();
     let cards = c.on_person().await;
-    assert_eq!(cards.len(), 3, "{cards:?}");
+    assert_eq!(cards.len(), 4, "{cards:?}");
     assert!(
         cards
             .iter()
             .all(|row| row["todo"]["approval"]["code"] == "unkept")
     );
+}
+
+#[tokio::test]
+async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
+    use lina_core::permissions::keep::{
+        self,
+        remote::{Inventory, Operation, Outcome},
+    };
+    let c = TurnCtx::with_server("ssh_retention", &[], crate::server::owner_args).await;
+    let (node, _store, machine) = joined(&c).await;
+    let folder = node.join(".lina-node");
+    let kept = folder.join(keep::FOLDER);
+    let mut copies = Vec::new();
+    for (name, text) in [
+        ("first", "shared"),
+        ("second", "unique"),
+        ("third", "shared"),
+        ("last", "fourth"),
+    ] {
+        let file = node.join(name);
+        fs::write(&file, text).unwrap();
+        let Outcome::Kept { id, .. } = (Operation::Take {
+            user: None,
+            paths: vec![file.display().to_string()],
+            files: 8,
+            bytes: 64,
+        })
+        .run(&folder) else {
+            panic!("take {name}")
+        };
+        fs::remove_file(&file).unwrap();
+        let Outcome::Finished { after } = (Operation::Finish { id }).run(&folder) else {
+            panic!("finish {name}")
+        };
+        let undo = json!({"ssh_node":machine.0,"snapshot":id,"after":after});
+        let decision: i64 = c.scalar("INSERT INTO permissions.decisions(agent_id,kind,what,choice,undo) VALUES('alpha','kept',$1,'kept',$2) RETURNING decision_id", &[&name,&undo]).await;
+        copies.push((id, decision));
+    }
+    let url = format!("{}/node/snapshots/retention", api(&c.core));
+    let check = async |inventory: &Inventory| {
+        exchange(client().post(&url).bearer_auth(NODE_TOKEN).json(inventory)).await
+    };
+    let undo = async |decision: i64| {
+        exchange(
+            client()
+                .post(format!("{}/decisions/{decision}/undo", api(&c.core)))
+                .header("x-forwarded-for", crate::server::OWNER_ADDRESS),
+        )
+        .await
+        .0
+    };
+    let mut before = Inventory::read(&folder);
+    assert_eq!(before.bytes, 18);
+    before.limit = 12;
+    let mut process = start_node(&node, 64);
+    wait_until("node available for undo", async || {
+        c.scalar::<bool>(
+            "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
+            &[&machine.0],
+        )
+        .await
+        .then_some(())
+    })
+    .await;
+    c.owner.batch_execute("BEGIN").await.unwrap();
+    c.owner
+        .query_one(
+            "SELECT decision_id FROM permissions.decisions WHERE decision_id=$1 FOR UPDATE",
+            &[&copies[3].1],
+        )
+        .await
+        .unwrap();
+    let restoring = undo(copies[3].1);
+    tokio::pin!(restoring);
+    let race = async {
+        wait_until("undo waits for its copy",async || c.scalar::<bool>("SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))", &[]).await.then_some(())).await;
+        assert_eq!(check(&before).await, (200, json!("retry")));
+        let mut same = Inventory::read(&folder);
+        same.expired.push(copies[3].0);
+        assert_eq!(check(&same).await, (200, json!("retry")));
+        c.owner.batch_execute("COMMIT").await.unwrap();
+    };
+    let (status, ()) = tokio::join!(restoring, race);
+    assert_eq!(status, 200);
+    assert_eq!(check(&before).await, (200, json!("retry")));
+    let mut fresh = Inventory::read(&folder);
+    assert_eq!(fresh.bytes, 12);
+    fresh.limit = 12;
+    assert_eq!(check(&fresh).await, (200, json!("fit")));
+    fresh.limit = 6;
+    c.owner.batch_execute("CREATE FUNCTION reject_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$; CREATE CONSTRAINT TRIGGER reject_removal AFTER INSERT ON permissions.decisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind='removed') EXECUTE FUNCTION reject_removal()").await.unwrap();
+    assert_eq!(check(&fresh).await.0, 500);
+    assert!(keep::stored(&kept, copies[0].0).exists());
+    let removed = "SELECT count(*) FROM permissions.decisions WHERE kind='removed'";
+    assert_eq!(c.scalar::<i64>(removed, &[]).await, 0);
+    c.owner
+        .batch_execute("DROP TRIGGER reject_removal ON permissions.decisions")
+        .await
+        .unwrap();
+    for (id, decision) in &copies[..2] {
+        let reply = (200, json!({"remove":id}));
+        assert_eq!(check(&fresh).await, reply);
+        assert_eq!(check(&fresh).await, reply);
+        assert!(keep::stored(&kept, *id).exists());
+        assert_eq!(undo(*decision).await, 409);
+        assert!(keep::remote::remove(&folder, *id));
+        fresh = Inventory::read(&folder);
+        fresh.limit = 6;
+    }
+    assert_eq!(fresh.bytes, 6);
+    assert_eq!(check(&fresh).await, (200, json!("fit")));
+    assert_eq!(c.scalar::<i64>(removed, &[]).await, 2);
+    assert_eq!(undo(copies[2].1).await, 200);
+    assert_eq!(fs::read_to_string(node.join("third")).unwrap(), "shared");
+    process.kill().await.unwrap();
+    fs::remove_dir_all(node).unwrap();
 }

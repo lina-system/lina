@@ -354,7 +354,7 @@ impl Host<'_> {
             .await
             .ok()??;
         let user = host.rsplit_once('@').map(|(user, _)| user.to_owned());
-        let keep::Caps { files, bytes } = keep::Caps::from_env();
+        let keep::Caps { files, bytes } = keep::remote::caps();
         let Outcome::Kept { id, paths } = self
             .store
             .copies

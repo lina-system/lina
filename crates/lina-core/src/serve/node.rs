@@ -749,6 +749,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/poll", post(poll))
         .merge(kept::routes())
         .route("/snapshots/next", post(next_snapshot))
+        .route("/snapshots/retention", post(snapshot_retention))
         .route("/runs/{run}/activity", post(append_activity))
         .merge(check::routes())
         .route("/runs/{run}/read", post(worker_read))
@@ -795,6 +796,18 @@ where
             .ok_or_else(unauthorized)?;
         Ok(Self(machine))
     }
+}
+
+async fn snapshot_retention(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Json(inventory): Json<crate::permissions::keep::remote::Inventory>,
+) -> JsonRes<crate::permissions::keep::remote::Retention> {
+    app.shared(async |tx| {
+        crate::permissions::decision::retain_on_node(tx, machine.0, &inventory).await
+    })
+    .await
+    .map(Json)
 }
 
 async fn next_snapshot(
