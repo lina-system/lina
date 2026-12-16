@@ -680,6 +680,8 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            /** @description For a goal message, send the agent ID selected with the goal in the URL. Keep both values on every retry. A new message returns 409 goal_unavailable without posting if the goal is no longer open or belongs to another agent. A repeat of an ID already accepted for this agent and goal returns duplicate even after the goal closes or moves. If omitted, the server can check the destination only from its first lookup for this request. Omit for ordinary chat and to-do replies. */
+            expected_agent?: string;
             goal_source?: components["schemas"]["GoalSourceSelection"];
             /**
              * Format: uuid

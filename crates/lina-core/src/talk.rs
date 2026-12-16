@@ -154,7 +154,14 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
+    pub(crate) direct_goal: bool,
     pub(crate) clarification: bool,
+}
+
+impl Target {
+    pub(crate) fn goal(&self) -> Option<Uuid> {
+        self.item.filter(|_| self.direct_goal)
+    }
 }
 
 pub struct Turn {
@@ -646,6 +653,17 @@ pub(crate) async fn insert_carried(
     .await
 }
 
+pub(crate) async fn accepted_goal(
+    store: &Store,
+    agent: &AgentId,
+    id: Uuid,
+    goal: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    store.scoped(agent,async |tx| {
+        Ok(tx.query_opt("SELECT conversation_id::uuid FROM talk.messages WHERE uid=$1 AND agent_id=$2 AND speaker='owner' AND native#>>'{ref,kind}'='item' AND native#>>'{ref,id}'=$3", &[&opening(agent,id), &agent.as_str(), &goal.to_string()]).await?.map(|row|row.get(0)))
+    }).await
+}
+
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,
 /// so asking memory first leaves no moment in which neither holds it.
 pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
@@ -702,6 +720,9 @@ pub(crate) async fn admit(
                 }
                 None => None,
             };
+            if let Some(id)=target.goal() && !goal::lock_destination(tx, id, conversation).await? {
+                return Ok(Admission::UnavailableGoal);
+            }
             let mut native = pointing(target.item);
             if let Some(source) = &input.source {
                 // Take the goal writers' lock before checking the destination. A source instruction never answers a card.

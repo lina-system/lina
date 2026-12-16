@@ -570,6 +570,10 @@ export class SyntheticSource implements Source {
     return okData(routine);
   }
 
+  async freshGoals(agent: string): Promise<Items["items"]> {
+    return this.tokenRefused ? [] : this.scene.rows.filter(row => row.kind === "goal" && row.agent === agent && !closedItem(row));
+  }
+
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };

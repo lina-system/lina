@@ -188,6 +188,65 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(agent.mock.calls[0][1].parts.map(part => part.type)).toEqual(["image"]);
   });
 
+  test("a goal that closes before an ID conflict keeps the draft without a second send", async () => {
+    const source = new ClosingGoal({ todoList: true }), gate = openGate();
+    const item = vi.spyOn(source, "talk").mockImplementationOnce(async () => {
+      await gate.promise;
+      return { ok: false, status: 409, code: "id_in_use" };
+    });
+    const agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    await talk.findByTestId("attach-picture");
+    send(talk, "초안");
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    source.closeGoal("G1");
+    await act(async () => { await view.store.refresh(); });
+    await act(async () => gate.open());
+    await waitFor(() => expect(field(talk).value).toBe("초안"));
+    expect(talk.getByTestId("attach-picture")).toBeTruthy();
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal moved before the list updates cannot take a second send after an ID conflict", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockImplementationOnce(async () => {
+      source.scene.rows.find(row => row.id === "G1")!.agent = "ag-2";
+      return { ok: false, status: 409, code: "id_in_use" };
+    });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "초안");
+    await waitFor(() => expect(field(talk).value).toBe("초안"));
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test.each(["goal_unavailable", "id_in_use"])("a conflict and a lost reply keep the goal, agent and attachment after %s", async code => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk")
+      .mockResolvedValueOnce({ ok: false, status: 409, code: "id_in_use" })
+      .mockResolvedValueOnce({ ok: false, status: 0, code: null })
+      .mockResolvedValueOnce({ ok: false, status: 409, code });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    await talk.findByTestId("attach-picture");
+    send(talk, "초안");
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(field(talk).value).toBe("초안"));
+    expect(talk.getByTestId("attach-picture")).toBeTruthy();
+    expect(item.mock.calls.map(([goal]) => goal)).toEqual(["G1", "G1", "G1"]);
+    const [[, first], [, next], [, retry]] = item.mock.calls;
+    expect(first.expected_agent).toBe("ag-1");
+    expect(next.id).not.toBe(first.id);
+    expect(next).toEqual({ ...first, id: next.id });
+    expect(retry).toEqual(next);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
   test("choosing ordinary chat clears the goal restored by a late refusal", async () => {
     const source = new ClosingGoal({ todoList: true }), gate = openGate();
     source.scene.rows.find(row => row.id === "G4")!.state = "running";
@@ -310,6 +369,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     send(talk, "다음 질문");
     await waitFor(() => expect(agent).toHaveBeenCalledOnce());
     expect(agent.mock.calls[0][1].goal_source).toBeUndefined();
+    expect(agent.mock.calls[0][1].expected_agent).toBeUndefined();
   });
 
   test("a send nobody answered is tried again under the same id, to the same goal, and never to the agent", async () => {
@@ -479,7 +539,7 @@ describe("an ordinary chat turn around a message to a goal", () => {
   });
 
   test("a goal send not in the history yet is drawn where it was sent, before a chat message and reply that came after it", () => {
-    const sent: GoalSend = { key: "g1", goal: "G1", message: "깨지는 변경은 맨 위에 올려 주세요", attached: NO_ATTACHED, request: { parts: [{ type: "text", text: "깨지는 변경은 맨 위에 올려 주세요" }], after_this: false, id: "00000000-0000-4000-8000-000000000001" }, state: "unsent", at: 150, after: "m_a0" };
+    const sent: GoalSend = { key: "g1", goal: "G1", message: "깨지는 변경은 맨 위에 올려 주세요", attached: NO_ATTACHED, request: { expected_agent: "ag-1", parts: [{ type: "text", text: "깨지는 변경은 맨 위에 올려 주세요" }], after_this: false, id: "00000000-0000-4000-8000-000000000001" }, state: "unsent", at: 150, after: "m_a0" };
     const earlier = [line("a", true, "어디까지 왔어요?", "m_u0"), line("b", false, "정리하는 중이에요.", "m_a0")];
     const local: ThreadLine[] = [{ key: "t1-mine", mine: true, text: "오늘 점심은 뭐예요?", at: 200, state: "done" }, { key: "t1", mine: false, text: "김밥이에요.", at: 201, state: "done" }];
     expect(withGoalSends([...earlier, ...local], [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "g1", "t1-mine", "t1"]);

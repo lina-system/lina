@@ -296,6 +296,15 @@ pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<()
     Ok(())
 }
 
+pub(crate) async fn lock_destination(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    tx.execute(crate::events::LOCK, &[]).await?;
+    Ok(tx.query_opt("SELECT FROM goals.goals WHERE goal_id=$1 AND conversation_id=$2 AND agent=public.lina_current_agent() AND state='open' FOR UPDATE", &[&id, &conversation]).await?.is_some())
+}
+
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {
     Ok(tx
         .query_opt(OF_CONVERSATION, &[&conv])
