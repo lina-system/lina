@@ -132,9 +132,12 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
     const itemTitle = item ? storedTitle(item.title) : null;
     const open = lines.flatMap((each, at) => (at >= index || taken.has(at) || closed.has(at) || moved.has(at) || !each.asked ? [] : itemTitle ? (storedTitle(each.asked.content) === itemTitle ? [at] : []) : (each.asked.state === "answered" && line.mine ? [at] : [])));
     // The core lists the card of a call at the approval floor before the call's own entry (lina#312): with none above
-    // it, the card takes the next entry of its title (lina#551).
+    // it, the card takes the next entry of its title (lina#551). The history and the item list are read apart, so an
+    // answered entry may meet a card the list still holds as waiting: it settles that card only when it is the
+    // approval's own, which the core's words for it tell (lina#323).
+    const own = (entry: Asked) => entry.approval && item?.kind === "todo" && entry.question === item.todo.approval?.words.text;
     const asked = open.find((at) => lines[at].asked?.state !== "answered") ?? (!item || !item.on_person ? open[0] : undefined)
-      ?? (itemTitle ? lines.findIndex((each, at) => at > index && !closed.has(at) && !moved.has(at) && each.asked && storedTitle(each.asked.content) === itemTitle && (each.asked.state !== "answered" || !item?.on_person)) : -1);
+      ?? (itemTitle ? lines.findIndex((each, at) => at > index && !closed.has(at) && !moved.has(at) && each.asked && storedTitle(each.asked.content) === itemTitle && (each.asked.state !== "answered" || !item?.on_person || own(each.asked))) : -1);
     if (asked < 0) return;
     // A question that went ahead on its recommendation is drawn as its card, still answerable, and so is one whose card
     // holds another answer than the history kept, the person's correction of that default (lina#709).

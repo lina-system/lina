@@ -314,7 +314,7 @@ describe("todos, cards, goals, and agents", () => {
     const approval = makeTodo({ id: "ap", title: "find -delete", todo: { options: ["approve", "reject"], judgement: true, approval: approvalOf("find-delete") } });
     const ended = (open: TodoItem, answer: string) => makeTodo({ ...open, state: "done", on_person: false, todo: { ...open.todo, answer, answered_by: "person" } });
     const card = (n: number, id: string) => ({ role: "assistant", content: "", timestamp: 100 + n, id: `m_c${n}`, ref: { kind: "item", id } });
-    const entry = (n: number, role: string, of: TodoItem, answer: string | null) => ({ role, content: of.title, timestamp: 100 + n, id: `call_${n}`, question: q(answer === null ? "unanswered" : "answered", answer) });
+    const entry = (n: number, role: string, of: TodoItem, answer: string | null) => ({ role, content: of.title, timestamp: 100 + n, id: `call_${n}`, question: q(answer === null ? "unanswered" : "answered", answer), ...(of.todo.approval ? { target: of.todo.approval.target, words: of.todo.approval.words } : {}) });
     for (const [role, open, answer] of [["approval", approval, "approve"], ["clarify", lapsed, "빨강"]] as const) {
       for (const listed of [(asked: unknown) => [card(1, open.id), asked], (asked: unknown) => [asked, card(1, open.id)]]) {
         expect(parts(listed(entry(2, role, open, null)), [open])).toEqual([`card:${open.id}`]);
@@ -325,6 +325,11 @@ describe("todos, cards, goals, and agents", () => {
     const again = makeTodo({ ...approval, id: "ap-2" });
     const twice = [card(1, approval.id), entry(2, "approval", approval, "reject"), { role: "assistant", content: "하지 않았어요.", timestamp: 103, id: "a1" }, card(4, again.id), entry(5, "approval", again, null)] as M[];
     expect(parts(twice, [ended(approval, "reject"), again])).toEqual(["asked:reject", "하지 않았어요.", `card:${again.id}`]);
+    // The history is read after the answer and the item list before it: the approval's own entry settles its card.
+    expect(parts([card(1, approval.id), entry(2, "approval", approval, "approve")], [approval])).toEqual(["asked:approve"]);
+    // A to-do no call asked keeps its card when a question of the same words is answered after it.
+    const told = makeTodo({ id: "told", title: lapsed.title });
+    expect(parts([card(1, told.id), entry(2, "clarify", lapsed, "빨강"), card(3, answeredTodo.id)], [told, answeredTodo])).toEqual([`card:${told.id}`, "asked:빨강"]);
   });
 
   test("goal-ask codes map to app labels everywhere", () => {
