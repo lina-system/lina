@@ -727,6 +727,28 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_is_offered_the_entry_skill_of_each_kit_it_can_plan() {
+        let home = home_with(&[]);
+        let offered = skills::goal_index(&home, "lead");
+        let got: Vec<_> = ["research-report", "operations-change"]
+            .into_iter()
+            .map(|entry| {
+                let task = json!({"kind": "other", "repo": null, "proof": [{"kind": "file", "what": "a report"}], "skills": [entry]});
+                (entry, planned(&home, task).map(|t| t.skills))
+            })
+            .collect();
+        std::fs::remove_dir_all(&home).unwrap();
+        for (entry, planned) in got {
+            assert!(
+                offered.contains_key(entry),
+                "{entry} is not offered: {offered:?}"
+            );
+            assert_eq!(planned, Ok(vec![entry.to_owned()]));
+        }
+        assert!(!offered.contains_key("recall"), "{offered:?}");
+    }
+
+    #[test]
     fn a_skill_the_task_s_run_would_not_get_is_refused() {
         let home = home_with(&[]);
         let refusals = [
