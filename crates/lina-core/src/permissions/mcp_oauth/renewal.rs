@@ -1,0 +1,242 @@
+use super::*;
+use axum::extract::State;
+use std::{path::PathBuf, time::Duration};
+
+struct Provider {
+    home: PathBuf,
+    rt: McpOAuthRuntime,
+    record: GrantRecord,
+    calls: Arc<Calls>,
+}
+
+async fn refresh(State(c): State<Arc<Calls>>) -> axum::response::Response {
+    match c.refresh.fetch_add(1, SeqCst) {
+        0 => Json(json!({"access_token":"renewed-value","expires_in":30})).into_response(),
+        1 => StatusCode::BAD_REQUEST.into_response(),
+        _ => Json(json!({"access_token":"expired-value","expires_in":0})).into_response(),
+    }
+}
+
+async fn list(
+    State(c): State<Arc<Calls>>,
+    headers: HeaderMap,
+    Json(req): Json<Value>,
+) -> axum::response::Response {
+    c.calls.fetch_add(1, SeqCst);
+    if req["method"] != "resources/list" || req["params"]["cursor"] != "saved-position" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    if req["id"] == 5 && headers["authorization"] == "Bearer initial-value" {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if req["id"] == 4 {
+        let ready = stream::once(async {
+            Event::default().json_data(json!({"method":"notifications/progress"}))
+        });
+        let result = stream::once(async move {
+            c.release.notified().await;
+            Event::default()
+                .json_data(json!({"id":4,"result":{"resources":[],"nextCursor":"stream-position"}}))
+        });
+        return Sse::new(ready.chain(result)).into_response();
+    }
+    if req["id"] == 3 {
+        c.started.notify_one();
+        c.release.notified().await;
+    } else if headers["authorization"] != "Bearer renewed-value" || req["id"] == 2 {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(json!({"jsonrpc":"2.0","id":req["id"],"result":{"resources":[],"nextCursor":"new-position"}})).into_response()
+}
+
+impl Provider {
+    async fn start() -> Self {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&home).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(Calls::default());
+        let mock = Router::new()
+            .route("/token", post(refresh))
+            .route("/mcp", post(list))
+            .with_state(calls.clone());
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let rt = McpOAuthRuntime::new(home.clone());
+        rt.proxy.start().await.unwrap();
+        let url = format!("{base}/mcp");
+        fs::write(
+            home.join("mcp.json"),
+            json!({"mcpServers":{"library":{"url":url,"auth":"oauth"}}}).to_string(),
+        )
+        .unwrap();
+        let key = GrantKey::new("alpha", "library", "default");
+        let record = GrantRecord {
+            grant_id: rt.store.ensure_grant_id(&key).unwrap(),
+            key,
+            upstream_url: url,
+            token_endpoint: Some(format!("{base}/token")),
+            client_id: None,
+            client_secret: None,
+            generation: 1,
+            active: true,
+            tokens: TokenPair {
+                access_token: "initial-value".into(),
+                refresh_token: Some("renewal-value".into()),
+                expires_at: None,
+            },
+        };
+        Self {
+            home,
+            rt,
+            record,
+            calls,
+        }
+    }
+
+    async fn route(&self) -> proxy::ProxyRouteGrant {
+        self.rt
+            .proxy
+            .issue_session_route_async(&self.record)
+            .await
+            .unwrap()
+    }
+}
+
+fn read(route: &proxy::ProxyRouteGrant, id: u64) -> reqwest::RequestBuilder {
+    reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap()
+        .post(&route.proxy_url).bearer_auth(&route.bearer)
+        .json(&json!({"jsonrpc":"2.0","id":id,"method":"resources/list","params":{"cursor":"saved-position"}}))
+}
+
+#[tokio::test]
+async fn renew_before_reading_and_preserve_the_provider_outcome() {
+    let mut p = Provider::start().await;
+    p.record.tokens.expires_at =
+        Some(chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp() + 30);
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+    let (a, b) = tokio::join!(read(&route, 1).send(), read(&route, 2).send());
+    assert_eq!(p.calls.refresh.load(SeqCst), 1);
+    assert_eq!(p.calls.calls.load(SeqCst), 2);
+    assert_eq!(
+        a.unwrap().json::<Value>().await.unwrap()["result"]["nextCursor"],
+        "new-position"
+    );
+    assert_eq!(b.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    let (next, other) = tokio::join!(read(&route, 1).send(), read(&route, 1).send());
+    assert_eq!(p.calls.refresh.load(SeqCst), 1);
+    for response in [next, other] {
+        assert_eq!(
+            response.unwrap().json::<Value>().await.unwrap()["result"]["nextCursor"],
+            "new-position"
+        );
+    }
+    assert_eq!(p.calls.calls.load(SeqCst), 4);
+    p.record.tokens.expires_at = Some(0);
+    for generation in [3, 4] {
+        p.record.generation = generation;
+        p.rt.proxy
+            .publish(p.record.clone(), generation - 1)
+            .await
+            .unwrap();
+        let replacement = p.route().await;
+        let refused = read(&replacement, 1)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(refused["error"]["code"], -32001);
+        assert!(refused.get("result").is_none());
+        assert_eq!(p.calls.calls.load(SeqCst), 4);
+        let saved = p.rt.store.get_by_key(&p.record.key).unwrap().unwrap();
+        assert_eq!(saved.generation, generation);
+        assert!(saved.tokens == p.record.tokens);
+    }
+    assert_eq!(p.calls.refresh.load(SeqCst), 3);
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn only_the_same_login_can_finish_pending_reads_after_a_grant_change() {
+    enum Change {
+        Refresh,
+        SignIn,
+        Account,
+        Revoke,
+    }
+    for change in [
+        Change::Refresh,
+        Change::SignIn,
+        Change::Account,
+        Change::Revoke,
+    ] {
+        let mut p = Provider::start().await;
+        p.rt.store.commit(&p.record).unwrap();
+        let route = p.route().await;
+        let mut streaming = read(&route, 4).send().await.unwrap();
+        let progress = streaming.chunk().await.unwrap().unwrap();
+        assert!(
+            std::str::from_utf8(&progress)
+                .unwrap()
+                .contains("notifications/progress")
+        );
+        let pending = tokio::spawn(read(&route, 3).send());
+        tokio::time::timeout(Duration::from_secs(5), p.calls.started.notified())
+            .await
+            .unwrap();
+        match change {
+            Change::Refresh => {
+                let renewal = read(&route, 5).send().await.unwrap();
+                assert_eq!(renewal.status(), StatusCode::OK);
+                assert_eq!(p.calls.refresh.load(SeqCst), 1);
+            }
+            Change::Revoke => {
+                assert!(p.rt.proxy.revoke_grant(p.record.grant_id).await.unwrap());
+            }
+            Change::Account => {
+                let config = json!({"mcpServers":{"library":{
+                    "url":p.record.upstream_url,"auth":"oauth","account":"another"
+                }}});
+                fs::write(p.home.join("mcp.json"), config.to_string()).unwrap();
+            }
+            Change::SignIn => {
+                p.record.generation += 1;
+                p.record.tokens.access_token = "replacement-value".into();
+                p.rt.proxy.publish(p.record, 1).await.unwrap();
+            }
+        }
+        p.calls.release.notify_waiters();
+        let reply = pending
+            .await
+            .unwrap()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        if matches!(change, Change::Refresh) {
+            let stream = streaming.text().await;
+            assert_eq!(
+                reply["result"]["nextCursor"],
+                "new-position",
+                "stream completed: {}",
+                stream.is_ok()
+            );
+            assert!(stream.unwrap().contains("stream-position"));
+            fs::remove_dir_all(p.home).unwrap();
+            continue;
+        }
+        assert!(reply.get("result").is_none());
+        assert_eq!(reply["error"]["code"], -32001);
+        assert_eq!(
+            read(&route, 1).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let interrupted = streaming.bytes().await.unwrap_err();
+        assert!(!interrupted.is_timeout());
+        assert_eq!(p.calls.refresh.load(SeqCst), 0);
+        assert_eq!(p.calls.calls.load(SeqCst), 2);
+        fs::remove_dir_all(p.home).unwrap();
+    }
+}

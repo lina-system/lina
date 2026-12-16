@@ -41,6 +41,19 @@ function askedRoutes(source: Source): string[] {
 const slowNames = SLOW_ROUTES.map(([name, id]) => (id === undefined ? name : `${name}:${id}`));
 
 describe("HttpSource, SyntheticSource and Store", () => {
+  test("a goal retry asks for a fresh list and cannot reuse a previous response", async () => {
+    const responses = [Response.json({ items: [{ id: "G1" }] }, { headers: { ETag: "v1" } }), new Response(null, { status: 304 }), new Response(null, { status: 503 }), Response.json({}), Response.json({ items: [{ id: "G1" }] }, { status: 206 })];
+    const source = new HttpSource("web", { fetch: async (url, init) => {
+      expect(url).toBe("/api/lina/goals/items?kind=goal&agent=ag-1");
+      expect(init?.cache).toBe("no-store");
+      expect(new Headers(init?.headers).has("If-None-Match")).toBe(false);
+      return responses.shift()!;
+    } });
+    expect(await source.freshGoals("ag-1")).toEqual([{ id: "G1" }]);
+    for (let i = 0; i < 4; i++) expect(await source.freshGoals("ag-1")).toEqual([]);
+    expect(responses).toHaveLength(0);
+  });
+
   test("reads each route on /api/lina with token & ETag, and distinguishes offline/failed/denied/missing", async () => {
     const calls: { url: string; headers: Record<string, string> }[] = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
@@ -164,6 +177,14 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(await syn2.answer("k-102-ask", { text: "  네, 여섯 자리까지요  " })).toMatchObject({ ok: true });
     expect(wait("k-102-ask")).toMatchObject({ state: "done", todo: { answer: "네, 여섯 자리까지요" } });
     expect(await syn2.answer("T404", { text: "네" })).toMatchObject({ ok: false, status: 404 });
+  });
+
+  test("cancelling targets the exact node and sign-in request and accepts an empty 204", async () => {
+    const rec = recordingFetch(() => new Response(null, { status: 204 }));
+    const result = await new HttpSource("web", { fetch: rec.fetchImpl }).cancelDeviceSignIn("box /1", "ask?#");
+    expect(rec.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", `${BOARD_BASE}/nodes/box%20%2F1/sign-in/ask%3F%23/cancel`, undefined]]);
+    expect(rec.calls[0].headers["Content-Type"]).toBeUndefined();
+    expect(result).toEqual({ ok: true, data: null });
   });
 
   test("a device sign-in names the tool in its body, and the synthetic node refuses a tool it does not report", async () => {

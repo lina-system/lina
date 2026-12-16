@@ -457,6 +457,22 @@ fn try_hit(
     Ok(hit)
 }
 
+pub(super) async fn restore_cache(
+    folder: &Path,
+    pointer: Pointer,
+    disk: u64,
+) -> Result<(), FetchError> {
+    crate::folder::Dir::open(folder, "files")?;
+    let cached = folder.join("files").join(pointer.sha256.to_string());
+    match fs::symlink_metadata(&cached) {
+        Ok(meta) if !meta.is_file() => return Err(FetchError::Differs),
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    ensure_cached(folder, pointer.sha256, Some(pointer.size), disk, None, None).await
+}
+
 async fn ensure_cached(
     folder: &Path,
     sha256: Sha256,

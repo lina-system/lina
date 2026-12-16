@@ -199,6 +199,11 @@ pub struct Open {
     /// The engine sends `subagent` and `retry` frames only to a core that keeps them (a node's run activity).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub worker_activity: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worker_commands: bool,
+    /// Each HTTP request to a model carries an id of its own, which its `usage` frame says ([`Usage::request`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub request_ids: bool,
 }
 
 /// The engine holds each as a hard stop.
@@ -423,6 +428,44 @@ pub struct Usage {
     /// What the gateway reported of the request's prompt cache, field by field; none when it reported nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<Box<CacheReport>>,
+    /// The id the engine sent the HTTP request under, only with `request_ids`. The node's journal takes it as the
+    /// request's id, so it is never written beside that.
+    #[serde(default, skip_serializing)]
+    pub request: Option<Box<uuid::Uuid>>,
+    /// The model the gateway's response named, only when it named one: what the gateway says answered, which may be
+    /// the requested `model` echoed back, never a model the engine put in its place (lina#166).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_model: Option<Box<str>>,
+    /// How a failed request failed, as the engine sorted it; none for a request that did not fail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureKind>,
+    /// The HTTP status the gateway itself gave a failed request, as the core's relay saw it; none when the gateway gave
+    /// none, so a `502` of the relay's own is never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+/// How a failed model request failed (engine/lina/failure.ts, lina#166). Only a model not served and a transient
+/// failure move a part; every kind is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[rustfmt::skip]
+pub enum FailureKind { NotServed, Transient, Quota, SignIn, Refusal, Malformed, TooLong, Unknown }
+
+impl FailureKind {
+    /// The kind's name in a usage frame and in `public.model_calls.failure`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NotServed => "not_served",
+            Self::Transient => "transient",
+            Self::Quota => "quota",
+            Self::SignIn => "sign_in",
+            Self::Refusal => "refusal",
+            Self::Malformed => "malformed",
+            Self::TooLong => "too_long",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// The prompt-cache facts a gateway reported for one request (lina#20). A field it left out stays out: nothing here is
@@ -614,6 +657,8 @@ pub enum FromEngine {
     Held,
     Subagent(Subagent),
     Retry(Retry),
+    CommandDeclared { call: String },
+    CommandStarted { call: String, until: Option<i64> },
     Error { name: String, message: String },
 }
 
@@ -630,9 +675,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 16] = [
+    const KNOWN: [&str; 18] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "command_declared", "command_started", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);

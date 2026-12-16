@@ -64,6 +64,7 @@ const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, st
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
     RETURNING (SELECT goal_id FROM goals.tasks WHERE task_id = $2)";
 
+// A running claim with no offer predates 0301. Mark new claims even before reserve fills the offer.
 fn claim_sql() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         let fit = machine_can_take(
@@ -75,13 +76,14 @@ fn claim_sql() -> &'static str {
         );
         let pin = pin_allows_claim("q", "t", "$1");
         let where_queued = queued_match(&fit, &pin);
-        let gpu_for = gpu_for_sql("m.facts", "task.needs->'joined'", "$6");
+        let gpu_for = gpu_for_sql("m", "task.needs->'joined'", "$6", "r");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
+        claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
         line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
         gpu = {gpu_for},
-        cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END, limit_until = NULL
+        cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m
     WHERE r.run_id = (
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
@@ -91,8 +93,8 @@ fn claim_sql() -> &'static str {
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
-        r.pin IS NULL OR r.limit_waited <= interval '0' OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief"
+        r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END"
         )
     });
     SQL.as_str()
@@ -101,22 +103,26 @@ fn claim_sql() -> &'static str {
 /// Queued runs, oldest first. The claim statement checks the machine; `task_held` decides which one starts, so a
 /// held task does not hide a later run.
 fn claim_candidates_sql() -> &'static str {
-    "SELECT q.run_id, t.task_id
+    "SELECT q.run_id, t.task_id,
+            q.started_runtime IS NULL AND q.limit_waited > interval '0' AS legacy_wait
         FROM goals.runs q JOIN goals.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND ($1::uuid IS NULL OR q.run_id = $1)
           AND ($2 OR cardinality(t.skills) = 0)
+          AND (q.started_runtime->>'node' = $3 OR (q.started_runtime IS NULL AND $4))
         ORDER BY q.state_at"
 }
 
 fn queued_match(fit: &str, pin: &str) -> String {
-    let gpu_ready = gpu_ready_sql("f.facts", "t.needs->'joined'", "$6");
+    let write = write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
+    let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND {pin}
+          AND {write}
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
           AND {gpu_ready}"
@@ -161,22 +167,23 @@ fn open_sql() -> &'static str {
             "t.tool",
             "t.needs->'joined'",
         );
-        let gpu_ready = gpu_ready_sql("m.facts", "t.needs->'joined'", "$4");
+        let gpu_ready = gpu_ready_sql("m", "t.needs->'joined'", "$4", "r");
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
-        floor(extract(epoch FROM now() - n.seen_at))::bigint AS quiet_seconds,
+        (NOT n.reported AND n.seen_at IS NULL OR n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2)) AS node_quiet,
+        floor(extract(epoch FROM now() - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-        JOIN unnest($5::uuid[], $6::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id,
+        JOIN unnest($5::uuid[], $6::timestamptz[], $7::boolean[]) AS n(node_id, seen_at, reported) ON n.node_id = r.node_id,
         public.nodes m
     WHERE m.node_id = $3 AND r.state = 'running'
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND {fit}
       AND {gpu_ready}
       AND (r.lease_until < now() - make_interval(secs => $2)
-               AND n.seen_at < now() - make_interval(secs => $2)
-           OR (n.seen_at IS NULL OR n.seen_at > r.lease_until)
+               AND (NOT n.reported AND n.seen_at IS NULL OR n.seen_at < now() - make_interval(secs => $2))
+           OR n.reported AND (n.seen_at IS NULL OR n.seen_at > r.lease_until)
                AND r.lease_until < now() - least(greatest(make_interval(secs => $2),
                    r.lease_until - r.state_at), interval '12 hours'))
     ORDER BY r.lease_until FOR UPDATE OF r SKIP LOCKED LIMIT 1"
@@ -203,13 +210,17 @@ fn node_has_gpu_sql(facts: &str, needs: &str) -> String {
     )
 }
 
-fn gpu_for_sql(facts: &str, needs: &str, free: &str) -> String {
+fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
+    let facts = format!("{node}.facts");
     format!(
         "(SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
              CASE WHEN jsonb_typeof({facts}->'gpus') = 'array' THEN {facts}->'gpus' ELSE '[]'::jsonb END\
          ) g \
          WHERE ({needs}->>'gpu_memory' IS NOT NULL OR {needs}->>'gpu_vendor' IS NOT NULL) \
            AND (g->>'index')::bigint = ANY ({free}) \
+           AND NOT EXISTS (SELECT FROM goals.runs busy \
+               WHERE busy.state = 'running' AND busy.node_id = {node}.node_id \
+                 AND busy.gpu = (g->>'index')::bigint AND busy.run_id <> {run}.run_id) \
            AND ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
            AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor') \
          ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint \
@@ -217,8 +228,8 @@ fn gpu_for_sql(facts: &str, needs: &str, free: &str) -> String {
     )
 }
 
-fn gpu_ready_sql(facts: &str, needs: &str, free: &str) -> String {
-    let pick = gpu_for_sql(facts, needs, free);
+fn gpu_ready_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
+    let pick = gpu_for_sql(node, needs, free, run);
     format!(
         "(({needs}->>'gpu_memory' IS NULL AND {needs}->>'gpu_vendor' IS NULL) OR {pick} IS NOT NULL)"
     )
@@ -306,22 +317,25 @@ const RECOVERED: &str = "SELECT successor.run_id
           AND d.data @> jsonb_build_object('choice', 'requeue',
               'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds,
+        floor(extract(epoch FROM $1::timestamptz - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
-      AND n.seen_at < $1 - make_interval(secs => $2) FOR UPDATE OF r";
+      AND coalesce(n.seen_at, r.lease_until) < $1 - make_interval(secs => $2)
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE r.state = 'running' AND r.node_id = $1 FOR UPDATE OF r";
+    WHERE r.state = 'running' AND r.node_id = $1
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const SILENT: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.brief AS task_brief FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
-const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
+const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
@@ -330,7 +344,7 @@ const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim 
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
     RETURNING t.task_id, t.goal_id";
 const WAITS: &str =
-    "UPDATE goals.runs r SET state = 'queued', claim = NULL, lease_until = NULL, tool = t.tool,
+    "UPDATE goals.runs r SET state = 'queued', claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL, tool = t.tool,
         node_id = NULL, gpu = NULL, not_before = $3, cause = $4, state_at = now(),
         pin = CASE WHEN $5 THEN r.node_id ELSE r.pin END,
         limit_until = CASE WHEN $5 THEN $3::timestamptz END,
@@ -392,6 +406,7 @@ pub struct Claimed {
     pub branch_pushed: bool,
     /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
     pub branch_at: Option<String>,
+    pub(crate) branch_start: Option<String>,
     /// The one path outside its folder the person allowed this run to write on this node (lina#403).
     pub write: Option<String>,
 }
@@ -514,6 +529,17 @@ async fn move_run(
     run: RunId,
     m: Move<'_>,
 ) -> Result<Option<Entered>, StoreError> {
+    if matches!(m.enters, State::Proven | State::Accepted | State::Rejected)
+        && tx
+            .query_opt(
+                "SELECT 1 FROM goals.end_reports WHERE run_id=$1 AND state='unknown'",
+                &[&run.0],
+            )
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
     let unread = if matches!(m.enters, State::Proven | State::Accepted) {
         unread_cause(tx, run).await?
     } else {
@@ -572,6 +598,9 @@ async fn move_run(
     else {
         return Ok(None);
     };
+    if m.enters == State::Cancelled {
+        tx.execute("UPDATE goals.end_reports SET state='cancelled', payload=NULL WHERE run_id=$1 AND state='pending'", &[&run.0]).await?;
+    }
     if m.leaves.contains(&State::Running) {
         acts::started_to_unknown(tx, run).await?;
     }
@@ -788,7 +817,19 @@ pub async fn run_claim(
     free_gpus: &[u32],
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
-    claim_queued(tx, machine, tools, free_gpus, lease, None, true).await
+    claim_queued(
+        tx,
+        machine,
+        tools,
+        free_gpus,
+        lease,
+        None,
+        Availability {
+            skills: true,
+            build: crate::VERSION,
+        },
+    )
+    .await
 }
 
 /// Like [`run_claim`], restricted to skill-less tasks when the core's skills folder could not be read.
@@ -799,7 +840,19 @@ pub async fn run_claim_without_skills(
     free_gpus: &[u32],
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
-    claim_queued(tx, machine, tools, free_gpus, lease, None, false).await
+    claim_queued(
+        tx,
+        machine,
+        tools,
+        free_gpus,
+        lease,
+        None,
+        Availability {
+            skills: false,
+            build: crate::VERSION,
+        },
+    )
+    .await
 }
 
 pub async fn run_take(
@@ -810,13 +863,33 @@ pub async fn run_take(
     hold: Duration,
     lease: Duration,
 ) -> Result<Option<Claimed>, StoreError> {
+    take_with_contacts(tx, machine, tools, free_gpus, hold, lease, None).await
+}
+
+pub(crate) async fn take_with_contacts(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    free_gpus: &[u32],
+    hold: Duration,
+    lease: Duration,
+    contacts: Option<&nodes::Contacts>,
+) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let (ids, seen) = nodes::last_polls(tx).await?;
+    let times = nodes::last_polls(tx, contacts).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
-            &[&tools, &hold.as_secs_f64(), &machine.0, &free, &ids, &seen],
+            &[
+                &tools,
+                &hold.as_secs_f64(),
+                &machine.0,
+                &free,
+                &times.ids,
+                &times.seen,
+                &times.reported,
+            ],
         )
         .await?
     else {
@@ -830,25 +903,51 @@ pub async fn run_take(
         queue_again(tx, &abandoned).await?
     };
     let Some(next) = next else { return Ok(None) };
-    claim_queued(tx, machine, tools, free_gpus, lease, Some(next), true).await
+    claim_queued(
+        tx,
+        machine,
+        tools,
+        free_gpus,
+        lease,
+        Some(next),
+        Availability {
+            skills: true,
+            build: crate::VERSION,
+        },
+    )
+    .await
 }
 
-async fn claim_queued(
+pub(crate) struct Availability<'a> {
+    pub skills: bool,
+    pub build: &'a str,
+}
+
+pub(crate) async fn claim_queued(
     tx: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
     free_gpus: &[u32],
     lease: Duration,
     only: Option<RunId>,
-    skills: bool,
+    Availability { skills, build }: Availability<'_>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
     let tool = node_tools::default_of(tools);
     let secs = lease.as_secs_f64();
-    let candidates = tx.query(claim_candidates_sql(), &[&only, &skills]).await?;
+    let candidates = tx
+        .query(
+            claim_candidates_sql(),
+            &[&only, &skills, &build, &(build == crate::VERSION)],
+        )
+        .await?;
     for candidate in candidates {
         let run: Uuid = candidate.get(0);
+        if candidate.get("legacy_wait") {
+            run_unjoined(tx, RunId(run), "The original runtime was not recorded before the upgrade. Review the previous work before retrying.").await?;
+            continue;
+        }
         let task = TaskId(candidate.get(1));
         if super::drive::task_held(tx, task).await? {
             continue;
@@ -878,8 +977,13 @@ async fn granted(
     let Some(row) = row else { return Ok(None) };
     let (run, task, goal) = (RunId(row.get(0)), TaskId(row.get(2)), GoalId(row.get(5)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
-    // Every claim gives the task's answers as they are now, a resumed run's on whichever node too (lina#1058).
-    let answers = super::answers::claimed(tx, run, task, row.get(13)).await?;
+    let answers = super::answers::task_answers(tx, task).await?;
+    emit(tx, Kind::Run, run.0, Some(goal.0)).await?;
+    Ok(Some(delivery(row, write, answers)))
+}
+
+pub(super) fn delivery(row: Row, write: Option<String>, answers: Vec<RunAnswer>) -> Claimed {
+    let (run, task, goal) = (RunId(row.get(0)), TaskId(row.get(2)), GoalId(row.get(5)));
     let mut claimed = Claimed {
         run,
         claim: Claim(row.get(1)),
@@ -899,6 +1003,7 @@ async fn granted(
         branch: None,
         branch_pushed: false,
         branch_at: row.get(12),
+        branch_start: row.get(15),
         write,
     };
     let n: i32 = row.get(11);
@@ -906,8 +1011,7 @@ async fn granted(
         (claimed.branch, claimed.branch_pushed) =
             (Some(super::branch::name(claimed.task.0, n)), n > 1);
     }
-    emit(tx, Kind::Run, claimed.run.0, Some(claimed.goal.0)).await?;
-    Ok(Some(claimed))
+    claimed
 }
 
 pub async fn run_renew(
@@ -1164,15 +1268,24 @@ pub async fn runs_recover_quiet(
     now: SystemTime,
     hold: Duration,
 ) -> Result<(), StoreError> {
+    recover_with_contacts(tx, now, hold, None).await.map(|_| ())
+}
+
+pub(crate) async fn recover_with_contacts(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    hold: Duration,
+    contacts: Option<&nodes::Contacts>,
+) -> Result<Vec<MachineId>, StoreError> {
     lock(tx).await?;
-    let (ids, seen) = nodes::last_polls(tx).await?;
+    let times = nodes::last_polls(tx, contacts).await?;
     for row in tx
-        .query(QUIET, &[&now, &hold.as_secs_f64(), &ids, &seen])
+        .query(QUIET, &[&now, &hold.as_secs_f64(), &times.ids, &times.seen])
         .await?
     {
         recover_quiet(tx, &row).await?;
     }
-    Ok(())
+    Ok(times.revoked)
 }
 
 pub(crate) async fn runs_recover_revoked(

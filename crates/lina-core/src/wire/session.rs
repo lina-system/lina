@@ -22,7 +22,7 @@ pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
-    Subagent(Subagent), Retry(Retry),
+    Subagent(Subagent), Retry(Retry), CommandDeclared { call: String }, CommandStarted { call: String, until: Option<i64> },
     /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -153,8 +153,7 @@ pub struct Session {
     unsettled: Unsettled,
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
-    /// Values from `open.env`, longest first so longer secrets are masked before substrings.
-    given: Vec<String>,
+    secrets: Vec<String>,
     /// The next say or retry may end its turn with no words ([`Self::may_end_empty`]).
     empty_ok: bool,
 }
@@ -163,9 +162,10 @@ impl Session {
     #[rustfmt::skip]
     pub fn start(open: Open, lines: Vec<String>) -> (Self, Vec<Act>) {
         let mut given: Vec<String> = open.env.0.values().cloned().collect();
+        given.extend(super::servers::connector_secrets(&open.mcp_servers));
         given.sort_by_key(|v| Reverse(v.len()));
         let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
-        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), given, empty_ok: false };
+        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), secrets: given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
 
@@ -188,17 +188,19 @@ impl Session {
             FromEngine::Rewrite { from, lines, size } => emit(Event::Rewrite { from, lines, size }),
             FromEngine::Piece { answer, text } => emit(Event::Piece { answer, text }),
             FromEngine::ReportCard(mut card) => {
-                card.title = draft_text(&self.given, &card.title);
-                card.line = draft_text(&self.given, &card.line);
+                card.title = draft_text(&self.secrets, &card.title);
+                card.line = draft_text(&self.secrets, &card.line);
                 emit(Event::ReportCard(card))
             }
             FromEngine::Usage(usage) => emit(Event::Usage(usage)),
             FromEngine::Held => emit(Event::Held),
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
+            FromEngine::CommandDeclared { call } => emit(Event::CommandDeclared { call }),
+            FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),
             FromEngine::Read(mut read) => {
-                read.source = redact::exact(&self.given, &read.source);
-                if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.given, text); }
+                read.source = redact::exact(&self.secrets, &read.source);
+                if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
                 emit(Event::Read(read))
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
@@ -208,9 +210,9 @@ impl Session {
             FromEngine::Mask { id, texts, quote, held, .. } => {
                 let quoted = quote.as_ref().map_or(0, |q| q.count);
                 let texts = texts.iter().enumerate().map(|(n, t)| {
-                    let text = masked(&self.given, &held, t);
+                    let text = masked(&self.secrets, &held, t);
                     match &quote {
-                        Some(q) if n < quoted => outside(&q.source, &text),
+                        Some(q) if n < quoted => outside(&redact::exact(&self.secrets, &q.source), &text),
                         _ => text,
                     }
                 });
@@ -352,7 +354,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false, worker_commands: false, request_ids: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });

@@ -1,7 +1,4 @@
 //! The rules that decide what a terminal command, a file read and a file write may do.
-//!
-//! No tool and no model live here: the tools ask, these rules answer. [`rule`] answers the engine's "may I" for its
-//! own tools on what the tool reports the call touches, and [`served`] answers it for an MCP server's tool by trust.
 
 pub(crate) mod command;
 #[cfg(test)]
@@ -24,7 +21,7 @@ use crate::permissions::redact;
 use crate::skills;
 use crate::wire::frame::{Ask, Tier};
 use crate::wire::landlock;
-use crate::wire::servers::{Access, Trust};
+use crate::wire::servers::Access;
 
 pub enum Rule {
     Allow,
@@ -97,7 +94,6 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     }
 }
 
-/// Verdict on an MCP tool call: untrusted servers always require approval regardless of tool tier.
 pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
     let Some(access) = given.get(server) else {
         return Rule::Block(format!(
@@ -105,17 +101,17 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
             ask.tool
         ));
     };
-    if access.trust == Trust::Full {
+    if ask.tier == Tier::Read {
         return Rule::Allow;
     }
     let args = Value::Object(ask.arguments.clone()).to_string();
-    let masked = redact::card(&redact::url_credentials(&args), &access.secrets);
+    let masked = access.card(&redact::url_credentials(&args));
     let mut shown: String = masked.chars().take(SHOWN_ARGUMENTS).collect();
     if shown.len() < masked.len() {
         shown.push_str("... [arguments truncated]");
     }
     card_of(
-        redact::card(&format!("MCP server '{server}'"), &access.secrets),
+        access.card(&format!("MCP server '{server}'")),
         format!(
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
@@ -141,6 +137,15 @@ pub fn check_shell_command(command: &str) -> Result<(), String> {
 }
 
 fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) -> Rule {
+    if let Some((host, inner)) = command::ssh(text)
+        && command::own_host(host, own)
+        && command::may_read_node_store(inner)
+    {
+        return Rule::Block(
+            "Refused: this command may read the node's undo copies. Name a specific path outside the node store."
+                .to_owned(),
+        );
+    }
     let verdict = if held && scratch.is_some() {
         command::held_verdict(text, &[])
     } else {
@@ -149,8 +154,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
     match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => {
-            // On one of the person's own machines a delete or an overwrite is what a kept copy answers here, but the
-            // core keeps no copy on another machine: it asks as an act that cannot be undone (lina#614, until #720).
+            // The host can replace this card only after a joined node supplies a recoverable copy.
             let remote = command::ssh_host(text).filter(|h| command::own_host(h, own));
             if let Some(host) = remote
                 && command::asked_codes(text)
@@ -496,11 +500,12 @@ mod tests {
     fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow => panic!("allowed"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
 
     #[test]
-    fn mcp_trust_redaction_and_truncation() {
-        let given = |trust, secrets: &[&str]| Access { trust, secrets: secrets.iter().map(|s| (*s).into()).collect() };
-        let servers = BTreeMap::from([("open".into(), given(Trust::Full, &[])), ("shut".into(), given(Trust::Untrusted, &["plum-orchard-42"]))]);
-        let ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
-        assert!(matches!(served(&ask, "open", &servers), Rule::Allow));
+    fn mcp_approval_redaction_and_truncation() {
+        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec!["plum-orchard-42".into()] })]);
+        let mut ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
+        assert!(matches!(served(&ask, "shut", &servers), Rule::Allow));
+        assert!(blocked(served(&ask, "other", &servers)).contains("MCP server 'other'"));
+        ask.tier = Tier::Write;
         let Rule::Card(Question::Approval { target, summary, .. }) = served(&ask, "shut", &servers) else { panic!("card"); };
         assert_eq!(target, "MCP server 'shut'");
         assert!(summary.starts_with("task on the untrusted MCP server 'shut' with {\"text\":\"x") && summary.ends_with("x... [arguments truncated]") && summary.chars().count() < 1_300);
@@ -694,7 +699,37 @@ mod tests {
             let a = asked(text);
             assert!(a.code == Some(hit.code) && a.data.is_none() && a.what == hit.why, "{text}: {a:?}");
         }
-        assert!(matches!(at("ssh build-host 'ls ~/work'"), Rule::Allow));
+        for text in [
+            "ssh build-host 'ls ~/work'",
+            "ssh build-host 'ls ${HOME}/work'",
+            r#"ssh build-host 'cat "$HOME/work/report file"'"#,
+            "ssh build-host 'grep label ~/work/readme'",
+            r#"ssh build-host 'grep "a.*b" ~/work/readme'"#,
+            r#"ssh build-host 'cat "report[1].txt"'"#,
+            "ssh build-host 'grep find ~/work/readme'",
+            "ssh build-host 'git -C ~/work status'",
+            "ssh build-host 'pwd'",
+            "ssh build-host 'uname -s'",
+            "ssh build-host 'ls -l /srv/project'",
+            "ssh build-host 'ls $HOME/work'",
+            "ssh build-host 'cat ~/work/readme'",
+            r#"ssh build-host 'cat "/srv/project/report file"'"#,
+            "ssh build-host 'head -n 3 ~/work/readme'"
+        ] {
+            assert!(matches!(at(text), Rule::Allow), "{text}");
+        }
+        for text in [
+            "ssh build-host 'ls ~/.lina-node'",
+            "ssh build-host 'ls ~/example/kept'",
+            "ssh build-host 'ls ~/example/*'",
+            "ssh build-host 'find ~'",
+            "ssh build-host 'ls ~/work/*.txt'",
+            "ssh build-host 'find ~/work'",
+            "ssh build-host 'rg label ~/work'",
+            "ssh build-host 'grep -r label ~/work'",
+        ] {
+            assert!(matches!(at(text), Rule::Block(_)), "{text}");
+        }
         // Another host, or a form that is not one plain `ssh` call to one host: its rule's card, as before.
         for text in [
             "ssh other 'rm -rf ~/x'", "ssh build-host.example.com 'rm -rf ~/x'", "ssh -p 2201 build-host 'rm -rf ~/x'",

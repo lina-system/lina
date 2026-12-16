@@ -26,6 +26,26 @@ const STORED: &str = "SELECT c.fingerprint, c.observation, c.deadline > clock_ti
 const EXPIRE: &str = "UPDATE goals.run_checks SET observation = $2, observed_at = clock_timestamp()
     WHERE run_id = $1 AND observation IS NULL AND deadline <= clock_timestamp()";
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunUsage {
+    class_key: String,
+    peak_anon_mib: i32,
+    cpu_secs: f64,
+    wall_secs: f64,
+}
+
+impl RunUsage {
+    pub(crate) fn valid(&self) -> bool {
+        !self.class_key.trim().is_empty()
+            && self.class_key.len() <= 256
+            && !self.class_key.contains('\0')
+            && self.peak_anon_mib >= 0
+            && self.cpu_secs >= 0.0
+            && self.wall_secs > 0.0
+    }
+}
+
 pub(crate) enum Ended {
     Stale,
     Complete,
@@ -40,6 +60,7 @@ pub(crate) async fn end(
     claim: Claim,
     end: End<'_>,
     supported: bool,
+    usage: Option<&RunUsage>,
 ) -> Result<Ended, StoreError> {
     goals::lock(tx).await?;
     let Some(row) = tx.query_opt(RUN, &[&run.0, &node.0]).await? else {
@@ -52,6 +73,13 @@ pub(crate) async fn end(
         "running" => {
             if !goals::run_end(tx, run, claim, end).await? {
                 return Ok(Ended::Stale);
+            }
+            if let Some(sample) = usage {
+                tx.execute(
+                    "INSERT INTO goals.run_usage (run_id, class_key, peak_anon_mib, cpu_secs, wall_secs)
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[&run.0, &sample.class_key, &sample.peak_anon_mib, &sample.cpu_secs, &sample.wall_secs],
+                ).await?;
             }
             let head = end.head.or(head);
             if !supported
@@ -106,6 +134,33 @@ pub(crate) async fn end(
         spec: spec.into(),
         fingerprint: hash,
     }))
+}
+
+pub(crate) async fn pending(
+    tx: &Transaction<'_>,
+    run: RunId,
+    node: MachineId,
+    claim: Claim,
+) -> Result<Option<Request>, StoreError> {
+    let Some(row) = tx.query_opt(RUN, &[&run.0, &node.0]).await? else {
+        return Ok(None);
+    };
+    if row.get::<_, &str>("state") != "checking" {
+        return Ok(None);
+    }
+    let spec: &str = row.get("done_when");
+    let hash = fingerprint(spec);
+    let head: Option<&str> = row.get("head");
+    Ok(tx
+        .query_opt(REQUEST, &[&run.0, &node.0, &claim.0, &hash, &head])
+        .await?
+        .map(|r| Request {
+            check_id: r.get(0),
+            deadline: r.get(1),
+            head: r.get(2),
+            spec: spec.into(),
+            fingerprint: hash,
+        }))
 }
 
 fn valid(kind: &str, observation: &Reading) -> bool {

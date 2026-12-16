@@ -16,6 +16,7 @@ import { navOrder } from "../ui/canon/nav-order";
 import { useSideNav } from "../ui/side-nav";
 import { APP_VERSION } from "../version";
 import { SEP, W } from "../words";
+import { DndToggle } from "./dnd";
 import { Bell } from "./bell";
 import { clearPreviews, hasMessage, TalkNameLine, TalkPreview } from "./talk";
 
@@ -134,7 +135,7 @@ export function AppSidebar({ current }: { current?: Route }) {
   };
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      <div class="sidebar-head"><a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">{W.wordmark}</a>{wide ? null : <InstallLabel />}<Bell /></div>
+      <div class="sidebar-head"><a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">{W.wordmark}</a>{wide ? null : <InstallLabel />}<DndToggle /><Bell /></div>
       <button type="button" class="search-field" onClick={() => setSearching(true)} data-testid="chat-search"><SearchIcon /><span>{W.search}</span></button>
       <div class="sidebar-scroll" ref={rail}>
         <ul class="nav-group">{menu.map((key) => key === "todo" || key === "desk" ? links[key] : null)}</ul>

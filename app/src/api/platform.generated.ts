@@ -36,6 +36,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/automations/{id}/mail-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description An owner device requests one mail count per scheduled period for the current routine revision. The server verifies the mailbox with a read. */
+        put: operations["declareMailCount"];
+        post?: never;
+        /** @description Stop counting and filling missed periods for the bound mailbox. The routine remains scheduled. */
+        delete: operations["releaseMailCount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/automations/{id}/pause": {
         parameters: {
             query?: never;
@@ -78,6 +96,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["runAutomation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages. */
+        get: operations["getChannelCoverage"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -184,6 +219,22 @@ export interface paths {
         patch: operations["updateNode"];
         trace?: never;
     };
+    "/nodes/{name}/codex-device-sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["startCodexDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{name}/probe": {
         parameters: {
             query?: never;
@@ -244,6 +295,40 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["startDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/sign-in/{ask}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account. */
+        post: operations["cancelDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/sign-in/{ask}/prompt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Only the initiating owner device can read this uncached prompt while the request is active. */
+        get: operations["codexDevicePrompt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -609,15 +694,18 @@ export interface components {
                 at: number;
                 missed: number;
                 /**
-                 * @description The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
+                 * @description The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
                  * @enum {string}
                  */
-                outcome?: "quiet" | "failed";
-                /** @description The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes. */
+                outcome?: "quiet" | "failed" | "skipped_by_check";
+                /** @description The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes. */
                 reason?: string;
                 slot: number;
-                /** Format: uuid */
-                turn: string;
+                /**
+                 * Format: uuid
+                 * @description The turn this fire started. Omitted when the fire started no turn.
+                 */
+                turn?: string;
             }[];
             /** Format: uuid */
             id: string;
@@ -625,6 +713,8 @@ export interface components {
             kind: "routine" | "monitor";
             name: string;
             next_run: number | null;
+            /** Format: int64 */
+            revision: number;
             /** @enum {string} */
             state: "on" | "off";
             /** @description Cron and time zone for a routine, or the condition checked by a monitor. */
@@ -677,6 +767,32 @@ export interface components {
             version: number;
             zone: string;
         };
+        CalendarCoverage: {
+            /** @description Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number;
+                before: number;
+                /** @enum {string} */
+                kind: "unknown_history";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /**
+             * @description A failed read can retain the previous verified progress for the same calendar.
+             * @enum {string}
+             */
+            status: "read" | "failed";
+        };
+        CalendarReader: {
+            /** @description Explicit calendar ID. The primary alias can change after sign-in. */
+            account: string;
+            field?: string;
+            item: string;
+        };
         Change: {
             from: unknown;
             path: string;
@@ -706,6 +822,12 @@ export interface components {
         ChannelAttachment: {
             kind: string;
             name: string;
+        };
+        ChannelCoverage: {
+            channels: {
+                calendar?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["CalendarCoverage"];
+                mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
+            };
         };
         ChannelIntakeFailed: {
             at: string;
@@ -764,6 +886,13 @@ export interface components {
             type: "close";
             /** @enum {integer} */
             v: 1;
+        };
+        CodexDevicePrompt: {
+            code: string | null;
+        };
+        CodexDeviceRequest: {
+            /** Format: uuid */
+            ask: string;
         };
         CoreError: {
             error: {
@@ -982,6 +1111,29 @@ export interface components {
                 domain: string;
                 keywords: string[];
             }[];
+        };
+        MailCountDeclaration: {
+            account: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        MailCoverage: {
+            /** @description Upper bound of the last completed mailbox scan in Unix seconds. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number | null;
+                before: number;
+                count: number;
+                /** @enum {string} */
+                kind: "unavailable";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /** @enum {string} */
+            status: "read";
         };
         MailReader: {
             field?: string;
@@ -1216,9 +1368,19 @@ export interface components {
                     since: number;
                     tail: string;
                 } | null;
+                /** @description The last sign-in failed and the node no longer reports the tool. This row is for display only. */
+                missing?: boolean;
                 name: string;
+                /** @description Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired. */
                 signIn: string | null;
+                /** @description True only for a session confirmed by the tool status command. */
+                signInChecked?: boolean;
                 signingIn: boolean;
+                /**
+                 * Format: uuid
+                 * @description Pending request that the owner may cancel.
+                 */
+                signInRequest?: string;
                 /** @enum {string} */
                 state: "passing" | "failing";
             }[];
@@ -1298,6 +1460,7 @@ export interface components {
                 threshold_micro_usd: number;
             };
             channel_readers?: {
+                calendar?: components["schemas"]["CalendarReader"];
                 discord?: components["schemas"]["DiscordReader"];
                 mail?: components["schemas"]["MailReader"];
                 slack?: components["schemas"]["ChannelReader"];
@@ -1411,6 +1574,10 @@ export interface components {
             at: number;
             checks: components["schemas"]["StatusCheck"][];
             core_version: string;
+            engines: {
+                running: number;
+                waiting: number;
+            };
             /** @enum {integer} */
             version: 1;
         };
@@ -1432,6 +1599,11 @@ export interface components {
             id: string;
             /** @enum {boolean} */
             ok: true;
+        };
+        /** @description No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds. */
+        UnverifiedChannel: {
+            /** @enum {string} */
+            status: "uncollected" | "unknown" | "failed";
         };
         UsageCounts: {
             month: number;
@@ -1608,6 +1780,66 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
         };
     };
+    declareMailCount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailCountDeclaration"];
+            };
+        };
+        responses: {
+            /** @description The current binding is active. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    releaseMailCount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailCountDeclaration"];
+            };
+        };
+        responses: {
+            /** @description The specified declaration has been released. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     pauseAutomation: {
         parameters: {
             query?: never;
@@ -1681,6 +1913,30 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+        };
+    };
+    getChannelCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current reader status and any verified progress. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelCoverage"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
         };
     };
     ingestChannelPass: {
@@ -1854,6 +2110,33 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    startCodexDeviceSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodexDeviceRequest"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     probeNode: {
         parameters: {
             query?: never;
@@ -1970,6 +2253,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeviceAsk"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    cancelDeviceSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ask: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    codexDevicePrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ask: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodexDevicePrompt"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

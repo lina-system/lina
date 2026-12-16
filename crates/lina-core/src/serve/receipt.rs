@@ -91,7 +91,10 @@ pub(super) async fn attach(store: &Store, items: &mut [Item]) -> Result<(), Stor
         let ids: Vec<_> = goals.iter().map(|(id, _)| *id).collect();
         let mut totals = receipts(store, &AgentId::new(agent), &ids).await?;
         for (id, goal) in goals {
-            goal["receipt"] = totals.remove(&id).expect("one receipt per goal");
+            // A goal can change hands between the list and this agent's scoped read.
+            if let Some(receipt) = totals.remove(&id) {
+                goal["receipt"] = receipt;
+            }
         }
     }
     Ok(())

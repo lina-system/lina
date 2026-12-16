@@ -1,7 +1,8 @@
 /** `lina-engine lina` frame loop entry point (docs/core/engine.md). */
 import * as path from "node:path";
 import { logRejectedRequestMetadataOnly } from "@lina-engine/ai/utils/http-inspector";
-import { setAgentDir, setLogsDir } from "@lina-engine/utils/dirs";
+import { VERSION, setAgentDir, setLogsDir } from "@lina-engine/utils/dirs";
+import { isCompiledBinary } from "@lina-engine/utils/env";
 import { readLines } from "@lina-engine/utils/stream";
 import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
 import { useOwnBlobsDir } from "./blobs";
@@ -15,12 +16,21 @@ function fail(error: unknown): never {
 	process.exit(1);
 }
 
+async function engineBuild(): Promise<string | undefined> {
+	if (!isCompiledBinary()) return undefined;
+	// On Linux the installation path may already point at the next release.
+	const executable = process.platform === "linux" ? "/proc/self/exe" : process.execPath;
+	const hash = new Bun.CryptoHasher("sha256");
+	for await (const chunk of Bun.file(executable).stream()) hash.update(chunk);
+	return `${VERSION}+sha256:${hash.digest("hex")}`;
+}
+
 export async function runLinaEngine(): Promise<void> {
 	let engine: Engine | undefined;
 	try {
 		process.env.PI_NOTIFICATIONS = "off";
 		sendFramesTo(moveFramesOffStdout());
-		sendFrame({ type: "hello", version: PROTOCOL_VERSION });
+		sendFrame({ type: "hello", version: PROTOCOL_VERSION, build: await engineBuild() });
 		const home = process.env.LINA_ENGINE_HOME;
 		if (!home) throw new FrameError("failed", "LINA_ENGINE_HOME is not set");
 		setLogsDir(path.join(home, "logs"));

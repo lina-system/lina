@@ -1,6 +1,7 @@
 //! Goal driver rules (lina#1306): reads rows, applies an ordered rule table to open/stopped goals,
 //! and admits session turns and post-commit sentence requests (`phrase`, `tell`).
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -85,10 +86,90 @@ const NO_WAKE_SETTLE: &str = "SELECT
             ORDER BY r.state_at DESC, r.attempt DESC LIMIT 1
         ) AS proven_line";
 
-/// The open and stopped goals, each with the task it was opened for when it was handed to its agent.
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, task_id FROM goals.goals
-    WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
-const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals WHERE goal_id = $1";
+    WHERE state = 'open' OR (state = 'stopped' AND goal_id = ANY($1)) ORDER BY created_at, goal_id";
+const CHANGED: &str = "WITH changes AS (
+        SELECT kind, id::uuid AS id FROM public.events WHERE seq > $1 AND seq <= $2
+        AND source = 'goals' AND kind IN ('goal','task','run','act','todo'))
+    SELECT id FROM changes WHERE kind = 'goal'
+    UNION SELECT t.goal_id FROM changes c JOIN goals.tasks t ON t.task_id = c.id WHERE c.kind = 'task'
+    UNION SELECT g.goal_id FROM changes c JOIN goals.goals g ON g.task_id = c.id WHERE c.kind = 'task'
+    UNION SELECT g.goal_id FROM changes c JOIN goals.tasks t ON c.id = ANY(t.held_by)
+        JOIN goals.goals g USING (task_id) WHERE c.kind = 'todo'
+    UNION SELECT t.goal_id FROM changes c JOIN goals.runs r ON r.run_id = c.id
+        JOIN goals.tasks t USING (task_id) WHERE c.kind = 'run'
+    UNION SELECT t.goal_id FROM changes c JOIN goals.acts a ON a.act_id = c.id
+        JOIN goals.tasks t USING (task_id) WHERE c.kind = 'act'
+    UNION SELECT w.goal_id FROM changes c JOIN goals.todos w ON w.todo_id = c.id
+        WHERE c.kind = 'todo' AND w.goal_id IS NOT NULL";
+const SPOKEN: &str =
+    "SELECT DISTINCT id FROM public.events WHERE source = 'talk' AND seq > $1 AND seq <= $2";
+const QUESTIONS_ON_START: &str = "SELECT DISTINCT goal_id FROM goals.todos
+    WHERE goal_id IS NOT NULL AND state IN ('open', 'done')";
+
+#[derive(Default)]
+pub(crate) struct Cursor {
+    pub(crate) through: Option<i64>,
+    pub(super) retry: HashSet<Uuid>,
+    pending: HashMap<String, HashSet<Uuid>>,
+}
+
+impl Cursor {
+    pub(super) fn wait_for_turn(&mut self, agent: &AgentId, id: Uuid) {
+        self.pending
+            .entry(agent.as_str().to_owned())
+            .or_default()
+            .insert(id);
+    }
+
+    async fn changed(
+        &self,
+        tx: &Transaction<'_>,
+        last: i64,
+        next: &mut Cursor,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let mut ids: Vec<_> = self.retry.iter().copied().collect();
+        let agents = if let Some(after) = self.through {
+            if after == last {
+                return Ok(ids);
+            }
+            ids.extend(
+                tx.query(CHANGED, &[&after, &last])
+                    .await?
+                    .iter()
+                    .map(|r| r.get::<_, Uuid>(0)),
+            );
+            tx.query(SPOKEN, &[&after, &last])
+                .await?
+                .iter()
+                .map(|row| AgentId::new(row.get::<_, String>(0)))
+                .collect()
+        } else {
+            ids.extend(
+                tx.query(QUESTIONS_ON_START, &[])
+                    .await?
+                    .iter()
+                    .map(|r| r.get::<_, Uuid>(0)),
+            );
+            crate::world::agent::with_model(tx).await?
+        };
+        for agent in agents {
+            if let Some(pending) = next.pending.remove(agent.as_str()) {
+                ids.extend(pending);
+            }
+            ids.extend(
+                store::within(tx, &agent, async || {
+                    talk::pending_owner_references(tx, self.through.is_none()).await
+                })
+                .await?,
+            );
+        }
+        Ok(ids)
+    }
+}
+const GOAL_STATE: &str =
+    "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals
+    WHERE goal_id = $1 AND agent = public.lina_current_agent() AND conversation_id = $2";
 const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
 /// Whether the session has a turn on its way, when its last turn began, when its last complete turn began, and when
 /// its last turn ended: as ANSWERED reads them, an answer of the person's after the third, or one the session gave
@@ -210,6 +291,7 @@ pub(crate) struct Say {
 enum Driven {
     Turn(Turn),
     Say(Say),
+    Pending,
     #[default]
     None,
 }
@@ -509,7 +591,11 @@ pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
     }
 }
 
-pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
+pub(crate) async fn pass(
+    services: &Services,
+    cursor: &mut Cursor,
+    last: i64,
+) -> (Vec<Turn>, Vec<Say>) {
     let store = &services.store;
     verify::drive(store, &services.home, services.forge.as_deref()).await;
     // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
@@ -518,37 +604,69 @@ pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
     let went = go_ahead(store, now).await;
     show_held(store, now).await;
     crate::memory::channel_notice::channel_notices(store, now).await;
-    let goals = shared_or(store, async |tx| {
-        let mut goals = Vec::new();
-        for r in tx.query(GOALS, &[]).await? {
-            // A goal opened for a task handed to its agent waits while that task waits (lina#572).
-            if let Some(task) = r.get::<_, Option<Uuid>>(5)
-                && task_held(tx, TaskId(task)).await?
-            {
-                continue;
+    let selected = store
+        .shared(async |tx| {
+            let mut next = Cursor {
+                through: Some(last),
+                pending: cursor.pending.clone(),
+                ..Cursor::default()
+            };
+            let changed = cursor.changed(tx, last, &mut next).await?;
+            let mut goals = Vec::new();
+            for r in tx.query(GOALS, &[&changed]).await? {
+                // A goal opened for a task handed to its agent waits while that task waits (lina#572).
+                if let Some(task) = r.get::<_, Option<Uuid>>(5)
+                    && let Some(parent) = held_by_agent(tx, TaskId(task)).await?
+                {
+                    if r.get::<_, &str>(4) == "stopped" {
+                        next.wait_for_turn(&parent, r.get(0));
+                    }
+                    continue;
+                }
+                goals.push(session::from_row(&r));
             }
-            goals.push(session::from_row(&r));
-        }
-        Ok(goals)
-    })
-    .await;
-    let (mut turns, mut says) = (went, Vec::new());
-    for goal in &goals {
-        match scoped_or(store, &goal.agent, async |tx| {
-            drive(tx, goal, &services.home).await
+            Ok((goals, changed, next))
         })
-        .await
+        .await;
+    let (mut turns, mut says) = (went, Vec::new());
+    let (goals, changed, mut next) = match selected {
+        Ok(selection) => selection,
+        Err(e) => {
+            store::report(&e);
+            return (turns, says);
+        }
+    };
+    for goal in &goals {
+        match store
+            .scoped(&goal.agent, async |tx| {
+                drive(tx, goal, &services.home).await
+            })
+            .await
         {
-            Driven::Turn(t) => turns.push(t),
-            Driven::Say(s) => says.push(s),
-            Driven::None => {}
+            Ok(Driven::Turn(t)) => {
+                if goal.state == "stopped" {
+                    next.wait_for_turn(&goal.agent, goal.id.0);
+                }
+                turns.push(t);
+            }
+            Ok(Driven::Say(s)) => says.push(s),
+            Ok(Driven::Pending) => next.wait_for_turn(&goal.agent, goal.id.0),
+            Ok(Driven::None) => {}
+            Err(e) => {
+                store::report(&e);
+                next.retry.insert(goal.id.0);
+            }
         }
     }
-    let ended = end::admit(store, services.forge.is_some()).await;
-    if !ended.is_empty() {
-        services.refine.notify_one();
+    let targets = cursor.through.map(|_| changed.as_slice());
+    let ended = end::selected(store, services.forge.is_some(), targets, &mut next).await;
+    if let Some(ended) = ended {
+        *cursor = next;
+        if !ended.is_empty() {
+            services.refine.notify_one();
+        }
+        turns.extend(ended);
     }
-    turns.extend(ended);
     (turns, says)
 }
 
@@ -558,7 +676,10 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
         return Ok(Driven::None);
     };
-    let Some(goal_row) = tx.query_opt(GOAL_STATE, &[&goal.id.0]).await? else {
+    let Some(goal_row) = tx
+        .query_opt(GOAL_STATE, &[&goal.id.0, &goal.conversation])
+        .await?
+    else {
         return Ok(Driven::None);
     };
     let (state, wakes): (String, i32) = (goal_row.get(0), goal_row.get(1));
@@ -574,6 +695,9 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     };
     let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
     let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
+    if pending && goal.state == "stopped" {
+        return Ok(Driven::Pending);
+    }
     // Once any session turn exists (owner correction or to-do answer), the goal is no longer
     // model-free and must stay under its goal session instead of auto-settling.
     let no_wake_shell = !pending
@@ -695,7 +819,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     }
     let stand = goals::stand(tx, goal.id)
         .await?
-        .expect("a goal of the pass has a reading");
+        .ok_or(StoreError::MissingGoalReading(goal.id.0))?;
     match stand.reading {
         Reading::Running if !pending && goals::goal_wake(tx, goal.id).await? => Ok(Driven::Turn(
             session::admit_wake(tx, goal, &row, &stand.detail.join("; ")).await?,
@@ -730,12 +854,16 @@ async fn settle_no_wake_shell(tx: &Transaction<'_>, goal: GoalId) -> Result<(), 
 /// Whether the task waits on the to-dos in its `held_by` (lina#572). Every run is queued through
 /// crate::goals::run::queue_attempt, which asks this first, so no path starts a held task.
 pub(crate) async fn task_held(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
+    Ok(held_by_agent(tx, task).await?.is_some())
+}
+
+async fn held_by_agent(tx: &Transaction<'_>, task: TaskId) -> Result<Option<AgentId>, StoreError> {
     let Some(goal) = tx.query_opt(HELD_IN, &[&task.0]).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     let conversation: Uuid = goal.get(0);
     let agent = AgentId::new(goal.get::<_, &str>(1));
-    store::within(tx, &agent, async || {
+    let held: bool = store::within(tx, &agent, async || {
         let turns = tx.query_one(PENDING, &[&conversation]).await?;
         let (complete, ended): (Option<SystemTime>, Option<SystemTime>) =
             (turns.get(2), turns.get(3));
@@ -747,7 +875,8 @@ pub(crate) async fn task_held(tx: &Transaction<'_>, task: TaskId) -> Result<bool
             .await?
             .get(0))
     })
-    .await
+    .await?;
+    Ok(held.then_some(agent))
 }
 
 async fn answer_wake(

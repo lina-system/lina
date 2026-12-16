@@ -414,7 +414,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         FILE,
         "*",
         Some("people/rowan-vale.md"),
-        "Rowan Vale keeps bees on the roof.",
+        "Rowan Vale keeps bees on the roof. Honey costs 42000 won. password: orchidDemo",
     )
     .await;
     page(&own, "person:owner", "*", None, "").await;
@@ -433,7 +433,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
         )
     };
-    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
+    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("app", says("Ready.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, r);
     let core = Core::start(&db, &m);
     for a in ["a", "b"] {
@@ -479,6 +479,16 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         )
     );
     has! { &of_a; "Rowan asks a about bees." };
+    has! { &of_a; "Honey costs 42000 won" };
+    lacks! { &of_a; "orchidDemo" };
+    own.execute("UPDATE talk.conversations SET system_prompt = system_prompt || ' Fresh 82000 won. password=lilacDemo' WHERE agent_id = 'a' AND kind IN ('app', 'goal')", &[]).await.unwrap();
+    post(&core, "a", "Any news?").await;
+    let app = newest(&m);
+    has! { &app; "Fresh 82000 won" };
+    lacks! { &app; "lilacDemo", "orchidDemo" };
+    let reused = told("a").await;
+    has! { &reused; "Fresh 82000 won" };
+    lacks! { &reused; "lilacDemo", "orchidDemo" };
     let of_b = told("b").await;
     lacks! { &of_b; "## You and the person", "Rowan asks a about bees." };
     assert!(section(&of_a, "## The person") == section(&of_b, "## The person"));
@@ -495,6 +505,9 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'a' AND kind = 'goal'"
         )
         .await
-            == again
+        .replace(
+            "password: orchidDemo",
+            &lina_core::permissions::redact::stored("password: orchidDemo")
+        ) == again
     );
 }

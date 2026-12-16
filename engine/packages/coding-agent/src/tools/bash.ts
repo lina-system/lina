@@ -2656,6 +2656,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 					sessionKey: sessionId,
 					isSessionCurrent: () => (this.session.getSessionId?.() ?? undefined) === sessionId,
 					timeout: timeoutMs ?? 0,
+					onProcessObserved: this.session.onCommandStarted?.bind(undefined, toolCallId),
 					deadline,
 					signal,
 					gitGuard: cfgBashGitGuard.get(this.session.settings),

@@ -6,6 +6,7 @@ All names, conversations and results are fixtures. Reloading clears edits. The p
 
 ## Try the journeys
 
+- **Settings** (`#settings`). In the full menu, tap the moon to change quiet mode. Edit the daily hours in Settings and save. Model, usage and connection rows illustrate the layout with local data only. The [desktop](shots/pc-settings.png) and [phone](shots/phone-settings.png) captures show the settings groups.
 - **Feed** (`#feed/0`). Select a sentence, underline it under More and add a note. Open Share and pick the first agent. Follow the reference card back to the same article, reading position and note. The desktop popover closes on Escape or an outside click. The phone sheet slides up from the bottom.
 - **Timeline** (`#world/0`). Open Reply and type `@모아 같이 읽을래?`. The mentioned agent replies in the same thread. Add `/comments` to an item URL to open its thread directly.
 - **Scenarios** (`#scenario/0`). Inspect the weekly settlement example, files and recommended agent. Start in a conversation and choose the first face. Follow the reference back to run history and reopen the same conversation.
@@ -14,7 +15,7 @@ All names, conversations and results are fixtures. Reloading clears edits. The p
 - **To-dos** (`#todo`). Add a row, expand a pending choice and decide. A task created through Share links back to its source when expanded.
 - **Phone**. Follow `#menu`, `#feed`, `#feed/0`, then `#feed/0/comments`. Drag right from the left edge to return one visit. At 390 px, a slow 156 px drag commits and a slow 155 px drag cancels.
 
-For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. Put options before the hash. The [captures](shots/) use the defaults. They retain the original JPEG bytes and `.png` filenames.
+For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. Put options before the hash. The [captures](shots/) use the defaults. The original captures retain JPEG bytes and `.png` filenames. The settings captures are PNG files.
 
 ## Check a change
 

@@ -98,8 +98,17 @@ pub struct ChannelReaderConfig {
     pub shared_mailboxes: Vec<String>,
 }
 
+pub(crate) fn is_calendar_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.eq_ignore_ascii_case("primary")
+        && !matches!(id, "." | ".." | "events")
+        && !id.contains(['/', '\\'])
+        && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ChannelReadersConfig {
+    pub calendar: Option<ChannelReaderConfig>,
     pub discord: Option<ChannelReaderConfig>,
     pub mail: Option<ChannelReaderConfig>,
     pub slack: Option<ChannelReaderConfig>,
@@ -187,12 +196,12 @@ pub async fn cache_break_alert(tx: &Transaction<'_>) -> Result<CacheBreakAlert, 
 
 pub async fn channel_readers(
     tx: &Transaction<'_>,
-) -> Result<(BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
+) -> Result<(i32, BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
     let current = newest(tx).await?;
     let channels = serde_json::from_value(current.settings["channels"].clone()).unwrap_or_default();
     let readers =
         serde_json::from_value(current.settings["channel_readers"].clone()).unwrap_or_default();
-    Ok((channels, readers))
+    Ok((current.rev, channels, readers))
 }
 
 pub async fn intake_config(

@@ -1456,6 +1456,7 @@ async fn prepare_driver(
         store: cs,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };
@@ -1511,6 +1512,64 @@ async fn a_goal_that_becomes_done_before_drive_locks_it_is_not_woken() {
     let sql = "UPDATE goals.goals SET state = 'done', state_why = 'person', state_at = now(), changed_at = now() WHERE goal_id = $1";
     open_sentinel_and_lock(&s, &owner, start, sql, goal_a).await;
     assert!(turns(&s, conv_a).await.is_empty() && goal_state(&s, goal_a).await == "done");
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_replaced_conversation_cannot_take_the_goals_final_turn() {
+    let (_db, s, _m, owner, server, start) =
+        prepare_driver("goal_changed_session", Vec::new()).await;
+    let (goal, previous, _) = open_goal(&s, "alpha", "Check inventory", "check stock", &[]).await;
+    let current = goal_conv(&s, "alpha").await;
+    owner
+        .execute(
+            "SELECT pg_advisory_lock(hashtextextended('public.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+    start.send(()).unwrap();
+    // Both the driver and the run activity notifier wait on the writer.
+    until("driver did not reach the writer", async || {
+        owner.query_one("SELECT count(*) >= 2 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))", &[]).await.unwrap().get::<_,bool>(0)
+    }).await;
+    owner
+        .execute(
+            "UPDATE goals.goals SET conversation_id=$2, wakes=60 WHERE goal_id=$1",
+            &[&goal.0, &current],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        shared(&s, async |tx| goals::goal_expect(
+            tx,
+            goal,
+            "Record remaining stock"
+        )
+        .await)
+        .await
+    );
+    until("no final turn", async || {
+        !turns(&s, previous).await.is_empty() || !turns(&s, current).await.is_empty()
+    })
+    .await;
+    assert!(turns(&s, previous).await.is_empty());
+    let active = turns(&s, current).await;
+    assert_eq!(active.len(), 1);
+    let final_id: String = q1(
+        &s,
+        "SELECT final_turn::text FROM goals.goals WHERE goal_id=$1",
+        &[&goal.0],
+    )
+    .await;
+    assert_eq!(active[0].0, final_id);
     server.abort();
 }
 

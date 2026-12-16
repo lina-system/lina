@@ -1501,6 +1501,7 @@ pub(crate) async fn routine_proposal_answered(
                     cron: Some(&cron),
                     zone: Some(&zone),
                     prompt: Some(&prompt),
+                    check_script: None,
                     condition: None,
                     on: Some(true),
                 };

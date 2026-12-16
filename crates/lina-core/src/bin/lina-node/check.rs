@@ -21,6 +21,7 @@ use tokio::time::{self, Instant, timeout};
 
 use crate::drive::{Group, child_group};
 use crate::folder::{Folder, note};
+use crate::outbox::{self, Check, Phase};
 use crate::protocol::Core;
 use crate::{PAUSE, seal};
 
@@ -67,15 +68,53 @@ const DEVICES: [&str; 5] = [
     "/dev/pts",
 ];
 
-pub async fn finish(core: &Core, run: uuid::Uuid, folder: &Folder, request: Request) {
+pub async fn finish(
+    core: &Core,
+    run: uuid::Uuid,
+    folder: &Folder,
+    mut check: Check,
+    file: Option<&Path>,
+) -> std::io::Result<()> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let deadline = Duration::from_secs(request.deadline.try_into().unwrap_or_default());
+    let deadline = Duration::from_secs(check.request.deadline.try_into().unwrap_or_default());
     let Some(left) = deadline.checked_sub(now) else {
-        return;
+        return outbox::clear(file);
     };
     let until = Instant::now() + left.min(Duration::from_secs(150));
+    let observation = match &check.phase {
+        Phase::Observed(reading) => reading.clone(),
+        Phase::Started => Reading::Unavailable {
+            reason: "check outcome unknown after worker interruption".into(),
+        },
+        Phase::Ready => {
+            check.advance(file, Phase::Started)?;
+            let Some(reading) = collect(folder, &check.request, until).await else {
+                return outbox::clear(file);
+            };
+            check.advance(file, Phase::Observed(reading.clone()))?;
+            reading
+        }
+    };
+    let request = check.request;
+    let result = Submission {
+        check_id: request.check_id,
+        fingerprint: request.fingerprint,
+        head: request.head,
+        observation,
+    };
+    while let Ok(Err(error)) = time::timeout_at(until, core.submit_check(run, &result)).await {
+        note(&folder.log, &error);
+        if !error.away() && file.is_none() {
+            break;
+        }
+        time::sleep_until((Instant::now() + PAUSE).min(until)).await;
+    }
+    outbox::clear(file)
+}
+
+async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<Reading> {
     let same_head = || {
         request
             .head
@@ -100,26 +139,14 @@ pub async fn finish(core: &Core, run: uuid::Uuid, folder: &Folder, request: Requ
                 Ok(_) => Reading::Unavailable {
                     reason: "the checkout changed during the check".into(),
                 },
-                Err(_) => return,
+                Err(_) => return None,
             }
         }
         _ => Reading::Unavailable {
             reason: "the check specification or checkout changed".into(),
         },
     };
-    let result = Submission {
-        check_id: request.check_id,
-        fingerprint: request.fingerprint,
-        head: request.head,
-        observation,
-    };
-    while let Ok(Err(error)) = time::timeout_at(until, core.submit_check(run, &result)).await {
-        note(&folder.log, &error);
-        if !error.away() || Instant::now() + PAUSE >= until {
-            break;
-        }
-        time::sleep(PAUSE).await;
-    }
+    Some(observation)
 }
 
 async fn observe(work: &Path, kept: &[PathBuf], condition: &Condition) -> Reading {

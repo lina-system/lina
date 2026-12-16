@@ -58,7 +58,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
-                                             [--state on|off]
+                                             [--check-script <filename>] [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
@@ -72,6 +72,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
+                       [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -98,6 +99,8 @@ enum Error {
     Connect,
     #[error("--app {0} has no index.html")]
     NoApp(String),
+    #[error("--store-pool {0} is below the required {1}")]
+    SmallPool(usize, usize),
     #[error("no agent has the id {0}")]
     NoAgent(String),
     #[error("no goal has the id {0}")]
@@ -260,6 +263,10 @@ fn magpie() -> Result<Magpie, Error> {
     })
 }
 
+async fn recording_magpie() -> Result<Magpie, Error> {
+    Ok(magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?))
+}
+
 async fn levels() -> agent::Levels {
     let Ok(m) = magpie() else {
         return agent::Levels::default();
@@ -340,6 +347,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
+    let mut store_pool = None;
     let mut preview_life = Duration::from_secs(30 * 60);
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
@@ -389,11 +398,24 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
+            "--engine-limit" => engine_limit = value.parse().map_err(|_| Error::Usage)?,
+            "--store-pool" => store_pool = Some(value.parse::<usize>().map_err(|_| Error::Usage)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    const BACKGROUND_CONNECTIONS: usize = 12;
+    const MESSAGE_ADMISSION: usize = 1;
+    let required_pool =
+        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    let pool = store_pool.unwrap_or(required_pool);
+    if pool > tokio::sync::Semaphore::MAX_PERMITS {
+        return Err(Error::Usage);
+    }
+    if pool < required_pool {
+        return Err(Error::SmallPool(pool, required_pool));
+    }
     if stall.wake.is_zero() || stall.stop <= stall.wake {
         return Err(Error::Usage);
     }
@@ -447,7 +469,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     );
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
-        Store::connect(&dsn, 8).await?,
+        Store::connect(&dsn, pool).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
     let model = {
@@ -468,6 +490,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         app: app.map(PathBuf::from),
         cors,
         engine: PathBuf::from(engine),
+        engine_limit,
         forge: forge.map(|u| Git::new(u, &home)),
         forge_sync,
         goal_driver,
@@ -527,7 +550,7 @@ async fn judge_check(args: &[&str]) -> Result<(), Error> {
     let run = judge::Run {
         sets: PathBuf::from(sets),
         output: PathBuf::from(output),
-        gateway: magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?),
+        gateway: recording_magpie().await?,
         model: judge::Model {
             id: model.to_owned(),
             effort: effort.to_owned(),
@@ -785,6 +808,7 @@ async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Erro
         match flag {
             "--cron" => change.cron = Some(value),
             "--zone" => change.zone = Some(value),
+            "--check-script" => change.check_script = Some(value),
             "--prompt" => change.prompt = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),
@@ -992,7 +1016,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             set: PathBuf::from(set),
             runs: PathBuf::from(runs),
             output: PathBuf::from(output),
-            model: magpie()?,
+            model: recording_magpie().await?,
         })
         .await?),
         ["keep", "channels", export] => {
@@ -1038,12 +1062,37 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     }
 }
 
+// Tokio can unwind a single task while the service keeps answering requests.
+fn abort_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::abort();
+    }));
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    if !cfg!(debug_assertions) {
+        abort_on_panic();
+    }
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
         .collect();
+    if let Some([flag, name, id, deadline]) = args.as_deref()
+        && flag == "--routine-check"
+    {
+        use lina_core::scheduler::{Decision, supervised_check};
+        return match (id.parse(), deadline.parse()) {
+            (Ok(id), Ok(deadline))
+                if supervised_check(name, id, deadline).await == Decision::Skip =>
+            {
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::FAILURE,
+        };
+    }
     let res = match args {
         Some(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await,
         None => Err(Error::Usage),
@@ -1075,6 +1124,24 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
+
+    #[tokio::test]
+    async fn a_panicking_task_aborts_the_core() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            super::abort_on_panic();
+            let _ = tokio::spawn(async { panic!("background task failed") }).await;
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
+        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
+    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
@@ -1125,7 +1192,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false, worker_commands: false, request_ids: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

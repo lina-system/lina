@@ -10,7 +10,7 @@ gate, `Magpie::complete` in crates/lina-core/src/model/magpie.rs, and its refine
 - endpoint: no file outside crates/lina-core/src/model/ names a chat endpoint.
 - tools: no file under crates/lina-core/src/model/ names a tool field or an assistant or tool message.
 - loop: no call of the gate sits in a loop of its own function (`loop`, `while`, `for`, or an iterator's closure),
-  where a reply could go back in as the next request. A call in ALLOWED is one whose loop sends no reply back.
+  where a reply could go back in as the next request. The two reviewers can retry the same immutable request once.
 """
 
 from __future__ import annotations
@@ -25,19 +25,14 @@ SRC = "crates/lina-core/src"
 MODEL = f"{SRC}/model/"
 ENDPOINT = re.compile(r"chat/completions|/v1/messages|/responses\b")
 TOOL_LITERALS = {"tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "assistant", "tool"}
-GATE = re.compile(r"\bmodel\s*\.\s*complete\s*\(|\brefine\s*::\s*ask(?:_night)?\s*\(|(?<!fn )\bask_night\s*\(")
+GATE = re.compile(r"(?P<chat>\.\s*complete\s*\()|\bMagpie\s*::\s*complete\s*\(|"
+                  r"\brefine\s*::\s*ask(?:_night)?\s*\(|(?<!fn )\bask_night\s*\(")
 LOOP = re.compile(r"\b(?:loop|while|for)\b")
+HEADER_TOKEN = re.compile(r"\w+|::|->|\S")
+TYPE_PREFIX = re.compile(r"\s*(?:[&*]|'\w+|(?:mut|const|dyn)\b)")
 CLOSURE_LOOP = re.compile(r"\.\s*(?:map|for_each|then|filter_map|flat_map|fold|try_for_each|try_fold)\s*\(")
 FN = re.compile(r"\bfn\s+(\w+)")
-# (file, function): why its loop sends no reply back.
-ALLOWED = {
-    ("crates/lina-core/src/voice.rs", "ask"):
-        "the comparing model gets the same request once more when its reply is not the JSON object asked for",
-    ("crates/lina-core/src/memory/refine/extract.rs", "attempts"):
-        "the extract refiner sends the same request again when the reply is not the line it asked for",
-    ("crates/lina-core/src/grade.rs", "review"):
-        "the blind reviewer gets the same request once more when its reply is not the JSON object asked for",
-}
+REVIEWERS = {(f"{SRC}/voice.rs", "ask"), (f"{SRC}/grade.rs", "review")}
 
 
 class Finding(NamedTuple):
@@ -106,8 +101,55 @@ def closing(code: str, start: int) -> int:
     return len(code)
 
 
-def loop_bodies(code: str) -> list[tuple[int, int]]:
-    bodies = []
+def loop_body(code: str, loop: re.Match[str]) -> int:
+    pattern_end = "in" if loop.group() == "for" else None
+    needs_value = loop.group() == "while"
+    pending_blocks = 0
+    type_depth = 0
+    in_cast = False
+    previous = ""
+    pos = loop.end()
+    while token := HEADER_TOKEN.search(code, pos):
+        part = token.group()
+        pos = token.end()
+        if part in ";})]":
+            break
+        if part == "<" and (type_depth or in_cast or previous == "::"):
+            type_depth += 1
+        if part == "as":
+            while prefix := TYPE_PREFIX.match(code, pos):
+                pos = prefix.end()
+            in_cast = True
+        elif part != "::" and not part.isidentifier():
+            in_cast = False
+        previous = part
+        if part == "{" and not type_depth and pattern_end is None and not needs_value:
+            if not pending_blocks:
+                return token.start()
+            pending_blocks -= 1
+        if part in "([{":
+            pos = closing(code, token.start()) + 1
+            needs_value = False
+        elif type_depth:
+            if part == ">":
+                type_depth -= 1
+            needs_value = False
+        elif pattern_end:
+            if part == pattern_end:
+                pattern_end = None
+                needs_value = True
+        elif part == "let":
+            pattern_end = "="
+        elif part in ("if", "match"):
+            pending_blocks += 1
+            needs_value = True
+        else:
+            needs_value = part in "=!&|+-*/%^<>:" or part in ("else", "unsafe", "async", "move", "const", "loop")
+    return len(code)
+
+
+def loop_ranges(code: str) -> list[tuple[int, int]]:
+    ranges = []
     for match in LOOP.finditer(code):
         if match.group(0) == "for":
             # `impl Trait for Type` and `for<'a>` are no loops.
@@ -115,13 +157,15 @@ def loop_bodies(code: str) -> list[tuple[int, int]]:
                                  code.rfind("{", 0, match.start())) + 1:match.start()]
             if statement.lstrip().startswith(("impl", "unsafe impl")) or code[match.end():].lstrip().startswith("<"):
                 continue
-        brace = code.find("{", match.end())
-        if brace >= 0:
-            bodies.append((brace, closing(code, brace)))
+        brace = loop_body(code, match)
+        if brace < len(code):
+            # A while condition runs on each pass. A for loop evaluates its iterator only once.
+            start = match.start() if match.group() == "while" else brace
+            ranges.append((start, closing(code, brace)))
     for match in CLOSURE_LOOP.finditer(code):
         paren = match.end() - 1
-        bodies.append((paren, closing(code, paren)))
-    return bodies
+        ranges.append((paren, closing(code, paren)))
+    return ranges
 
 
 def function_at(code: str, at: int) -> str:
@@ -134,6 +178,26 @@ def function_at(code: str, at: int) -> str:
         if brace <= at <= closing(code, brace):
             name = match.group(1)
     return name
+
+
+def magpie_signature(code: str, start: int) -> bool:
+    i = start + 1
+    while i < len(code) and code[i] != ")":
+        if code[i] == ",":
+            return code[i + 1:].lstrip().startswith(")")
+        if code[i] in "({[":
+            i = closing(code, i)
+        i += 1
+    return True
+
+
+def fixed_retry(code: str, call: re.Match[str], start: int, end: int) -> bool:
+    if not re.search(r"\bfor\s+_\s+in\s+0\s*\.\.\s*2\s*$", code[:start]):
+        return False
+    arg = code[call.end():closing(code, call.end() - 1)].rstrip().removesuffix(",").strip()
+    if not arg.isidentifier():
+        return False
+    return len(re.findall(rf"\b{arg}\b", code[start:end])) == 1
 
 
 def line_of(code: str, at: int) -> int:
@@ -153,12 +217,16 @@ def check_file(rel: str, text: str) -> list[Finding]:
             if match.group(1) in TOOL_LITERALS:
                 at = line_of(text, match.start())
                 found.append(Finding(rel, at, "tools", lines[at - 1].strip()))
-    bodies = loop_bodies(code)
+    ranges = loop_ranges(code)
     for match in GATE.finditer(code):
-        if not any(a < match.start() < b for a, b in bodies):
+        loops = [(a, b) for a, b in ranges if a < match.start() < b]
+        if not loops:
+            continue
+        if match["chat"] and not magpie_signature(code, match.end() - 1):
             continue
         function = function_at(code, match.start())
-        if (rel, function) in ALLOWED:
+        if (match["chat"] and (rel, function) in REVIEWERS and len(loops) == 1
+                and fixed_retry(code, match, *loops[0])):
             continue
         at = line_of(code, match.start())
         found.append(Finding(rel, at, "loop", f"fn {function}: {lines[at - 1].strip()}"))

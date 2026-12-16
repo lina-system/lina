@@ -545,6 +545,7 @@ describe("the engine's databases and logs", () => {
 		await engine.driveTurn();
 		engine.endInput();
 		await engine.exited;
+		expect(engine.framesOf("mask").map(f => f.quote)).toContainEqual({ source: "media", count: 1 });
 		const values = ["MESSAGE-VALUE", "ARGUMENT-VALUE", "OUTPUT-VALUE", "READ-FAILURE", "MCP-ERROR-VALUE"];
 		// The fixture's own source and the runtime's caches of it are not the engine's writes.
 		const found = (await Promise.all([layout.engineHome, layout.home, layout.tmp].map(files))).flat()

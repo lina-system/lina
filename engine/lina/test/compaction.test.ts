@@ -62,7 +62,7 @@ const EACH_NOTE_ONCE = Array.from({ length: NOTES }, (_, i) => `note ${i + 1}`);
 describe("a task longer than the window of a provider that refuses a longer request", () => {
 	test("a session that compacts finishes it with no request over the window, and its lines open the compacted session", async () => {
 		const layout = await makeLayout(), seen = windowedProvider();
-		const engine = await session(layout, { ...windowOf(WINDOW), compaction: true });
+		const engine = await session(layout, { ...windowOf(WINDOW), compaction: true, request_ids: true });
 		expect(await readNotes(engine)).toEqual([{ type: "settled", says: 1, outcome: "completed" }]);
 		expect(seen.filter(s => s.refused)).toEqual([]);
 		expect(Math.max(...seen.map(s => s.tokens))).toBeLessThanOrEqual(WINDOW);
@@ -72,6 +72,9 @@ describe("a task longer than the window of a provider that refuses a longer requ
 		expect(compactions).toBeGreaterThan(0);
 		expect(requests.summary).toBeGreaterThan(compactions);
 		expect(frames).toEqual(requests);
+		const asked = h.recorder.requests.filter(r => r.url.endsWith("/chat/completions"));
+		expect(asked.filter(r => r.by === "summary")).toHaveLength(requests.summary);
+		expect(engine.framesOf("usage").map(f => f.request).sort()).toEqual(asked.map(r => r.id).sort());
 		expect(searches(engine)).toEqual(EACH_NOTE_ONCE);
 		expect(engine.framesOf("usage").filter(f => f.failed)).toEqual([]);
 

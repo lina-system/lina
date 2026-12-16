@@ -34,7 +34,7 @@ use crate::{
     },
     permissions::ask::{
         grant,
-        todo::{APPROVE, KEEP, Key, Kind, Setting},
+        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -257,8 +257,9 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         hold: app.hold,
         desk: app.services.forge.is_some(),
     };
+    let contacts = app.reports.lock().await.timestamps();
     let mut items = app
-        .shared(async |tx| goals::items(tx, &filter).await)
+        .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
     for_the_person(&app, &mut items).await?;
     super::receipt::attach(&app.services.store, &mut items)
@@ -270,10 +271,17 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let id_str = id.to_string();
+    let contacts = app.reports.lock().await.timestamps();
     let mut item = app
         .shared(async |tx| {
-            let found =
-                goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await?;
+            let found = goals::item_for_board(
+                tx,
+                id,
+                app.hold,
+                app.services.forge.is_some(),
+                Some(&contacts),
+            )
+            .await?;
             if found.is_some() {
                 crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
                 crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
@@ -601,7 +609,7 @@ async fn answer(
         ));
     }
     if let Some(keeper) = keeper.filter(|_| !spend) {
-        return answer_todo(&app, todo, given, &keeper, client).await;
+        return answer_todo(&app, todo, given, &keeper, client, device).await;
     }
     let items = app
         .shared(async |tx| {
@@ -855,6 +863,124 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+const SAVED: &str = "The MCP registration was saved. The owner still needs to sign in.";
+const CLOSE_RESULT: &str = "UPDATE permissions.mcp_results SET pending=false WHERE registration_id=$1 AND pending RETURNING answer_id,client";
+
+// A completed or stale delivery must never be reconstructed from missing conversation history.
+async fn deliver_registration(
+    tx: &Transaction<'_>,
+    app: &App,
+    keeper: &AgentId,
+    card: Uuid,
+) -> Result<Option<chat::Turn>, StoreError> {
+    let Some(pending) = tx.query_opt(CLOSE_RESULT, &[&card]).await? else {
+        return Ok(None);
+    };
+    let answer: i64 = pending.get(0);
+    let Some(client) = Client::parse(pending.get(1)) else {
+        return Ok(None);
+    };
+    let sql="SELECT d.conversation_id, d.evidence, w.approval->'data'
+        FROM permissions.decisions d
+        JOIN permissions.mcp_registrations r ON r.registration_id=$1 AND r.agent_id=d.agent_id AND r.revoked_at IS NULL
+        JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
+        JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
+        JOIN talk.conversations c ON c.conversation_id=d.conversation_id AND c.agent_id=d.agent_id
+        WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
+          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
+          AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
+          AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
+          AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
+          AND w.approval#>>'{data,url}'=r.url AND w.approval#>'{data,oauth}'=r.oauth
+          AND (c.kind='app' OR (c.kind='goal' AND EXISTS (SELECT FROM goals.goals g WHERE g.conversation_id=c.conversation_id AND g.agent=d.agent_id)))
+          AND EXISTS (SELECT FROM talk.messages m WHERE m.session_id=d.conversation_id::text AND m.source='core'
+            AND m.native#>>'{ref,kind}'='item' AND m.native#>>'{ref,id}'=$1::uuid::text AND m.native->'asked_in'=d.evidence->'request_turn')";
+    let Some(origin) = tx
+        .query_opt(sql, &[&card, &answer, &keeper.as_str()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let evidence: Value = origin.get(1);
+    let data: Value = origin.get(2);
+    let by = &evidence["by"];
+    let (Some(login), Some(device)) = (by["principal"].as_str(), by["device"].as_str()) else {
+        return Ok(None);
+    };
+    if !app.owner.admits(login, device)
+        || evidence["version"]
+            != crate::permissions::ask::todo::content_version("mcp_connection", &data)
+    {
+        return Ok(None);
+    }
+    let Some(row) = chat::agent(tx, keeper).await? else {
+        return Ok(None);
+    };
+    let input = Input::from_words(
+        client,
+        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
+    );
+    let native = json!({"answers":card,"approval_answer_id":answer});
+    queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
+        .await
+        .map(Some)
+}
+
+pub(super) async fn recover_registrations(app: &Arc<App>) {
+    let store = &app.services.store;
+    let pending=store.shared(async |tx|Ok(tx.query("SELECT p.registration_id,d.agent_id FROM permissions.mcp_results p
+        JOIN permissions.decisions d ON d.decision_id=p.answer_id AND d.evidence->>'card'=p.registration_id::text
+        WHERE p.pending AND d.kind='approval_answer' AND d.choice='approve' ORDER BY p.answer_id",&[]).await?)).await;
+    let rows = match pending {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::store::report(&error);
+            return;
+        }
+    };
+    let mut waiting = app.waiting.lock().await;
+    for row in rows {
+        let keeper = AgentId::new(row.get::<_, String>(1));
+        match store
+            .scoped(&keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                deliver_registration(tx, app, &keeper, row.get(0)).await
+            })
+            .await
+        {
+            Ok(Some(turn)) => talk::push_quiet(app, &mut waiting, turn),
+            Ok(None) => {}
+            Err(error) => crate::store::report(&error),
+        }
+    }
+}
+
+async fn queue_answer(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<chat::Turn, StoreError> {
+    let id = Uuid::new_v4();
+    match crate::goals::session::of_conversation(tx, conversation).await? {
+        Some(goal) => crate::goals::session::admit_words(tx, &goal, row, id, input, native).await,
+        None => {
+            chat::queue(
+                tx,
+                keeper,
+                row,
+                conversation,
+                id,
+                Said::Owner(input),
+                native,
+            )
+            .await
+        }
+    }
+}
+
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
 /// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
@@ -863,15 +989,25 @@ async fn answer_todo(
     given: Given<'_>,
     keeper: &AgentId,
     client: Client,
+    device: Option<Device>,
 ) -> JsonRes {
     let Given {
         kept: answer,
         typed,
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, turns, settings) = app
+    let (items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
+            let proposal = tx.query_opt(
+                "SELECT approval->'data' FROM goals.todos
+                 WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
+                &[&todo.0, &keeper.as_str()],
+            ).await?;
+            if proposal.is_some() && device.is_none() {
+                return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
+            }
+            let mut registration = None;
             if let Answer::Text(_) = answer
                 && let Some(told) = goals::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
@@ -904,20 +1040,41 @@ async fn answer_todo(
                 {
                     continue;
                 }
+                let mut reply = json!({"answers": ended.0});
                 if let (
                     true,
                     Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
-                    Answer::Option(APPROVE),
+                    Answer::Option(choice @ (APPROVE | REJECT)),
                 ) = (ended == todo, &key, answer)
                 {
-                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    let connection = proposal.as_ref().filter(|_| choice == APPROVE).map(|p| p.get::<_, Value>(0));
+                    if let Some(data) = &connection
+                        && *content_version != crate::permissions::ask::todo::content_version("mcp_connection", data)
+                    {
+                        return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
+                    }
+                    let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
+                    let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
+                    let id = grant::record(tx, *conversation, choice, json!({
+                        "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
+                        "method": "button", "request_turn": request_turn, "forget": forget
+                    })).await?;
+                    reply["approval_answer_id"] = json!(id);
+                    if let Some(data) = connection {
+                        registration = Some((data, *conversation, Some(reply), told.answer, id));
+                        continue;
+                    }
+                    if choice == APPROVE {
+                        grant::grant(tx, keeper, *conversation, content_version, &told.what, Some(id)).await?;
+                    }
                 }
+                let native = Some(reply);
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
                     && let Some(act) = grant::act_of(tx, *conversation, content_version).await?
                     && act.approves(&told.answer)
                 {
-                    grant::grant(tx, keeper, *conversation, &act.key, &act.what).await?;
+                    grant::grant(tx, keeper, *conversation, &act.key, &act.what, None).await?;
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
@@ -943,25 +1100,67 @@ async fn answer_todo(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what
                 );
+                let words = if ended == todo && proposal.is_some() {
+                    format!("My answer to the MCP connection request: {said}.")
+                } else { words };
                 let input = Input::from_words(client, &words);
-                let native = Some(json!({"answers": ended.0}));
-                // Goal sessions start with no stored lines, so goal turns carry the goal digest.
-                let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &input, native).await?,
-                    None => chat::queue(tx, keeper, row, conversation, Uuid::new_v4(), Said::Owner(&input), native).await?,
-                };
-                turns.push(turn);
+                turns.push(queue_answer(tx, keeper, row, conversation, &input, native).await?);
             }
             let items = load_items(tx, &todos, app.hold).await?;
-            Ok(Ok((items, turns, settings)))
+            Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
+    let installed = if let Some((data, conversation, native, said, answer_id)) = registration {
+        let result = super::oauth::install(app, keeper, todo.0, answer_id, client, data).await;
+        use crate::services::mcp::Installation;
+        let saved = matches!(result, Ok(Installation::Saved));
+        let (status, result) = match result {
+            Ok(Installation::Saved) => (SAVED, Ok(())),
+            Ok(Installation::Unconfirmed) => {
+                let message = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
+                (
+                    message,
+                    Err(Refusal::conflict("connection_unconfirmed", message)),
+                )
+            }
+            Err(error) => (
+                "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying.",
+                Err(error),
+            ),
+        };
+        let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
+        let input = Input::from_words(client, &words);
+        if let Some(turn) = app
+            .scoped(keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                if saved {
+                    return deliver_registration(tx, app, keeper, todo.0).await;
+                }
+                if matches!(&result, Err(error) if error.code == "connection_unconfirmed") {
+                    tx.execute(CLOSE_RESULT, &[&todo.0]).await?;
+                }
+                let Some(row) = chat::agent(tx, keeper).await? else {
+                    return Ok(None);
+                };
+                queue_answer(tx, keeper, &row, conversation, &input, native)
+                    .await
+                    .map(Some)
+            })
+            .await?
+        {
+            turns.push(turn);
+        }
+        result
+    } else {
+        Ok(())
+    };
     for setting in settings {
         setting.set(&app.services.shells);
     }
     for turn in turns {
         talk::push_quiet(app, &mut waiting, turn);
     }
+    installed?;
     Ok(Json(json!({"items": items})))
 }
 

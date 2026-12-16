@@ -646,15 +646,6 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> ScanOutcome {
         return ScanOutcome::None;
     }
 
-    // Reject Korean date suffixes (year/month/day markers) when there is no unit or scale.
-    if !has_leading_currency
-        && !had_scale
-        && fig_end == last_end
-        && text[fig_end..end].starts_with(['\u{b144}', '\u{c6d4}', '\u{c77c}'])
-    {
-        return ScanOutcome::None;
-    }
-
     let raw = &text[start..fig_end];
     match parse_printed_quantity(raw) {
         Ok(quantity) => ScanOutcome::Figure(fig_end, quantity),
@@ -742,8 +733,23 @@ fn date_or_time_len(slice: &str) -> Option<usize> {
     {
         return Some(7);
     }
-    // HH:MM or HH:MM:SS
     let h = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    // A month anchors a calendar date. A day or short year alone can be a duration.
+    if (1..=4).contains(&h) {
+        static CALENDAR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"^(?:(?:[0-9]{1,4}[\t\p{Zs}]*\u{b144}[\t\p{Zs}]*)?",
+                r"[0-9]{1,2}[\t\p{Zs}]*\u{c6d4}",
+                r"(?:[\t\p{Zs}]*[0-9]{1,2}[\t\p{Zs}]*\u{c77c})?",
+                r"|[0-9]{4}[\t\p{Zs}]*\u{b144})",
+            ))
+            .unwrap()
+        });
+        if let Some(date) = CALENDAR.find(slice) {
+            return Some(date.end());
+        }
+    }
+    // HH:MM or HH:MM:SS
     if (1..=2).contains(&h)
         && b.get(h) == Some(&b':')
         && b.len() >= h + 3
@@ -815,8 +821,8 @@ fn scan_trailing_unit(text: &str, num_end: usize, end: usize, had_scale: bool) -
     if !had_scale && rest.starts_with('%') {
         return spaced + 1;
     }
-    if rest.starts_with('\u{c6d0}') {
-        return spaced + '\u{c6d0}'.len_utf8();
+    if let Some(unit @ ('\u{c6d0}' | '\u{c77c}' | '\u{b144}')) = rest.chars().next() {
+        return spaced + unit.len_utf8();
     }
     for symbol in ["$", "\u{20a9}"] {
         if let Some(after) = rest.strip_prefix(symbol) {

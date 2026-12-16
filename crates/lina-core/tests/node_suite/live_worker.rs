@@ -18,6 +18,11 @@ use super::magpie::{Magpie, Reply, Request};
 use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use super::{Harness, Store, TaskOpts, support};
 
+#[path = "hand_back.rs"]
+mod hand_back;
+#[path = "resume.rs"]
+mod resume;
+
 const MODEL: &str = "model-a";
 const BRIEF: &str = "Count the lemons in the orchard notes and keep the label brief-proof-1.";
 const AGENTS_MARK: &str = "agents-proof-1: keep every change small.";
@@ -130,6 +135,14 @@ async fn start(name: &str, steps: Vec<Step>) -> (Harness, Scratch) {
 }
 
 async fn start_on(name: &str, magpie: Magpie) -> (Harness, Scratch) {
+    start_with_files(name, magpie, None).await
+}
+
+async fn start_with_files(
+    name: &str,
+    magpie: Magpie,
+    files: Option<&support::s3::Fake>,
+) -> (Harness, Scratch) {
     let db = support::database(name);
     db.lina_core(&["agent", "set", "alpha", "--model", MODEL]);
     let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
@@ -143,7 +156,10 @@ async fn start_on(name: &str, magpie: Magpie) -> (Harness, Scratch) {
     let mut args = vec!["--lease".to_owned(), lease.to_owned()];
     args.extend(owner_args(&gate.0));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let core = Core::start_with_args(&db, &magpie, &args);
+    let core = match files {
+        Some(files) => super::large_files::with_store(&db, &magpie, files, &args),
+        None => Core::start_with_args(&db, &magpie, &args),
+    };
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let scratch = Scratch::new(name);
     let bin = lina_node::stand_in(&scratch.0);
@@ -178,6 +194,24 @@ async fn calls_of(owner: &Client, run: RunId) -> Vec<(String, String, Option<Uui
         .unwrap()
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+type Attempt = (Option<String>, Option<String>, Option<i16>, bool);
+
+/// What each model request of `run` says of its own attempt: the model its response named, its failure, the status,
+/// and whether it failed.
+async fn attempts_of(owner: &Client, run: RunId) -> Vec<Attempt> {
+    owner
+        .query(
+            "SELECT response_model, failure, status, failed FROM public.model_calls
+             WHERE run_id = $1 AND purpose IN ('worker', 'subagent') ORDER BY call_id",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
         .collect()
 }
 
@@ -866,6 +900,10 @@ async fn a_refused_credential_ends_a_live_worker_as_authentication_and_never_wai
         "{line}"
     );
     assert_eq!(asks(&h).len(), 1, "the run asked again");
+    assert_eq!(
+        attempts_of(&db, run).await,
+        [(None, Some("sign_in".into()), Some(429), true)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -918,6 +956,68 @@ async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     assert_eq!(h.run_state(run).await, "proven");
     let models: Vec<Value> = asks(&h).iter().map(|r| r.body["model"].clone()).collect();
     assert_eq!(models, [json!(MODEL), json!(MODEL), json!(MODEL)]);
+    assert_eq!(calls_of(&db, run).await.len(), 3);
+    let left = "SELECT requests FROM goals.runs WHERE run_id = $1";
+    let left: Value = db.query_one(left, &[&run.0]).await.unwrap().get(0);
+    assert_eq!(left, json!({}), "a resumed run reported each request");
+}
+
+/// The node reports nothing once the run is cancelled: the core writes the row of the request the stop broke off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_from_the_app_keeps_the_rows_before_it_and_writes_the_request_it_breaks_off_once()
+{
+    let steps = vec![
+        at_once(Reply::Asked(
+            vec![call("c1", "bash", json!({"command": "true"}))],
+            usage(120, 30),
+        )),
+        at_once(Reply::Hold(vec!["Counting the lemons".into()])),
+    ];
+    let (h, _gate) = start("live_cancel_rows", steps).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let db = owner(&h).await;
+    wait("the second request did not come", async || {
+        (asks(&h).len() == 2).then_some(())
+    })
+    .await;
+    let before = calls_of(&db, run).await;
+    assert_eq!(before.len(), 1);
+    let groups = engine_groups(&h.dir("machine"));
+    assert!(!groups.is_empty());
+    assert_eq!(cancel(&h, run).await, StatusCode::NO_CONTENT);
+    h.reaches(run, "cancelled").await;
+    wait("the engine is still there", async || {
+        groups.iter().all(|g| group_gone(*g)).then_some(())
+    })
+    .await;
+    let rows = wait("the broken-off request has no row", async || {
+        Some(calls_of(&db, run).await).filter(|rows| rows.len() > 1)
+    })
+    .await;
+    assert_eq!((rows.len(), &rows[..1]), (2, &before[..]));
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), (MODEL, "worker"));
+    assert!(rows[1].2.is_some_and(|id| Some(id) != before[0].2));
+    let want = [(None, None, None, false), (None, None, None, true)];
+    assert_eq!(attempts_of(&db, run).await, want);
+    let left: Value = db
+        .query_one(
+            "SELECT requests FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, json!({}));
+    assert_eq!(asks(&h).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -947,6 +1047,7 @@ async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
     let rows = calls_of(&owner, run).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+    assert_eq!(attempts_of(&owner, run).await, [(None, None, None, false)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1167,3 +1268,140 @@ mod code_kit;
 mod operations_kit;
 #[path = "research_kit.rs"]
 mod research_kit;
+
+#[cfg(target_os = "linux")]
+mod write_grant {
+    use super::*;
+    use crate::upkeep::{allowed_write, settled};
+
+    async fn approved(
+        name: &str,
+        commands: &[&str],
+    ) -> (Harness, Scratch, String, TaskId, RunId, PathBuf, Scratch) {
+        let site = Scratch::new(&format!("{name}-site"));
+        let directory = fs::canonicalize(&site.0).unwrap().join("site");
+        fs::create_dir(&directory).unwrap();
+        let target = directory.join("page.txt");
+        fs::write(&target, "before").unwrap();
+        let steps = commands
+            .iter()
+            .enumerate()
+            .flat_map(|(n, command)| {
+                let command = command.replace("$PAGE", &format!("'{}'", target.display()));
+                [
+                    at_once(Reply::Asked(
+                        vec![call(
+                            &format!("write{n}"),
+                            "bash",
+                            json!({"command": command}),
+                        )],
+                        usage(100, 20),
+                    )),
+                    at_once(Reply::Stream(vec!["Finished.".into()], Some(usage(120, 3)))),
+                ]
+            })
+            .collect();
+        let (h, gate) = start(name, steps).await;
+        let (machine, token) = h.join("box").await;
+        let (task, run) = queue_engine(
+            &h,
+            TaskOpts {
+                brief: "Update the page.",
+                ..Default::default()
+            },
+        )
+        .await;
+        allowed_write(&h.store, machine, task, target.to_str().unwrap()).await;
+        (h, gate, token, task, run, target, site)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_the_approved_engine_run_can_update_the_page() {
+        let (h, _gate, token, task, first, target, _site) = approved(
+            "live_page_once",
+            &[
+                "printf first > $PAGE",
+                "if printf second > $PAGE; then echo written; else echo refused; fi > verdict",
+            ],
+        )
+        .await;
+        let _node = h.runner("machine", &token, 1, &[]);
+        settled(&h.store, first).await;
+        assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+        let next = h
+            .queue_run(task, "Update the page again.", Some("lina-engine"))
+            .await;
+        settled(&h.store, next).await;
+        assert_eq!(
+            fs::read_to_string(h.task_dir("machine", task).join("work/verdict")).unwrap(),
+            "refused\n"
+        );
+        assert_eq!(fs::read_to_string(target).unwrap(), "first");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn changing_the_approved_parent_before_launch_preserves_both_pages() {
+        let (h, _gate, token, task, run, target, site) =
+            approved("live_page_changed", &["printf changed > $PAGE"]).await;
+        let original = site.0.join("original");
+        let replacement = site.0.join("replacement");
+        fs::rename(target.parent().unwrap(), &original).unwrap();
+        fs::create_dir(&replacement).unwrap();
+        fs::write(replacement.join("page.txt"), "untouched").unwrap();
+        std::os::unix::fs::symlink(&replacement, target.parent().unwrap()).unwrap();
+        let _node = h.runner("machine", &token, 1, &[]);
+        settled(&h.store, run).await;
+        let log = fs::read_to_string(h.task_dir("machine", task).join("log.txt")).unwrap();
+        assert!(
+            log.contains(&format!(
+                "the allowed path {} is not where it was checked",
+                target.display()
+            )),
+            "{log}"
+        );
+        assert!(asks(&h).is_empty());
+        assert_eq!(
+            fs::read_to_string(original.join("page.txt")).unwrap(),
+            "before"
+        );
+        assert_eq!(fs::read_to_string(target).unwrap(), "untouched");
+    }
+
+    async fn stopped(name: &str, lost: bool) {
+        let (h, _gate, token, task, run, target, _site) = approved(name, &["printf started > $PAGE && (sleep 300 & echo $! > sleeper.pid; wait; printf late > $PAGE)"]).await;
+        let _node = h.runner("machine", &token, 1, &[]);
+        let sleeper = h.task_dir("machine", task).join("work/sleeper.pid");
+        let child: i32 = wait("the granted command did not start", async || {
+            fs::read_to_string(&sleeper).ok()?.trim().parse().ok()
+        })
+        .await;
+        assert_eq!(fs::read_to_string(&target).unwrap(), "started");
+        let groups = engine_groups(&h.dir("machine"));
+        assert!(!groups.is_empty() && !process_gone(child));
+        if lost {
+            crate::shared(&h.store, async |tx| {
+                tx.execute("UPDATE goals.runs SET lease_until = now() - interval '1 minute' WHERE run_id = $1", &[&run.0]).await?;
+                assert!(lina_core::goals::run_lost(tx, run).await?);
+                Ok(())
+            }).await;
+        } else {
+            assert_eq!(cancel(&h, run).await, StatusCode::NO_CONTENT);
+            h.reaches(run, "cancelled").await;
+        }
+        wait("the granted process survived", async || {
+            (groups.iter().all(|g| group_gone(*g)) && process_gone(child)).then_some(())
+        })
+        .await;
+        assert_eq!(fs::read_to_string(target).unwrap(), "started");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancellation_ends_the_granted_writer() {
+        stopped("live_page_cancel", false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claim_loss_ends_the_granted_writer() {
+        stopped("live_page_lost", true).await;
+    }
+}

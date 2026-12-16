@@ -1,4 +1,4 @@
-import type { ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
+import type { DndState, DndStatus, ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -14,7 +14,7 @@ export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
   | { readonly kind: "unchanged"; readonly at: number }
   | { readonly kind: "missing"; readonly at: number }
-  | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean };
+  | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean; readonly retryable?: true };
 
 export type WriteResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly status: number; readonly detail: string | null; readonly code?: string | null };
 
@@ -31,7 +31,14 @@ export interface ChangeSocket {
   close(): void;
 }
 
+import type { components as Permissions } from "../api/permissions.generated";
+export type OAuth = Permissions["schemas"];
 export interface Source {
+  oauthStatus(id: string, signal: AbortSignal): Promise<ReadResult<OAuth["OAuthStatus"]>>;
+  startOAuth(input: OAuth["OAuthStart"]): Promise<WriteResult<OAuth["OAuthStarted"]>>;
+  completeOAuth(id: string, query: string): Promise<WriteResult<OAuth["OAuthCompleted"]>>;
+  cancelOAuth(id: string): Promise<WriteResult<OAuth["OAuthCancelled"]>>;
+  revokeOAuth(id: string): Promise<WriteResult<OAuth["OAuthRevoked"]>>;
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
   check(ids: readonly string[]): Promise<WriteResult<Items>>;
@@ -45,6 +52,7 @@ export interface Source {
   openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>>;
+  freshGoals(agent: string): Promise<Items["items"]>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
@@ -62,9 +70,14 @@ export interface Source {
   notebookEntry(agent: string, id: string): Promise<ReadResult<NotebookDetail>>;
   agentSettings(agent: string): Promise<ReadResult<AgentSettings>>;
   patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>>;
+  putDnd(state: DndState): Promise<WriteResult<DndStatus>>;
+  patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
+  startCodexDevice(name: string): Promise<WriteResult<CodexDeviceRequest>>;
+  codexPrompt(name: string, ask: string, signal: AbortSignal): Promise<ReadResult<CodexDevicePrompt>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
+  cancelDeviceSignIn(name: string, ask: string): Promise<WriteResult<null>>;
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
   updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>>;
   removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>>;

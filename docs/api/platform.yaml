@@ -27,6 +27,46 @@ paths:
       operationId: runAutomation
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}/mail-count:
+    put:
+      operationId: declareMailCount
+      description: An owner device requests one mail count per scheduled period for the current routine revision. The server verifies the mailbox with a read.
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MailCountDeclaration'}}}}
+      responses:
+        '204': {description: The current binding is active.}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+    delete:
+      operationId: releaseMailCount
+      description: Stop counting and filling missed periods for the bound mailbox. The routine remains scheduled.
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MailCountDeclaration'}}}}
+      responses:
+        '204': {description: The specified declaration has been released.}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/coverage:
+    get:
+      operationId: getChannelCoverage
+      description: An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages.
+      responses:
+        '200':
+          description: Current reader status and any verified progress.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChannelCoverage'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /channels/intake:
     post:
       operationId: ingestChannelPass
@@ -86,6 +126,32 @@ paths:
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [tool], properties: {tool: {type: string}}}}}}
       responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/codex-device-sign-in:
+    post:
+      operationId: startCodexDeviceSignIn
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/CodexDeviceRequest'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in/{ask}/prompt:
+    get:
+      operationId: codexDevicePrompt
+      description: Only the initiating owner device can read this uncached prompt while the request is active.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: ask, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CodexDevicePrompt'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in/{ask}/cancel:
+    post:
+      operationId: cancelDeviceSignIn
+      description: Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: ask, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {description: Request cancelled}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /quota:
     get: {operationId: getQuota, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
   /usage:
@@ -258,11 +324,19 @@ components:
     Stale: {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     InvalidSettings: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    MailCountDeclaration:
+      type: object
+      additionalProperties: false
+      required: [revision, account]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        account: {type: string, minLength: 1, writeOnly: true}
     Automation:
       type: object
-      required: [id, kind, name, when, state, next_run, fires]
+      required: [id, revision, kind, name, when, state, next_run, fires]
       properties:
         id: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
         kind: {type: string, enum: [routine, monitor]}
         name: {type: string}
         when: {type: string, description: 'Cron and time zone for a routine, or the condition checked by a monitor.'}
@@ -272,19 +346,19 @@ components:
           type: array
           items:
             type: object
-            required: [slot, missed, turn, at]
+            required: [slot, missed, at]
             properties:
               slot: {type: integer}
               missed: {type: integer}
-              turn: {type: string, format: uuid}
+              turn: {type: string, format: uuid, description: The turn this fire started. Omitted when the fire started no turn.}
               at: {type: integer}
               outcome:
                 type: string
-                enum: [quiet, failed]
-                description: The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
+                enum: [quiet, failed, skipped_by_check]
+                description: The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
               reason:
                 type: string
-                description: The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes.
+                description: The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes.
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
@@ -299,7 +373,7 @@ components:
         seenAt: {type: integer, nullable: true}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
-        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true}, signingIn: {type: boolean}}}}
+        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, missing: {type: boolean, description: 'The last sign-in failed and the node no longer reports the tool. This row is for display only.'}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}
         os: {type: string, nullable: true, enum: [linux, macos, null]}
         arch: {type: string, nullable: true}
         cpus: {type: integer, minimum: 0, nullable: true}
@@ -376,6 +450,8 @@ components:
             action: {type: string, enum: [renewed]}
             recovered_runs: {type: integer, minimum: 0}
             invite: {$ref: '#/components/schemas/NodeInvite'}
+    CodexDeviceRequest: {type: object, additionalProperties: false, required: [ask], properties: {ask: {type: string, format: uuid}}}
+    CodexDevicePrompt: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, nullable: true}}}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
     QuotaAccount:
@@ -442,7 +518,7 @@ components:
       additionalProperties: false
       required: [name, ok, line, at, staleAfter, stale, state, file]
       properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
-    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, engines, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, engines: {type: object, additionalProperties: false, required: [running, waiting], properties: {running: {type: integer, minimum: 0}, waiting: {type: integer, minimum: 0}}}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
     CacheBreaksView:
       type: object
       additionalProperties: false
@@ -574,6 +650,7 @@ components:
           type: object
           additionalProperties: false
           properties:
+            calendar: {$ref: '#/components/schemas/CalendarReader'}
             discord: {$ref: '#/components/schemas/DiscordReader'}
             mail: {$ref: '#/components/schemas/MailReader'}
             slack: {$ref: '#/components/schemas/ChannelReader'}
@@ -582,6 +659,18 @@ components:
         intake: {$ref: '#/components/schemas/IntakeSettings'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
+    CalendarReader:
+      type: object
+      additionalProperties: false
+      required: [item, account]
+      properties:
+        item: {type: string, minLength: 1, pattern: '\S'}
+        field: {type: string, minLength: 1, pattern: '\S'}
+        account:
+          type: string
+          description: Explicit calendar ID. The primary alias can change after sign-in.
+          pattern: '^[^\s/\\\u0000-\u001f\u007f-\u009f]+$'
+          not: {pattern: '^(?:[pP][rR][iI][mM][aA][rR][yY]|\.{1,2}|events)$'}
     ChannelReader:
       type: object
       additionalProperties: false
@@ -686,6 +775,69 @@ components:
       # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
       # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+    ChannelCoverage:
+      type: object
+      additionalProperties: false
+      required: [channels]
+      properties:
+        channels:
+          type: object
+          additionalProperties: false
+          properties:
+            mail:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/MailCoverage'}
+            calendar:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/CalendarCoverage'}
+    UnverifiedChannel:
+      description: No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds.
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [uncollected, unknown, failed]}
+    MailCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read]}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Upper bound of the last completed mailbox scan in Unix seconds.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before, count]
+          properties:
+            kind: {type: string, enum: [unavailable]}
+            after: {type: integer, nullable: true}
+            before: {type: integer}
+            count: {type: integer, minimum: 1}
+    CalendarCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read, failed], description: A failed read can retain the previous verified progress for the same calendar.}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before]
+          properties:
+            kind: {type: string, enum: [unknown_history]}
+            after: {type: integer}
+            before: {type: integer}
     ChannelAttachment:
       type: object
       additionalProperties: false

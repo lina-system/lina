@@ -484,6 +484,67 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
 }
 
 #[tokio::test]
+async fn undo_a_desk_deletion_preserves_other_edits_and_refuses_a_changed_path() {
+    use lina_core::forge::{Author, Change, Forge, Git};
+
+    let d = Desk::open("desk_undo", &["album"], Some("album")).await;
+    let path = "tools/check.sh";
+    let before = d.s1("album", path, b"first\n", "Draft");
+    let forge = Git::new(
+        &format!("file://{}/{{repo}}.git", d.forge.display()),
+        &d.forge.join("writer"),
+    );
+    let removed = forge
+        .commit(
+            "album",
+            Change::Remove(&[(path.to_owned(), b"first\n".to_vec())]),
+            &Author::core(),
+            "Delete draft",
+        )
+        .await
+        .unwrap();
+    d.s1("album", "other.md", b"later", "Unrelated");
+    let undo = async || {
+        let body = json!({"repo": "album", "path": path, "commit": removed});
+        d.send(
+            Method::POST,
+            "/desk/restore",
+            body.to_string().into_bytes(),
+            Some(("if-none-match", "*")),
+        )
+        .await
+    };
+    let restored = ok_json(undo().await).await;
+    eq! { d.bytes(&furl("album", path, None)).await.0, b"first\n" };
+    eq! { d.bytes(&furl("album", "other.md", None)).await.0, b"later" };
+    eq! { d.git("album", &["ls-tree", "HEAD", "--", path]), d.git("album", &["ls-tree", &before, "--", path]) };
+    let log = d
+        .get(&format!("/desk/history?repo=album&path={path}"))
+        .await;
+    let versions = &log["versions"];
+    eq! { versions[0]["commit"], restored["commit"] };
+    eq! { versions[0]["message"], format!("Revert deletion of {path} in {removed}") };
+    eq! { versions[1]["commit"], removed };
+    eq! { versions[2]["commit"], before };
+    let newer = d.s1("album", path, b"new", "Edit");
+    let refused = undo().await;
+    eq! { refused.status(), StatusCode::PRECONDITION_FAILED };
+    ok! { refused.text().await.unwrap().contains(path) };
+    eq! { d.log("album", "%H")[0], newer };
+    let again = forge
+        .commit(
+            "album",
+            Change::Remove(&[(path.to_owned(), b"new".to_vec())]),
+            &Author::core(),
+            "Delete revised draft",
+        )
+        .await
+        .unwrap();
+    eq! { undo().await.status(), StatusCode::PRECONDITION_FAILED };
+    eq! { d.log("album", "%H")[0], again };
+}
+
+#[tokio::test]
 async fn a_file_is_found_by_name_and_by_text_and_looked_up_to_the_runs_that_wrote_it() {
     let d = Desk::open("desk_find", &["album", "inbox"], Some("album")).await;
     d.s1(

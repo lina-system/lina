@@ -86,6 +86,142 @@ async fn think(services: &Services, agent: &AgentId, first: String) -> String {
     assert f"{SRC}/goals/drive.rs:6: loop: fn think: said = services.model.complete(request)" in out
 
 
+def test_a_reply_loop_fails_for_any_receiver(tmp_path: Path) -> None:
+    judge = """
+async fn judge(gateway: &Magpie, mut text: String) {
+    while !text.is_empty() {
+        let request = Request { input: &text, ..base() };
+        text = timeout_at(deadline, CALL).await.unwrap().unwrap().text;
+    }
+}
+"""
+    for call in ("gateway.complete(request)", "Magpie::complete(gateway, request)",
+                 "provider.complete(Request { input: &text, ..base() },)"):
+        code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": judge.replace("CALL", call)}))
+        assert code == 1 and "loop: fn judge:" in out, call
+
+
+def test_while_rejects_feedback_in_the_condition_and_in_the_body(tmp_path: Path) -> None:
+    condition = """
+async fn think(model: &Magpie, mut text: String) {
+    while let Ok(answer) = model.complete(Request { input: &text, ..base() }).await {
+        text = answer.text;
+    }
+}
+"""
+    body = """
+async fn think(model: &Magpie, mut text: String) {
+    while ready(Options { active: true }) {
+        text = model.complete(Request { input: &text, ..base() }).await.unwrap().text;
+    }
+}
+"""
+    for source in (condition, body):
+        code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+        assert code == 1 and "loop: fn think:" in out, source
+
+
+def test_destructuring_keeps_the_condition_and_body_in_scope(tmp_path: Path) -> None:
+    condition = """
+async fn check(model: &Magpie, mut input: String) {
+    while let Step::More { next, .. } = decode(model.complete(request(&input)).await) {
+        input = next;
+    }
+}
+"""
+    body = """
+async fn check(model: &Magpie, mut input: String) {
+    while let Step::More { next, .. } = step(&input) {
+        input = model.complete(request(&next)).await.unwrap().text;
+    }
+}
+"""
+    iteration = """
+async fn check(model: &Magpie, mut input: String) {
+    for Item { key, .. } in items(model.complete(seed()).await) {
+        input = model.complete(request(&input, key)).await.unwrap().text;
+    }
+}
+"""
+    for name, source, line in (("condition", condition, 3), ("body", body, 4), ("for", iteration, 4)):
+        code, out = run(tree(tmp_path / name, {f"{SRC}/judge.rs": source}))
+        assert code == 1 and f"{SRC}/judge.rs:{line}: loop: fn check:" in out, name
+        assert out.count("loop: fn check:") == 1, name
+
+
+def test_a_block_condition_includes_nested_calls_and_stops_at_the_body_end(tmp_path: Path) -> None:
+    source = """
+async fn check(model: &Magpie, mut input: String) {
+    while {
+        ready(model.complete(request(&input)).await)
+    } && enabled(Options { limits: [limit(model.complete(request(&input)).await)] }) {
+        input = model.complete(request(&input)).await.unwrap().text;
+    }
+    model.complete(final_request()).await;
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+    assert code == 1
+    for line in (4, 5, 6):
+        assert f"{SRC}/judge.rs:{line}: loop: fn check:" in out
+    assert out.count("loop: fn check:") == 3
+
+
+def test_generic_iterator_types_end_before_the_repeated_body(tmp_path: Path) -> None:
+    source = """
+async fn check(model: &Magpie, mut input: String) {
+    for _ in stream(model.complete(seed()).await) as Box<dyn Iterator<Item = Vec<u8>>> {
+        input = model.complete(request(&input)).await.unwrap().text;
+    }
+    { model.complete(final_request()).await; }
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+    assert code == 1 and f"{SRC}/judge.rs:4: loop: fn check:" in out
+    assert out.count("loop: fn check:") == 1
+
+
+def test_comparisons_can_take_a_block_operand_before_the_loop_body(tmp_path: Path) -> None:
+    source = """
+async fn check(model: &Magpie, mut input: String) {
+    while low < high && count > { minimum() } {
+        input = model.complete(request(&input)).await.unwrap().text;
+    }
+    model.complete(final_request()).await;
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+    assert code == 1 and f"{SRC}/judge.rs:4: loop: fn check:" in out
+    assert out.count("loop: fn check:") == 1
+
+
+def test_a_cast_ends_before_the_next_operand(tmp_path: Path) -> None:
+    for condition in ("size > min as usize && count < max", "bits as u32 & mask < limit",
+                      "scale as usize * count < max"):
+        source = f"""
+async fn check(model: &Magpie, mut input: String) {{
+    while {condition} {{
+        input = model.complete(request(&input)).await.unwrap().text;
+    }}
+}}
+"""
+        code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+        assert code == 1 and "loop: fn check:" in out, condition
+
+
+def test_a_review_retry_cannot_feed_back_the_answer(tmp_path: Path) -> None:
+    review = """
+async fn review(model: &Magpie, mut text: String) {
+    for _ in 0..2 {
+        let request = Request { input: &text, ..base() };
+        text = model.complete(request).await.unwrap().text;
+    }
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/grade.rs": review}))
+    assert code == 1 and "loop: fn review:" in out
+
+
 def test_a_refiner_call_in_a_for_loop_or_an_iterator_fails(tmp_path: Path) -> None:
     looped = """
 async fn chain(model: &Magpie, agent: &AgentId, parts: &[String]) -> Vec<String> {
@@ -119,6 +255,7 @@ async fn ask(&self, request: Request<'_>) -> Result<Value, String> {
 }
 """
     assert run(tree(tmp_path, {f"{SRC}/voice.rs": retry}))[0] == 0
+    assert run(tree(tmp_path, {f"{SRC}/grade.rs": retry.replace("fn ask", "fn review")})) == (0, "")
     code, out = run(tree(tmp_path, {f"{SRC}/voice.rs": retry.replace("fn ask", "fn ask_more")}))
     assert code == 1 and f"{SRC}/voice.rs:4: loop: fn ask_more:" in out
 

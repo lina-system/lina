@@ -153,9 +153,9 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
 }
 
 #[tokio::test]
-async fn only_the_persons_own_approve_on_the_open_card_grants_it_and_a_run_elsewhere_spends_it() {
+async fn only_the_persons_own_approve_on_the_open_card_grants_it() {
     let r = Rec::new("write_grant_only_approve").await;
-    let (web, other) = (r.node("web").await, r.node("other").await);
+    let web = r.node("web").await;
 
     // Refused before any card: a path that is not absolute, that climbs, and a node that never joined.
     let t = r.task("checks").await;
@@ -186,14 +186,49 @@ async fn only_the_persons_own_approve_on_the_open_card_grants_it_and_a_run_elsew
     r.answer(card, "approve").await;
     sh! { &r.s, |tx| { goals::todo_reopen(tx, card).await?; Ok(()) } };
     assert_eq!(r.next_run(reopened, web).await.1, None);
+}
 
-    let elsewhere = r.task("claimed elsewhere").await;
-    let card = r.card(elsewhere, "web", TARGET).await.unwrap();
+#[tokio::test]
+async fn only_a_committed_claim_on_the_named_node_spends_the_write() {
+    let r = Rec::new("write_grant_placement").await;
+    let (web, other) = (r.node("web").await, r.node("other").await);
+    let task = r.task("publish").await;
+    let card = r.card(task, "web", TARGET).await.unwrap();
     r.answer(card, "approve").await;
-    assert_eq!(r.next_run(elsewhere, other).await.1, None);
-    assert_eq!(
-        r.next_run(elsewhere, web).await.1,
-        None,
-        "the run on the other node spent it"
+    let run = queue(&r.s, task, None).await.unwrap();
+    let tools = ["codex".to_owned()];
+    let elsewhere = sh! { &r.s, |tx| goals::run_claim(tx, other, &tools, &[], LEASE).await };
+    assert!(
+        elsewhere.is_none(),
+        "another node claimed the approved task"
     );
+    sh! { &r.s, |tx| {
+        tx.batch_execute("SAVEPOINT placement").await?;
+        let tentative = goals::run_claim(tx, web, &tools, &[], LEASE).await?.unwrap();
+        assert_eq!(tentative.write.as_deref(), Some(TARGET));
+        tx.batch_execute("ROLLBACK TO placement").await?;
+        Ok(())
+    } };
+    let claimed = sh! { &r.s, |tx| goals::run_claim(tx, web, &tools, &[], LEASE).await }.unwrap();
+    assert_eq!(claimed.run, run);
+    assert_eq!(claimed.write.as_deref(), Some(TARGET));
+    assert!(!sh! { &r.s, |tx| write_grant::pending(tx, task.0).await });
+}
+
+#[tokio::test]
+async fn a_replacement_with_the_same_name_cannot_take_the_write() {
+    let r = Rec::new("write_grant_replacement").await;
+    let web = r.node("web").await;
+    let task = r.task("publish").await;
+    let card = r.card(task, "web", TARGET).await.unwrap();
+    r.answer(card, "approve").await;
+    queue(&r.s, task, None).await.unwrap();
+    sh! { &r.s, |tx| { nodes::machine_remove(tx, "web", false).await?.unwrap(); Ok(()) } };
+    let replacement = r.node("web").await;
+    assert_ne!(web, replacement);
+    let item = sh! { &r.s, |tx| goals::item(tx, task.0, LEASE).await };
+    assert_eq!(json!(item)["task"]["runs"][0]["no_node"], true);
+    let claimed = sh! { &r.s, |tx| goals::run_claim(tx, replacement, &["codex".to_owned()], &[], LEASE).await };
+    assert!(claimed.is_none(), "a replacement claimed the approved task");
+    assert!(sh! { &r.s, |tx| write_grant::pending(tx, task.0).await });
 }
