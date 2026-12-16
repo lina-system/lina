@@ -222,7 +222,8 @@ pub(crate) async fn goal_link(
     exec(tx, LINK, &[&goal.0, &task.0]).await
 }
 
-/// A done goal of an agent, which a new goal of that agent may follow. Done is final (lina#54), so one read holds.
+/// A done goal of an agent, which a new goal of that agent may follow. The writers' lock it is read under keeps the
+/// owner's undo of a done mark out until the link is stored.
 #[derive(Debug)]
 pub struct Closed(GoalId);
 
@@ -231,6 +232,7 @@ pub async fn goal_closed(
     agent: &AgentId,
     goal: GoalId,
 ) -> Result<Option<Closed>, StoreError> {
+    lock(tx).await?;
     let closed = exists(tx, CLOSED, &[&goal.0, &agent.as_str()]).await?;
     Ok(closed.then_some(Closed(goal)))
 }
