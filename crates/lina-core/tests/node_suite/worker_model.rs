@@ -304,6 +304,10 @@ async fn the_claim_stops_working_when_the_run_ends() {
 
 /// One HTTP request of an engine that names it, as engine/lina/host.ts sends it.
 async fn ask(t: &Taken, id: Uuid, content: &str) -> reqwest::Response {
+    asking(t, id, content).send().await.unwrap()
+}
+
+fn asking(t: &Taken, id: Uuid, content: &str) -> reqwest::RequestBuilder {
     t.node
         .client
         .post(format!("{}{}", t.node.base, documented_relay(&t.run)))
@@ -311,9 +315,6 @@ async fn ask(t: &Taken, id: Uuid, content: &str) -> reqwest::Response {
         .header("x-lina-request", id.to_string())
         .header("x-lina-request-by", "subagent")
         .json(&request(content))
-        .send()
-        .await
-        .unwrap()
 }
 
 fn report_body(t: &Taken, id: Uuid, model: &str) -> Value {
@@ -558,6 +559,81 @@ async fn a_core_that_restarts_settles_what_went_out_and_leaves_what_nobody_saw_g
     assert_eq!(got, [cut_off(went, None)]);
     assert_eq!(on_the_way(&t).await, reserved);
     assert_eq!(chat_requests(&t.h).len(), 1, "nothing is sent again");
+}
+
+/// The gateway's own log says what it received. One request is there when the core is killed; the store holds the note
+/// of the other back, as a slow or stuck write does.
+#[tokio::test]
+async fn a_core_killed_around_a_send_counts_what_the_gateway_received_once_and_nothing_else() {
+    let mut t = taken("requests_kill").await;
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    db.batch_execute(
+        "CREATE FUNCTION goals.test_holds_the_note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            IF (SELECT count(*) FROM jsonb_each(NEW.requests) AS e WHERE e.value ? 'sent')
+                > (SELECT count(*) FROM jsonb_each(OLD.requests) AS e WHERE e.value ? 'sent')
+            THEN PERFORM pg_advisory_xact_lock(1502); END IF;
+            RETURN NEW; END $$;
+        CREATE TRIGGER test_holds_the_note BEFORE UPDATE OF requests ON goals.runs
+            FOR EACH ROW EXECUTE FUNCTION goals.test_holds_the_note()",
+    )
+    .await
+    .unwrap();
+    let received = |t: &Taken| -> Vec<String> {
+        let asked = chat_requests(&t.h);
+        asked
+            .iter()
+            .map(|r| {
+                r.body["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let asked = [(Uuid::new_v4(), "half"), (Uuid::new_v4(), "count")];
+    let open = ask(&t, asked[0].0, asked[0].1).await;
+    db.execute("SELECT pg_advisory_lock(1502)", &[])
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(asking(&t, asked[1].0, asked[1].1).send());
+    let held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 1502 AND NOT granted";
+    eventually("the note is not held back", async || {
+        let held: i64 = db.query_one(held, &[]).await.unwrap().get(0);
+        (held == 1).then_some(())
+    })
+    .await;
+    // Long enough for a body that does not wait for its note to arrive.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(on_the_way(&t).await[asked[1].0.to_string()]["sent"].is_null());
+    let pid = t.h.core.pid().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .status();
+    assert!(killed.unwrap().success());
+    db.execute("SELECT pg_advisory_unlock(1502)", &[])
+        .await
+        .unwrap();
+    t.h.core = Core::start(&t.h.db, &t.h.magpie);
+    drop((open, waiting));
+    let got = received(&t);
+    stop(&t).await;
+    let want: Vec<Row> = asked
+        .iter()
+        .filter(|(_, content)| got.iter().any(|c| c == content))
+        .map(|(id, _)| cut_off(*id, None))
+        .collect();
+    eventually("a request the gateway received has no row", async || {
+        (rows(&t).await == want).then_some(())
+    })
+    .await;
+    // Settling passes again.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(rows(&t).await, want);
+    assert_eq!(received(&t), got, "nothing is sent again");
+    assert_eq!(got, ["half"], "a request left before its note was stored");
 }
 
 #[tokio::test]
