@@ -317,19 +317,15 @@ pub(super) async fn recover(app: &App) -> Result<(), StoreError> {
             if mail.account() != b.account {
                 break;
             }
-            let mut c = app.owner_store.client().await?;
-            let tx = c.transaction().await?;
-            scope(&tx, &e.keeper).await?;
-            let rooms = excluded(&*tx, &b).await?;
-            let Some(turn) = b.claim(&tx, &e).await? else {
-                continue;
+            let rooms = {
+                let mut c = app.owner_store.client().await?;
+                let tx = c.transaction().await?;
+                scope(&tx, &e.keeper).await?;
+                if !b.current(&tx).await? {
+                    break;
+                }
+                excluded(&*tx, &b).await?
             };
-            let Some(message) = routine_message(&tx, &turn).await? else {
-                continue;
-            };
-            if !crate::talk::begin(&tx, &turn).await? {
-                continue;
-            }
             let Ok(Some(Ok(Count::Complete(value)))) = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 mail.count(e.start, e.end, &rooms, &b.progress),
@@ -338,11 +334,18 @@ pub(super) async fn recover(app: &App) -> Result<(), StoreError> {
             else {
                 continue;
             };
+            // A release must be able to commit while the mailbox read is in flight.
+            let mut c = app.owner_store.client().await?;
+            let tx = c.transaction().await?;
+            scope(&tx, &e.keeper).await?;
             tx.execute(crate::events::LOCK, &[]).await?;
-            if !b.current(&tx).await?
-                || excluded(&*tx, &b).await? != rooms
-                || routine_outputs::status(&tx, &e).await? != Status::Missing
-            {
+            let Some(turn) = b.claim(&tx, &e).await? else {
+                continue;
+            };
+            let Some(message) = routine_message(&tx, &turn).await? else {
+                continue;
+            };
+            if excluded(&*tx, &b).await? != rooms || !crate::talk::begin(&tx, &turn).await? {
                 continue;
             }
             if matches!(

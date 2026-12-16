@@ -465,3 +465,45 @@ fn held_check_release_skip() {
 fn held_check_pause() {
     pending_check("pause_check", true, true);
 }
+
+#[tokio::test]
+async fn release_does_not_wait_for_backfill_read() {
+    let db = support::database("release_during_backfill");
+    let folder = home();
+    let f = launch(&db, folder.clone(), "period@example.test", true).await;
+    let store = Store::connect(&db.app_dsn(), 3).await.unwrap();
+    let id = skip_first(&f, &store, &folder, slot()).await;
+    let body = json!({"revision":f.revision(id).await,"account":"period@example.test"});
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    {
+        let mut source = f.source.lock().unwrap();
+        source.gate_query = format!(
+            "after%3A{}+",
+            (slot() - chrono::Duration::days(1)).timestamp() - 1
+        );
+        source.gate = Some(gate.clone());
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(605)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), gate.wait())
+        .await
+        .unwrap();
+    let release = f.declaration("alpha", id, true, Method::DELETE, body);
+    let status = tokio::time::timeout(Duration::from_secs(1), release)
+        .await
+        .expect("release blocked on the pending mailbox read");
+    assert_eq!(status, 204);
+    let profiles = f.source.lock().unwrap().profiles;
+    gate.wait().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.source.lock().unwrap().profiles == profiles {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    period_restart::pass(&f).await;
+    assert_eq!(period_restart::counts(&f).await, [1, 0, 0, 0]);
+    assert!(f._model.requests().is_empty());
+}
