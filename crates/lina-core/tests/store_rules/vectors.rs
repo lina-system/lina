@@ -72,3 +72,166 @@ async fn vec_put_refuses_another_agents_private_row_and_a_changed_text_and_write
     run(&b, PUT, &[&"msg", &shared]).await;
     check! { stored(&a).await => [("msg".to_owned(), shared, "*".to_owned())]; }
 }
+
+#[tokio::test]
+async fn a_rows_vectors_of_two_widths_stay_apart_and_both_go_when_the_row_changes_or_goes() {
+    let (db, owner) = open_owner("vectors_two_widths").await;
+    db.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let (changed, gone) = (
+        message(&owner, "a:changed", Some("a"), "agent").await,
+        message(&owner, "a:gone", Some("a"), "agent").await,
+    );
+    let page: i64 = one(&owner, "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('parcel', 7, 'parcel.md', 'concept', 'the parcel', 'is at the neighbour', 'x') RETURNING page_id", &[]).await;
+    let a = agent(&db, "a").await;
+    let unit = |width: i32, axis: i32| {
+        format!(
+            "(SELECT array_agg((n = {axis})::int::real ORDER BY n)::vector FROM generate_series(1, {width}) AS n)"
+        )
+    };
+    let put = |width: i32, axis: i32| {
+        format!(
+            "SELECT memory.put_vector($1, $2, 'm', {}, md5('the parcel is at the neighbour'))",
+            unit(width, axis)
+        )
+    };
+    // One model, the same rows, and the nearest row of one width is not the nearest of the other: a search that read
+    // the wrong index would put the other row first.
+    for (kind, item, previous, current) in [
+        ("msg", changed, 1, 2),
+        ("msg", gone, 2, 1),
+        ("page", page, 3, 3),
+    ] {
+        run(&a, &put(1024, previous), &[&kind, &item]).await;
+        run(&a, &put(2048, current), &[&kind, &item]).await;
+    }
+    for (width, first) in [(1024, "msg:a:changed"), (2048, "msg:a:gone")] {
+        let search = format!(
+            "SELECT ref FROM memory.search(ARRAY['nothing'], {}, 'm', 50)",
+            unit(width, 1)
+        );
+        let found = query_strs(&a, &search).await;
+        assert_eq!((found.len(), found[0].as_str()), (3, first), "{width}");
+    }
+    for width in [8, 2047, 4096] {
+        assert_eq!(
+            err_code(a.execute(&put(width, 1), &[&"msg", &gone]).await),
+            SqlState::DATA_EXCEPTION
+        );
+    }
+    let both = "SELECT (SELECT count(*) FROM memory.embeddings) || ' ' || (SELECT count(*) FROM memory.embeddings_2048)";
+    for (statement, left) in [
+        (
+            format!("UPDATE talk.messages SET content = 'back' WHERE message_id = {changed}"),
+            "2 2",
+        ),
+        (
+            format!("UPDATE talk.messages SET forgotten_at = now() WHERE message_id = {gone}"),
+            "1 1",
+        ),
+        (
+            format!("UPDATE memory.pages SET compiled_truth = 'is back' WHERE page_id = {page}"),
+            "0 0",
+        ),
+    ] {
+        exec(&owner, &statement).await;
+        assert_eq!(query_strs(&owner, both).await, [left], "{statement}");
+    }
+}
+
+#[tokio::test]
+async fn the_index_of_2048_values_answers_as_an_exact_scan_of_the_same_rows() {
+    let (_db, o) = open_owner("vectors_hnsw_exact").await;
+    // Row i is at cosine distance 0.003 i from the query, by construction: it holds 1 - 0.003 i along the query's axis
+    // and the rest along an axis of its own. The gaps are ten times what storing a value as halfvec can move a distance,
+    // so the order of the rows is the order of i, both for a scan of the table and for the index, which keeps its own
+    // normalized copy of each vector.
+    exec(&o, "INSERT INTO memory.embeddings_2048 (kind, item_id, agent_id, model, embedding)
+        SELECT 'msg', i, 'a', 'm', (SELECT array_agg(CASE WHEN n = 1 THEN 1 - 0.003 * i
+                WHEN n = i + 2 THEN sqrt(1 - (1 - 0.003 * i) ^ 2) ELSE 0 END::real ORDER BY n)::halfvec
+            FROM generate_series(1, 2048) AS n)
+        FROM generate_series(1, 300) AS i").await;
+    let nearest = "SELECT item_id::text FROM memory.embeddings_2048 ORDER BY embedding <=>
+        (SELECT array_agg((n = 1)::int::real ORDER BY n)::halfvec(2048) FROM generate_series(1, 2048) AS n) LIMIT 10";
+    // Wide enough a search of the graph that 300 rows give the exact ten.
+    exec(&o, "SET enable_seqscan = off; SET hnsw.ef_search = 100").await;
+    let plan = query_strs(&o, &format!("EXPLAIN {nearest}"))
+        .await
+        .join("\n");
+    assert!(plan.contains("embeddings_2048_hnsw"), "{plan}");
+    let indexed = query_strs(&o, nearest).await;
+    exec(&o, "SET enable_seqscan = on; SET enable_indexscan = off").await;
+    let plan = query_strs(&o, &format!("EXPLAIN {nearest}"))
+        .await
+        .join("\n");
+    assert!(!plan.contains("embeddings_2048_hnsw"), "{plan}");
+    let exact = query_strs(&o, nearest).await;
+    let built: Vec<String> = (1..=10).map(|i: i32| i.to_string()).collect();
+    assert_eq!(exact, built);
+    assert_eq!(indexed, exact);
+}
+
+#[tokio::test]
+async fn rows_at_the_same_2048_distance_come_back_in_one_order_and_a_nearly_as_near_row_keeps_its_place()
+ {
+    let (db, owner) = open_owner("vectors_2048_ties").await;
+    db.lina_core(&["agent", "set", "a", "--model", "test-model"]);
+    let a = agent(&db, "a").await;
+    // Cosine distance `d` from the query (axis 1), the rest of the vector along an axis of the row's own.
+    let at = |d: f64, axis: i32| {
+        format!(
+            "SELECT memory.put_vector('msg', $1, 'm', (SELECT array_agg(CASE WHEN n = 1 THEN {c} WHEN n = {axis} THEN {s} ELSE 0 END::real ORDER BY n)::vector FROM generate_series(1, 2048) AS n), md5('the parcel is at the neighbour'))",
+            c = 1.0 - d,
+            s = (1.0 - (1.0 - d).powi(2)).sqrt()
+        )
+    };
+    // Three rows hold one vector, stored in an order that is neither their ids' nor their refs'. A row whose ref sorts
+    // before them sits one step further, a step halfvec keeps apart.
+    for uid in ["a:tie-b", "a:tie-c", "a:tie-a"] {
+        run(
+            &a,
+            &at(0.003, 10),
+            &[&message(&owner, uid, Some("a"), "agent").await],
+        )
+        .await;
+    }
+    run(
+        &a,
+        &at(0.006, 11),
+        &[&message(&owner, "a:aaa-near", Some("a"), "agent").await],
+    )
+    .await;
+    for i in 0..20 {
+        let item = message(&owner, &format!("a:far-{i:02}"), Some("a"), "agent").await;
+        run(&a, &at(0.009 + 0.003 * f64::from(i), 12 + i), &[&item]).await;
+    }
+    let query = "(SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 2048) AS n)";
+    let search = format!("SELECT ref FROM memory.search(ARRAY['nothing'], {query}, 'm', 50)");
+    let leg = format!(
+        "EXPLAIN SELECT item_id FROM memory.embeddings_2048 ORDER BY embedding <=> {query}::halfvec(2048) LIMIT 50"
+    );
+    let mut seen = Vec::new();
+    for (setting, indexed) in [
+        ("SET enable_seqscan = off; SET enable_indexscan = on", true),
+        ("SET enable_seqscan = on; SET enable_indexscan = off", false),
+    ] {
+        exec(&a, setting).await;
+        exec(&owner, setting).await;
+        let plan = query_strs(&owner, &leg).await.join("\n");
+        assert_eq!(plan.contains("embeddings_2048_hnsw"), indexed, "{plan}");
+        for _ in 0..10 {
+            seen.push(query_strs(&a, &search).await);
+        }
+    }
+    let first = &seen[0];
+    assert_eq!(
+        first[..4],
+        [
+            "msg:a:tie-a",
+            "msg:a:tie-b",
+            "msg:a:tie-c",
+            "msg:a:aaa-near"
+        ]
+    );
+    assert_eq!(first.len(), 24);
+    assert!(seen.iter().all(|found| found == first));
+}

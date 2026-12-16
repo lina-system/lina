@@ -1,25 +1,35 @@
 //! Replace the searchable vectors in batches. Each saved vector is its own checkpoint.
 
 use tokio::signal::unix::{SignalKind, signal};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, Row};
 
 use super::refine::{embed::Batch, served_rows};
-use crate::model::{Embed as _, Embedding, Magpie, ModelError};
+use crate::model::{Embedding, Index, Magpie, ModelError, Width};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
-const ACTIVE: &str = "SELECT model FROM memory.embedding_model";
-const INITIALIZE: &str = "INSERT INTO memory.embedding_model (model)
-    SELECT coalesce((SELECT model FROM memory.embeddings
+const ACTIVE: &str = "SELECT model, dimensions FROM memory.embedding_model";
+// A store with no record was indexed before there was one, at 1,024 values, or was never indexed.
+const INITIALIZE: &str = "INSERT INTO memory.embedding_model (model, dimensions)
+    SELECT coalesce(stored.model, $1), CASE WHEN stored.model IS NULL THEN $2 ELSE 1024 END
+    FROM (SELECT (SELECT model FROM memory.embeddings
         WHERE kind IN ('msg', 'sum', 'line', 'page')
-        GROUP BY model ORDER BY count(*) DESC, model COLLATE \"C\" LIMIT 1), $1)
-    WHERE NOT EXISTS (SELECT FROM memory.embedding_model)
+        GROUP BY model ORDER BY count(*) DESC, model COLLATE \"C\" LIMIT 1) AS model) AS stored
+    WHERE NOT EXISTS (SELECT FROM memory.embedding_model) AND coalesce(stored.model, $1) <> ''
     ON CONFLICT DO NOTHING";
-const MISSING: &str = "WITH missing AS (
-        SELECT DISTINCT e.kind, e.item_id, e.agent_id FROM memory.embeddings e
-        WHERE e.kind IN ('msg', 'sum', 'line', 'page') AND e.model <> $1
-            AND NOT EXISTS (SELECT FROM memory.embeddings n
-                WHERE (n.kind, n.item_id, n.model) = (e.kind, e.item_id, $1))
-    ) SELECT count(*), min(agent_id) FROM missing";
+const REMOVE_PREVIOUS: &str =
+    "DELETE FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page')";
+
+/// The rows indexed at either width that have no vector in `target`, and an agent that reads one of them.
+fn missing(target: Width) -> String {
+    format!(
+        "WITH indexed AS (
+            SELECT kind, item_id, agent_id FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page')
+            UNION SELECT kind, item_id, agent_id FROM memory.embeddings_2048
+        ) SELECT count(DISTINCT (i.kind, i.item_id)), min(i.agent_id) FROM indexed AS i
+        WHERE NOT EXISTS (SELECT FROM {} AS n WHERE (n.kind, n.item_id, n.model) = (i.kind, i.item_id, $1))",
+        target.table()
+    )
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -31,50 +41,102 @@ pub enum Error {
     Signal(#[from] std::io::Error),
     #[error("stopped between batches. Run lina-core reembed to resume")]
     Interrupted,
+    #[error(
+        "LINA_EMBEDDING_MODEL is not set. Set it to the model the gateway answers at 2,048 dimensions"
+    )]
+    Unset,
     #[error("another reembed command is running")]
     Busy,
     #[error("the gateway could not embed a batch ({0}). Run lina-core reembed to resume")]
     Gateway(&'static str),
+    #[error(
+        "the gateway answered a vector of {answered} values, not the {asked} asked for. Search keeps its index. Set LINA_EMBEDDING_MODEL to a model that answers {asked}, then run lina-core reembed to resume"
+    )]
+    Width { answered: usize, asked: usize },
     #[error("an indexed row has no readable source. The serving model is unchanged")]
     Unreadable,
 }
 
 pub async fn serving(owner: &Client, configured: Magpie) -> Result<Magpie, tokio_postgres::Error> {
     let target = configured.embedding();
-    owner.execute(INITIALIZE, &[&target.model()]).await?;
-    let model: String = owner.query_one(ACTIVE, &[]).await?.get(0);
-    if model != target.model() {
+    let target = target.index();
+    initialize(owner, target).await?;
+    let Some(serving) = owner.query_opt(ACTIVE, &[]).await?.map(|row| index(&row)) else {
+        // A new store and no model named: nothing is embedded, and search finds rows by their words.
+        configured.embedding().stop();
         eprintln!(
-            "lina-core: the stored vectors use a different embedding model. Run lina-core reembed to switch to LINA_EMBEDDING_MODEL"
+            "lina-core: LINA_EMBEDDING_MODEL is not set; embedding is off and search uses words alone. Set it to the model the gateway answers at 2,048 dimensions"
+        );
+        return Ok(configured);
+    };
+    if target.model.is_empty() {
+        eprintln!(
+            "lina-core: LINA_EMBEDDING_MODEL is not set; search uses the stored vectors of {} at {} dimensions. Set it to the model the gateway answers at 2,048 dimensions and run lina-core reembed",
+            serving.model,
+            serving.width.values()
+        );
+    } else if serving != *target {
+        eprintln!(
+            "lina-core: search uses the stored vectors of {} at {} dimensions. Run lina-core reembed to switch to {} at {} dimensions",
+            serving.model,
+            serving.width.values(),
+            target.model,
+            target.width.values()
         );
     }
-    Ok(configured.with_embedding_model(model))
+    Ok(configured.with_index(serving))
 }
 
-pub(crate) async fn active(tx: &Transaction<'_>, fallback: &str) -> Result<String, StoreError> {
+async fn initialize(owner: &Client, target: &Index) -> Result<u64, tokio_postgres::Error> {
+    let dimensions = target.width.dimensions();
+    owner
+        .execute(INITIALIZE, &[&target.model, &dimensions])
+        .await
+}
+
+fn index(row: &Row) -> Index {
+    Index {
+        model: row.get(0),
+        width: Width::stored(row.get(1)),
+    }
+}
+
+pub(crate) async fn active(tx: &Transaction<'_>, fallback: &Index) -> Result<Index, StoreError> {
     Ok(tx
         .query_opt(ACTIVE, &[])
         .await?
-        .map_or_else(|| fallback.to_owned(), |row| row.get(0)))
+        .map_or_else(|| fallback.clone(), |row| index(&row)))
 }
 
-async fn finish(owner: &mut Client, target: &str) -> Result<bool, Error> {
+async fn finish(owner: &mut Client, target: &Index) -> Result<bool, Error> {
     let tx = owner.transaction().await?;
     // Readers and the refiner read the model in the transaction that uses it.
     // Wait for those transactions, then check for a last concurrent insert.
     tx.batch_execute("LOCK TABLE memory.embedding_model IN ACCESS EXCLUSIVE MODE")
         .await?;
-    let left: i64 = tx.query_one(MISSING, &[&target]).await?.get(0);
+    let left: i64 = tx
+        .query_one(&missing(target.width), &[&target.model])
+        .await?
+        .get(0);
     if left != 0 {
         tx.rollback().await?;
         return Ok(false);
     }
-    tx.execute(
-        "UPDATE memory.embedding_model SET model = $1 WHERE model <> $1",
-        &[&target],
-    )
-    .await?;
-    tx.execute("DELETE FROM memory.embeddings WHERE kind IN ('msg', 'sum', 'line', 'page') AND model <> $1", &[&target]).await?;
+    let served = index(&tx.query_one(ACTIVE, &[]).await?);
+    if served != *target {
+        tx.execute(
+            "UPDATE memory.embedding_model SET model = $1, dimensions = $2",
+            &[&target.model, &target.width.dimensions()],
+        )
+        .await?;
+        let others = format!("DELETE FROM {} WHERE model <> $1", target.width.table());
+        tx.execute(&others, &[&target.model]).await?;
+        // The vectors of the width just left stay, so that the previous release can serve this store again. The next
+        // change of model removes them.
+        if served.width == target.width {
+            tx.execute(REMOVE_PREVIOUS, &[]).await?;
+        }
+    }
     tx.commit().await?;
     Ok(true)
 }
@@ -87,19 +149,27 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
     }
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let target = embedding.model();
-    owner.execute(INITIALIZE, &[&target]).await?;
+    let target = embedding.index();
+    if target.model.is_empty() {
+        return Err(Error::Unset);
+    }
+    let missing = missing(target.width);
+    initialize(owner, target).await?;
     loop {
         let remaining = tokio::select! {
             biased;
             _ = interrupt.recv() => return Err(Error::Interrupted),
             _ = terminate.recv() => return Err(Error::Interrupted),
-            remaining = async { owner.query_one(MISSING, &[&target]).await } => remaining?,
+            remaining = async { owner.query_one(&missing, &[&target.model]).await } => remaining?,
         };
         let left: i64 = remaining.get(0);
         let Some(id) = remaining.get::<_, Option<String>>(1) else {
             if finish(owner, target).await? {
-                eprintln!("lina-core: 0 rows left");
+                eprintln!(
+                    "lina-core: 0 rows left. Search uses {} at {} dimensions",
+                    target.model,
+                    target.width.values()
+                );
                 return Ok(());
             }
             continue;
@@ -117,7 +187,7 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
         };
         let batch = store
             .scoped(&agent, async |tx| {
-                Batch::load(tx, target.to_owned(), true).await
+                Batch::load(tx, target.clone(), true).await
             })
             .await?
             .ok_or(Error::Unreadable)?;
@@ -126,6 +196,7 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
             .await
             .map_err(|error| match error {
                 ModelError::TooLong { .. } => Error::Gateway("input too long"),
+                ModelError::Width { answered, asked } => Error::Width { answered, asked },
                 error => Error::Gateway(error.into_failure().cause.name()),
             })?;
         store

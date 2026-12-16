@@ -178,7 +178,34 @@ upgrade command with automated rollback is tracked in #554.
    release binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
-   node.
+   node. Then [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
+
+### Move memory search to 2,048 dimensions
+
+A new install starts at 2,048 dimensions and needs none of this. An upgraded store keeps searching its 1,024-dimensional
+vectors, and `lina-core serve` prints one line at startup that names both indexes. Switch when the server is running and
+healthy. Add the gateway's id of the memory embedding model to `~/lina-server/env` as `LINA_EMBEDDING_MODEL=<model id>`
+and restart `lina-server`. The gateway must answer 2,048 values for it, and the command sends it every indexed row once. A
+new install sets the same line before its first start: without it, memory search uses words alone.
+
+1. Run the command with the store and gateway settings of `~/lina-server/env`:
+
+   ```sh
+   (export $(grep -E '^(LINA_STORE|MAGPIE_|LINA_EMBEDDING_)' ~/lina-server/env); ./lina-core reembed)
+   ```
+
+   It prints `<n> rows left` before each batch. Search keeps working on the old vectors.
+2. If it stops, read the last line, fix the cause and run it again. Finished rows are not sent twice. A line that names
+   two vector lengths means the gateway did not answer 2,048 values: nothing was switched.
+3. It is done when it prints `0 rows left` and the index search now uses. No restart is needed.
+
+To go back to the previous release after this migration, stop `lina-server`, put back the previous binaries, `skills/`
+and `app/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
+those of sources deleted or changed since, and the previous release embeds the rows added since in the background. Until
+it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
+before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).
+
+After upgrading again, run the command once more. It embeds what the previous release added.
 
 ### Upgrading from `v0.0.1-alpha.1`
 

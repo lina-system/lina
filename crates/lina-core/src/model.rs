@@ -331,6 +331,11 @@ pub enum ModelError {
     TooLong {
         message: String,
     },
+    /// The gateway answered vectors of a width the index asked for does not take.
+    Width {
+        answered: usize,
+        asked: usize,
+    },
 }
 
 impl ModelError {
@@ -342,12 +347,81 @@ impl ModelError {
         let (cause, text) = match self {
             Self::Retry { cause, message, .. } | Self::Final { cause, message } => (cause, message),
             Self::TooLong { message } => (Cause::Refused, message),
+            Self::Width { answered, asked } => (
+                Cause::Unreachable,
+                format!("magpie answered a vector of {answered} values, not the {asked} asked for"),
+            ),
         };
         Failure { cause, text }
     }
 }
 
-pub const WIDTH: usize = 1024;
+/// The width of the vectors of one index. Each width has its own table, and the table's column takes no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Width {
+    /// 1,024 values: what a store indexed before lina#1533 serves until `lina-core reembed` ends.
+    Previous,
+    /// 2,048 values: what a new store serves and `lina-core reembed` builds, kept as halfvec.
+    Current,
+}
+
+impl Width {
+    pub const fn values(self) -> usize {
+        match self {
+            Self::Previous => 1024,
+            Self::Current => 2048,
+        }
+    }
+
+    /// The width of a stored `dimensions`, whose CHECK takes these two alone.
+    pub(crate) fn stored(dimensions: i32) -> Self {
+        if dimensions == 1024 {
+            Self::Previous
+        } else {
+            Self::Current
+        }
+    }
+
+    pub(crate) fn dimensions(self) -> i32 {
+        match self {
+            Self::Previous => 1024,
+            Self::Current => 2048,
+        }
+    }
+
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::Previous => "memory.embeddings",
+            Self::Current => "memory.embeddings_2048",
+        }
+    }
+
+    /// The SQL type of the table's column, which a query vector is cast to before it is compared with one.
+    pub(crate) const fn column(self) -> &'static str {
+        match self {
+            Self::Previous => "vector",
+            Self::Current => "halfvec",
+        }
+    }
+
+    /// Whether an answer of `values` belongs in this index. The previous one was built from the start of any longer
+    /// answer, so its queries and rows still are; the current one takes exactly what it asked for.
+    pub(crate) fn takes(self, values: usize) -> bool {
+        match self {
+            Self::Previous => values >= self.values(),
+            Self::Current => values == self.values(),
+        }
+    }
+}
+
+/// One index of the store: the vectors of one model at one width. Vectors of two indexes are never compared.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Index {
+    pub model: String,
+    pub width: Width,
+}
+
+pub const WIDTH: usize = Width::Current.values();
 pub const MAX_TEXT: usize = 24_000;
 
 /// What an embedding request of an agent is for: the purposes of `Purpose` an `Embed` call may record. It owns its
@@ -376,8 +450,8 @@ impl EmbedFor {
 }
 
 pub trait Embed: Send + Sync {
-    /// One vector per text, each cut to WIDTH and L2-normalised again. The request leaves its row in the ledger, also
-    /// when the caller stops waiting for it.
+    /// One vector per text, each of the index's width and L2-normalised again. The request leaves its row in the ledger,
+    /// also when the caller stops waiting for it.
     fn embed(
         &self,
         texts: &[String],
