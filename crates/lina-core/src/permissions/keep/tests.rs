@@ -1275,3 +1275,77 @@ fn an_ssh_call_keeps_only_the_folder_it_runs_in() {
         handle.roots
     );
 }
+
+#[tokio::test]
+async fn a_finish_waits_for_another_conversations_snapshot_on_the_same_node() {
+    use crate::nodes::{
+        MachineId,
+        copies::{Exchange, Reply},
+    };
+    use remote::{Operation, Outcome};
+
+    let room = Room::new();
+    room.put(&[("first", "one"), ("second", "two"), ("edited", "old")]);
+    let node = MachineId(Uuid::new_v4());
+    let exchange = Exchange::default();
+    let worker = async {
+        let mut reply = None;
+        loop {
+            let request = exchange.next(node, reply).await.unwrap();
+            reply = Some(Reply {
+                ticket: request.ticket,
+                outcome: request.operation.run(&room.home),
+            });
+        }
+    };
+    let take = async |name: &str| {
+        let Some(Outcome::Kept { id, .. }) = exchange
+            .call(
+                node,
+                Operation::Take {
+                    user: None,
+                    paths: vec![room.work.join(name).to_str().unwrap().into()],
+                    files: 10,
+                    bytes: 1024,
+                },
+            )
+            .await
+        else {
+            panic!("could not keep {name}")
+        };
+        fs::remove_file(room.work.join(name)).unwrap();
+        id
+    };
+    let finish = async |id| {
+        assert!(
+            matches!(
+                exchange.call(node, Operation::Finish { id }).await,
+                Some(Outcome::Finished { .. })
+            ),
+            "lost completion for {id}"
+        );
+    };
+    let conversations = async {
+        let first = take("first").await;
+        let (second, ()) = tokio::join!(biased; take("second"), finish(first));
+        let (edited, ()) = tokio::join!(biased; take("edited"), finish(second));
+        finish(edited).await;
+        for (id, name, expected) in [(first, "first", "one"), (second, "second", "two")] {
+            assert!(matches!(
+                exchange.call(node, Operation::Undo { id }).await,
+                Some(Outcome::Restored)
+            ));
+            assert_eq!(fs::read_to_string(room.work.join(name)).unwrap(), expected);
+        }
+        room.put(&[("edited", "later")]);
+        assert!(matches!(
+            exchange.call(node, Operation::Undo { id: edited }).await,
+            Some(Outcome::Changed { .. })
+        ));
+        assert_eq!(
+            fs::read_to_string(room.work.join("edited")).unwrap(),
+            "later"
+        );
+    };
+    tokio::select! { biased; _ = worker => panic!("node stopped"), _ = conversations => {} }
+}

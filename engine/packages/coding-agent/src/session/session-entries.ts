@@ -6,6 +6,7 @@ import type {
 import type {
 	ImageContent,
 	MessageAttribution,
+	PriorRequest,
 	ServiceTierByFamily,
 	StopReason,
 	TextContent,
@@ -273,6 +274,15 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	usage: Usage;
 	stopReason: StopReason;
 	errorMessage?: string;
+	/** What the response named as its model and how a failed call failed, as on its {@link AssistantMessage}. */
+	responseModel?: string;
+	errorStatus?: number;
+	errorCode?: string;
+	errorId?: number;
+	gatewayStatus?: number;
+	gatewayCode?: string;
+	sentRequestId?: string;
+	priorRequests?: PriorRequest[];
 	/**
 	 * A cache-warm refresh that answered for the conversation as it stood: when it was sent (a hit restarts
 	 * the cache lifetime then) and whether it read the cache. Absent on a failed, replaced or outdated refresh.

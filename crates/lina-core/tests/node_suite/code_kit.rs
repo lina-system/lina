@@ -1,7 +1,7 @@
 //! The code kit end to end on a live worker run (#538): the real `library/skills` and the kit's sample config, served
 //! by the real core, node and engine to a scripted model.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,9 +12,10 @@ use lina_core::kits;
 use serde_json::json;
 
 use super::{
-    Harness, call, is_worker_ask, origin_with_agents, queue_engine, start_on, texts, usage, wait,
+    Harness, attempts_of, call, is_worker_ask, origin_with_agents, queue_engine, start_on, texts,
+    usage, wait,
 };
-use crate::magpie::{Magpie, Reply, Request};
+use crate::magpie::{Magpie, Part, Reply, Request};
 use crate::{TaskOpts, lina_node, run_info};
 
 const BRIEF: &str = "Count the lemons in the crate list once and keep the label kit-proof-1.";
@@ -38,7 +39,7 @@ const OTHER_ENTRIES: [&str; 6] = [
     "transcribe",
 ];
 const SANDBOX: &str = "if printf out > ../outside-proof.txt; then echo outside-written; else echo outside-refused; fi; \
-     printf in > inside-proof.txt && echo inside-written";
+     printf 'Lemons: ' > lemons.txt && echo inside-written";
 const MEMO: &str = "result: done\ntitle: Count the lemons once\nstands: lemons.txt holds the count, and the branch has the commit.\nnext: Push the branch and open a pull request.\nproof 1: not run: the repository has no test of the count.\n\nNot taken\n- Push: the brief allows no outward step.\n";
 const REVIEW: &str = "exit: the pushed branch needs review";
 
@@ -229,7 +230,7 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
         {"agent": "code", "name": "Counter", "task": "Say how many lemons the list holds.", "solutionSpace": "one number"}
     ]});
     let commit = format!(
-        "printf '{}' > RESULT.md; printf 'Lemons: 3\\n' > lemons.txt; git add lemons.txt; \
+        "printf '{}' > RESULT.md && printf '3\\n' >> lemons.txt && git add lemons.txt && \
          git -c user.name=Worker -c user.email=worker@example.com commit -qm 'Count the lemons once'",
         MEMO.replace('\n', "\\n")
     );
@@ -345,8 +346,8 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
     let task_dir = h.task_dir("machine", task);
     assert!(!task_dir.join("outside-proof.txt").exists());
     assert_eq!(
-        fs::read_to_string(task_dir.join("work/inside-proof.txt")).unwrap(),
-        "in"
+        fs::read_to_string(task_dir.join("work/lemons.txt")).unwrap(),
+        "Lemons: 3\n"
     );
 
     assert_eq!(
@@ -365,6 +366,10 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
         )]
     );
     let head = head.expect("the node pushed the branch");
+    assert_eq!(
+        lina_node::git(&origin, &["show", &format!("{head}:lemons.txt")]),
+        "Lemons: 3"
+    );
     assert_eq!(
         lina_node::tip(&origin, &format!("lina/{}", task.0)),
         Some(head)
@@ -418,4 +423,203 @@ async fn a_live_code_run_whose_task_names_arena_gets_arena_and_no_other_gated_sk
     })
     .await;
     assert_eq!(asked(&h).0.len(), 1);
+}
+
+/// A model whose lead hands out one part per name of `parts`, one after the other, then breaks its answer off; each
+/// part's requests are answered by its own name.
+fn parts_model(parts: &'static [&'static str], reply: fn(&str, usize) -> Reply) -> Magpie {
+    let mark = helper_mark();
+    let (mut led, mut tries) = (0, BTreeMap::<&str, usize>::new());
+    Magpie::answering(move |req| {
+        if from_helper(req, &mark) {
+            let asked = texts(&req.body, &["user"]).join("\n");
+            let name = parts
+                .iter()
+                .find(|n| asked.contains(&format!("Part {n}.")))
+                .unwrap();
+            let n = tries.entry(name).or_default();
+            *n += 1;
+            return reply(name, *n);
+        }
+        if !is_worker_ask(req) {
+            return Reply::Status(500, "unscripted request".into());
+        }
+        led += 1;
+        match parts.get(led - 1) {
+            Some(name) => {
+                let args = json!({"context": "Count the lemons.", "tasks": [{"agent": "code", "name": name,
+                    "task": format!("Part {name}."), "solutionSpace": "one number"}]});
+                Reply::Asked(vec![call(&format!("c{led}"), "task", args)], usage(140, 20))
+            }
+            None => Reply::Broken(vec!["Half of an answer".into()]),
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_whose_model_the_gateway_does_not_serve_is_asked_once_and_ends_failed() {
+    let magpie = parts_model(&["unserved"], |_, _| {
+        let error = json!({"error": {"message": "synthetic-text", "code": "model_not_found"}});
+        Reply::Status(404, error.to_string())
+    });
+    let (h, _gate) = start_on("live_code_not_served", magpie).await;
+    install_library(&h);
+    let origin = origin_with_agents(&h.scratch.0);
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: origin.to_str().unwrap().to_owned(),
+                base: None,
+            },
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the run did not end", async || {
+        ended(&h.run_state(run).await).then_some(())
+    })
+    .await;
+
+    let (lead, part) = asked(&h);
+    assert_eq!(part.len(), 1, "the part's model was asked again");
+    assert!(lead.len() >= 2, "the lead asked {} times", lead.len());
+    let db = super::owner(&h).await;
+    let sql = "SELECT model, failed, failure, status FROM public.model_calls
+        WHERE run_id = $1 AND purpose = 'subagent'";
+    let rows = db
+        .query(sql, &[&run.0])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let kind: Option<String> = r.get(2);
+            let status: Option<i16> = r.get(3);
+            (r.get::<_, String>(0), r.get::<_, bool>(1), kind, status)
+        })
+        .collect::<Vec<_>>();
+    let model = part[0].body["model"].as_str().unwrap().to_owned();
+    let not_served = (model, true, Some("not_served".to_owned()), Some(404));
+    assert_eq!(
+        rows,
+        [not_served],
+        "one row of the part, with the gateway's answer"
+    );
+    let ids =
+        "SELECT count(*), count(DISTINCT request_id) FROM public.model_calls WHERE run_id = $1";
+    let row = db.query_one(ids, &[&run.0]).await.unwrap();
+    let (calls, ids): (i64, i64) = (row.get(0), row.get(1));
+    assert_eq!(
+        calls,
+        i64::try_from(lead.len() + 1).unwrap(),
+        "one row per request"
+    );
+    assert_eq!(ids, calls, "each request has an id of its own");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_its_kind() {
+    const PARTS: &[&str] = &[
+        "overload", "unserved", "absent", "limited", "spent", "denied", "empty", "gone",
+    ];
+    let magpie = parts_model(PARTS, |name, n| {
+        let refusal = |status: u16, code: &str| {
+            let error = json!({"error": {"message": "synthetic-text", "code": code}});
+            Reply::Status(status, error.to_string())
+        };
+        match name {
+            "overload" if n < 3 => refusal(529, "overloaded_error"),
+            "overload" => Reply::Named(
+                "model-a-2026-12".into(),
+                vec![Part::Text("Three lemons.".into())],
+                Some(usage(60, 5)),
+            ),
+            "unserved" => refusal(404, "model_not_found"),
+            "absent" => refusal(404, "no_such_route"),
+            "limited" => refusal(429, "slow_down"),
+            "spent" => refusal(429, "account_limit"),
+            "denied" => refusal(401, "invalid_api_key"),
+            "empty" if n == 1 => Reply::Raw("data: [DONE]\n\n".into()),
+            "empty" if n == 2 => Reply::Mixed(
+                vec![],
+                Some(json!({"prompt_tokens": 9, "completion_tokens": 0, "total_tokens": 9})),
+            ),
+            "empty" => Reply::Mixed(vec![Part::Text("Three lemons.".into())], Some(usage(60, 5))),
+            _ => Reply::Gone,
+        }
+    });
+    let (h, _gate) = start_on("live_code_attempts", magpie).await;
+    install_library(&h);
+    let origin = origin_with_agents(&h.scratch.0);
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: origin.to_str().unwrap().to_owned(),
+                base: None,
+            },
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the run did not end", async || {
+        ended(&h.run_state(run).await).then_some(())
+    })
+    .await;
+
+    let (lead, helper) = asked(&h);
+    let db = super::owner(&h).await;
+    let mut rows = attempts_of(&db, run).await;
+    assert_eq!(rows.len(), lead.len() + helper.len(), "{rows:?}");
+    assert!(
+        lead.iter()
+            .chain(&helper)
+            .all(|r| !r.headers.contains_key("x-lina-request")),
+        "the relay passed the engine's request id on to the gateway"
+    );
+    let failed = |kind: &str, status| (None, Some(kind.to_owned()), status, true);
+    let led = (None, None, None, false);
+    assert_eq!(
+        rows[..4],
+        [
+            led.clone(),
+            failed("transient", Some(529)),
+            failed("transient", Some(529)),
+            (Some("model-a-2026-12".into()), None, None, false),
+        ]
+    );
+    let (named, failure, status, broke) = rows.pop().unwrap();
+    assert_eq!((named, status, broke), (None, None, true));
+    assert!(failure.is_some());
+    // How often a part asks again is not this test's: its rows all say the same.
+    let mut rest = rows.split_off(4);
+    rest.dedup();
+    let want: Vec<_> = [
+        ("not_served", Some(404)),
+        ("unknown", Some(404)),
+        ("unknown", Some(429)),
+        ("quota", Some(429)),
+        ("sign_in", Some(401)),
+    ]
+    .into_iter()
+    .flat_map(|(kind, status)| [led.clone(), failed(kind, status)])
+    // The empty answer and the one after it read as the lead's own rows do.
+    .chain([led.clone(), failed("transient", None)])
+    .collect();
+    assert_eq!(rest, want);
+    let kept: bool = db
+        .query_one(
+            "SELECT bool_or(to_jsonb(c)::text LIKE '%synthetic-text%') FROM public.model_calls c WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!kept, "a row keeps the gateway's error text");
 }

@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex, bytes};
+use serde_json::Value;
 
 pub const SECRET: &str = "«redacted-secret»";
 
@@ -228,7 +229,7 @@ static PREFIX: LazyLock<(Regex, Vec<&'static str>)> = LazyLock::new(|| {
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let hdr = "x-api-key|x-goog-api-key|api-key|apikey|x-api-token|x-auth-token|x-access-token";
-    let hdr_pat = format!(r"(?i)((?:{hdr})\s*:\s*)\S+");
+    let hdr_pat = format!(r#"(?i)((?:{hdr})\s*:\s*"?)(?:[^\s"\\]|\\[^\srnt])+"#);
     // Groups forbid whitespace/quotes where matching across lines or closing quotes would break syntax.
     let specs: &[(&str, &str)] = &[
         (
@@ -649,7 +650,32 @@ pub fn url_credentials(text: &str) -> String {
 /// Masks text before storing or sending to a model (shared by owner input and the memory spool).
 /// Strips NUL bytes first because Postgres text columns reject them and a NUL must not split a secret.
 pub fn stored(text: &str) -> String {
-    url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
+    static INLINE_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:^|\s)(?P<name>password|passwd|pw)=(?P<value>[^\s,;&|"']+)"#).unwrap()
+    });
+    let text = url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true));
+    mask_fields(&text, &INLINE_PASSWORD, true)
+}
+
+pub(crate) fn stored_json(content: &Value) -> Value {
+    match content {
+        Value::String(text) => Value::String(stored(text)),
+        Value::Array(items) => Value::Array(items.iter().map(stored_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(name, value)| {
+                    let protected = match value {
+                        Value::String(text) if conceal(name, text, false) => {
+                            Value::String(SECRET.into())
+                        }
+                        _ => stored_json(value),
+                    };
+                    (stored(name), protected)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn form_decoded(text: &str) -> String {
@@ -799,6 +825,12 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_results_keep_fields_and_lines_after_a_header() {
+        let result = serde_json::json!({"hits": [{"ref": "page:orchard", "text": "X-Api-Key: placeholder\nAmount=42000", "password": "sample"}], "next": 42});
+        assert_eq!(stored_json(&result), serde_json::json!({"hits": [{"ref": "page:orchard", "text": format!("X-Api-Key: {SECRET}\nAmount=42000"), "password": SECRET}], "next": 42}));
+    }
 
     #[test]
     fn stored_leaves_text_without_a_secret_as_it_is() {

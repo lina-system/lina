@@ -8,16 +8,10 @@ use super::{Harness, TaskOpts};
 const LEASE: &str = "90";
 
 async fn take(node: &super::ScriptedRunner, claims: Value) -> Value {
-    let response = node
-        .client
-        .post(format!("{}/poll", node.base))
-        .bearer_auth(&node.token)
-        .json(&json!({"room":1, "tools":["lina-engine"], "claims":claims, "facts":super::facts()}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response.json().await.unwrap()
+    node.poll_and_start(
+        json!({"room":1,"tools":["lina-engine"],"claims":claims,"facts":super::facts()}),
+    )
+    .await
 }
 
 const ENDED: &str = "result: done\nstands: It is shipped.\nnext: Nothing.\n";
@@ -120,6 +114,41 @@ async fn stored(h: &Held, run: &str) -> Vec<Stored> {
             unmeasured: r.get(3),
         })
         .collect()
+}
+
+#[tokio::test]
+async fn runtime652_live_engine_reports_usage_and_activity_before_finishing() {
+    let h = held("live_engine_upgrade").await;
+    let run = Uuid::parse_str(&h.run).unwrap();
+    let report = call(&h.claim, Uuid::new_v4());
+    let activity = async || {
+        h.node.client.post(format!("{}/runs/{}/activity",h.node.base,h.run)).bearer_auth(&h.token)
+        .json(&json!({"claim":h.claim,"lines":[{"seq":1,"at":1800000000,"kind":"text","data":{"message":"a","text":"Reading"}}]})).send().await.unwrap().status()
+    };
+    h.owner.execute("UPDATE goals.runs SET start_accepted=false,started_runtime=NULL,started_scope=NULL WHERE run_id=$1",&[&run]).await.unwrap();
+    assert_eq!(
+        (post(&h, &report).await.0, activity().await),
+        (StatusCode::CONFLICT, StatusCode::CONFLICT)
+    );
+    h.owner
+        .execute(
+            "UPDATE goals.runs SET runtime_offer=NULL WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (post(&h, &report).await.0, activity().await),
+        (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT)
+    );
+    let stale = call(&Uuid::new_v4().to_string(), Uuid::new_v4());
+    assert_eq!(post(&h, &stale).await.0, StatusCode::CONFLICT);
+    assert_eq!(stored(&h, &h.run).await.len(), 1);
+    assert_eq!(
+        h.node.end(&h.run, &h.claim, ENDED).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(post(&h, &report).await.0, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
@@ -452,6 +481,105 @@ async fn a_body_outside_the_protocol_stores_nothing() {
     for body in &bodies {
         let answer = post(&h, body).await;
         assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    assert!(stored(&h, &h.run).await.is_empty());
+}
+
+/// An engine's `usage` frame as the node journals and sends it, so what the frame says of its attempt crosses the node
+/// unchanged on its way to the row.
+fn frame(fields: Value) -> lina_core::wire::worker::Request {
+    let mut line = json!({"type": "usage", "model": "scripted", "input": 0, "output": 0, "cache_read": 0,
+        "cache_write": 0, "started_at": 1_700_000_000_000_u64, "duration_ms": 40, "failed": false});
+    for (key, value) in fields.as_object().unwrap() {
+        line[key] = value.clone();
+    }
+    let Ok(lina_core::wire::frame::FromEngine::Usage(usage)) =
+        lina_core::wire::frame::decode(line.to_string().as_bytes())
+    else {
+        panic!("a usage frame: {line}");
+    };
+    lina_core::wire::worker::Request {
+        request_id: Uuid::new_v4(),
+        usage,
+    }
+}
+
+type Attempt = (String, Option<String>, Option<String>, Option<i16>, bool);
+
+async fn attempts(h: &Held) -> Vec<Attempt> {
+    let run: Uuid = h.run.parse().unwrap();
+    h.owner
+        .query(
+            "SELECT model, response_model, failure, status, failed FROM public.model_calls
+             WHERE run_id = $1 ORDER BY call_id",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_attempt_keeps_the_model_its_response_named_and_how_it_failed() {
+    let h = held("usage_attempts").await;
+    let client =
+        super::protocol::Core::new(super::lina_node::base(&h.h.core), h.token.clone()).unwrap();
+    let held = super::protocol::Held {
+        run: h.run.parse().unwrap(),
+        claim: h.claim.parse().unwrap(),
+    };
+    let tries = [
+        frame(json!({"failed": true, "failure": "transient", "status": 529})),
+        frame(json!({"failed": true, "failure": "transient"})),
+        frame(json!({"model": "spare", "response_model": "spare-2026-12"})),
+        frame(json!({})),
+        frame(json!({"failed": true})),
+        frame(json!({"failed": true, "failure": "sign_in", "status": 401})),
+    ];
+    for request in &tries {
+        client.usage(held, request).await.unwrap();
+    }
+    let s = |t: &str| Some(t.to_owned());
+    let want: Vec<Attempt> = vec![
+        ("scripted".into(), None, s("transient"), Some(529), true),
+        ("scripted".into(), None, s("transient"), None, true),
+        ("spare".into(), s("spare-2026-12"), None, None, false),
+        ("scripted".into(), None, None, None, false),
+        ("scripted".into(), None, None, None, true),
+        ("scripted".into(), None, s("sign_in"), Some(401), true),
+    ];
+    assert_eq!(attempts(&h).await, want);
+
+    client.usage(held, &tries[0]).await.unwrap();
+    let mut other = lina_core::wire::worker::Request {
+        request_id: tries[0].request_id,
+        usage: tries[0].usage.clone(),
+    };
+    other.usage.failure = Some(lina_core::wire::frame::FailureKind::Unknown);
+    assert!(client.usage(held, &other).await.is_err());
+    other.usage = tries[2].usage.clone();
+    other.request_id = tries[2].request_id;
+    other.usage.response_model = None;
+    assert!(client.usage(held, &other).await.is_err());
+    assert_eq!(attempts(&h).await, want);
+}
+
+#[tokio::test]
+async fn an_attempt_that_contradicts_itself_stores_nothing() {
+    let h = held("usage_attempt_shape").await;
+    for patch in [
+        json!({"failure": "transient"}),
+        json!({"failed": true, "status": 529}),
+        json!({"failed": true, "failure": "transient", "status": 42}),
+        json!({"failed": true, "failure": "cheaper"}),
+        json!({"response_model": ""}),
+        json!({"response_model": "a model"}),
+    ] {
+        let body = with(call(&h.claim, Uuid::new_v4()), patch.clone());
+        let answer = post(&h, &body).await;
+        assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{patch}");
     }
     assert!(stored(&h, &h.run).await.is_empty());
 }

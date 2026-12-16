@@ -547,7 +547,7 @@ async fn a_run_without_its_tools_sandbox_changes_only_its_own_folders() {
 }
 
 /// The card the goal session opens for a write on `machine` and the person's approve on it (lina#403).
-async fn allowed_write(store: &Store, machine: MachineId, task: TaskId, target: &str) {
+pub(super) async fn allowed_write(store: &Store, machine: MachineId, task: TaskId, target: &str) {
     shared(store, async |tx| {
         let (agent, options) = (
             AgentId::new("alpha"),
@@ -587,7 +587,7 @@ async fn allowed_write(store: &Store, machine: MachineId, task: TaskId, target: 
 }
 
 /// Waits until a node took the run and it ended: a run just queued is `queued` until the node's next poll.
-async fn settled(store: &Store, run: RunId) {
+pub(super) async fn settled(store: &Store, run: RunId) {
     let state = eventually("run never settled", async || {
         let s = run_state(store, run).await;
         (!["queued", "running", "checking"].contains(&s.as_str())).then_some(s)

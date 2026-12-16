@@ -145,22 +145,20 @@ async fn probe_linux_gpus(
 }
 
 fn keep_gpus(found: Vec<RawGpu>, offered: Option<&[u32]>) -> Vec<ProbedGpu> {
-    let mut used = HashSet::new();
-    let mut next_free = 0u32;
+    let mut devices = HashSet::new();
+    let mut next_free = 0u64;
     let mut first_vendor: Option<GpuVendor> = None;
     found
         .into_iter()
+        .filter(|raw| devices.insert((raw.vendor, raw.device_index)))
         .filter_map(|raw| {
             let primary = *first_vendor.get_or_insert(raw.vendor);
-            let index = if raw.vendor == primary && used.insert(raw.device_index) {
+            let index = if raw.vendor == primary {
                 raw.device_index
             } else {
-                while !used.insert(next_free) {
-                    next_free += 1;
-                }
-                next_free
+                u32::try_from(next_free).ok()?
             };
-            next_free = next_free.max(index.saturating_add(1));
+            next_free = next_free.max(u64::from(index) + 1);
             if offered.is_some_and(|o| !o.contains(&index)) {
                 return None;
             }
@@ -986,6 +984,25 @@ mod tests {
         if !cfg!(target_os = "macos") {
             assert_eq!(read_permissions().await, Permissions::default());
         }
+    }
+
+    #[tokio::test]
+    async fn repeated_device_rows_do_not_shift_the_selected_gpu_to_another_card() {
+        let temp = TempDir::new("gpu-duplicates");
+        let found = probe_linux_gpus(
+            stand_in_cmd(temp.path(), "nv", "printf '0, 24000\\n0, 24000\\n'"),
+            stand_in_cmd(temp.path(), "amd", r#"printf '%s' '[{"gpu":0,"vram":{"size":16000}},{"gpu":0,"vram":{"size":16000}},{"gpu":1,"vram":{"size":32000}}]'"#),
+            Command::new(temp.path().join("no-rocm")),
+            &temp.path().join("no-drm"),
+            Duration::from_secs(2),
+        ).await;
+        let selected = keep_gpus(found.clone(), Some(&[1]));
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].gpu.vendor, Some(GpuVendor::Amd));
+        assert_eq!(selected[0].device_index, 0);
+        let all = keep_gpus(found, None);
+        assert_eq!(all.len(), 3);
+        assert_eq!((all[2].gpu.index, all[2].device_index), (2, 1));
     }
 
     #[tokio::test]

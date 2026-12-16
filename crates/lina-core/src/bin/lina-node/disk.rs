@@ -18,7 +18,7 @@ pub const FETCH_PIN_LOCK: &str = "lock";
 const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
-#[error("the disk limit of {0} GiB is reached, raise --disk")]
+#[error("disk space unavailable: check the work volume and the {0} GiB disk limit")]
 pub struct Full(pub u64);
 
 /// Lock order: downloads, gate, log.txt. Never hold gate across a download.
@@ -124,7 +124,25 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Resul
     let used = size(&tasks)? + size(&files)?;
     let used = drop_files(&files, &kept, partials, used, over)?;
     let used = drop_tasks(idle, used, over)?;
-    Ok(!over(used))
+    Ok(!over(used) && has_space(&tasks, folder, 0) && has_space(&files, folder, extra))
+}
+
+// Either directory may be a mount. Before its first use, check the parent volume.
+fn has_space(target: &Path, folder: &Path, incoming: u64) -> bool {
+    let volume = rustix::fs::statvfs(target).or_else(|error| match error {
+        rustix::io::Errno::NOENT => rustix::fs::statvfs(folder),
+        _ => Err(error),
+    });
+    match volume {
+        Ok(v) => v.f_bavail.saturating_mul(v.f_frsize) > incoming,
+        Err(error) => {
+            eprintln!(
+                "lina-node: cannot measure free space on {}: {error}",
+                target.display()
+            );
+            false
+        }
+    }
 }
 
 fn drop_files(
@@ -211,6 +229,24 @@ mod tests {
         aged(root, &format!("tasks/{name}/log.txt"), 0, days);
         aged(root, &format!("tasks/{name}/work/made"), 100, days);
         root.join("tasks").join(name)
+    }
+
+    #[test]
+    fn managed_budget_cannot_grant_more_than_the_volume_has() {
+        let temp = TempDir::new("volume");
+        let root = temp.path();
+        gate(root).unwrap();
+        assert!(!sweep(root, u64::MAX, u64::MAX, true).unwrap());
+        assert!(sweep(root, u64::MAX, 1, true).unwrap());
+    }
+
+    #[test]
+    fn unavailable_work_volume_stops_admission_until_it_returns() {
+        let temp = TempDir::new("missing-volume");
+        let root = temp.path().join("node");
+        assert!(!sweep(&root, u64::MAX, 0, false).unwrap());
+        gate(&root).unwrap();
+        assert!(sweep(&root, u64::MAX, 0, false).unwrap());
     }
 
     #[test]

@@ -195,6 +195,15 @@ aside {
 .brand svg {
   color: var(--accent);
 }
+.brand .quiet { margin-left: auto; border-radius: var(--r-ctl); box-shadow: none; }
+.brand .quiet.active { background: var(--soft); }
+.brand .quiet.active svg { fill: var(--accent); }
+.settings h2 { margin-top: var(--inset); }
+.settings .row small { margin-left: auto; }
+.settings .hours { flex-wrap: wrap; align-items: end; padding-inline: 0; }
+.settings .hours label { display: grid; flex: 1 1 7em; gap: calc(var(--gap) / 2); font-size: var(--text-small); }
+.settings .hours input { min-height: var(--touch-min); border-radius: var(--r-ctl); }
+.settings .hours button { color: var(--accent); min-height: var(--touch-min); }
 nav button,
 .person,
 footer button,

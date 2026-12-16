@@ -1,8 +1,10 @@
-//! Read-only channel readers (Discord, mail, Slack) run as a core background routine.
+//! Read-only channel readers run as a core background routine.
 //!
 //! Each channel lives in its own submodule with only the HTTP GET calls that channel needs.
 //! Credentials are read from the install vault by item name in settings and never stored in files.
 
+pub mod calendar;
+mod coverage;
 pub mod discord;
 pub mod mail;
 pub mod slack;
@@ -45,17 +47,18 @@ const ROOM_CURSORS: &str = "SELECT r.key, r.left_out,
          LIMIT 1)
     FROM memory.channel_rooms AS r
     JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
-    WHERE a.channel = $1 AND a.read_since IS NOT NULL";
+    WHERE a.channel = $1 AND a.read_since IS NOT NULL AND ($1 <> 'mail' OR a.key = $2)";
 
 const KNOWN_KEYS: &str = "SELECT m.key
     FROM memory.channel_messages AS m
     JOIN memory.channel_rooms AS r ON r.room_id = m.room_id
     JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
-    WHERE a.channel = $1 AND a.read_since IS NOT NULL";
+    WHERE a.channel = 'mail' AND a.read_since IS NOT NULL AND a.key = $1";
 
-/// API base URLs for the three channel readers. Production uses the official HTTPS hosts.
+/// Production uses the official HTTPS hosts.
 #[derive(Clone, Debug)]
 pub struct Endpoints {
+    pub calendar: String,
     pub discord: String,
     pub mail: String,
     pub slack: String,
@@ -64,6 +67,7 @@ pub struct Endpoints {
 impl Default for Endpoints {
     fn default() -> Self {
         Self {
+            calendar: calendar::DEFAULT_API.to_owned(),
             discord: discord::DEFAULT_API.to_owned(),
             mail: mail::DEFAULT_API.to_owned(),
             slack: slack::DEFAULT_API.to_owned(),
@@ -74,6 +78,12 @@ impl Default for Endpoints {
 /// Non-secret continuation state carried across passes so call caps never drop or starve rooms.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReaderState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail_check: Option<coverage::ReadProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar_check: Option<coverage::ReadProof>,
+    #[serde(default)]
+    pub calendar: calendar::CalendarState,
     #[serde(default)]
     pub discord: discord::DiscordState,
     #[serde(default)]
@@ -112,6 +122,11 @@ pub struct ChannelCursor {
 pub enum ReadError {
     #[error("channel refused reader: {code}")]
     Refused { code: &'static str },
+    #[error("mail list refused reader: {code}")]
+    MailRefused {
+        code: &'static str,
+        account: mail::MailAccount,
+    },
     #[error("channel read failed ({code}): {detail}")]
     Failed { code: &'static str, detail: String },
 }
@@ -119,7 +134,9 @@ pub enum ReadError {
 impl ReadError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Refused { code } | Self::Failed { code, .. } => code,
+            Self::Refused { code } | Self::MailRefused { code, .. } | Self::Failed { code, .. } => {
+                code
+            }
         }
     }
 
@@ -164,6 +181,7 @@ pub struct PassReport {
     pub written: u64,
     pub skipped_held: bool,
     pub error_code: Option<&'static str>,
+    pub(crate) refused_mail: Option<mail::MailAccount>,
 }
 
 pub(crate) fn http_client() -> Result<reqwest::Client, ReadError> {
@@ -174,12 +192,21 @@ pub(crate) fn http_client() -> Result<reqwest::Client, ReadError> {
 }
 
 /// Loads per-room last message keys, left-out rooms, and known keys for `channel`.
-pub async fn load_cursor(
+async fn load_cursor(
     client: &Client,
     channel: &str,
-) -> Result<ChannelCursor, tokio_postgres::Error> {
+    mail_account: Option<&str>,
+) -> Result<ChannelCursor, ReadError> {
+    let store_error = |error: tokio_postgres::Error| ReadError::Failed {
+        code: "store_error",
+        detail: error.to_string(),
+    };
     let mut cursor = ChannelCursor::default();
-    for row in client.query(ROOM_CURSORS, &[&channel]).await? {
+    for row in client
+        .query(ROOM_CURSORS, &[&channel, &mail_account])
+        .await
+        .map_err(store_error)?
+    {
         let room_key: String = row.get(0);
         let left_out: bool = row.get(1);
         let last_key: Option<String> = row.get(2);
@@ -195,15 +222,19 @@ pub async fn load_cursor(
             cursor.latest_ts_secs = Some(cursor.latest_ts_secs.map_or(ts, |prev| prev.max(ts)));
         }
     }
-    if channel == "mail" {
-        for row in client.query(KNOWN_KEYS, &[&channel]).await? {
+    if let Some(account) = mail_account {
+        for row in client
+            .query(KNOWN_KEYS, &[&account])
+            .await
+            .map_err(store_error)?
+        {
             cursor.known_keys.insert(row.get(0));
         }
     }
     Ok(cursor)
 }
 
-/// Runs one pass for each enabled and configured channel reader in order: Discord, mail, Slack.
+/// Runs one pass for each enabled and configured channel reader.
 pub async fn run_once(
     store: &Store,
     owner_store: &OwnerStore,
@@ -234,7 +265,7 @@ pub async fn run_once_with_budget(
     max_calls: usize,
     now: DateTime<Utc>,
 ) -> Vec<PassReport> {
-    let (channels, readers) = match store
+    let (revision, channels, readers) = match store
         .shared(async |tx| settings::channel_readers(tx).await)
         .await
     {
@@ -245,10 +276,11 @@ pub async fn run_once_with_budget(
         }
     };
 
-    let plan: [(&'static str, Option<&ChannelReaderConfig>); 3] = [
+    let plan = [
         ("discord", readers.discord.as_ref()),
         ("mail", readers.mail.as_ref()),
         ("slack", readers.slack.as_ref()),
+        ("calendar", readers.calendar.as_ref()),
     ];
     let active: Vec<(&'static str, &ChannelReaderConfig)> = plan
         .into_iter()
@@ -273,12 +305,23 @@ pub async fn run_once_with_budget(
 
     let mut reports = Vec::with_capacity(active.len());
     for (name, cfg) in active {
-        reports.push(
-            run_channel(
-                &mut owner, name, cfg, vault, endpoints, state, max_calls, now,
-            )
-            .await,
-        );
+        let check = if name == "calendar" || (name == "mail" && max_calls > 1) {
+            coverage::ReadProof::begin(&owner, name, revision, now).await
+        } else {
+            None
+        };
+        let report = run_channel(
+            &mut owner, name, cfg, vault, endpoints, state, max_calls, now,
+        )
+        .await;
+        if !report.skipped_held && report.error_code.is_none() {
+            match name {
+                "mail" => state.mail_check = check,
+                "calendar" => state.calendar_check = check,
+                _ => {}
+            }
+        }
+        reports.push(report);
     }
     reports
 }
@@ -305,6 +348,7 @@ async fn run_channel(
                 written: 0,
                 skipped_held: true,
                 error_code: None,
+                refused_mail: None,
             };
         }
         Ok(false) => {}
@@ -316,6 +360,7 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some("store_error"),
+                refused_mail: None,
             };
         }
     }
@@ -331,74 +376,75 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some(code),
-            };
-        }
-    };
-
-    let cursor = match load_cursor(owner, channel).await {
-        Ok(c) => c,
-        Err(error) => {
-            eprintln!("lina-core: channel reader {channel} cursor query failed: {error}");
-            record_failure(owner, channel, &at, "store_error").await;
-            return PassReport {
-                channel,
-                messages: 0,
-                written: 0,
-                skipped_held: false,
-                error_code: Some("store_error"),
+                refused_mail: None,
             };
         }
     };
 
     let mut next_state = state.clone();
-    let result = match channel {
-        "discord" => match cfg
-            .account
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(account) => {
-                discord::read_pass(
-                    &endpoints.discord,
+    let result = async {
+        match channel {
+            "discord" => match cfg
+                .account
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(account) => {
+                    discord::read_pass(
+                        &endpoints.discord,
+                        &token,
+                        account,
+                        &load_cursor(owner, channel, None).await?,
+                        &mut next_state.discord,
+                        max_calls,
+                    )
+                    .await
+                }
+                None => Err(ReadError::Failed {
+                    code: "config_error",
+                    detail: "discord reader requires settings.channel_readers.discord.account"
+                        .to_owned(),
+                }),
+            },
+            "mail" => {
+                mail::read_pass(
+                    &endpoints.mail,
                     &token,
-                    account,
-                    &cursor,
-                    &mut next_state.discord,
+                    &cfg.shared_mailboxes,
+                    owner,
+                    &mut next_state.mail,
+                    max_calls,
+                    now,
+                )
+                .await
+            }
+            "slack" => {
+                slack::read_pass(
+                    &endpoints.slack,
+                    &token,
+                    &load_cursor(owner, channel, None).await?,
+                    &mut next_state.slack,
                     max_calls,
                 )
                 .await
             }
-            None => Err(ReadError::Failed {
-                code: "config_error",
-                detail: "discord reader requires settings.channel_readers.discord.account"
-                    .to_owned(),
-            }),
-        },
-        "mail" => {
-            mail::read_pass(
-                &endpoints.mail,
-                &token,
-                &cfg.shared_mailboxes,
-                &cursor,
-                &mut next_state.mail,
-                max_calls,
-                now,
-            )
-            .await
+            "calendar" => {
+                calendar::read_pass(
+                    &endpoints.calendar,
+                    &token,
+                    cfg.account.as_deref().unwrap_or_default(),
+                    owner,
+                    &mut next_state.calendar,
+                    max_calls,
+                    now,
+                )
+                .await
+            }
+            _ => Ok(Vec::new()),
         }
-        "slack" => {
-            slack::read_pass(
-                &endpoints.slack,
-                &token,
-                &cursor,
-                &mut next_state.slack,
-                max_calls,
-            )
-            .await
-        }
-        _ => Ok(Vec::new()),
-    };
+    }
+    .await;
 
     match result {
         Ok(messages) => {
@@ -420,6 +466,7 @@ async fn run_channel(
                         written,
                         skipped_held: false,
                         error_code: None,
+                        refused_mail: None,
                     }
                 }
                 Err(error) => {
@@ -431,6 +478,7 @@ async fn run_channel(
                         written: 0,
                         skipped_held: false,
                         error_code: Some("intake_error"),
+                        refused_mail: None,
                     }
                 }
             }
@@ -445,12 +493,16 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some(code),
+                refused_mail: match error {
+                    ReadError::MailRefused { account, .. } => Some(account),
+                    _ => None,
+                },
             }
         }
     }
 }
 
-async fn read_secret(
+pub(crate) async fn read_secret(
     vault: Option<&Vault>,
     cfg: &ChannelReaderConfig,
 ) -> Result<Secret, &'static str> {

@@ -458,6 +458,32 @@ async fn the_withdrawn_migration_leaves_the_decision_rows_a_store_holds_as_they_
 }
 
 #[tokio::test]
+async fn approval_answers_preserve_existing_grants_and_decision_access() {
+    let (store, c) = store_below(&number_of("_approval_answers.sql")).await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary)
+            SELECT agent_id, conversation_id, 'old', 'original' FROM talk.conversations WHERE agent_id='alpha';
+        INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('alpha','refused','fixture','refused')" };
+    let snapshot = "SELECT jsonb_build_array(
+        (SELECT to_jsonb(g)-'answer_id'-'revoked_at' FROM permissions.call_grants g WHERE content_version='old'),
+        (SELECT to_jsonb(d) FROM permissions.standing_decisions d WHERE what='fixture'),
+        (SELECT jsonb_agg(jsonb_build_array(relname,relacl,relrowsecurity,reloptions) ORDER BY relname)
+         FROM pg_class WHERE relnamespace='permissions'::regnamespace
+           AND relname IN ('decisions','standing_decisions','call_grants')))";
+    let before: Value = q1! { c, snapshot };
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: Value = q1! { c, snapshot };
+        assert_eq!(after, before);
+        let unbound: bool = q1! { c, "SELECT answer_id IS NULL AND revoked_at IS NULL FROM permissions.call_grants WHERE content_version='old'" };
+        assert!(unbound);
+    }
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
@@ -772,7 +798,22 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
         WHERE indrelid = 'public.nodes'::regclass AND indexrelid = 'public.nodes_name_key'::regclass
           AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
     eq! { predicate, "(removed_at IS NULL)" };
-    eq! { platform_tables(&c, "public", &columns).await, before };
+    let mut expected = before;
+    expected[0] = expected[0]
+        .replace("turn_id:true", "turn_id:false")
+        .replace(
+            "fires_pkey p",
+            "fire_dispatch c, fires_check_id_key u, fires_pkey p",
+        )
+        .replace(
+            "| fires_pkey |",
+            "| fires_check_id_key, fires_checking, fires_pkey, fires_queued |",
+        );
+    eq! { platform_tables(&c, "public", &columns).await, expected };
+    let legacy: i64 = q1! { c, "SELECT count(*) FROM public.fires f JOIN public.routines r USING (routine_id)
+        WHERE f.turn_id = '00000000-0000-4000-8000-000000000005' AND f.dispatch IS NULL
+            AND f.check_id IS NULL AND r.check_script IS NULL AND r.routine_revision = 1" };
+    eq! { legacy, 1 };
     let unchanged: i64 =
         q1! { c, "SELECT count(*) FROM public.fires WHERE outcome IS NULL AND reason IS NULL" };
     eq! { unchanged, 1 };
@@ -892,6 +933,65 @@ async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_p
 }
 
 #[tokio::test]
+async fn the_runtime_migration_preserves_existing_runs_without_inventing_versions() {
+    let next = number_of("_runtime.sql");
+    let (store, c) = store_below(&next).await;
+
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
+            FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare'), (3, 'Review')) AS task(n, title);
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, not_before, node_id, claim, lease_until)
+            SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 3 THEN 'running' ELSE 'queued' END,
+                CASE n WHEN 1 THEN 'usage limit' WHEN 2 THEN 'secrets: away' ELSE '' END, now() + interval '1 hour',
+                CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
+                CASE WHEN n = 3 THEN now() + interval '90 seconds' END
+            FROM goals.tasks CROSS JOIN public.nodes;
+        UPDATE goals.runs SET limit_waited=interval '1 hour', limit_until=not_before, pin=(SELECT node_id FROM public.nodes)
+        WHERE cause='usage limit'" };
+    let sql = "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id";
+    let before: Vec<Value> = rows! {c,sql};
+    eq! {before.len(),3};
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: Vec<Value> = rows! {c,sql};
+        eq! {after.len(),before.len()};
+        for (old, new) in before.iter().zip(&after) {
+            for (key, value) in old.as_object().unwrap() {
+                eq! {new.get(key.as_str()),Some(value),"{key}"};
+            }
+            for key in ["started_runtime", "started_scope", "runtime_offer"] {
+                eq! {new.get(key),Some(&Value::Null)};
+            }
+            eq! {new.get("start_accepted"),Some(&Value::Bool(false))};
+        }
+    }
+    let app = Store::connect(&store.app_dsn("lina"), 1).await.unwrap();
+    let node = lina_core::nodes::MachineId(q1! {c,"SELECT node_id FROM public.nodes"});
+    let run =
+        goals::RunId(q1! {c,"SELECT run_id FROM goals.runs WHERE limit_waited > interval '0'"});
+    let claim = async || sh! { &app, |tx| goals::run_claim(tx,node,&["claude".to_owned()],&[],Duration::from_secs(90)).await };
+    assert!(claim().await.is_none());
+    let waiting: String = q1! {c,"SELECT state FROM goals.runs WHERE run_id=$1", run.0};
+    assert_eq!(waiting, "queued");
+    ex! {c,"UPDATE goals.runs SET not_before=now()-interval '1 minute', limit_until=now()-interval '1 minute' WHERE run_id=$1",run.0};
+    assert!(claim().await.is_none());
+    let row = c.query_one("SELECT state,cause,started_runtime IS NULL AND claim IS NULL AND NOT start_accepted AND limit_waited=interval '1 hour' FROM goals.runs WHERE run_id=$1", &[&run.0]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "unverified");
+    assert!(row.get::<_, String>(1).contains("original runtime"));
+    assert!(row.get::<_, bool>(2));
+    assert!(
+        sh! { &app, |tx| goals::run_verdict(tx,run,&AgentId::new("alpha"),goals::Verdict::Rejected,"reviewed before retry").await }
+    );
+}
+
+#[tokio::test]
 async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() {
     let (store, c) = store_below("0252").await;
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
@@ -922,6 +1022,10 @@ async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() 
         }
         eq! { new.get("activity_at"), Some(&Value::Null) };
         eq! { new.get("activity_notified_at"), Some(&Value::Null) };
+        eq! { new.get("claim_generation"), Some(&serde_json::json!(0)) };
+        for column in ["resume_revision", "resume_pins", "restored_claim"] {
+            eq! { new.get(column), Some(&Value::Null) };
+        }
     }
     let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand" };
     let reset: i64 = q1! { c, "SELECT floor(extract(epoch FROM not_before))::bigint FROM goals.runs
@@ -983,8 +1087,8 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
         FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
             'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
     // Later migrations add columns of their own, null on these rows.
-    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' ORDER BY call_id)
-        FROM public.model_calls c";
+    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' - 'response_model'
+        - 'failure' - 'status' ORDER BY call_id) FROM public.model_calls c";
     let before: Value = q1! { c, rows };
     eq! { before.as_array().unwrap().len(), 15 };
     store.migrate("lina");
@@ -1013,7 +1117,10 @@ async fn the_cache_evidence_migration_keeps_every_call_and_only_conversation_row
         SELECT p, CASE WHEN p IN ('turn', 'goal_turn', 'subagent') THEN gen_random_uuid() END, 'test-model',
             '{"total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 3}}', now(), 10, false
         FROM unnest(ARRAY['turn', 'goal_turn', 'subagent', 'summary', 'judge']) p"# };
-    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    // Later migrations add columns of their own, null on these rows.
+    let rows =
+        "SELECT jsonb_agg(to_jsonb(c) - 'response_model' - 'failure' - 'status' ORDER BY call_id)
+        FROM public.model_calls c";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -1149,4 +1256,122 @@ async fn the_run_answers_migration_counts_each_answer_of_a_live_runs_task_as_in_
     let kept: Vec<(i32, String, String, bool, bool, bool)> =
         rows! { c, sql => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) };
     eq! { kept, [(1, "Which city?".to_owned(), "brief".to_owned(), true, true, true)] };
+}
+
+/// An act whose outcome is unknown and was read, and one done, each with a question that names the act alone: the first
+/// still open with its card waiting to be sent, the second answered. And a question of another kind, open.
+const UNATTRIBUTED: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Ask', 'w', 'other', 'b', 'claude', 'planned', '');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'claude', 'queued');
+    INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, read_at) VALUES
+        ('00000000-0000-0000-0000-000000000e01', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('1', 64), 'message_send', 'Ask the vendor', true, 'outcome_unknown', NULL, now()),
+        ('00000000-0000-0000-0000-000000000e02', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('2', 64), 'message_send', 'Ask the shop', true, 'done', 'the person said it was done', now());
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options) VALUES
+        ('00000000-0000-0000-0000-000000000f01', 'alpha', 'Was this done? Ask the vendor', 'w', 'agent',
+            'act:00000000-0000-0000-0000-000000000e01', '{it was done,do it again}'),
+        ('00000000-0000-0000-0000-000000000f03', 'alpha', 'Which colour?', 'w', 'agent', NULL, '{}');
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options, state, answer, ended_by, state_at) VALUES
+        ('00000000-0000-0000-0000-000000000f02', 'alpha', 'Was this done? Ask the shop', 'w', 'agent',
+            'act:00000000-0000-0000-0000-000000000e02', '{it was done,do it again}', 'done', 'it was done', 'person', now());
+    INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, title) VALUES
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f01', 'now', 'Was this done?');
+    INSERT INTO public.events (source, kind, id) VALUES ('goals', 'todo', 'before');";
+
+/// A question's once key, state, answer, who ended it, and whether it has a note.
+type Asked = (String, String, Option<String>, Option<String>, bool);
+
+#[tokio::test]
+async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_keeps_every_question()
+ {
+    let (_store, c) =
+        migrated_from_below(&number_of("_act_attempts.sql"), UNATTRIBUTED, false).await;
+    let attempts: Vec<i32> =
+        rows! { c, "SELECT attempt FROM goals.acts ORDER BY act_id" => |r| r.get(0) };
+    eq! { attempts, [1, 1] };
+    let todos: Vec<Asked> = rows! { c, "SELECT coalesce(once_key, ''), state, answer, ended_by, note <> ''
+    FROM goals.todos ORDER BY todo_id" => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get::<_, Option<bool>>(4).unwrap_or(false)) };
+    let todo = |key: &str, state: &str, answer: Option<&str>, by: Option<&str>, note: bool| {
+        (
+            key.to_owned(),
+            state.to_owned(),
+            answer.map(str::to_owned),
+            by.map(str::to_owned),
+            note,
+        )
+    };
+    eq! { todos, [
+        todo("act:00000000-0000-0000-0000-000000000e01", "done", None, Some("core"), true),
+        todo("act:00000000-0000-0000-0000-000000000e02", "done", Some("it was done"), Some("person"), false),
+        todo("", "open", None, None, false),
+    ] };
+    let card: String = q1! { c, "SELECT state FROM public.outgoing" };
+    eq! { card, "dropped" };
+    let events: Vec<String> =
+        rows! { c, "SELECT id FROM public.events WHERE id <> 'before'" => |r| r.get(0) };
+    eq! { events, ["00000000-0000-0000-0000-000000000f01"] };
+}
+
+#[tokio::test]
+async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_takes_a_kind() {
+    let (store, c) = store_below(&number_of("_model_call_attempts.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls (purpose, turn_id, model, started_at, duration_ms, failed, run_id, request_id)
+        SELECT p, CASE WHEN p = 'turn' THEN gen_random_uuid() END, 'test-model', now(), 10, p = 'worker',
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END, CASE WHEN p = 'worker' THEN gen_random_uuid() END
+        FROM unnest(ARRAY['turn', 'worker', 'summary', 'judge']) p"# };
+    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    let kept: Vec<Value> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut row = row.as_object().unwrap().clone();
+            let added = ["response_model", "failure", "status"].map(|k| row.remove(k));
+            eq! { added, [Some(Value::Null), Some(Value::Null), Some(Value::Null)] };
+            Value::Object(row)
+        })
+        .collect();
+    eq! { Value::Array(kept), before };
+
+    let insert = "INSERT INTO public.model_calls (purpose, model, started_at, duration_ms, failed, run_id, request_id,
+            response_model, failure, status)
+        VALUES ('worker', 'test-model', now(), 10, $1, $2, $3, $4, $5, $6)";
+    let run = Some(Uuid::new_v4());
+    let none: Option<Uuid> = None;
+    let good = [
+        (false, Some("test-model-2026"), None, None),
+        (true, None, Some("transient"), Some(529_i16)),
+        (true, None, Some("unknown"), None),
+    ];
+    for (failed, model, kind, status) in good {
+        let request = Some(Uuid::new_v4());
+        eq! { c.execute(insert, &[&failed, &run, &request, &model, &kind, &status]).await.unwrap(), 1 };
+    }
+    for (failed, run, model, kind, status) in [
+        (false, run, None, Some("transient"), None),
+        (true, run, None, Some("cheaper"), None),
+        (false, run, None, None, Some(529_i16)),
+        (true, run, None, Some("transient"), Some(42)),
+        (false, run, Some(""), None, None),
+        (true, none, None, Some("transient"), None),
+    ] {
+        let request = run.map(|_| Uuid::new_v4());
+        let error = c
+            .execute(insert, &[&failed, &run, &request, &model, &kind, &status])
+            .await
+            .unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_attempt_check") };
+    }
 }

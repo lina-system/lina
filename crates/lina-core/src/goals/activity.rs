@@ -56,6 +56,8 @@ pub enum Activity {
         id: String,
         name: String,
         phase: Phase,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command_until: Option<i64>,
         intent: Option<String>,
         failed: Option<bool>,
     },
@@ -125,6 +127,12 @@ impl Activity {
             Self::Source { .. } => "Read a source.".into(),
             Self::Retry { .. } => "Trying again with another model.".into(),
             Self::Step {
+                name,
+                phase: Phase::End,
+                failed: Some(true),
+                ..
+            } if name == "bash" => "A command failed.".into(),
+            Self::Step {
                 failed: Some(true), ..
             } => "A step failed.".into(),
             Self::Step {
@@ -147,7 +155,9 @@ pub(crate) enum Append {
 
 const INSERT: &str = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
     SELECT DISTINCT ON (kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END)
-        $1, seq, kind, data - 'pull_request', to_timestamp(at)
+        $1, seq, kind, CASE WHEN kind = 'step' AND data->>'name' = 'bash'
+            THEN data || jsonb_build_object('claim_at_us', (SELECT (extract(epoch FROM state_at) * 1000000)::bigint
+                FROM goals.runs WHERE run_id = $1)) ELSE data - 'pull_request' END, to_timestamp(at)
     FROM jsonb_to_recordset($2) AS incoming(seq bigint, kind text, data jsonb, at bigint)
     ORDER BY kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END, seq DESC
     ON CONFLICT (run_id, (data->>'message')) WHERE kind = 'text'
@@ -183,6 +193,15 @@ fn mask(value: &mut Value) {
     }
 }
 
+const RESTART: &str = "WITH steps AS (SELECT seq, data FROM jsonb_to_recordset($2)
+        AS incoming(seq bigint, kind text, data jsonb) WHERE kind = 'step' AND data->>'name' = 'bash')
+    SELECT FROM steps s WHERE s.data->>'phase' = 'start' AND
+        (EXISTS (SELECT FROM steps e WHERE e.seq < s.seq AND e.data->>'id' = s.data->>'id')
+         OR EXISTS (SELECT FROM goals.run_activity a JOIN goals.runs r USING (run_id)
+             WHERE a.run_id = $1 AND a.kind = 'step' AND a.data->>'name' = 'bash'
+             AND (a.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
+             AND a.data->>'id' = s.data->>'id')) LIMIT 1";
+
 pub(crate) async fn append(
     tx: &Transaction<'_>,
     run: RunId,
@@ -190,7 +209,7 @@ pub(crate) async fn append(
     claim: Claim,
     lines: &[Line],
 ) -> Result<Append, StoreError> {
-    if !exists(tx, "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' AND lease_until > now() FOR UPDATE",
+    if !exists(tx, concat!("SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' AND ", crate::goals::runtime::started!(), " AND lease_until > now() FOR UPDATE"),
         &[&run.0, &node, &claim.0]).await? {
         return Ok(Append::Stale);
     }
@@ -205,6 +224,37 @@ pub(crate) async fn append(
     }
     let mut rows = serde_json::to_value(fresh).expect("activity rows serialize");
     mask(&mut rows);
+    let mut starts_command = false;
+    for line in fresh {
+        match &line.activity {
+            Activity::Step {
+                name,
+                phase: Phase::Start,
+                command_until,
+                intent,
+                failed,
+                ..
+            } if name == "bash" => {
+                starts_command = true;
+                if let Some(until) = command_until
+                    && (failed.is_some()
+                        || intent.is_some()
+                        || *until <= line.at
+                        || *until > 253402300799)
+                {
+                    return Ok(Append::Invalid);
+                }
+            }
+            Activity::Step {
+                command_until: Some(_),
+                ..
+            } => return Ok(Append::Invalid),
+            _ => {}
+        }
+    }
+    if starts_command && exists(tx, RESTART, &[&run.0, &rows]).await? {
+        return Ok(Append::Invalid);
+    }
     exec(tx, INSERT, &[&run.0, &rows]).await?;
     let progress = fresh.iter().rev().find_map(|line| line.activity.progress());
     exec(tx, "UPDATE goals.runs SET activity_at = clock_timestamp(),
@@ -226,7 +276,7 @@ pub(crate) async fn after(
             CASE WHEN r.head ~ $3 AND EXISTS (
                 SELECT FROM goals.pull_request_checks c WHERE c.run_id = r.run_id AND c.head = r.head
                 AND r.pull_request = '/forge/pulls/' || c.pull_request_id::text
-            ) THEN r.pull_request END) ELSE a.data END) ORDER BY a.seq)
+            ) THEN r.pull_request END) ELSE a.data - 'claim_at_us' END) ORDER BY a.seq)
         FROM goals.run_activity a WHERE a.run_id = r.run_id AND a.seq > $2), '[]'::jsonb)
         FROM goals.runs r WHERE r.run_id = $1",
         &[&run.0, &after, &super::verify::code::FULL_HEAD],
@@ -234,13 +284,44 @@ pub(crate) async fn after(
     .await
 }
 
-const PENDING_OR_STALLED: &str = "UPDATE goals.runs SET activity_notified_at = clock_timestamp(),
-    line = CASE WHEN greatest(activity_at, state_at) <= now() - interval '5 minutes'
-        THEN 'No activity for five minutes.' ELSE line END
+macro_rules! open_commands {
+    () => {
+        " FROM goals.run_activity s WHERE s.run_id = r.run_id AND s.kind = 'step'
+            AND s.data->>'phase' = 'start' AND s.data->>'name' = 'bash'
+            AND (s.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
+            AND NOT EXISTS (SELECT FROM goals.run_activity e WHERE e.run_id = s.run_id AND e.seq > s.seq
+                AND e.kind = 'step' AND e.data->>'phase' = 'end' AND e.data->>'id' = s.data->>'id')"
+    };
+}
+
+pub(super) const RUN_LINE: &str = concat!("CASE
+    WHEN r.state = 'queued' AND r.limit_until > now() THEN 'Waiting for the usage limit to reset.'
+    WHEN r.state <> 'running' THEN r.line
+    WHEN EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
+        AND NOT goals.went_ahead(w.todo_id)) THEN 'Waiting for your answer.'
+    WHEN r.activity_at IS NULL AND r.tool IS DISTINCT FROM 'lina-engine' THEN r.line
+    ELSE (SELECT CASE WHEN minutes >= 5 THEN rtrim(summary, '.') || ', last activity ' || minutes || ' minutes ago.'
+            ELSE summary END
+        FROM (SELECT floor(extract(epoch FROM now() - greatest(r.activity_at, r.state_at)) / 60)::bigint AS minutes,
+            CASE WHEN bool_or((s.data->>'command_until')::bigint > extract(epoch FROM now()))
+                    THEN 'Waiting for a long command to finish.'
+                WHEN bool_or(NOT (s.data ? 'command_until')) THEN 'Running a command.'
+                ELSE coalesce(nullif(r.line, 'No activity for five minutes.'), 'Working.') END AS summary",
+    open_commands!(),
+    ") progress) END"
+);
+
+const PENDING: &str = concat!("UPDATE goals.runs r SET activity_notified_at = now()
     WHERE state = 'running' AND (activity_notified_at IS NULL OR activity_notified_at <= now() - interval '1 second')
       AND (activity_at > coalesce(activity_notified_at, '-infinity') OR
-        ((activity_at IS NOT NULL OR tool = 'lina-engine') AND greatest(activity_at, state_at) <= now() - interval '5 minutes' AND line IS DISTINCT FROM 'No activity for five minutes.'))
-    RETURNING run_id";
+        ((activity_at IS NOT NULL OR tool = 'lina-engine') AND greatest(activity_at, state_at) <= now() - interval '5 minutes'
+         AND (activity_notified_at IS NULL OR floor(extract(epoch FROM now() - greatest(activity_at, state_at)) / 60)
+             > floor(extract(epoch FROM activity_notified_at - greatest(activity_at, state_at)) / 60)))
+        OR EXISTS (SELECT", open_commands!(), "
+            AND (s.data->>'command_until')::bigint > extract(epoch FROM r.activity_notified_at)
+            AND (s.data->>'command_until')::bigint <= extract(epoch FROM now())))
+    RETURNING run_id"
+);
 
 pub(crate) async fn notifications(store: Store, changed: std::sync::Arc<tokio::sync::Notify>) {
     use std::time::Duration;
@@ -258,7 +339,7 @@ pub(crate) async fn notifications(store: Store, changed: std::sync::Arc<tokio::s
 
 async fn notify(tx: &Transaction<'_>) -> Result<(), StoreError> {
     lock(tx).await?;
-    for row in tx.query(PENDING_OR_STALLED, &[]).await? {
+    for row in tx.query(PENDING, &[]).await? {
         event(tx, Kind::Run, row.get(0)).await?;
     }
     Ok(())

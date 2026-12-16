@@ -78,14 +78,16 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   const rows = side.getByRole("list", { name: "실행 기록" }).getByRole("listitem");
   await expect(rows.first()).toContainText("실패");
   await expect(rows.first()).toContainText("Inventory unavailable");
+  await expect(rows.nth(1)).toContainText("사전 확인으로 건너뜀");
   await expect(rows.last()).toContainText("변경 없음");
   expect(await findClippedText(side)).toEqual([]);
   await side.getByRole("button", { name: "일시 중지" }).click();
   const resume = side.getByRole("button", { name: "재개" });
   await expect(resume).toBeEnabled();
   await side.getByRole("button", { name: "지금 실행" }).click();
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(4);
   await expect(rows.nth(1)).toContainText("Inventory unavailable");
+  await expect(rows.nth(2)).toContainText("사전 확인으로 건너뜀");
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
   await checkCorners(side.getByTestId("automation-detail"));

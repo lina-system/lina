@@ -568,6 +568,7 @@ async fn set_routine(store: &Store, agent: &str, name: &str, at: &str) -> Routin
         cron: Some("0 0 1 1 *"),
         zone: Some("UTC"),
         prompt: Some(PROMPT),
+        check_script: None,
         condition: None,
         on: None,
     };
@@ -583,7 +584,13 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     let store = Store::connect(&e.db.app_dsn(), 2).await.unwrap();
     let yearly = set_routine(&store, "alpha", "yearly", "2030-06-01T00:00:00Z").await;
     set_routine(&store, "beta", "other", "2030-06-01T00:00:00Z").await;
-    assert_eq!(tick(&store, instant("2031-01-01T00:00:00Z")).await.len(), 2);
+    assert_eq!(
+        tick(&store, instant("2031-01-01T00:00:00Z"))
+            .await
+            .turns
+            .len(),
+        2
+    );
     let yid = yearly.0;
     let fsql = format!("SELECT turn_id FROM public.fires WHERE routine_id = '{yid}'");
     let fired: Uuid = scalar(&store, &fsql).await;
@@ -610,7 +617,13 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
     assert!(st == 200 && paused["state"] == "off" && paused["next_run"].is_null());
     assert!(act("pause", "alpha", yearly.0).await.1 == paused);
     assert!(auto_changes(&store, cursor).await.0 == [yearly.0]);
-    assert_eq!(tick(&store, instant("2100-01-01T00:00:00Z")).await.len(), 1);
+    assert_eq!(
+        tick(&store, instant("2100-01-01T00:00:00Z"))
+            .await
+            .turns
+            .len(),
+        1
+    );
     let csql = format!("SELECT count(*) FROM public.fires WHERE routine_id = '{yid}'");
     assert_eq!(scalar::<i64>(&store, &csql).await, 1);
 
@@ -1214,6 +1227,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         store,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };

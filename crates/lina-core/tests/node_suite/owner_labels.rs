@@ -1,7 +1,6 @@
 //! Owner labels and write-ahead local ledger tests (docs/core/machines.md, lina#1035).
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,12 +21,7 @@ use super::owner::{
     ContainerOp, EXPIRES_LABEL, GOAL_LABEL, Ledger, ObjectKind, ObjectSpec, Owner, OwnerError,
     RUN_LABEL, RunTemp, Runtime,
 };
-use super::{Harness, LEASE, TaskOpts};
-
-fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use super::{Harness, LEASE, TaskOpts, write_executable};
 
 /// Stand-in container runtime that supports `--label` and records every create invocation.
 fn fake_runtime(dir: &Path, log_file: &Path, created_dir: &Path) -> Runtime {

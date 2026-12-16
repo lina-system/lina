@@ -4,7 +4,8 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { type GoalSend, type Sent, type ThreadLine, withGoalSends, withTurns } from "./screens/talk";
 import { NO_ATTACHED } from "./screens/talk-attach";
 import { navigate } from "./router";
-import type { AgentTalkResult } from "./data/source";
+import type { RouteName, Routes } from "./api/client";
+import type { AgentTalkResult, ReadResult } from "./data/source";
 import { openApp, openGate, typeText } from "./test/helpers";
 
 afterEach(async () => {
@@ -122,6 +123,202 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(back.queryByTestId("talk-target")).toBeNull();
   });
 
+  test.each(["", "기존 초안"])("a failed refresh keeps the goal and blocks delivery until recovery with draft '%s'", async text => {
+    class InterruptedList extends SyntheticSource {
+      failing = false;
+      override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+        if (this.failing && name === "items" && id === undefined) return { kind: "failed", offline: false, at: this.scene.now };
+        return super.read(name, id);
+      }
+    }
+    const source = new InterruptedList({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    if (text) typeText(field(talk), text);
+    source.failing = true;
+    await act(async () => { await view.store.refresh(); });
+    if (!text) typeText(field(talk), "새 초안");
+    fireEvent.keyDown(field(talk), { key: "Enter" });
+    expect(agent).not.toHaveBeenCalled();
+    expect(item).not.toHaveBeenCalled();
+    expect(talk.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
+    expect(talk.getByRole("button", { name: "보내기" }).hasAttribute("disabled")).toBe(true);
+    source.failing = false;
+    await act(async () => { await view.store.refresh(); });
+    expect(field(talk).value).toBe(text || "새 초안");
+    expect(item).not.toHaveBeenCalled();
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    expect(item.mock.calls[0][0]).toBe("G1");
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  class ClosingGoal extends SyntheticSource {
+    closeGoal(id: string) {
+      this.scene.rows.find(row => row.id === id)!.state = "done";
+      this.changed({ source: "goals", kind: "goal", id });
+    }
+  }
+
+  test.each([false, true])("a picture still loading when its goal closes needs a fresh choice and Send (queued: %s)", async queued => {
+    const source = new ClosingGoal({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    const read = FileReader.prototype.readAsDataURL, gate = openGate();
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (this: FileReader, file) {
+      void gate.promise.then(() => read.call(this, file));
+    });
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    const sendButton = talk.getByRole("button", { name: "보내기" });
+    expect(sendButton.hasAttribute("disabled")).toBe(false);
+    if (queued) fireEvent.click(sendButton);
+    source.closeGoal("G1");
+    await act(async () => { await view.store.refresh(); });
+    gate.open();
+    await talk.findByTestId("attach-picture");
+    expect(sendButton.hasAttribute("disabled")).toBe(true);
+    expect(agent).not.toHaveBeenCalled();
+    expect(item).not.toHaveBeenCalled();
+    fireEvent.click(talk.getByRole("button", { name: "일반 대화 선택" }));
+    expect(agent).not.toHaveBeenCalled();
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(agent.mock.calls[0][1].parts.map(part => part.type)).toEqual(["image"]);
+  });
+
+  test("a goal that closes before an ID conflict keeps the draft without a second send", async () => {
+    const source = new ClosingGoal({ todoList: true }), gate = openGate();
+    const item = vi.spyOn(source, "talk").mockImplementationOnce(async () => {
+      await gate.promise;
+      return { ok: false, status: 409, code: "id_in_use" };
+    });
+    const agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    await talk.findByTestId("attach-picture");
+    send(talk, "초안");
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    source.closeGoal("G1");
+    await act(async () => { await view.store.refresh(); });
+    await act(async () => gate.open());
+    await waitFor(() => expect(field(talk).value).toBe("초안"));
+    expect(talk.getByTestId("attach-picture")).toBeTruthy();
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal moved before the list updates cannot take a second send after an ID conflict", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockImplementationOnce(async () => {
+      source.scene.rows.find(row => row.id === "G1")!.agent = "ag-2";
+      return { ok: false, status: 409, code: "id_in_use" };
+    });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "초안");
+    await waitFor(() => expect(field(talk).value).toBe("초안"));
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test.each(["goal_unavailable", "id_in_use"])("a conflict and a lost reply keep the goal, agent and attachment after %s", async code => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk")
+      .mockResolvedValueOnce({ ok: false, status: 409, code: "id_in_use" })
+      .mockResolvedValueOnce({ ok: false, status: 0, code: null })
+      .mockResolvedValueOnce({ ok: false, status: 409, code });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    await talk.findByTestId("attach-picture");
+    send(talk, "초안");
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(field(talk).value).toBe("초안"));
+    expect(talk.getByTestId("attach-picture")).toBeTruthy();
+    expect(item.mock.calls.map(([goal]) => goal)).toEqual(["G1", "G1", "G1"]);
+    const [[, first], [, next], [, retry]] = item.mock.calls;
+    expect(first.expected_agent).toBe("ag-1");
+    expect(next.id).not.toBe(first.id);
+    expect(next).toEqual({ ...first, id: next.id });
+    expect(retry).toEqual(next);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("choosing ordinary chat clears the goal restored by a late refusal", async () => {
+    const source = new ClosingGoal({ todoList: true }), gate = openGate();
+    source.scene.rows.find(row => row.id === "G4")!.state = "running";
+    const item = vi.spyOn(source, "talk").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status: 429, code: null }; });
+    const agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "첫 번째 초안");
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    fireEvent.click(await quote(talk, "온보딩 문서 갱신"));
+    typeText(field(talk), "두 번째 초안");
+    source.closeGoal("G4");
+    await act(async () => { await view.store.refresh(); });
+    await talk.findByRole("button", { name: "일반 대화 선택" });
+    typeText(field(talk), "");
+    await act(async () => gate.open());
+    await waitFor(() => expect(field(talk).value).toBe("첫 번째 초안"));
+    fireEvent.click(talk.getByRole("button", { name: "일반 대화 선택" }));
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(agent.mock.calls[0][1].parts).toEqual([{ type: "text", text: "첫 번째 초안" }]);
+    expect(item).toHaveBeenCalledTimes(1);
+  });
+
+  test("closing a goal blocks both retry and the next draft until another goal is chosen", async () => {
+    const source = new ClosingGoal({ todoList: true });
+    source.scene.rows.find(row => row.id === "G4")!.state = "running";
+    const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "변경 목록을 확인해 주세요");
+    await talk.findByTestId("talk-resend");
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    typeText(field(talk), "일정도 확인해 주세요");
+    source.closeGoal("G1");
+    await act(async () => { await view.store.refresh(); });
+    fireEvent.click(talk.getByTestId("talk-resend"));
+    fireEvent.keyDown(field(talk), { key: "Enter" });
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(agent).not.toHaveBeenCalled();
+    expect(talk.getByTestId("talk-resend").hasAttribute("disabled")).toBe(true);
+    expect(talk.getByRole("button", { name: "보내기" }).hasAttribute("disabled")).toBe(true);
+    expect(field(talk).value).toBe("일정도 확인해 주세요");
+    fireEvent.click(talk.getByTestId("choose-goal"));
+    fireEvent.click(within(talk.getByTestId("goal-options")).getByRole("button", { name: "온보딩 문서 갱신" }));
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    expect(item.mock.calls[1][0]).toBe("G4");
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal draft needs an explicit choice of ordinary chat after switching agents", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    typeText(field(talk), "일정을 알려 주세요");
+    await act(async () => navigate({ name: "talk", id: "ag-2" }));
+    await act(async () => navigate({ name: "talk", id: "ag-1" }));
+    const back = within(await screen.findByTestId("agent-talk"));
+    await waitFor(() => expect(field(back).value).toBe("일정을 알려 주세요"));
+    fireEvent.keyDown(field(back), { key: "Enter" });
+    expect(agent).not.toHaveBeenCalled();
+    expect(back.queryByTestId("talk-target")).toBeNull();
+    fireEvent.click(back.getByRole("button", { name: "일반 대화 선택" }));
+    fireEvent.click(back.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(item).not.toHaveBeenCalled();
+  });
+
   test("clearing a goal before its source loads never restores that goal or moves the source", async () => {
     const source = new SyntheticSource({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
@@ -172,6 +369,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     send(talk, "다음 질문");
     await waitFor(() => expect(agent).toHaveBeenCalledOnce());
     expect(agent.mock.calls[0][1].goal_source).toBeUndefined();
+    expect(agent.mock.calls[0][1].expected_agent).toBeUndefined();
   });
 
   test("a send nobody answered is tried again under the same id, to the same goal, and never to the agent", async () => {
@@ -341,7 +539,7 @@ describe("an ordinary chat turn around a message to a goal", () => {
   });
 
   test("a goal send not in the history yet is drawn where it was sent, before a chat message and reply that came after it", () => {
-    const sent: GoalSend = { key: "g1", goal: "G1", message: "깨지는 변경은 맨 위에 올려 주세요", attached: NO_ATTACHED, request: { parts: [{ type: "text", text: "깨지는 변경은 맨 위에 올려 주세요" }], after_this: false, id: "00000000-0000-4000-8000-000000000001" }, state: "unsent", at: 150, after: "m_a0" };
+    const sent: GoalSend = { key: "g1", goal: "G1", message: "깨지는 변경은 맨 위에 올려 주세요", attached: NO_ATTACHED, request: { expected_agent: "ag-1", parts: [{ type: "text", text: "깨지는 변경은 맨 위에 올려 주세요" }], after_this: false, id: "00000000-0000-4000-8000-000000000001" }, state: "unsent", at: 150, after: "m_a0" };
     const earlier = [line("a", true, "어디까지 왔어요?", "m_u0"), line("b", false, "정리하는 중이에요.", "m_a0")];
     const local: ThreadLine[] = [{ key: "t1-mine", mine: true, text: "오늘 점심은 뭐예요?", at: 200, state: "done" }, { key: "t1", mine: false, text: "김밥이에요.", at: 201, state: "done" }];
     expect(withGoalSends([...earlier, ...local], [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "g1", "t1-mine", "t1"]);
@@ -349,6 +547,8 @@ describe("an ordinary chat turn around a message to a goal", () => {
     expect(withGoalSends(read, [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "g1", "c", "d"]);
     const before: ThreadLine = { key: "t0-mine", mine: true, text: "먼저 보낸 말", at: 100, state: "sending" };
     expect(withGoalSends([...earlier, before, ...local], [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "t0-mine", "g1", "t1-mine", "t1"]);
+    const acknowledged: ThreadLine = { ...before, id: "m_u1", state: "done" };
+    expect(withGoalSends([...earlier, acknowledged, ...local], [sent]).map((each) => each.key)).toEqual(["a", "b", "t0-mine", "g1", "t1-mine", "t1"]);
   });
 });
 

@@ -20,11 +20,13 @@ use crate::wire::frame::Words;
 pub enum Outcome {
     Pending,
     Committed,
+    GoalUnavailable,
     Cancelled,
     Failed(Failure),
 }
 
 pub struct Pending {
+    pub goal: Option<Uuid>,
     pub agent: AgentId,
     pub conversation: Uuid,
     pub outcome: watch::Receiver<Outcome>,
@@ -66,6 +68,18 @@ impl Steer {
             stops,
             outcome,
         }
+    }
+
+    pub fn pending(&self, conversation: Uuid) -> Pending {
+        Pending {
+            agent: self.agent.clone(),
+            conversation,
+            goal: self.target.goal(),
+            outcome: self.outcome.subscribe(),
+        }
+    }
+    pub fn unavailable(self) {
+        let _ = self.outcome.send(Outcome::GoalUnavailable);
     }
 
     pub fn steered(self, conversation: Uuid) {
@@ -141,11 +155,7 @@ impl Steers {
             queue
                 .iter()
                 .find(|steer| steer.id == id)
-                .map(|steer| Pending {
-                    agent: steer.agent.clone(),
-                    conversation,
-                    outcome: steer.outcome.subscribe(),
-                })
+                .map(|steer| steer.pending(conversation))
         })
     }
 
@@ -215,7 +225,7 @@ fn stopped(stops: &mut broadcast::Receiver<AgentId>, agent: &AgentId) -> bool {
 /// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and closes them.
 pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
     let mut discarded = Vec::new();
-    let taken: Vec<(String, Input, Option<Uuid>)> = {
+    let taken: Vec<(String, Input, Target)> = {
         let mut waiting = services.steers.waiting();
         let Some(queue) = waiting.get_mut(&turn.conversation) else {
             return Ok(Vec::new());
@@ -230,7 +240,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         }
         let taken = kept
             .iter()
-            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target.item))
+            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target))
             .collect();
         if kept.is_empty() {
             waiting.remove(&turn.conversation);
@@ -248,14 +258,20 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
     let stored = turn
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
-            for (message, input, item) in &taken {
+            for (message, input, target) in &taken {
+                if let Some(goal) = target.direct_goal
+                    && !crate::goals::session::lock_destination(tx, goal, turn.conversation).await?
+                {
+                    stored.push(None);
+                    continue;
+                }
                 let content = insert_message(
                     tx,
                     turn,
                     message,
                     timezone,
                     Said::Owner(input),
-                    pointing(*item),
+                    pointing(target.item),
                 )
                 .await?;
                 let own = model::text(&content, input.images().len());
@@ -263,24 +279,28 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
                     Some(block) => format!("{own}\n\n{block}"),
                     None => own.to_owned(),
                 };
-                stored.push(Words {
+                stored.push(Some(Words {
                     text,
                     images: input.images().to_vec(),
-                });
+                }));
             }
             Ok(stored)
         })
         .await;
     match stored {
         Ok(stored) => {
-            for _ in &taken {
+            for words in &stored {
                 let steer = services
                     .steers
                     .pop(turn.conversation)
                     .expect("only the conversation's task takes its steers");
-                steer.steered(turn.conversation);
+                if words.is_some() {
+                    steer.steered(turn.conversation);
+                } else {
+                    steer.unavailable();
+                }
             }
-            Ok(stored)
+            Ok(stored.into_iter().flatten().collect())
         }
         Err(error) => {
             let failure = Failure::store(error);
@@ -322,6 +342,7 @@ mod tests {
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),
+            mcp_oauth: None,
             model: magpie,
             refine: Notify::new(),
             running: Running::default(),
@@ -359,6 +380,7 @@ mod tests {
             Target {
                 conversation: Some(conversation),
                 item: None,
+                direct_goal: None,
                 clarification: false,
             },
             id,

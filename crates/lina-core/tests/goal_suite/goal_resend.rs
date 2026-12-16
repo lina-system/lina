@@ -536,3 +536,83 @@ async fn a_call_that_returned_an_error_is_not_told_as_a_call_that_changed_nothin
     );
     assert!(!digest.contains(NOTHING), "{digest}");
 }
+
+#[tokio::test]
+async fn running_goal_accepts_a_steer_but_rechecks_the_goal_before_writing() {
+    let (db, s) = store_agents("goal_steer", &["alpha", "beta"]).await;
+    let (mut o, conn) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let (goal, _, _) = open_goal(&s, "alpha", "Check delivery", "do it", &[]).await;
+    let goal = goal.0;
+    let replacement = goal_conv(&s, "beta").await;
+    let (start, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut first = true;
+    let model = Magpie::answering(move |req| {
+        if first && req.body.to_string().contains("hold1491") {
+            first = false;
+            start.send(()).unwrap();
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(8));
+        }
+        crate::magpie::Reply::Stream(vec!["Received.".into()], None)
+    });
+    let core = Core::start_with_args(&db, &model, &[]);
+    let origin = core.agents.strip_suffix("/agents").unwrap();
+    let post = |text: &str, id: Uuid| {
+        reqwest::Client::new()
+            .post(format!("{origin}/goals/items/{goal}/talk"))
+            .header("x-lina-token", TOKEN)
+            .header("x-lina-client", "web")
+            .json(&json!({"id":id,"expected_agent":"alpha","parts":[{"type":"text","text":text}]}))
+            .send()
+    };
+    let first = post("hold1491", Uuid::new_v4()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let id = Uuid::new_v4();
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        post("during1491", id).await.unwrap().text().await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(reply.contains("steered"), "{reply}");
+    assert!(
+        post("during1491", id)
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("duplicate")
+    );
+    let tx = o.transaction().await.unwrap();
+    tx.execute(
+        "UPDATE goals.goals SET agent='beta', conversation_id=$2 WHERE goal_id=$1",
+        &[&goal, &replacement],
+    )
+    .await
+    .unwrap();
+    let delayed = tokio::spawn(post("moved1491", Uuid::new_v4()));
+    tokio::time::timeout(std::time::Duration::from_secs(3),async {while !tx.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))",&[]).await.unwrap().get::<_,bool>(0){tokio::task::yield_now().await;}}).await.unwrap();
+    tx.commit().await.unwrap();
+    let r = delayed.await.unwrap().unwrap();
+    assert_eq!(r.status(), 409);
+    assert!(r.text().await.unwrap().contains("goal_unavailable"));
+    release.send(()).unwrap();
+    let _ = first.text().await.unwrap();
+    let n:i64=o.query_one("SELECT count(*) FROM talk.messages WHERE speaker='owner' AND content LIKE '%moved1491%'",&[]).await.unwrap().get(0);
+    assert_eq!(n, 0);
+    assert!(
+        model
+            .requests()
+            .iter()
+            .all(|r| !r.body.to_string().contains("moved1491"))
+    );
+    println!(
+        "goal-proof running=steered repeated=duplicate moved_during_steer=409 stored=0 engine=0"
+    );
+}

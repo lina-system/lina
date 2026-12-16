@@ -69,6 +69,8 @@ mod linking;
 mod migrate;
 #[path = "memory_suite/pages.rs"]
 mod pages;
+#[path = "memory_suite/routine_outputs.rs"]
+mod routine_outputs;
 #[path = "memory_suite/search.rs"]
 mod search;
 #[path = "memory_suite/search_forgotten.rs"]

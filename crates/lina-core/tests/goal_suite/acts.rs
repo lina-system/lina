@@ -40,7 +40,7 @@ async fn the_driver_asks_about_a_floor_act_cut_off_and_the_answer_wakes_the_goal
     let m = keyed(vec![("goal", text("Noted.")), ("goal", text("Noted."))]);
     let core = driver(&db, &m);
     let asked =
-        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
+        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON starts_with(w.once_key, 'act:' || a.act_id || ':')
         WHERE a.task_id = $1 AND w.state = 'open'";
     let todo = wait_id(&s, "the driver did not ask about the act", asked, task.0).await;
     item(&core, todo).await;

@@ -38,6 +38,20 @@ const sentBodies = (source: SyntheticSource) => {
   return bodies;
 };
 
+test.each([false, true])("a paste identified by input remains one pasted block beside the owner's words (paste event: %s)", async (clipboard) => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+  const { box, field } = await openTalk(source);
+  const text = "Remove calendar";
+  typeText(field, "Keep this");
+  if (clipboard) fireEvent.paste(field, { clipboardData: { items: [], getData: () => text } });
+  field.value += text;
+  fireEvent.input(field, { inputType: "insertFromPaste", data: clipboard ? text : null });
+  expect(field.value).toBe("Keep this");
+  fireEvent.click(box.getByRole("button", { name: W.send }));
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0].parts).toEqual([{ type: "text", text: "Keep this" }, { type: "pasted", text, source: "clipboard" }]);
+});
+
 describe("pictures in the write field", () => {
   test("the picker, a paste and a drop each add a preview with a named remove button, and remove takes it away", async () => {
     const { box, field, previews, attach } = await openTalk();

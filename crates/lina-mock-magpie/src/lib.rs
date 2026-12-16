@@ -22,6 +22,8 @@ pub enum Reply {
     Broken(Vec<String>),
     Cut,
     Hold(Vec<String>),
+    /// [`Reply::Hold`] whose every chunk names `model`.
+    HoldNamed(String, Vec<String>),
     Gated(Vec<String>, Receiver<()>),
     Slow(Vec<String>, Duration),
     Calls(Vec<(String, String, Value)>),
@@ -32,7 +34,11 @@ pub enum Reply {
     BrokenCalls(Vec<(String, String, Value)>),
     Headed(u16, Vec<(String, String)>, String),
     Mixed(Vec<Part>, Option<Value>),
+    /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
+    Named(String, Vec<Part>, Option<Value>),
     Raw(String),
+    /// The connection closes with no answer at all.
+    Gone,
 }
 
 pub enum Part {
@@ -393,6 +399,14 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &sse_events(&deltas(&chunks), false))?;
             return Ok(Some(socket));
         }
+        Reply::HoldNamed(model, chunks) => {
+            socket.write_all(SSE_HDR)?;
+            let mut events = deltas(&chunks);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            send_parts(&mut socket, &sse_events(&events, false))?;
+            return Ok(Some(socket));
+        }
+        Reply::Gone => return Ok(None),
         Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
         Reply::Slow(chunks, pause) => {
             return send_streamed(&mut socket, &chunks, Some(pause), None);
@@ -434,6 +448,11 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         ),
         Reply::Broken(chunks) => sse(&deltas(&chunks), false),
         Reply::Mixed(parts, usage) => sse(&mixed(parts, usage), true),
+        Reply::Named(model, parts, usage) => {
+            let mut events = mixed(parts, usage);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            sse(&events, true)
+        }
         Reply::Stream(chunks, usage) => sse(&text(&chunks, usage), true),
         Reply::Calls(calls) => sse(&asked(calls, None), true),
         Reply::Asked(calls, usage) => sse(&asked(calls, Some(usage)), true),

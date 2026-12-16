@@ -115,8 +115,9 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
+        AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id";
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
@@ -131,11 +132,18 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
-/// The last column is an approval card, as `todos_gated_wait` (0213) tells one.
-const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
+/// Read the clock after acquiring the card. A wait for the row can outlast the request.
+const STATE: &str = "WITH card AS MATERIALIZED (
+        SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
+            approval IS NOT NULL AS is_approval, approval #> '{data,valid_until}' AS deadline
+        FROM goals.todos WHERE todo_id = $1 FOR UPDATE
+    ) SELECT state, options, recommend, goal_id, judgement,
         coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
-        approval IS NOT NULL OR coalesce(once_key LIKE 'question:%:approval:%', false)
-    FROM goals.todos WHERE todo_id = $1";
+        is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
+        CASE WHEN deadline IS NULL THEN false
+             WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
+             ELSE true END
+    FROM card";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
@@ -557,7 +565,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
     if crate::permissions::write_grant::reopen_held(tx, todo.0).await? {
         return Ok(Reopened::Refused);
     }
-    let Some(goal) = query_opt_col::<Option<Uuid>>(tx, REOPEN, &[&todo.0]).await? else {
+    let Some(row) = tx.query_opt(REOPEN, &[&todo.0]).await? else {
         return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused
         } else {
@@ -565,7 +573,13 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
         });
     };
     crate::permissions::write_grant::reopened(tx, todo.0).await?;
-    emit(tx, Kind::Todo, todo.0, goal).await?;
+    if let Some(keeper) = row.get::<_, Option<String>>(1) {
+        crate::store::within(tx, &AgentId::new(keeper), async || {
+            crate::permissions::ask::grant::reopened(tx, todo.0).await
+        })
+        .await?;
+    }
+    emit(tx, Kind::Todo, todo.0, row.get(0)).await?;
     Ok(Reopened::Open)
 }
 
@@ -1033,6 +1047,16 @@ pub async fn todo_answer(
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
     }
+    if row.get::<_, bool>(7)
+        && matches!(
+            answer,
+            Answer::Option(crate::permissions::ask::todo::APPROVE)
+        )
+    {
+        return Ok(Answered::Refused(
+            "The approval request has expired.".into(),
+        ));
+    }
     // An approval card ends only on its own approve or reject (lina#772): typed words are neither.
     if row.get::<_, bool>(6) && matches!(answer, Answer::Text(_)) {
         return Ok(Answered::NotAnOption);
@@ -1098,4 +1122,18 @@ async fn person_close(
         }
     }
     Ok(None)
+}
+
+pub(crate) async fn approved_mcp(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    agent: &AgentId,
+    data: &Value,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT 1 FROM goals.todos WHERE todo_id=$1 AND keeper=$2 AND answer='approve' AND state='done'
+        AND approval->>'code'='mcp_connect' AND approval->'data'=$3 FOR SHARE";
+    Ok(tx
+        .query_opt(sql, &[&id, &agent.as_str(), data])
+        .await?
+        .is_some())
 }

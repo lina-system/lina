@@ -60,7 +60,7 @@ impl Owner {
         !self.login.is_empty()
     }
 
-    fn admits(&self, login: &str, device: &str) -> bool {
+    pub(super) fn admits(&self, login: &str, device: &str) -> bool {
         self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
     }
 }
@@ -73,6 +73,10 @@ pub(super) struct Device {
 impl Device {
     pub(super) fn by(&self) -> Value {
         json!({"kind": "app", "principal": self.login, "device": self.name})
+    }
+
+    pub(super) fn owner_identity(&self) -> String {
+        format!("{}/{}", self.login, self.name)
     }
 
     pub(super) fn author(&self) -> Author {

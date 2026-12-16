@@ -277,6 +277,153 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     expect(box.top).toBe(1400);
   });
 
+  test("returning during a send restores the older message when history follows the local turn", async () => {
+    const send = openGate(), history = openGate();
+    let returning = false;
+    class Delayed extends SyntheticSource {
+      override async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal) {
+        await send.promise;
+        return super.agentTalk(agent, body, signal);
+      }
+      override async agentTalkHistory(agent: string) {
+        if (returning && agent === "ag-1") await history.promise;
+        return super.agentTalkHistory(agent);
+      }
+    }
+    const view = await openApp("#/talk/ag-1", { source: new Delayed({ talk: "busy" }) });
+    const chat = () => view.getByTestId("agent-talk");
+    const pane = () => chat().querySelector<HTMLElement>(".agent-talk-turns")!;
+    const original = (await within(chat()).findByTestId("talk-mine")).textContent!;
+    const box = scrollBox(pane(), 2000, 500);
+    const field = within(chat()).getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    typeText(field, "추가로 확인해 주세요");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await within(chat()).findByText("추가로 확인해 주세요");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("ol.talk > li") || !this.textContent?.includes(original)) return new DOMRect();
+      return new DOMRect(0, (returning ? 320 : 180) - pane().scrollTop, 300, 80);
+    });
+    box.to(200);
+    const offset = () => within(chat()).getByText(original).closest("li")!.getBoundingClientRect().top;
+    const before = offset();
+    await within(chat()).findByTestId("talk-jump");
+    await act(async () => navigate("#/talk/ag-2"));
+    returning = true;
+    await act(async () => navigate("#/talk/ag-1"));
+    await within(chat()).findByText("추가로 확인해 주세요");
+    expect(within(chat()).queryByText(original)).toBeNull();
+    scrollBox(pane(), 2200, 500);
+    history.open();
+    await within(chat()).findByText(original);
+    expect(offset()).toBe(before);
+    await within(chat()).findByTestId("talk-jump");
+    view.unmount();
+    send.open();
+  });
+
+  async function returnToLocalReply(confirmed: boolean) {
+    const history = openGate(), finish = openGate(), source = new SyntheticSource();
+    const saved: AgentTalkHistory["messages"] = [];
+    const reply = "진행 상황을 정리하고 있어요. ".repeat(80).trim();
+    vi.spyOn(source, "agentTalk").mockImplementation(async (agent, body) => ({
+      ok: true,
+      events: (async function* () {
+        const timestamp = nowSeconds();
+        for (const frame of syntheticAgentTalkFrames(agent, talkText(body), timestamp)) {
+          if (frame.event === "talk.started" && frame.data.message_id) saved.push({ role: "user", id: frame.data.message_id, content: talkText(body), timestamp });
+          if (frame.event === "assistant.delta") continue;
+          if (frame.event === "assistant.completed") {
+            yield { ...frame, data: { ...frame.data, content: reply } };
+            await finish.promise;
+            saved.push({ role: "assistant", id: frame.data.message_id, content: `${reply} 완료`, timestamp });
+          } else yield frame;
+        }
+      })(),
+    }));
+    const view = await openApp("#/talk/ag-1", { source, wide: false });
+    const chat = () => within(view.getByTestId("agent-talk"));
+    const original = (await chat().findByTestId("talk-mine")).textContent!;
+    const pane = () => view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!;
+    const historyHeight = 1000, replyTop = 200, replyHeight = 1800;
+    const box = scrollBox(pane(), historyHeight + replyTop + replyHeight, 500);
+    const field = chat().getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    typeText(field, "진행 상황을 알려 주세요");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await chat().findByText(reply, {}, { timeout: 8000 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("ol.talk > li")) return new DOMRect();
+      const top = pane().scrollTop;
+      if (this.textContent?.includes(original)) return new DOMRect(0, -top, 300, historyHeight);
+      if (this.textContent?.includes(reply)) {
+        const above = chat().queryByText(original) ? historyHeight : 0;
+        return new DOMRect(0, above + replyTop - top, 300, replyHeight);
+      }
+      return new DOMRect();
+    });
+    const offset = () => chat().getByText(reply, { exact: false }).closest("li")!.getBoundingClientRect().top;
+    box.to(historyHeight + replyTop + 400);
+    await chat().findByTestId("talk-jump");
+    const before = offset();
+    await act(async () => navigate("#/talk/ag-2"));
+    if (confirmed) await act(async () => finish.open());
+    const read = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const result = await read(agent);
+      if (agent === "ag-1") {
+        await history.promise;
+        if (confirmed && result.kind === "data") result.data.messages.push(...saved);
+      }
+      return result;
+    });
+    const local = scrollBox(pane(), replyTop + replyHeight, 500);
+    await act(async () => navigate("#/talk/ag-1"));
+    await chat().findByText(reply);
+    expect(chat().queryByText(original)).toBeNull();
+    const loadHistory = async () => {
+      local.grow(historyHeight);
+      history.open();
+      await chat().findByText(original);
+      if (confirmed) await chat().findByText(`${reply} 완료`);
+    };
+    return { chat, pane, local, replyTop, before, offset, loadHistory, finish, source };
+  }
+
+  test.each([
+    { extra: 0, confirmed: false },
+    { extra: 120, confirmed: false },
+    { extra: 0, confirmed: true },
+  ])("phone preserves the reply after $extra px of scrolling, confirmed while away: $confirmed", async ({ extra, confirmed }) => {
+    const { chat, local, replyTop, before, offset, loadHistory, finish } = await returnToLocalReply(confirmed);
+    if (extra) local.to(replyTop - before + extra);
+    const expected = extra ? offset() : before;
+    await loadHistory();
+    expect(offset()).toBe(expected);
+    await chat().findByTestId("talk-jump");
+    finish.open();
+  });
+
+  test("sending a follow-up before history arrives keeps the phone at the new message", async () => {
+    const { chat, pane, local, loadHistory, finish, source } = await returnToLocalReply(false);
+    vi.mocked(source.agentTalk).mockImplementationOnce(async (agent, body) => ({
+      ok: true,
+      events: (async function* () {
+        await finish.promise;
+        yield* syntheticAgentTalkFrames(agent, talkText(body), nowSeconds());
+      })(),
+    }));
+    const field = chat().getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    const followUp = "남은 단계도 알려 주세요";
+    typeText(field, followUp);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await chat().findByText(followUp);
+    expect.soft(local.top).toBe(pane().scrollHeight - pane().clientHeight);
+    await loadHistory();
+    expect(chat().getAllByText(followUp)).toHaveLength(1);
+    expect(local.top).toBe(pane().scrollHeight - pane().clientHeight);
+    expect(chat().queryByTestId("talk-jump")).toBeNull();
+    finish.open();
+  });
+
   test("scroll-up jump button counts new replies without pulling, and bottom stays pinned as lines grow", async () => {
     const g1 = openGate();
     let reads = 0;

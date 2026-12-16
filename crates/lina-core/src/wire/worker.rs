@@ -15,6 +15,13 @@ use super::pump::{self, Handle, Launch, Report};
 use super::session::{End, Event};
 use crate::permissions::redact;
 
+#[derive(Default)]
+pub struct Access {
+    pub expected_build: Option<String>,
+    pub ports: Vec<u16>,
+    pub readable: Vec<std::path::PathBuf>,
+}
+
 pub enum Start<'a> {
     First(&'a str),
     Resume,
@@ -39,7 +46,15 @@ impl Worker {
         variables: Vec<(&'static str, String)>,
         tmp: Option<&Path>,
     ) -> io::Result<Self> {
-        Self::start_with_outbound(program, root, open, start, variables, tmp, Vec::new())
+        Self::start_with_outbound(
+            program,
+            root,
+            open,
+            start,
+            variables,
+            tmp,
+            Access::default(),
+        )
     }
 
     pub fn start_with_outbound(
@@ -49,7 +64,7 @@ impl Worker {
         start: Start<'_>,
         variables: Vec<(&'static str, String)>,
         tmp: Option<&Path>,
-        outbound_ports: Vec<u16>,
+        access: Access,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
         let dir = root.join(run.to_string());
@@ -63,14 +78,17 @@ impl Worker {
         let tmp_dir = tmp.map_or_else(|| dir.join("tmp"), Path::to_path_buf);
         let mut launch =
             Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
+        launch.expected_build = access.expected_build;
         launch.variables = variables;
-        launch.outbound_ports = outbound_ports;
+        launch.outbound_ports = access.ports;
+        launch.readable = access.readable;
         Self::start_launch(root, run, open, start, launch)
     }
 
     pub fn start_contained(
         runtime: &Path,
         runtime_args: Vec<OsString>,
+        build: String,
         root: &Path,
         open: Open,
         start: Start<'_>,
@@ -86,12 +104,13 @@ impl Worker {
                 fs::create_dir(&home)?;
             }
         }
-        let launch = Launch::contained(
+        let mut launch = Launch::contained(
             runtime.to_path_buf(),
             runtime_args,
             root.join("work"),
             dir.join("home"),
         );
+        launch.expected_build = Some(build);
         Self::start_launch(root, run, open, start, launch)
     }
 
@@ -159,7 +178,7 @@ pub struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Change {
-    Usage(Request),
+    Usage(Box<Request>),
     Recorded(Uuid),
     Line(String),
     Rewrite {
@@ -172,6 +191,10 @@ enum Change {
 
 pub struct Journal {
     file: File,
+    state: Records,
+}
+
+struct Records {
     hidden: Vec<String>,
     offsets: Vec<u64>,
     pending: VecDeque<Request>,
@@ -204,7 +227,7 @@ fn truncate_partial_record(file: &File) -> io::Result<()> {
 
 impl Journal {
     pub fn pending(&self) -> Option<&Request> {
-        self.pending.front()
+        self.state.pending.front()
     }
 
     pub fn recorded(&mut self, request_id: Uuid) -> io::Result<()> {
@@ -216,7 +239,7 @@ impl Journal {
         for row in BufReader::new(journal.file.try_clone()?).lines() {
             let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
             if matches!(change, Change::Usage(_) | Change::Recorded(_)) {
-                journal.apply(&change)?;
+                journal.state.apply(&change)?;
             }
         }
         Ok(journal)
@@ -234,9 +257,7 @@ impl Journal {
         file.try_lock()?;
         let journal = Self {
             file,
-            hidden,
-            offsets: vec![0],
-            pending: VecDeque::new(),
+            state: Records::new(hidden),
         };
         if !create {
             truncate_partial_record(&journal.file)?;
@@ -245,8 +266,30 @@ impl Journal {
     }
 
     fn replay(&mut self) -> io::Result<Vec<String>> {
+        self.state.replay(BufReader::new(self.file.try_clone()?))
+    }
+
+    pub fn validate_snapshot(text: &str) -> io::Result<Vec<Uuid>> {
+        if !text.ends_with('\n') {
+            return Err(invalid());
+        }
+        let mut state = Records::new(Vec::new());
+        state.replay(text.as_bytes())?;
+        Ok(state.pending.into_iter().map(|r| r.request_id).collect())
+    }
+}
+
+impl Records {
+    fn new(hidden: Vec<String>) -> Self {
+        Self {
+            hidden,
+            offsets: vec![0],
+            pending: VecDeque::new(),
+        }
+    }
+    fn replay(&mut self, reader: impl BufRead) -> io::Result<Vec<String>> {
         let mut lines = Vec::new();
-        for row in BufReader::new(self.file.try_clone()?).lines() {
+        for row in reader.lines() {
             let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
             self.apply(&change)?;
             match change {
@@ -266,13 +309,21 @@ impl Journal {
         }
         Ok(lines)
     }
-
+}
+impl Journal {
     fn keep(&mut self, event: &Event) -> io::Result<()> {
         let change = match event {
-            Event::Usage(usage) => Change::Usage(Request {
-                request_id: Uuid::new_v4(),
-                usage: usage.clone(),
-            }),
+            Event::Usage(usage) => Change::Usage(Box::new(Request {
+                request_id: usage
+                    .request
+                    .as_deref()
+                    .copied()
+                    .unwrap_or_else(Uuid::new_v4),
+                usage: Usage {
+                    request: None,
+                    ..usage.clone()
+                },
+            })),
             Event::Line(line) => Change::Line(line.clone()),
             Event::Rewrite { from, lines, size } => Change::Rewrite {
                 from: usize::try_from(*from).map_err(|_| invalid())?,
@@ -289,20 +340,21 @@ impl Journal {
     }
 
     fn write(&mut self, change: Change) -> io::Result<()> {
-        self.apply(&change)?;
+        self.state.apply(&change)?;
         let mut bytes = serde_json::to_vec(&change)?;
         bytes.push(b'\n');
         self.file.write_all(&bytes)?;
         self.file.sync_data()
     }
-
+}
+impl Records {
     fn apply(&mut self, change: &Change) -> io::Result<()> {
         let (lines, expected) = match change {
             Change::Usage(request) => {
                 if !self.safe(&serde_json::to_value(&request.usage)?) {
                     return Err(invalid());
                 }
-                self.pending.push_back(request.clone());
+                self.pending.push_back(Request::clone(request));
                 return Ok(());
             }
             Change::Recorded(id) => {
@@ -358,6 +410,40 @@ impl Drop for Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_usage_frame_is_kept_under_the_id_its_request_was_sent_with_and_under_a_new_one_without_it()
+    {
+        let root = std::env::temp_dir().join(format!("lina-journal-id-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        fs::create_dir_all(root.join(run.to_string())).unwrap();
+        let mut journal = Journal::open(&root, run, true, Vec::new()).unwrap();
+        let sent = Uuid::new_v4();
+        let frame = |request: Option<Uuid>| {
+            let mut line = serde_json::json!({"type": "usage", "model": "m", "input": 0, "output": 0,
+                "cache_read": 0, "cache_write": 0, "started_at": 1, "duration_ms": 1, "failed": false});
+            if let Some(id) = request {
+                line["request"] = serde_json::json!(id);
+            }
+            match super::super::frame::decode(line.to_string().as_bytes()) {
+                Ok(super::super::frame::FromEngine::Usage(usage)) => Event::Usage(usage),
+                _ => panic!("a usage frame: {line}"),
+            }
+        };
+        journal.keep(&frame(Some(sent))).unwrap();
+        journal.keep(&frame(None)).unwrap();
+        drop(journal);
+        let mut kept = Journal::recover_usage(&root, run).unwrap();
+        let first = kept.pending().unwrap().clone();
+        assert_eq!(first.request_id, sent);
+        let body = serde_json::to_value(&first).unwrap();
+        assert!(body.get("request").is_none(), "{body}");
+        kept.recorded(sent).unwrap();
+        let second = kept.pending().unwrap().request_id;
+        assert!(second != sent && !second.is_nil());
+        drop(kept);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn dropping_a_journal_releases_its_lock_even_with_a_cloned_fd() {

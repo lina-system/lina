@@ -6,8 +6,8 @@ mod stream;
 use std::time::Duration;
 
 pub use magpie::usage_object;
-pub(crate) use magpie::{Course, Recorded, TOO_LONG, record};
-pub use magpie::{Embedding, Magpie, run_models};
+pub(crate) use magpie::{Attempt, Course, Recorded, TOO_LONG, record, record_worker};
+pub use magpie::{Embedding, Gateway, Magpie, Refused, run_models};
 pub use parts::{Image, Part, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};

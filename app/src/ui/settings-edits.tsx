@@ -1,6 +1,6 @@
 import { createContext } from "preact";
 import { useMemo, useState } from "preact/hooks";
-import type { Settings, SettingsPatch, SettingsView, SettingsWritten } from "../api/client";
+import type { DndState, DndStatus, Settings, SettingsPatch, SettingsView, SettingsWritten } from "../api/client";
 import { SETTINGS_REVISED } from "../data/live";
 import type { WriteResult } from "../data/source";
 import type { Store } from "../data/store";
@@ -22,6 +22,7 @@ export class SettingsEdits {
   private generation = 0;
   private nextId = 1;
   private rolling = false;
+  private savingDnd = false;
   private asking = false;
   private editing = false;
   private basis: string | null = null;
@@ -32,6 +33,35 @@ export class SettingsEdits {
 
   get view(): SettingsView | undefined { return this.store.get("settings"); }
   get writable() { return this.view?.writable === true; }
+  get dndBusy() { return this.savingDnd; }
+  async changeDnd(change: (current: DndStatus) => DndState | null): Promise<boolean> {
+    if (this.savingDnd) return false;
+    this.savingDnd = true;
+    this.errors.delete("dnd");
+    this.notify();
+    try {
+      await this.store.invalidate([["dnd"]]);
+      const current = this.store.get("dnd");
+      if (!current || this.store.status("dnd") !== "ok") return false;
+      const next = change(current);
+      if (!next) {
+        this.actions.note(W.settingsStale);
+        return false;
+      }
+      const result = await this.store.write((source) => source.putDnd(next), { refresh: false });
+      if (!result.ok) {
+        const error = result.detail || W.saveFailed;
+        this.errors.set("dnd", error);
+        this.actions.note(error);
+        return false;
+      }
+      await this.store.invalidate([["dnd"], ["settings"]]);
+      return this.store.status("dnd") === "ok";
+    } finally {
+      this.savingDnd = false;
+      this.notify();
+    }
+  }
   get rollingBack() { return this.rolling; }
   get askingRollback() { return this.asking; }
   get editingRules() { return this.editing && this.writable; }

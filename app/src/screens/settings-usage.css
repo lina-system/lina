@@ -1,0 +1,10 @@
+.settings-usage .lines { overflow-wrap: anywhere; }
+.usage-periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--gap) / 3) var(--gap);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.usage-period { flex: 1 1 max-content; min-width: 0; max-width: 100%; }
+.usage-calls { display: block; word-break: keep-all; }

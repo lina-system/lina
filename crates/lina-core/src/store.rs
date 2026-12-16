@@ -27,6 +27,8 @@ impl AgentId {
 pub enum StoreError {
     #[error("the store connection string must name the lina_app user")]
     NotAppDsn,
+    #[error("goal {0} has no reading")]
+    MissingGoalReading(uuid::Uuid),
     #[error("another core holds this store")]
     Locked,
     #[error("the connection that holds the core lock ended")]
@@ -169,6 +171,7 @@ pub(crate) async fn within<R>(
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) copies: std::sync::Arc<crate::nodes::copies::Exchange>,
     pool: Pool,
     wake: watch::Sender<()>,
 }
@@ -185,6 +188,7 @@ impl Store {
         Self {
             pool,
             wake: watch::Sender::new(()),
+            copies: Default::default(),
         }
     }
 
@@ -193,6 +197,7 @@ impl Store {
         Ok(Store {
             pool,
             wake: watch::Sender::new(()),
+            copies: Default::default(),
         })
     }
 
