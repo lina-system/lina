@@ -57,6 +57,8 @@ async fn forget_talk_path_explicit_deictic_and_refusals() {
         );
         let done = res(&sent[3], "call_do_forget");
         assert_eq!(done["forgotten"], json!([line_ref]));
+        assert!(sys(&sent[2]).contains(FACT));
+        lacks! { sys(&sent[3]); FACT, &line_ref };
         assert_eq!(done["reason"], "forgotten");
         let hits = res(&sent[5], "call_search")["hits"]
             .as_array()
@@ -112,6 +114,7 @@ async fn forget_talk_path_explicit_deictic_and_refusals() {
         )
         .await;
         assert_eq!(removed, [uid]);
+        lacks! { &m.requests()[1].body.to_string(); "Remember the blue folder." };
     }
 }
 

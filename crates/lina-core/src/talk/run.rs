@@ -230,6 +230,7 @@ impl Retries {
 
 enum Answer {
     Result {
+        forget: bool,
         id: String,
         text: String,
         is_error: bool,
@@ -1401,14 +1402,14 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.deliver(Answer::Result { id: call.id, text, is_error: true, note: None }, &mut length);
+                                self.deliver(Answer::Result { forget: false, id: call.id, text, is_error: true, note: None }, &mut length);
                             }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { id: call.id, text, is_error, note }
+                                Answer::Result { forget: call.tool == "forget", id: call.id, text, is_error, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { id: call.id, text: reason, is_error: true, note: None };
+                                let answer = Answer::Result { forget: false, id: call.id, text: reason, is_error: true, note: None };
                                 self.shut(answer, ends, &mut length, &mut course);
                             }
                         }
@@ -1671,11 +1672,19 @@ impl<'a> Conversing<'a, '_> {
     fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Result {
+                forget,
                 id,
                 text,
                 is_error,
                 note,
-            } => self.handle.tool_result(id, text, is_error, note),
+            } => {
+                // A repository error can follow a committed withdrawal. Hold before the
+                // result unblocks the next request, then reopen from the saved tool result.
+                if forget {
+                    self.handle.hold();
+                }
+                self.handle.tool_result(id, text, is_error, note);
+            }
             Answer::Verdict {
                 id,
                 call,

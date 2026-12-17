@@ -110,6 +110,7 @@ async fn forget_rebuilds_a_compacted_journal_before_the_first_request_after_rest
         result_of(&deletion.requests()[1].body, "remove")["forgotten"],
         json!([reference])
     );
+    lacks! { &deletion.requests()[1].body.to_string(); "withdrawn-lavender" };
     drop(core);
     c.batch_execute(
         "DELETE FROM talk.session_lines;
