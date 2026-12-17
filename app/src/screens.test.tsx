@@ -46,7 +46,7 @@ function screenText(root: Element): string {
   return [...texts, ...labels].join("\n");
 }
 
-const STATE_LINE = new RegExp(`^(?:(?:${["결정 필요", "승인 필요", "다른 일 대기", "대기열", "머신 없음", "검증 중"].join("|")}|(?:${["예정", "진행 중", "대기", "중단됨", "완료"].join("|")})(?: · (?:${["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락", "결정 필요", "승인 필요", "다른 일 대기"].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
+const STATE_LINE = new RegExp(`^(?:(?:${["결정 필요", "승인 필요", "다른 일 대기", "대기열", "머신 없음", "검증 중", "검증 안 됨"].join("|")}|(?:${["예정", "진행 중", "대기", "중단됨", "완료"].join("|")})(?: · (?:${["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락", "결정 필요", "승인 필요", "다른 일 대기"].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
 const LATIN_WORDS = ["LINA", "CPU", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 const ALLOWED_LATIN = ["LINA", "CPU", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 const DENIED = [/\d+\s*(?:분|시간|일)째/, /끝남|끝난 것|작업 마침|소식이 끊김|오래됨|검토 반려/, /설정 r\d+/, /\bOCX\b/, /\b(?:omo|claude|codex|dsh|quick|docs)\b/, /\b(?:machine|files|laptop|phone)-[a-z]\b/, /\b(?:owner|local)\b/, /(?:^|\n)카드(?: · |\n|$)/, /(?:^|\n| )나 확인 필요/];
@@ -75,7 +75,7 @@ describe("in the default scene", () => {
   const scene = new SyntheticSource().scene, rev = scene.settings.revisions.at(-1);
   const device = Object.keys(rev?.devices?.nodes ?? {})[0];
   const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
-  const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
+  const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), "UTC", ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
 
   test.each(routes.flatMap((r) => [[r, true] as const, [r, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
     const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });
@@ -603,7 +603,7 @@ describe("task detail line, stopped reasons & test environment teardown", () => 
     vPlan.unmount();
 
     const vStop = await open("#/items/k-103", { wide: true });
-    expect([vStop.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent, vStop.getByTestId("stop-reason").textContent]).toEqual(["중단됨", "응답이 없어 멈췄어요"]);
+    expect([vStop.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent, vStop.getByTestId("stop-reason").textContent]).toEqual(["중단됨", "응답이 없어 중단됨"]);
     vStop.unmount();
 
     const sRun = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), tRun = sRun.scene.rows.find((r) => r.id === "k-103");

@@ -10,8 +10,8 @@ import {
 import { effect, register } from "../config/registry";
 import type { Settings } from "../config/settings";
 import { type ServiceTierInheritSettingValue, validateAgentServiceTierOverrides } from "../config/service-tier";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { $which, isRecord, logger, setWorktreesDir } from "@oh-my-pi/pi-utils";
+import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { $which, isRecord, logger, setWorktreesDir } from "@lina-engine/utils";
 import { getThinkingLevelMetadata, parseEffort, type ThinkingLevelCeiling } from "../thinking/levels";
 import { compileModelPatterns, matchModelPattern } from "../utils/model-patterns";
 import { setFeedModelBadgeEnabled } from "../utils/render-utils";

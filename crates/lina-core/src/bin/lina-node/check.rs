@@ -1,0 +1,522 @@
+//! Read the evidence on the node. Only the summary and fixed error messages leave it.
+
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use lina_core::goals::check::{
+    Condition, Observation, Reading, Request, Submission, fingerprint, parse_condition, summarize,
+};
+use rustix::fs::{Access, AtFlags, Mode, OFlags, accessat, open, openat};
+use rustix::io::Errno;
+use rustix::process::{WaitId, WaitIdOptions, waitid};
+use tokio::io::AsyncReadExt as _;
+use tokio::process::Command;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::{self, Instant, timeout};
+
+use crate::drive::{Group, child_group};
+use crate::folder::{Folder, note};
+use crate::outbox::{self, Check, Phase};
+use crate::protocol::Core;
+use crate::{PAUSE, seal};
+
+const SAFE_PATH: &str = "/usr/bin:/bin";
+const READ_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK);
+
+const OUTPUT_LIMIT: usize = 64 * 1024;
+const FILE_LIMIT: u64 = 4 * 1024 * 1024;
+const COMMAND_LIMIT: Duration = Duration::from_secs(120);
+const GET_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(target_os = "linux")]
+const UNSEALED: &str = "the node could not seal the command off from the rest of the machine";
+
+/// Where a command check may read and run programs on Linux, besides its work and temp folders.
+#[cfg(target_os = "linux")]
+const READABLE: [&str; 17] = [
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc",
+    "/opt",
+    "/nix",
+    "/sys",
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/proc/cpuinfo",
+    "/proc/meminfo",
+    "/proc/stat",
+];
+#[cfg(target_os = "linux")]
+const DEVICES: [&str; 5] = [
+    "/dev/null",
+    "/dev/full",
+    "/dev/tty",
+    "/dev/ptmx",
+    "/dev/pts",
+];
+
+pub async fn finish(
+    core: &Core,
+    run: uuid::Uuid,
+    folder: &Folder,
+    mut check: Check,
+    file: Option<&Path>,
+) -> std::io::Result<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let deadline = Duration::from_secs(check.request.deadline.try_into().unwrap_or_default());
+    let Some(left) = deadline.checked_sub(now) else {
+        return outbox::clear(file);
+    };
+    let until = Instant::now() + left.min(Duration::from_secs(150));
+    let observation = match &check.phase {
+        Phase::Observed(reading) => reading.clone(),
+        Phase::Started => Reading::Unavailable {
+            reason: "check outcome unknown after worker interruption".into(),
+        },
+        Phase::Ready => {
+            check.advance(file, Phase::Started)?;
+            let Some(reading) = collect(folder, &check.request, until).await else {
+                return outbox::clear(file);
+            };
+            check.advance(file, Phase::Observed(reading.clone()))?;
+            reading
+        }
+    };
+    let request = check.request;
+    let result = Submission {
+        check_id: request.check_id,
+        fingerprint: request.fingerprint,
+        head: request.head,
+        observation,
+    };
+    while let Ok(Err(error)) = time::timeout_at(until, core.submit_check(run, &result)).await {
+        note(&folder.log, &error);
+        if !error.away() && file.is_none() {
+            break;
+        }
+        time::sleep_until((Instant::now() + PAUSE).min(until)).await;
+    }
+    outbox::clear(file)
+}
+
+async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<Reading> {
+    let same_head = || {
+        request
+            .head
+            .as_ref()
+            .is_none_or(|head| seal::sha(&folder.work.join(".git"), "HEAD").as_ref() == Some(head))
+    };
+    // A command check runs code from the task. It must not read the node's state (its token) or the home's keys.
+    // The node folder holds `tasks/<task>`, as `Folder::open` lays it out.
+    let kept: Vec<PathBuf> = folder
+        .root
+        .ancestors()
+        .nth(2)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(std::env::var_os("HOME").map(PathBuf::from))
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect();
+    let observation = match parse_condition(&request.spec) {
+        Ok(Some(condition)) if fingerprint(&request.spec) == request.fingerprint && same_head() => {
+            match time::timeout_at(until, observe(&folder.work, &kept, &condition)).await {
+                Ok(reading) if same_head() => reading,
+                Ok(_) => Reading::Unavailable {
+                    reason: "the checkout changed during the check".into(),
+                },
+                Err(_) => return None,
+            }
+        }
+        _ => Reading::Unavailable {
+            reason: "the check specification or checkout changed".into(),
+        },
+    };
+    Some(observation)
+}
+
+async fn observe(work: &Path, kept: &[PathBuf], condition: &Condition) -> Reading {
+    let result = match condition {
+        Condition::Command {
+            argv, timeout_secs, ..
+        } => {
+            let limit = Duration::from_secs(timeout_secs.get().into()).min(COMMAND_LIMIT);
+            timeout(limit, command(work, kept, argv))
+                .await
+                .unwrap_or(Err("the command timed out"))
+                .map(|(exit_code, stdout)| {
+                    summarize(
+                        condition,
+                        &Observation::Command {
+                            argv,
+                            exit_code,
+                            stdout: &stdout,
+                        },
+                    )
+                })
+        }
+        Condition::File { path, .. } => {
+            let root = work.to_owned();
+            let relative = path.clone();
+            tokio::task::spawn_blocking(move || file(&root, Path::new(&relative)))
+                .await
+                .unwrap_or(Err("the file check stopped"))
+                .map(|bytes| match bytes {
+                    Some(bytes) => summarize(
+                        condition,
+                        &Observation::File {
+                            path,
+                            bytes: &bytes,
+                        },
+                    ),
+                    None => Reading::Missing,
+                })
+        }
+        Condition::Url { url, .. } => get(url).await.map(|(status, body)| {
+            summarize(
+                condition,
+                &Observation::Get {
+                    url,
+                    status,
+                    body: &body,
+                },
+            )
+        }),
+        Condition::NonemptyFiles(_) | Condition::ForgeChecks(_) => {
+            Err("the core handles this check")
+        }
+    };
+    result.unwrap_or_else(|reason| Reading::Unavailable {
+        reason: reason.into(),
+    })
+}
+
+fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
+    open(work, READ_FLAGS | OFlags::DIRECTORY, Mode::empty())
+        .map_err(|_| "the work folder could not be opened")
+}
+
+/// A temp folder only one command check can use, removed when the check ends.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Result<Self, &'static str> {
+        let path = std::env::temp_dir().join(format!("lina-check-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .and_then(|()| fs::canonicalize(&path))
+            .map(Self)
+            .map_err(|_| "the node could not make a temp folder for the command")
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The command reads only system folders, its work folder and its temp folder, and opens no socket.
+#[cfg(target_os = "linux")]
+fn sealed_command(
+    binary: &Path,
+    work: &Path,
+    temp: &Path,
+    kept: &[PathBuf],
+) -> Result<Command, &'static str> {
+    fn existing(paths: &[&str]) -> Vec<PathBuf> {
+        paths
+            .iter()
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .collect()
+    }
+    let readable = existing(&READABLE);
+    // Landlock cannot take back a folder beneath one it allows.
+    if kept
+        .iter()
+        .any(|k| readable.iter().any(|r| k.starts_with(r)))
+    {
+        return Err("the node folder or home is inside a folder the command could read");
+    }
+    let devices = existing(&DEVICES);
+    let read: Vec<&Path> = readable.iter().map(PathBuf::as_path).collect();
+    let write: Vec<&Path> = [work, temp]
+        .into_iter()
+        .chain(devices.iter().map(PathBuf::as_path))
+        .collect();
+    let ruleset = lina_core::wire::landlock::sealed(&read, &write)
+        .map_err(|_| UNSEALED)?
+        .ok_or(UNSEALED)?;
+    let filter = no_sockets();
+    let mut cmd = Command::new(binary);
+    // SAFETY: open, the Landlock calls, prctl and seccomp are plain syscalls with no allocation between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            ruleset.restrict_with_own_proc()?;
+            deny(&filter)
+        })
+    };
+    Ok(cmd)
+}
+
+/// A seccomp filter that fails `socket` and `io_uring_setup` (which can open sockets) with EACCES.
+/// `socketpair` stays: it reaches nothing outside the process tree.
+#[cfg(target_os = "linux")]
+fn no_sockets() -> Vec<libc::sock_filter> {
+    #[cfg(target_arch = "x86_64")]
+    const AUDIT_ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const AUDIT_ARCH: u32 = 0xc000_00b7;
+    // x32 system calls carry this bit and the x86_64 architecture.
+    const X32: u32 = 0x4000_0000;
+    let op = |code: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let (load, jeq, ret) = (
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        libc::BPF_RET | libc::BPF_K,
+    );
+    vec![
+        op(load, 4, 0, 0), // seccomp_data.arch
+        op(jeq, AUDIT_ARCH, 1, 0),
+        op(ret, libc::SECCOMP_RET_KILL_PROCESS, 0, 0),
+        op(load, 0, 0, 0), // seccomp_data.nr
+        op(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K, X32, 3, 0),
+        op(jeq, libc::SYS_socket as u32, 2, 0),
+        op(jeq, libc::SYS_io_uring_setup as u32, 1, 0),
+        op(ret, libc::SECCOMP_RET_ALLOW, 0, 0),
+        op(ret, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, 0, 0),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn deny(filter: &[libc::sock_filter]) -> std::io::Result<()> {
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_ptr().cast_mut(),
+    };
+    // SAFETY: program points at the filter, which outlives the call. Landlock already set no_new_privs.
+    let set = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0,
+            &raw const program,
+        )
+    };
+    if set < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The command writes only its work and temp folders, reads nothing else in the node folder or home, and has no
+/// network.
+#[cfg(target_os = "macos")]
+fn sealed_command(
+    binary: &Path,
+    work: &Path,
+    temp: &Path,
+    kept: &[PathBuf],
+) -> Result<Command, &'static str> {
+    let quoted = |p: &Path| {
+        let p = p.to_str().ok_or("a folder name is not UTF-8")?;
+        Ok::<_, &'static str>(format!(
+            "\"{}\"",
+            p.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    };
+    let own = format!(
+        "(require-not (subpath {})) (require-not (subpath {}))",
+        quoted(work)?,
+        quoted(temp)?
+    );
+    let mut profile = format!(
+        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write* (require-all {own} \
+         (require-not (literal \"/dev/null\")) (require-not (literal \"/dev/tty\"))))\n"
+    );
+    for folder in kept {
+        profile.push_str(&format!(
+            "(deny file-read-data (require-all (subpath {}) {own}))\n",
+            quoted(folder)?
+        ));
+    }
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.arg("-p").arg(profile).arg(binary);
+    Ok(cmd)
+}
+
+async fn command(
+    work: &Path,
+    kept: &[PathBuf],
+    argv: &[String],
+) -> Result<(Option<i32>, String), &'static str> {
+    let (program, args) = argv.split_first().ok_or("the command has no program")?;
+    let dir = work_dir(work)?;
+    // On macOS the sandbox launcher starts even if the requested program is missing.
+    let executable = |p: &PathBuf| accessat(&dir, p, Access::EXEC_OK, AtFlags::empty()).is_ok();
+    let binary = if program.contains('/') {
+        let path = if program.starts_with('-') {
+            Path::new(".").join(program)
+        } else {
+            PathBuf::from(program)
+        };
+        Some(path).filter(executable)
+    } else {
+        std::env::split_paths(SAFE_PATH)
+            .map(|p| p.join(program))
+            .find(executable)
+    }
+    .ok_or("the command program is unavailable")?;
+    #[cfg(target_os = "linux")]
+    let writable = {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+    };
+    #[cfg(target_os = "macos")]
+    let writable = {
+        let path =
+            rustix::fs::getpath(&dir).map_err(|_| "the work folder could not be resolved")?;
+        PathBuf::from(
+            path.to_str()
+                .map_err(|_| "the work folder name is not UTF-8")?,
+        )
+    };
+    let temp = Temp::new()?;
+    let mut cmd = sealed_command(&binary, &writable, &temp.0, kept)?;
+    // SAFETY: fchdir is async-signal-safe. Use the same directory even if its name is replaced.
+    unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
+    let mut child = cmd
+        .args(args)
+        .env_clear()
+        .env("PATH", SAFE_PATH)
+        .env("TMPDIR", &temp.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "the command could not start")?;
+    let group = Group::of(&child);
+    let mut bytes = Vec::new();
+    child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(OUTPUT_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| "the command output could not be read")?;
+    if bytes.len() > OUTPUT_LIMIT {
+        return Err("the command output exceeded 64 KiB");
+    }
+
+    // Keep the group ID reserved until cleanup, even if a child inherited the pipe.
+    let wait_error = "the command exit status was unavailable";
+    let pid = child_group(&child).ok_or(wait_error)?;
+    let mut exits = signal(SignalKind::child()).map_err(|_| wait_error)?;
+    let flags = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), flags) {
+            Ok(Some(_)) => break,
+            Ok(None) => exits.recv().await.ok_or(wait_error)?,
+            Err(Errno::INTR) => continue,
+            Err(_) => return Err(wait_error),
+        }
+    }
+    drop(group);
+    let status = child.wait().await.map_err(|_| wait_error)?;
+    Ok((status.code(), String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn file(work: &Path, path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
+    let mut dir = work_dir(work)?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err("the file path must stay inside the work folder");
+        };
+        let nested = parts.peek().is_some();
+        let mode = if nested {
+            READ_FLAGS | OFlags::DIRECTORY
+        } else {
+            READ_FLAGS
+        };
+        let fd = match openat(&dir, name, mode, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(_) => return Err("the file path could not be opened safely"),
+        };
+        if nested {
+            dir = fd;
+            continue;
+        }
+        let file = File::from(fd);
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("the path does not identify a regular file");
+        }
+        let mut bytes = Vec::new();
+        file.take(FILE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "the file could not be read")?;
+        if bytes.len() as u64 > FILE_LIMIT {
+            return Err("the file exceeded 4 MiB");
+        }
+        return Ok(Some(bytes));
+    }
+    Err("the file path is empty")
+}
+
+async fn get(url: &str) -> Result<(u16, String), &'static str> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(GET_LIMIT)
+        .build()
+        .map_err(|_| "the HTTP client could not start")?;
+    let mut response = client.get(url).send().await.map_err(|error| {
+        if error.is_timeout() {
+            "the GET request timed out"
+        } else {
+            "the GET address could not be reached"
+        }
+    })?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "the response body could not be read")?
+    {
+        if chunk.len() > OUTPUT_LIMIT - body.len() {
+            return Err("the response body exceeded 64 KiB");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((
+        response.status().as_u16(),
+        String::from_utf8_lossy(&body).into_owned(),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

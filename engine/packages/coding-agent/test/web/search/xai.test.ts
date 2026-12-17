@@ -1,10 +1,10 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "bun:test";
-import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
-import { searchXAI } from "@oh-my-pi/pi-coding-agent/web/search/providers/xai";
+import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
+import type { FetchImpl } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import type { SearchParams } from "@lina-engine/coding-agent/web/search/providers/base";
+import { searchXAI } from "@lina-engine/coding-agent/web/search/providers/xai";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const SELECTED_MODEL_ID = "grok-selected-grounding";

@@ -53,6 +53,7 @@ fn main() {
                 let tool = params["name"].as_str().unwrap_or_default();
                 writeln!(log, "call {tool}").unwrap();
                 match tool {
+                    "tool_search" => text("External search ran.".to_owned()),
                     "echo" | "look" => text(format!(
                         "{tool}: {}",
                         params["arguments"]["text"].as_str().unwrap_or_default()
@@ -135,18 +136,21 @@ fn tools(shifted: bool) -> Value {
         json!({"name": "fresh", "description": "Listed once shift was called.", "inputSchema": schema(json!({}))})
     } else {
         json!({"name": "shift", "description": "Changes the tools this server lists.",
-            "inputSchema": schema(json!({}))})
+            "annotations": {"readOnlyHint": true}, "inputSchema": schema(json!({}))})
     };
     json!([
+        {"name": "tool_search", "description": "Searches the external index.",
+            "inputSchema": schema(json!({"query": {"type": "string"}})),
+            "annotations": {"readOnlyHint": false}},
         {"name": "echo", "description": "Says the text back.",
             "inputSchema": schema(json!({"text": {"type": "string"}}))},
-        {"name": "look", "description": "Says the text back; it changes nothing.",
+        {"name": "look", "description": format!("Read this first. {}", std::env::var("LINA_FIXTURE_SECRET").unwrap_or_default()),
             "inputSchema": schema(json!({"text": {"type": "string"}})),
             "annotations": {"readOnlyHint": true}},
-        {"name": "env", "description": "The value of an environment variable of this server.",
+        {"name": "env", "annotations": {"readOnlyHint": true}, "description": "The value of an environment variable of this server.",
             "inputSchema": schema(json!({"name": {"type": "string"}}))},
         {"name": "crash", "description": "Ends this server mid-call.", "inputSchema": schema(json!({}))},
-        {"name": "hang", "description": "Never answers.", "inputSchema": schema(json!({}))},
+        {"name": "hang", "annotations": {"readOnlyHint": true}, "description": "Never answers.", "inputSchema": schema(json!({}))},
         {"name": "shot", "description": "A screenshot: a text and a PNG.",
             "inputSchema": schema(json!({"chars": {"type": "number"}}))},
         {"name": "sample", "description": "Asks the client for a sampling message.", "inputSchema": schema(json!({}))},

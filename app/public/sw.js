@@ -25,29 +25,50 @@ function readable(text) {
   return latin.length === 0;
 }
 
-// The same screens the bell opens: a decision on 할 일, a reply on its goal or to-do, a stopped card on its page.
-function routeOf(kind, target) {
-  if (kind === "ask") return "#/todos";
-  if (kind === "reply") return `#/items/${encodeURIComponent(target)}`;
-  return `#/cards/${encodeURIComponent(target)}`;
+// Where a notification opens (lina#33): the address the core gave the push (`navigate`, relative to the app's scope),
+// or, for a message without one, the card of its item in the chat that holds it, or the list of what waits on the
+// person, at its first row, when it has no item. Resolved against the scope, it is the absolute address the device
+// opens, with or without this worker: a browser that navigates a notification's `navigate` itself never fires
+// `notificationclick`.
+function addressOf(message) {
+  if (typeof message.navigate === "string" && message.navigate.startsWith("#/")) return message.navigate;
+  return message.target ? `#/talk?card=${encodeURIComponent(message.target)}` : "#/todos?at=first";
+}
+
+function absolute(address) {
+  return new URL(address, self.registration.scope).href;
+}
+
+function isDigestTag(tag) {
+  return typeof tag === "string" && (tag.startsWith("later-digest:") || tag.startsWith("dnd-summary:"));
 }
 
 // An approval's title is the core's words for it (`worded`, lina#323): the action and what it is done to, a command
-// included, shown as written. Anything else an agent wrote passes the readable filter, as does a question's
-// recommended option, which shows under the line so the question can be judged from the lock screen.
+// included, shown as written. Core-formatted digests and DND summaries (`later-digest:`, `dnd-summary:`) also keep
+// their title and item lines intact so mixed agent names and titles are not dropped. Anything else an agent wrote
+// passes the readable filter, as does a question's recommended option, which shows under the line so the question
+// can be judged from the lock screen.
 function notificationOf(message) {
   const line = PUSH_LINE[message.kind] || "";
   const recommend = readable(message.recommend) ? `${PUSH_RECOMMEND} · ${message.recommend}` : "";
+  const digest = isDigestTag(message.tag);
+  const body = digest ? String(message.body || "").trim() : readable(message.body) ? message.body : "";
+  const rawTitle = String(message.title || "").trim();
+  const options = {
+    tag: message.tag,
+    body: [line, recommend, body].filter(Boolean).join("\n"),
+    lang: "ko",
+    icon: new URL("icons/icon-192.png", self.registration.scope).href,
+    timestamp: message.at ? message.at * 1000 : undefined,
+    navigate: absolute(addressOf(message)),
+  };
+  options.data = { kind: message.kind, target: message.target, navigate: options.navigate };
+  if (message.interruptionLevel === "passive") {
+    options.silent = true;
+  }
   return {
-    title: message.worded === true || readable(message.title) ? message.title : "LINA",
-    options: {
-      tag: message.tag,
-      body: [line, recommend, readable(message.body) ? message.body : ""].filter(Boolean).join("\n"),
-      lang: "ko",
-      icon: new URL("icons/icon-192.png", self.registration.scope).href,
-      timestamp: message.at ? message.at * 1000 : undefined,
-      data: { kind: message.kind, target: message.target },
-    },
+    title: (message.worded === true || digest || readable(rawTitle)) && rawTitle ? rawTitle : "LINA",
+    options,
   };
 }
 
@@ -72,24 +93,13 @@ async function onPush(data) {
   if (message.type === "close") for (const open of await self.registration.getNotifications({ tag: message.tag })) open.close();
 }
 
-// The app's open window goes to the item (focused, so the screen comes forward). The message carries the notification's
-// tag, so that page can read-mark a reply. With no window open, a new one opens on the item and the tag rides in the
-// address (`?open=<tag>` before the hash). A browser may stop the worker before the page loads, so the tag cannot
-// live in a worker global; the page reads it once on start. An existing query on the scope, such as `source=synthetic`, stays.
-function openAddress(scope, hash, tag) {
-  const url = new URL(scope);
-  if (tag) url.searchParams.set("open", tag);
-  url.hash = hash;
-  return url.href;
-}
-
+// The app's open window goes to the address (focused, so the screen comes forward); with no window open, a new one
+// opens at it. An existing query on the scope, such as `source=synthetic`, stays.
 async function openItem(notification) {
-  const data = notification && notification.data;
-  const kind = data && data.kind;
-  const target = (data && data.target) || "";
-  const tag = (notification && notification.tag) || "";
-  const hash = routeOf(kind, target);
-  const message = { type: "lina-open", kind, target, hash, tag };
+  const data = (notification && notification.data) || {};
+  const navigate = data.navigate || absolute(addressOf(data));
+  const hash = new URL(navigate).hash;
+  const message = { type: "lina-open", kind: data.kind, target: data.target || "", hash, tag: (notification && notification.tag) || "" };
   const scope = self.registration.scope;
   const windows = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((client) => client.url.startsWith(scope));
   const app = windows.find((client) => client.focused) || windows[0];
@@ -98,7 +108,7 @@ async function openItem(notification) {
     await app.focus();
     return;
   }
-  await self.clients.openWindow(openAddress(scope, hash, tag));
+  await self.clients.openWindow(navigate);
 }
 
 async function closeMatching(tags, prefixes) {

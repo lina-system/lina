@@ -6,7 +6,7 @@ description: "Take an issue to a merged pull request under LINA's required check
 # Delivery
 
 The command path from an issue to a merged pull request in a `lina-system` repository. The full
-rules live in [docs/delivery.md](../../../docs/delivery.md); this skill does not restate them.
+rules live in [docs/development/delivery.md](../../../docs/development/delivery.md); this skill does not restate them.
 
 ## When to use
 
@@ -22,7 +22,8 @@ Before you start an issue, open a pull request, or merge one in this repository.
    `### Fixed`, or `### Removed`, an empty line, and one bullet ending `(lina#<n>)`). Never edit
    `CHANGELOG.md` directly. Otherwise add the `no-changelog` label on the pull request.
 4. Open one pull request into `dev` with `Closes #<n>`, checked `## Done when`, and real
-   `## Verification` output:
+   `## Verification` output (see
+   [manual and skipped check examples](../../../docs/development/delivery.md#verification)):
    `gh pr create --base dev --title "<type>(<scope>): <what>" --body-file <file>`
 5. Wait for all required checks on the head commit:
    `gh pr checks <pr> --required --watch`

@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::common::*;
+use lina_core::{artifacts, goals::verify};
 use reqwest::StatusCode;
 
 const RUN_RESULT: &str =
@@ -12,16 +13,19 @@ fn start(db: &Database, name: &str) -> (Core, PathBuf) {
     let home = temp_dir(&format!("verify-{name}"));
     (driver_home(db, &Magpie::start(Vec::new()), &home), home)
 }
-async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
+async fn queued_with(s: &Store, done_when: &str) -> (GoalId, TaskId, RunId) {
     let mut spec = new_task("Ship it", other());
-    spec.done_when = "it is shipped".into();
+    spec.done_when = done_when.into();
     spec.brief = "ship".into();
-    spec.tool = tool.map(str::to_owned);
+    spec.tool = None;
+    queue_spec(s, spec).await
+}
+async fn queue_spec(s: &Store, spec: NewTask) -> (GoalId, TaskId, RunId) {
     let (goal, _, tasks) = open_goal(s, "alpha", "ship", "do it", &[spec]).await;
     let nr = NewRun {
         brief: "ship",
         started_by: StartedBy::Plan,
-        tool,
+        tool: None,
     };
     let run = shared(s, async |tx| {
         Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
@@ -31,10 +35,7 @@ async fn queued_with(s: &Store, tool: Option<&str>) -> (GoalId, TaskId, RunId) {
 }
 async fn try_claim(s: &Store, machine: MachineId, tool: &str) -> Option<Claimed> {
     let (tools, dur) = ([tool.into()], Duration::from_secs(600));
-    shared(s, async |tx| {
-        goals::run_claim(tx, machine, &tools, &[], dur).await
-    })
-    .await
+    shared(s, async |tx| claim_started(tx, machine, &tools, dur).await).await
 }
 async fn claim(s: &Store, machine: MachineId) -> Claimed {
     try_claim(s, machine, "claude").await.unwrap()
@@ -70,15 +71,40 @@ async fn err_code(resp: reqwest::Response) -> (StatusCode, Value) {
     (st, code)
 }
 
+async fn finish_with_notes(
+    s: &Store,
+    machine: MachineId,
+    home: &Path,
+    cause: &str,
+    exit_code: Option<i32>,
+) -> (GoalId, RunId) {
+    let (goal, _, run) = queued_with(s, NOTES_CONDITION).await;
+    let cl = claim(s, machine).await;
+    assert!(
+        artifacts::keep(s, home, run, cl.claim, "notes.md", b"Shipped".to_vec())
+            .await
+            .unwrap()
+    );
+    let report = format!("artifacts: notes.md\n{RUN_RESULT}");
+    let end = End {
+        cause,
+        exit_code,
+        result: Some(&report),
+        head: None,
+    };
+    assert!(shared(s, async |tx| goals::run_end(tx, run, cl.claim, end).await).await);
+    (goal, run)
+}
+
 #[tokio::test]
 async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_restarts() {
     let (db, s) = store("verify_w5").await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (goal, _, run) = queued_with(&s, None).await;
-    end(&s, &claim(&s, machine).await, RUN_RESULT).await;
+    let home = temp_dir("verify-w5");
+    let (goal, run) = finish_with_notes(&s, machine, &home, "exit", Some(0)).await;
     assert_eq!(states(&s, run).await, ("checking".into(), "planned".into()));
 
-    let (core, _) = start(&db, "w5");
+    let core = driver_home(&db, &Magpie::start(Vec::new()), &home);
     wait_run_state(&s, run, "proven").await;
     assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
     let one = (Some(1), Some(1));
@@ -86,9 +112,8 @@ async fn a_run_that_ended_while_the_core_was_down_is_verified_once_whatever_the_
     assert_eq!(pointing(&s, goal.0).await, 0);
 
     drop(core);
-    let (second_goal, _, second_run) = queued_with(&s, None).await;
-    end(&s, &claim(&s, machine).await, RUN_RESULT).await;
-    let (core, _) = start(&db, "w5");
+    let (second_goal, second_run) = finish_with_notes(&s, machine, &home, "exit", Some(0)).await;
+    let core = driver_home(&db, &Magpie::start(Vec::new()), &home);
     wait_run_state(&s, second_run, "proven").await;
     assert_eq!(states(&s, run).await, ("proven".into(), "done".into()));
     assert_eq!(counts(&core, goal.0).await, one);
@@ -113,7 +138,7 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
     };
     let named = "result: done\nstands: It shipped.\nnext: Announce it.\nartifacts: notes.md\n\nSee the file.";
 
-    let (_, task, run) = queued_with(&s, None).await;
+    let (_, task, run) = queued_with(&s, NOTES_CONDITION).await;
     end(&s, &claim(&s, machine).await, named).await;
     wait_run_state(&s, run, "rejected").await;
     let csql = "SELECT cause FROM goals.runs WHERE run_id = $1";
@@ -198,20 +223,9 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
 async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) -> (String, String) {
     let (db, s) = store(name).await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (_, _, run) = queued_with(&s, None).await;
-    let cl = claim(&s, machine).await;
-    let end = goals::End {
-        cause,
-        exit_code,
-        result: Some(RUN_RESULT),
-        head: None,
-    };
-    assert!(
-        shared(&s, async |tx| goals::run_end(tx, cl.run, cl.claim, end)
-            .await)
-        .await
-    );
-    lina_core::goals::verify::one(&s, run).await.unwrap();
+    let home = temp_dir(name);
+    let (_, run) = finish_with_notes(&s, machine, &home, cause, exit_code).await;
+    verify::one(&s, &home, run, None).await.unwrap();
     let st = states(&s, run).await;
     drop(db);
     st
@@ -230,5 +244,481 @@ async fn a_non_zero_exit_run_with_done_result_is_not_proven() {
     assert_eq!(
         run_verify_with_end("verify_nonzero_not_proven", "exit", Some(1)).await,
         ("unverified".into(), "planned".into())
+    );
+}
+
+#[tokio::test]
+async fn evidence_requires_every_file_in_the_stored_condition() {
+    let (_db, s) = store("verify_files").await;
+    let home = temp_dir("verify-files");
+    let (machine, _) = invite_join(&s, "box").await;
+    let both = r#"{"nonempty_files":["notes.md","prices.csv"]}"#;
+    let named = "notes.md, prices.csv";
+    for (condition, files, prices, expected) in [
+        (both, named, "10", "proven"),
+        (both, named, "", "unverified"),
+        (both, "notes.md", "10", "unverified"),
+        (both, "", "10", "unverified"),
+        ("Check each price", named, "10", "unverified"),
+        (r#"{"nonempty_files":[]}"#, named, "10", "unverified"),
+        (
+            r#"{"nonempty_files":["notes.md"],"rows":50}"#,
+            named,
+            "10",
+            "unverified",
+        ),
+    ] {
+        let (_, _, run) = queued_with(&s, condition).await;
+        let cl = claim(&s, machine).await;
+        for (name, body) in [("notes.md", "Notes"), ("prices.csv", prices)] {
+            assert!(
+                artifacts::keep(&s, &home, run, cl.claim, name, body.into())
+                    .await
+                    .unwrap()
+            );
+        }
+        end(&s, &cl, &format!("artifacts: {files}\n{RUN_RESULT}")).await;
+        verify::one(&s, &home, run, None).await.unwrap();
+        assert_eq!(
+            states(&s, run).await.0,
+            expected,
+            "{condition}, {files}, {prices}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_claimed_test_pass_cannot_prove_a_task_or_allow_acceptance() {
+    let (_db, s) = store("typed_proof").await;
+    let home = temp_dir("typed-proof");
+    let (machine, _) = invite_join(&s, "box").await;
+    for condition in [
+        r#"{"nonempty_files":["notes.md"]}"#,
+        r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#,
+    ] {
+        let mut spec = new_task("Check totals", other());
+        spec.done_when = condition.into();
+        spec.proof.push(goals::Proof {
+            kind: goals::ProofKind::Test,
+            what: "the totals test passes".into(),
+        });
+        let (_, _, run) = queue_spec(&s, spec).await;
+        let cl = claim(&s, machine).await;
+        assert_eq!(cl.run, run);
+        assert!(
+            artifacts::keep(&s, &home, run, cl.claim, "notes.md", "totals".into())
+                .await
+                .unwrap()
+        );
+        end(
+            &s,
+            &cl,
+            &format!(
+                "artifacts: notes.md\nproof 1: passed 1, failed 0, by make test\n{RUN_RESULT}"
+            ),
+        )
+        .await;
+        verify::one(&s, &home, run, None).await.unwrap();
+        assert_eq!(
+            states(&s, run).await,
+            ("unverified".into(), "planned".into())
+        );
+        let missing = shared(&s, async |tx| goals::proof_missing(tx, run).await).await;
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].contains("no matching command"));
+    }
+}
+
+#[tokio::test]
+async fn a_passing_file_check_does_not_prove_a_task_whose_named_source_or_picture_is_missing() {
+    let (_db, s) = store("named_proof").await;
+    let home = temp_dir("named-proof");
+    let (machine, _) = invite_join(&s, "box").await;
+    let source = "proof 1: read 2026-12-01, at https://example.org/totals\n";
+    let picture = "proof 2: chart.png\n";
+    for (given, missing) in [
+        (picture, Some("proof 1 (source: published totals)")),
+        (source, Some("proof 2 (picture: chart)")),
+        ("", Some("proof 1 (source: published totals)")),
+        (&format!("{source}{picture}") as &str, None),
+    ] {
+        let mut spec = new_task("Check totals", other());
+        spec.done_when = r#"{"nonempty_files":["notes.md"]}"#.into();
+        spec.proof = vec![
+            goals::Proof {
+                kind: goals::ProofKind::Source,
+                what: "published totals".into(),
+            },
+            goals::Proof {
+                kind: goals::ProofKind::Picture,
+                what: "chart".into(),
+            },
+        ];
+        let (goal, _, run) = queue_spec(&s, spec).await;
+        let cl = claim(&s, machine).await;
+        assert_eq!(cl.run, run);
+        for (name, bytes) in [("notes.md", "totals"), ("chart.png", "png")] {
+            let kept = artifacts::keep(&s, &home, run, cl.claim, name, bytes.into()).await;
+            assert!(kept.unwrap());
+        }
+        let report = format!("artifacts: notes.md, chart.png\n{given}{RUN_RESULT}");
+        end(&s, &cl, &report).await;
+        verify::one(&s, &home, run, None).await.unwrap();
+        let cause: String = q1(
+            &s,
+            "SELECT cause FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await;
+        match missing {
+            Some(first) => {
+                assert_eq!(
+                    states(&s, run).await,
+                    ("unverified".into(), "planned".into()),
+                    "{given:?}"
+                );
+                assert!(
+                    cause.contains(&format!("{first} is not in the result")),
+                    "{cause}"
+                );
+                assert_ne!(goal_state(&s, goal).await, "done");
+            }
+            None => assert_eq!(
+                states(&s, run).await,
+                ("proven".into(), "done".into()),
+                "{cause}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn evidence_a_done_report_without_the_vendor_csv_cannot_finish_the_goal() {
+    let (db, s) = store("verify_vendor_csv").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let title = "A CSV of fifty vendors with checked prices";
+    let mut spec = new_task(title, other());
+    spec.done_when = r#"{"nonempty_files":["vendors.csv"]}"#.into();
+    let (goal, _, _) = open_goal(&s, "alpha", title, title, &[spec]).await;
+    let m = keyed(vec![
+        ("goal", done("The CSV is ready.")),
+        ("goal", text("Checking.")),
+    ]);
+    let core = driver(&db, &m);
+    let run = Runner::new(&core, &token)
+        .take_exit("result: done\nstands: All fifty prices checked.\nnext: Read the CSV.")
+        .await;
+    wait_asked(&m, "goal", 2).await;
+    assert_eq!(
+        states(&s, run.run).await,
+        ("unverified".into(), "planned".into())
+    );
+    assert_eq!(goal_state(&s, goal).await, "open");
+    assert!(content(&tool_refusal(&asked(&m, "goal")[1])).contains("unverified"));
+}
+
+#[tokio::test]
+async fn evidence_the_session_cannot_end_an_empty_or_discarded_plan_but_the_person_can() {
+    for dropped in [false, true] {
+        let tag = if dropped {
+            "verify_dropped"
+        } else {
+            "verify_empty"
+        };
+        let (db, s) = store(tag).await;
+        let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "Paint", &[]).await;
+        if dropped {
+            shared(&s, async |tx| {
+                let tasks =
+                    goals::plan_change(tx, goal, &[new_task("Paint", other())], &[]).await?;
+                goals::plan_change(tx, goal, &[], &[(tasks[0], "No paint")]).await
+            })
+            .await;
+        }
+        let m = keyed(vec![
+            ("goal", done("Painted.")),
+            ("goal", text("Checking.")),
+        ]);
+        let core = owner_core(&db, &m, tag, true);
+        wait_asked(&m, "goal", 2).await;
+        assert_eq!(goal_state(&s, goal).await, "open");
+        assert!(
+            content(&tool_refusal(&asked(&m, "goal")[1])).contains("no proven or accepted run")
+        );
+        let url = format!("/goals/items/{}/done", goal.0);
+        assert_eq!(post_json(&core, &url, None, true).await.0, 200);
+        assert_eq!(goal_state(&s, goal).await, "done");
+    }
+}
+
+/// The research kit's uploads: a report, its sources file and the kept copy of its one source, quoting `figure`.
+fn research_uploads(figure: &str) -> [(&'static str, Vec<u8>); 3] {
+    let quote = format!("Rainfall in 2024 was {figure} mm");
+    let sources = json!({
+        "sources": [{"id": "s1", "title": "Harbor Town Water Report", "url": "https://reports.example/water",
+            "published_on": null, "period_start": null, "period_end": null,
+            "read_at": "2026-12-10T09:30:00+09:00", "capture": "page.html"}],
+        "claims": [{"id": "c1", "evidence": [{"source": "s1", "quote": quote, "value": figure}]}]
+    });
+    [
+        ("report.md", format!("{quote}.").into_bytes()),
+        ("sources.json", sources.to_string().into_bytes()),
+        (
+            "page.html",
+            b"<p>Rainfall in 2024 was 1,240 mm</p>".to_vec(),
+        ),
+    ]
+}
+
+/// The core's own copy of the library skills `names`, as the kits' checks read them.
+fn core_skills(home: &Path, names: &[&str]) {
+    fs::create_dir_all(home.join("skills")).unwrap();
+    for name in names {
+        let copied = std::process::Command::new("cp")
+            .arg("-R")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../library/skills")
+                    .join(name),
+            )
+            .arg(home.join("skills"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
+    }
+}
+
+/// One `lina-engine` run of a task other than code that names `skills`: it uploads `uploads`, names each of them in
+/// RESULT.md and is verified. Returns the state, cause and verifier stored for it.
+async fn verified_run(
+    s: &Store,
+    home: &Path,
+    machine: MachineId,
+    skills: &[&str],
+    done_when: &str,
+    uploads: Vec<(&str, Vec<u8>)>,
+) -> (String, String, Option<String>) {
+    let mut spec = new_task("Do the work", other());
+    spec.done_when = done_when.into();
+    spec.skills = skills.iter().map(|s| (*s).to_owned()).collect();
+    spec.tool = Some("lina-engine".into());
+    let (_, _, tasks) = open_goal(s, "alpha", "Work", "Do it", &[spec]).await;
+    let nr = NewRun {
+        brief: "do the work",
+        started_by: StartedBy::Plan,
+        tool: Some("lina-engine"),
+    };
+    let run = shared(s, async |tx| {
+        Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
+    })
+    .await;
+    let cl = try_claim(s, machine, "lina-engine").await.unwrap();
+    assert_eq!(cl.run, run);
+    let names: Vec<&str> = uploads.iter().map(|(name, _)| *name).collect();
+    let named = format!("artifacts: {}\n{RUN_RESULT}", names.join(", "));
+    for (name, bytes) in uploads {
+        assert!(
+            artifacts::keep(s, home, run, cl.claim, name, bytes)
+                .await
+                .unwrap()
+        );
+    }
+    end(s, &cl, &named).await;
+    verify::one(s, home, run, None).await.unwrap();
+    shared(s, async |tx| {
+        let sql = "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1";
+        let r = tx.query_one(sql, &[&run.0]).await?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_research_kits_source_check_decides_a_research_run_the_upload_check_proves() {
+    let (_db, s) = store("verify_research").await;
+    let home = temp_dir("verify-research");
+    core_skills(&home, &["sourcechk"]);
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    for (skills, figure, state, cause) in [
+        (
+            &["research-report"][..],
+            "1,420",
+            "rejected",
+            "exit: sourcechk/scripts/check.mjs failed: c1 on s1: the quote is not in the source",
+        ),
+        (
+            &["research-report"][..],
+            "1,240",
+            "proven",
+            "exit: sourcechk/scripts/check.mjs passed: 1 claim verified against 1 source in page.html, report.md, sources.json",
+        ),
+        // A task that names no research skill is not the kit's: its upload check alone proves it.
+        (&[][..], "1,420", "proven", "exit"),
+    ] {
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            skills,
+            r#"{"nonempty_files":["report.md","sources.json"]}"#,
+            research_uploads(figure).to_vec(),
+        )
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause, Some("core")),
+            "{skills:?} {figure}"
+        );
+    }
+}
+
+/// The operations kit's uploads: a change record and the health of `web` and `db` before and after it. After the
+/// change, `web` is checked by `web_check` and answers `web_healthy`.
+fn operations_uploads(
+    web_healthy: bool,
+    rolled_back: bool,
+    web_check: &str,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let before = json!({"taken_at": "2026-12-15T10:00:00+09:00", "checks": [
+        {"service": "web", "check": "http", "healthy": true, "detail": "HTTP 200"},
+        {"service": "db", "check": "tcp", "healthy": true}
+    ]});
+    let after = json!({"taken_at": "2026-12-15T10:05:00+09:00", "rolled_back": rolled_back, "checks": [
+        {"service": "web", "check": web_check, "healthy": web_healthy,
+            "detail": if web_healthy { "HTTP 200" } else { "HTTP 503" }},
+        {"service": "db", "check": "tcp", "healthy": true}
+    ]});
+    vec![
+        ("change.md", b"Moved web to the new release.\n".to_vec()),
+        ("health-before.json", before.to_string().into_bytes()),
+        ("health-after.json", after.to_string().into_bytes()),
+    ]
+}
+
+#[tokio::test]
+async fn the_operations_kits_health_check_decides_an_operations_run_the_upload_check_proves() {
+    let (_db, s) = store("verify_operations").await;
+    let home = temp_dir("verify-operations");
+    core_skills(&home, &["operations-health"]);
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    let done_when = r#"{"nonempty_files":["change.md","health-before.json","health-after.json"]}"#;
+    let checker = "exit: operations-health/scripts/check.mjs";
+    for (skills, (web_healthy, rolled_back, web_check), state, cause) in [
+        (
+            &["operations-change"][..],
+            (false, false, "http"),
+            "rejected",
+            format!("{checker} failed: web/http: not healthy after the change: HTTP 503"),
+        ),
+        (
+            &["operations-change"][..],
+            (true, true, "http"),
+            "rejected",
+            format!("{checker} failed: the change was rolled back, so it is not proven"),
+        ),
+        (
+            &["operations-change"][..],
+            (true, false, "https"),
+            "rejected",
+            format!(
+                "{checker} refused the uploads: web/http is in health-before.json and not in health-after.json; \
+                 web/https is in health-after.json and not in health-before.json"
+            ),
+        ),
+        (
+            &["operations-change"][..],
+            (true, false, "http"),
+            "proven",
+            format!(
+                "{checker} passed: 2 health checks of 2 services healthy after the change in change.md, \
+                 health-after.json, health-before.json"
+            ),
+        ),
+        // A task that names no operations skill is not the kit's: its upload check alone proves it.
+        (&[][..], (false, true, "http"), "proven", "exit".to_owned()),
+    ] {
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            skills,
+            done_when,
+            operations_uploads(web_healthy, rolled_back, web_check),
+        )
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause.as_str(), Some("core")),
+            "{skills:?} {web_healthy} {rolled_back} {web_check}"
+        );
+    }
+    // The run's own text in a reason is stored without the NUL a JSON escape decodes to, and the counts of a pass
+    // read a health file the way the check does, past a byte order mark.
+    let edit = |name: &str, bytes: Vec<u8>| -> Vec<u8> {
+        if name != "health-after.json" {
+            return bytes;
+        }
+        let text = String::from_utf8(bytes).unwrap();
+        if text.contains("HTTP 503") {
+            text.replace("HTTP 503", "HTTP 503\\u0000").into_bytes()
+        } else {
+            [&b"\xEF\xBB\xBF"[..], text.as_bytes()].concat()
+        }
+    };
+    for (web_healthy, state, cause) in [
+        (
+            false,
+            "rejected",
+            format!("{checker} failed: web/http: not healthy after the change: HTTP 503"),
+        ),
+        (
+            true,
+            "proven",
+            format!(
+                "{checker} passed: 2 health checks of 2 services healthy after the change in change.md, \
+                 health-after.json, health-before.json"
+            ),
+        ),
+    ] {
+        let uploads = operations_uploads(web_healthy, false, "http")
+            .into_iter()
+            .map(|(name, bytes)| (name, edit(name, bytes)))
+            .collect();
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            &["operations-change"],
+            done_when,
+            uploads,
+        )
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause.as_str(), Some("core")),
+            "{web_healthy}"
+        );
+    }
+    // A check the core cannot run never proves a run, even one whose health files pass.
+    fs::remove_dir_all(home.join("skills/operations-health")).unwrap();
+    let (state, cause, verified_by) = verified_run(
+        &s,
+        &home,
+        machine,
+        &["operations-change"],
+        done_when,
+        operations_uploads(true, false, "http"),
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), verified_by),
+        ("unverified", None),
+        "{cause}"
+    );
+    assert!(
+        cause.starts_with(&format!(
+            "{checker} did not run: the check's skill is not read"
+        )),
+        "{cause}"
     );
 }

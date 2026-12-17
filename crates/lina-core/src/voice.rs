@@ -1,6 +1,7 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
 pub(crate) mod checks;
+mod variety;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
@@ -16,7 +17,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
-use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
 use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
@@ -32,6 +33,7 @@ use crate::talk::{self, Admission, Target};
 use crate::wire::before;
 use crate::wire::lines::{self, Conversation};
 use checks::{Check, ConversationCheck};
+use variety::{Spread, Variety};
 
 const POOL_SIZE: usize = 2;
 const ANSWERS: usize = 8;
@@ -39,6 +41,7 @@ const ANSWERS: usize = 8;
 const AGENT_SQL: &str =
     "INSERT INTO world.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
+const RETIRE_SQL: &str = "UPDATE world.agents SET model = NULL WHERE agent_id = $1";
 const PAGE_SQL: &str =
     "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
     VALUES ('person:owner@' || $1::text, $1, 'person', 'person:owner@' || $1::text, '', 'owner')";
@@ -63,7 +66,8 @@ const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope,
 const CUT_SQL: &str =
     "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
-const RAISED_SQL: &str = "SELECT what, options, once_key FROM goals.todos
+const RAISED_SQL: &str =
+    "SELECT what, options, once_key, why, recommend, judgement FROM goals.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 const RUBRIC: &str = "You judge two answers to the same situation. The message is one JSON object: `rubric` is a list \
@@ -125,10 +129,21 @@ pub enum VoiceError {
 
 /// Refuses `folder` if any resolved ancestor holds `.git` so private voice sets never sit in a checkout.
 fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
-    let abs = path::absolute(folder).map_err(|source| VoiceError::Read {
+    match repository_holding(folder).map_err(|source| VoiceError::Read {
         path: folder.to_owned(),
         source,
-    })?;
+    })? {
+        Some(root) => Err(VoiceError::InRepository {
+            folder: folder.to_owned(),
+            root,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The root of the Git checkout that holds `folder`, with `..` and links resolved, if any does.
+pub(crate) fn repository_holding(folder: &Path) -> io::Result<Option<PathBuf>> {
+    let abs = path::absolute(folder)?;
     let mut resolved = PathBuf::new();
     for part in abs.components() {
         match part {
@@ -141,16 +156,10 @@ fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
             resolved = c;
         }
     }
-    match resolved
+    Ok(resolved
         .ancestors()
         .find(|a| a.join(".git").symlink_metadata().is_ok())
-    {
-        Some(root) => Err(VoiceError::InRepository {
-            folder: folder.to_owned(),
-            root: root.to_owned(),
-        }),
-        None => Ok(()),
-    }
+        .map(Path::to_owned))
 }
 
 #[derive(Deserialize)]
@@ -162,6 +171,7 @@ struct Set {
     rubric: Vec<String>,
     situations: Vec<SituationSpec>,
     long: Option<LongSpec>,
+    variety: Option<Variety>,
     answer_to_questions: Option<String>,
 }
 
@@ -299,6 +309,7 @@ enum Kind {
     Taste,
     Long,
     After,
+    Variety,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -317,6 +328,10 @@ struct Said {
     text: String,
     opened: Vec<Opened>,
     questions: usize,
+    /// How many of the questions are judgements.
+    judgements: usize,
+    /// What the agent goes on with when nobody answers, for each question without options.
+    open_recommendations: Vec<String>,
     looked_up_first: bool,
 }
 
@@ -437,17 +452,14 @@ impl Compare<'_> {
     }
 
     async fn ask<T: DeserializeOwned>(&self, system: &str, message: &Value) -> Result<T, String> {
-        let messages = [Message::User {
-            content: message.to_string(),
-            parts: Vec::new(),
-        }];
+        let input = message.to_string();
         let request = Request {
             purpose: Purpose::Comparison,
             model: &self.set.compare.model,
             effort: &self.set.compare.reasoning_effort,
             conversation: &self.session,
             system,
-            messages: &messages,
+            input: &input,
         };
         for _ in 0..2 {
             let reply = self
@@ -630,6 +642,8 @@ struct Scores<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     long: Option<LongRecord>,
     situations: Vec<Situation<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    variety: Vec<Spread<'a>>,
 }
 
 pub async fn check(run: Run) -> Result<(), VoiceError> {
@@ -643,6 +657,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let engine_home = run.home.join("engine");
     fs::create_dir_all(&engine_home)?;
     let engine = Engine {
+        engines: crate::wire::engines::Engines::new(1),
         program: run.engine,
         home: engine_home,
     };
@@ -656,6 +671,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         embed: model.embedding(),
         forge: None,
         home: run.home,
+        mcp_oauth: None,
         model,
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
@@ -671,7 +687,13 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         turns: Vec::new(),
     };
     let scored = tokio::select! {
-        scored = score(&services, &engine, &owner, &persona, &set, &mut transcript) => scored,
+        scored = async {
+            let (situations, long) =
+                score(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
+            let spreads =
+                vary(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
+            Ok::<_, VoiceError>((situations, long, spreads))
+        } => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
     let agent = set.agent.id.0.as_str();
@@ -681,7 +703,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
             .expect("turns are plain strings and booleans");
         fs::write(run.output.join(format!("{agent}.turns.json")), json + "\n")?;
     }
-    let (situations, long) = scored?;
+    let (situations, long, variety) = scored?;
     let fresh: Vec<&Scored> = situations.iter().filter_map(|s| s.fresh.as_ref()).collect();
     let after: Vec<&Scored> = situations
         .iter()
@@ -704,6 +726,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         total,
         long,
         situations,
+        variety,
     })
     .expect("scores are numbers and plain strings");
     fs::create_dir_all(&run.output)?;
@@ -880,6 +903,11 @@ impl LongRunner<'_> {
     }
 }
 
+async fn retire_agent(owner: &Client, id: &AgentId) -> Result<(), tokio_postgres::Error> {
+    owner.execute(RETIRE_SQL, &[&id.as_str()]).await?;
+    Ok(())
+}
+
 async fn score<'a>(
     services: &Services,
     engine: &Engine,
@@ -912,6 +940,7 @@ async fn score<'a>(
         )
         .await?;
         let said = ask(services, engine, &fresh, &s.prompt, line).await;
+        retire_agent(owner, &fresh).await?;
         transcript.note(Some(id), Kind::Fresh, None, &said);
         let Some((fresh_score, answer)) = (match said.ok() {
             Some(answer) => verdict(&compare, s, &answer).await.map(|sc| (sc, answer)),
@@ -943,6 +972,7 @@ async fn score<'a>(
                 )
                 .await?;
                 let said = ask(services, engine, &tasted, &s.prompt, line).await;
+                retire_agent(owner, &tasted).await?;
                 transcript.note(Some(id), Kind::Taste, None, &said);
                 match said {
                     Ok(with) => compare
@@ -975,45 +1005,106 @@ async fn score<'a>(
         &Context::all(&set.situations),
     )
     .await?;
-    let mut runner = LongRunner {
-        services,
-        engine,
-        owner,
-        conv: &conversation,
-        line,
-        transcript,
-        record: LongRecord::default(),
-        replies: Vec::new(),
-    };
-    for (index, words) in long.turns.iter().enumerate() {
-        runner
-            .step(words, None, Kind::Long, Some(index + 1))
-            .await?
-            .map_err(|why| VoiceError::Long {
-                turn: index + 1,
-                why,
-            })?;
-    }
-    // A message that continues its own earlier exchanges means something else inside the long conversation.
-    for (s, entry) in set.situations.iter().zip(&mut situations) {
-        if !s.earlier.is_empty() {
-            continue;
+    let result: Result<LongRecord, VoiceError> = async {
+        let mut runner = LongRunner {
+            services,
+            engine,
+            owner,
+            conv: &conversation,
+            line,
+            transcript,
+            record: LongRecord::default(),
+            replies: Vec::new(),
+        };
+        for (index, words) in long.turns.iter().enumerate() {
+            runner
+                .step(words, None, Kind::Long, Some(index + 1))
+                .await?
+                .map_err(|why| VoiceError::Long {
+                    turn: index + 1,
+                    why,
+                })?;
         }
-        let said = runner
-            .step(&s.prompt, Some(s.id.0.as_str()), Kind::After, None)
-            .await?;
-        entry.after = Some(match said {
-            Ok(answer) => match verdict(&compare, s, &answer).await {
-                Some(scored) => After::Scored(scored),
-                None => After::Failed { failed: true },
-            },
-            Err(_) => After::Failed { failed: true },
-        });
+        // A message that continues its own earlier exchanges means something else inside the long conversation.
+        for (s, entry) in set.situations.iter().zip(&mut situations) {
+            if !s.earlier.is_empty() {
+                continue;
+            }
+            let said = runner
+                .step(&s.prompt, Some(s.id.0.as_str()), Kind::After, None)
+                .await?;
+            entry.after = Some(match said {
+                Ok(answer) => match verdict(&compare, s, &answer).await {
+                    Some(scored) => After::Scored(scored),
+                    None => After::Failed { failed: true },
+                },
+                Err(_) => After::Failed { failed: true },
+            });
+        }
+        let refs: Vec<&str> = runner.replies.iter().map(String::as_str).collect();
+        runner.record.broken = (!long.checks.is_empty())
+            .then(|| collect_broken(long.checks.iter(), |c| c.kind(), |c| c.holds(&refs)));
+        Ok(runner.record)
     }
-    let refs: Vec<&str> = runner.replies.iter().map(String::as_str).collect();
-    runner.record.broken = (!long.checks.is_empty())
-        .then(|| collect_broken(long.checks.iter(), |c| c.kind(), |c| c.holds(&refs)));
-    Ok((situations, Some(runner.record)))
+    .await;
+    let retired = retire_agent(owner, &conversation).await;
+    let record = result?;
+    retired?;
+    Ok((situations, Some(record)))
+}
+
+/// Asks each group's prompts `runs` times in each of its states, every time on a new agent.
+async fn vary<'a>(
+    services: &Services,
+    engine: &Engine,
+    owner: &Client,
+    persona: &str,
+    set: &'a Set,
+    transcript: &mut Transcript,
+) -> Result<Vec<Spread<'a>>, VoiceError> {
+    let Some(variety) = &set.variety else {
+        return Ok(Vec::new());
+    };
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    let compare = Compare {
+        model: &services.model,
+        set,
+        session: format!("voice-{tag}-read"),
+    };
+    let line = set.answer_to_questions.as_deref();
+    let mut spreads = Vec::new();
+    for group in &variety.groups {
+        for state in &group.states {
+            let held = format!("{}\n\n{}", persona.trim_end(), state.text);
+            let label = format!("{}-{}", group.id.0, state.id.0);
+            let (mut replies, mut feelings) = (Vec::new(), Vec::new());
+            for run in 1..=variety.runs {
+                for (at, prompt) in group.prompts.iter().enumerate() {
+                    let id = AgentId::new(format!("voice-{tag}-{label}-{at}-{run}"));
+                    let context = Context::all(&[]);
+                    make_agent(
+                        &services.store,
+                        owner,
+                        &id,
+                        &set.agent,
+                        &held,
+                        None,
+                        &context,
+                    )
+                    .await?;
+                    let said = ask(services, engine, &id, prompt, line).await;
+                    retire_agent(owner, &id).await?;
+                    transcript.note(Some(&label), Kind::Variety, Some(run), &said);
+                    if let Ok(said) = said {
+                        feelings.extend(variety::read(&compare, &said.messages).await);
+                        replies.push(said.messages);
+                    }
+                }
+            }
+            spreads.push(Spread::of(group, state, variety.runs, &replies, &feelings));
+        }
+    }
+    Ok(spreads)
 }
 
 async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Option<Scored> {
@@ -1041,6 +1132,8 @@ async fn ask(
     let target = Target {
         conversation: None,
         item: None,
+        direct_goal: None,
+        clarification: false,
     };
     let (mut messages, mut bubbles, mut opened) = (Vec::new(), Vec::new(), Vec::new());
     let mut questions: Vec<Raised> = Vec::new();
@@ -1051,7 +1144,7 @@ async fn ask(
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
         let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner)
+            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner, None)
                 .await
                 .map_err(store::stored)?
         else {
@@ -1067,7 +1160,7 @@ async fn ask(
             .collect();
         let (frames, mut received) = mpsc::unbounded_channel();
         let mut asking = false;
-        let run = talk::run::run(services, engine, admitted, frames, future::pending());
+        let run = talk::run::run(services, engine, admitted, frames, future::pending(), || {});
         tokio::join!(run, async {
             while let Some(frame) = received.recv().await {
                 match frame {
@@ -1094,6 +1187,7 @@ async fn ask(
                             Some(Pointer {
                                 kind: PointerKind::Item,
                                 id: item,
+                                ..
                             }),
                         ..
                     } => match card(services, &item).await {
@@ -1129,6 +1223,11 @@ async fn ask(
         bubbles,
         opened,
         questions: questions.len(),
+        judgements: questions.iter().filter(|q| q.judgement).count(),
+        open_recommendations: questions
+            .into_iter()
+            .filter_map(|q| q.open_recommendation)
+            .collect(),
         looked_up_first,
     })
 }
@@ -1138,6 +1237,8 @@ struct Raised {
     key: String,
     text: String,
     clarify: bool,
+    judgement: bool,
+    open_recommendation: Option<String>,
 }
 
 async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, String> {
@@ -1160,14 +1261,20 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, 
                     ..
                 })
             );
+            let (why, recommend): (String, String) = (row.get(3), row.get(4));
+            let open_recommendation =
+                (clarify && options.is_empty() && !recommend.is_empty()).then_some(recommend);
             let choices = if clarify { options } else { Vec::new() };
             Raised {
                 text: iter::once(what)
                     .chain(choices)
+                    .chain((!why.is_empty()).then_some(why))
                     .collect::<Vec<_>>()
                     .join("\n"),
                 key,
                 clarify,
+                judgement: row.get(5),
+                open_recommendation,
             }
         })
         .collect())

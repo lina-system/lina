@@ -1,18 +1,20 @@
+pub mod cache;
 mod magpie;
 mod parts;
 mod stream;
 
 use std::time::Duration;
 
-pub(crate) use magpie::{Course, TOO_LONG, record};
-pub use magpie::{Embedding, Magpie};
+pub use magpie::usage_object;
+pub(crate) use magpie::{Attempt, Course, Recorded, TOO_LONG, record, record_worker};
+pub use magpie::{Embedding, Gateway, Magpie, Refused, run_models};
 pub use parts::{Image, Part, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::store::AgentId;
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 
 /// One tool call of an assistant message, as the model sent it.
@@ -90,6 +92,13 @@ pub enum Message {
     },
 }
 
+/// The conversation a request's row belongs to and the prompt-cache evidence the row keeps (lina#20).
+#[derive(Clone, Copy)]
+pub struct CacheRow<'a> {
+    pub conversation: Uuid,
+    pub evidence: &'a Value,
+}
+
 /// How long the provider keeps a request's cached start. A request names no cache life, and the gateway writes each
 /// cached start for an hour.
 pub const CACHE_LIFE: Duration = Duration::from_secs(60 * 60);
@@ -105,9 +114,16 @@ pub enum Purpose<'a> {
     GoalTurn {
         agent: &'a AgentId,
         turn: Uuid,
+        digest: Option<&'a Value>,
+    },
+    /// A request of a subagent the engine started for the turn: spent on that turn, but with a prefix of its own.
+    Subagent {
+        agent: &'a AgentId,
+        turn: Uuid,
     },
     Summary {
         agent: &'a AgentId,
+        goal_turn: Option<Uuid>,
     },
     Extraction {
         agent: &'a AgentId,
@@ -124,65 +140,162 @@ pub enum Purpose<'a> {
     Sentence {
         agent: &'a AgentId,
     },
-    /// The voice check's comparing model, which belongs to no agent.
+    /// One-shot learning review gated by independent sessions (lina#154).
+    LearningReview {
+        agent: &'a AgentId,
+    },
+    /// One-shot tool-free intake classification call (lina#58).
+    Intake {
+        agent: &'a AgentId,
+    },
+    /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
+    /// The judge's reading of one decision point (lina#176), for whichever agent and turn asked, if any did.
+    Judge {
+        agent: Option<&'a AgentId>,
+        turn: Option<Uuid>,
+    },
     /// An embedding request for a batch of an agent's memory rows, made for no turn.
     Index {
         agent: &'a AgentId,
     },
-    /// An embedding request for a search's query, made for the turn that searched.
     Search {
         agent: &'a AgentId,
-        turn: Uuid,
+        source: SearchSource,
     },
     /// The embedding request that checks the model at startup, which belongs to no agent.
     Probe,
+    /// One request of a worker run on a node, which the node sends under its own fixed id: sent again, it is the
+    /// same request, and its row is written once.
+    Worker {
+        agent: &'a AgentId,
+        run: Uuid,
+        request: Uuid,
+        call: WorkerCall,
+    },
 }
 
-impl Purpose<'_> {
+#[derive(Clone, Copy)]
+pub enum SearchSource {
+    Turn(Uuid),
+    Run(Uuid),
+}
+
+#[derive(Clone, Copy)]
+struct RunKey {
+    run: Uuid,
+    request: Option<Uuid>,
+}
+
+/// Who in a worker run made a request: the run itself, one of its subagents, or its compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerCall {
+    Own,
+    Subagent,
+    Summary,
+}
+
+impl<'a> Purpose<'a> {
+    pub(crate) async fn summary_goal_turn(
+        tx: &Transaction<'_>,
+        conversation: Uuid,
+        to_turn: i64,
+    ) -> Result<Option<Uuid>, StoreError> {
+        let rows = tx
+            .query(
+                "SELECT t.turn_id FROM talk.turns t
+             JOIN talk.conversations c USING (conversation_id, agent_id)
+             JOIN goals.goals g ON g.conversation_id = t.conversation_id AND g.agent = t.agent_id
+             WHERE c.kind = 'goal' AND t.agent_id = public.lina_current_agent()
+               AND t.conversation_id = $1 AND t.seq = $2 LIMIT 2",
+                &[&conversation, &to_turn],
+            )
+            .await?;
+        Ok(match rows.as_slice() {
+            [turn] => Some(turn.get(0)),
+            _ => None,
+        })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",
             Self::GoalTurn { .. } => "goal_turn",
+            Self::Subagent { .. } => "subagent",
             Self::Summary { .. } => "summary",
             Self::Extraction { .. } => "extraction",
             Self::Promotion { .. } => "promotion",
             Self::Consolidation { .. } => "consolidation",
             Self::Person { .. } => "person",
             Self::Sentence { .. } => "sentence",
+            Self::LearningReview { .. } => "learning_review",
+            Self::Intake { .. } => "intake",
             Self::Comparison => "comparison",
+            Self::Judge { .. } => "judge",
             Self::Index { .. } => "index",
             Self::Search { .. } => "search",
             Self::Probe => "probe",
+            Self::Worker { call, .. } => match call {
+                WorkerCall::Own => "worker",
+                WorkerCall::Subagent => "subagent",
+                WorkerCall::Summary => "summary",
+            },
         }
     }
 
-    pub fn agent(&self) -> Option<&AgentId> {
-        match self {
+    pub fn agent(&self) -> Option<&'a AgentId> {
+        match *self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
-            | Self::Summary { agent }
+            | Self::Subagent { agent, .. }
+            | Self::Summary { agent, .. }
             | Self::Extraction { agent }
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
             | Self::Person { agent }
             | Self::Sentence { agent }
+            | Self::LearningReview { agent }
+            | Self::Intake { agent }
             | Self::Index { agent }
-            | Self::Search { agent, .. } => Some(agent),
+            | Self::Search { agent, .. }
+            | Self::Worker { agent, .. } => Some(agent),
+            Self::Judge { agent, .. } => agent,
             Self::Comparison | Self::Probe => None,
         }
     }
 
     pub fn turn(&self) -> Option<Uuid> {
         match self {
-            Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } | Self::Search { turn, .. } => {
-                Some(*turn)
-            }
+            Self::Turn { turn, .. }
+            | Self::GoalTurn { turn, .. }
+            | Self::Subagent { turn, .. }
+            | Self::Search {
+                source: SearchSource::Turn(turn),
+                ..
+            } => Some(*turn),
+            Self::Summary { goal_turn, .. } => *goal_turn,
+            Self::Judge { turn, .. } => *turn,
+            _ => None,
+        }
+    }
+
+    fn key(&self) -> Option<RunKey> {
+        match *self {
+            Self::Worker { run, request, .. } => Some(RunKey {
+                run,
+                request: Some(request),
+            }),
+            Self::Search {
+                source: SearchSource::Run(run),
+                ..
+            } => Some(RunKey { run, request: None }),
             _ => None,
         }
     }
 }
 
+/// One request of the core's own: a system text and one user text, with no tools and no earlier answer, so the
+/// gateway answers it in one reply. Work that needs tools or several turns runs on the engine (docs/core/engine.md).
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub purpose: Purpose<'a>,
@@ -192,7 +305,7 @@ pub struct Request<'a> {
     /// Sent as the `session-id` header.
     pub conversation: &'a str,
     pub system: &'a str,
-    pub messages: &'a [Message],
+    pub input: &'a str,
 }
 
 pub struct Completion {
@@ -218,6 +331,11 @@ pub enum ModelError {
     TooLong {
         message: String,
     },
+    /// The gateway answered vectors of a width the index asked for does not take.
+    Width {
+        answered: usize,
+        asked: usize,
+    },
 }
 
 impl ModelError {
@@ -229,34 +347,111 @@ impl ModelError {
         let (cause, text) = match self {
             Self::Retry { cause, message, .. } | Self::Final { cause, message } => (cause, message),
             Self::TooLong { message } => (Cause::Refused, message),
+            Self::Width { answered, asked } => (
+                Cause::Unreachable,
+                format!("magpie answered a vector of {answered} values, not the {asked} asked for"),
+            ),
         };
         Failure { cause, text }
     }
 }
 
-pub const WIDTH: usize = 1024;
+/// The width of the vectors of one index. Each width has its own table, and the table's column takes no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Width {
+    /// 1,024 values: what a store indexed before lina#1533 serves until `lina-core reembed` ends.
+    Previous,
+    /// 2,048 values: what a new store serves and `lina-core reembed` builds, kept as halfvec.
+    Current,
+}
+
+impl Width {
+    pub const fn values(self) -> usize {
+        match self {
+            Self::Previous => 1024,
+            Self::Current => 2048,
+        }
+    }
+
+    /// The width of a stored `dimensions`, whose CHECK takes these two alone.
+    pub(crate) fn stored(dimensions: i32) -> Self {
+        if dimensions == 1024 {
+            Self::Previous
+        } else {
+            Self::Current
+        }
+    }
+
+    pub(crate) fn dimensions(self) -> i32 {
+        match self {
+            Self::Previous => 1024,
+            Self::Current => 2048,
+        }
+    }
+
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::Previous => "memory.embeddings",
+            Self::Current => "memory.embeddings_2048",
+        }
+    }
+
+    /// The SQL type of the table's column, which a query vector is cast to before it is compared with one.
+    pub(crate) const fn column(self) -> &'static str {
+        match self {
+            Self::Previous => "vector",
+            Self::Current => "halfvec",
+        }
+    }
+
+    /// Whether an answer of `values` belongs in this index. The previous one was built from the start of any longer
+    /// answer, so its queries and rows still are; the current one takes exactly what it asked for.
+    pub(crate) fn takes(self, values: usize) -> bool {
+        match self {
+            Self::Previous => values >= self.values(),
+            Self::Current => values == self.values(),
+        }
+    }
+}
+
+/// One index of the store: the vectors of one model at one width. Vectors of two indexes are never compared.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Index {
+    pub model: String,
+    pub width: Width,
+}
+
+pub const WIDTH: usize = Width::Current.values();
 pub const MAX_TEXT: usize = 24_000;
 
 /// What an embedding request of an agent is for: the purposes of `Purpose` an `Embed` call may record. It owns its
 /// ids, as the request outlives a caller that stops waiting for it.
 #[derive(Clone)]
 pub enum EmbedFor {
-    Index { agent: AgentId },
-    Search { agent: AgentId, turn: Uuid },
+    Index {
+        agent: AgentId,
+    },
+    Search {
+        agent: AgentId,
+        source: SearchSource,
+    },
 }
 
 impl EmbedFor {
     pub fn purpose(&self) -> Purpose<'_> {
         match self {
             Self::Index { agent } => Purpose::Index { agent },
-            Self::Search { agent, turn } => Purpose::Search { agent, turn: *turn },
+            Self::Search { agent, source } => Purpose::Search {
+                agent,
+                source: *source,
+            },
         }
     }
 }
 
 pub trait Embed: Send + Sync {
-    /// One vector per text, each cut to WIDTH and L2-normalised again. The request leaves its row in the ledger, also
-    /// when the caller stops waiting for it.
+    /// One vector per text, each of the index's width and L2-normalised again. The request leaves its row in the ledger,
+    /// also when the caller stops waiting for it.
     fn embed(
         &self,
         texts: &[String],

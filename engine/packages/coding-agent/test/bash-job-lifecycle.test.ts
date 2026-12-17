@@ -1,16 +1,11 @@
 import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { isEnoent, TempDir } from "@lina-engine/utils";
 import { AsyncJobManager } from "../src/async";
 import { Settings } from "../src/config/settings";
 import type { ToolSession } from "../src/tools";
 import { BashTool } from "../src/tools/bash";
 import { WriteTool } from "../src/tools/write";
-
-// LINA: the TERM cleanup test skips on GitHub's hosted runners only (the engine lane sets LINA_HOSTED_RUNNER): a
-// cancel gives the job a fixed grace before the hard kill, and on a loaded runner its trap did not write inside it one
-// run in a few (#355). It still runs everywhere else.
-const HOSTED = process.env.LINA_HOSTED_RUNNER === "1";
 
 let dir: TempDir;
 let manager: AsyncJobManager;
@@ -37,14 +32,14 @@ afterEach(async () => {
 	await dir.remove();
 });
 
-it.skipIf(process.platform === "win32" || HOSTED)(
+it.skipIf(process.platform === "win32")(
 	"allows a cancelled bash job to run its TERM cleanup",
 	async () => {
 		const script = dir.join("cleanup.sh");
 		const tool = new BashTool(session());
 		await Bun.write(
 			script,
-			"trap 'sleep 0.2; printf cleaned >> cleaned; exit 0' TERM\nprintf 'ready\\n'\nwhile :; do :; done\n",
+			"trap '[ -n \"$!\" ] && kill \"$!\" 2>/dev/null; sleep 0.2; printf cleaned > cleaned.tmp && mv cleaned.tmp cleaned; exit 0' TERM\nprintf 'ready\\n'\nwhile :; do sleep 30 & wait; done\n",
 		);
 		const ready = Promise.withResolvers<void>();
 		const result = await tool.execute(
@@ -58,31 +53,26 @@ it.skipIf(process.platform === "win32" || HOSTED)(
 		await ready.promise;
 		const id = result.details?.async?.jobId;
 		if (!id) throw new Error("expected background job");
-		const watchAbort = new AbortController();
-		const watcher = fs.watch(dir.path(), { signal: watchAbort.signal });
-		const cleaned = (async () => {
-			for await (const event of watcher) {
-				if (event.filename === "cleaned") return true;
-			}
-			return false;
-		})();
+		const cancelled = await new WriteTool(session()).execute("cancel-cleanup", {
+			path: `proc://${id}/kill`,
+			content: "",
+		});
+		expect(cancelled.details?.proc).toMatchObject({ cancelled: [{ id, status: "cancelled" }] });
+		await manager.waitForAll();
+		const cleanedPath = dir.join("cleaned");
 		// A real subprocess handles TERM; fake timers cannot bound its OS-level cleanup.
-		const deadline = Promise.withResolvers<false>();
-		const watchdog = setTimeout(() => deadline.resolve(false), 3_000);
-		try {
-			const cancelled = await new WriteTool(session()).execute("cancel-cleanup", {
-				path: `proc://${id}/kill`,
-				content: "",
-			});
-			expect(cancelled.details?.proc).toMatchObject({ cancelled: [{ id, status: "cancelled" }] });
-			await manager.waitForAll();
-			expect(await Promise.race([cleaned, deadline.promise])).toBe(true);
-			expect(await Bun.file(dir.join("cleaned")).text()).toBe("cleaned");
-		} finally {
-			clearTimeout(watchdog);
-			watchAbort.abort();
-			await cleaned.catch(() => {});
+		const deadline = Date.now() + 3_000;
+		let cleanedText: string | undefined;
+		while (Date.now() < deadline) {
+			try {
+				cleanedText = await fs.readFile(cleanedPath, "utf8");
+				break;
+			} catch (err) {
+				if (!isEnoent(err)) throw err;
+				await Bun.sleep(10);
+			}
 		}
+		expect(cleanedText).toBe("cleaned");
 	},
 	10_000,
 );

@@ -8,15 +8,10 @@ use super::goal_open::unknown_area;
 use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, parse_args, refuse};
 use crate::goals;
 use crate::goals::session::{self, Goal};
-use crate::permissions::ask::todo::{CHANGE, KEEP};
 use crate::store::Transaction;
-use crate::talk::point;
 
 const BUDGET: usize = 4_000;
 const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
-const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM goals.decisions
-    WHERE goal_id = $1 AND origin = 'agent' AND tier = 3 AND sentence IS NOT NULL
-    ORDER BY decision_id";
 const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
     FROM goals.tasks WHERE goal_id = $1 AND state = 'planned'
     UNION ALL
@@ -25,6 +20,12 @@ const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still pl
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
     ORDER BY 1, 2";
+const VERIFIED_RUN_IN_GOAL_TREE: &str = "WITH RECURSIVE completed(task_id) AS (
+        SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND state = 'done'
+        UNION ALL
+        SELECT t.task_id FROM completed c JOIN goals.goals g ON g.task_id = c.task_id
+        JOIN goals.tasks t ON t.goal_id = g.goal_id WHERE g.state = 'done' AND t.state = 'done')
+    SELECT FROM completed JOIN goals.runs USING (task_id) WHERE state IN ('proven', 'accepted') LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -55,7 +56,7 @@ fn state_refusal<T>(goal: &Goal) -> Result<T, ToolErr> {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "goal_set",
-        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, open resumes a stopped goal, done ends it when every task is done or dropped and every run has a verdict. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
+        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, open resumes a stopped goal, done requires at least one proven or accepted run, every task done or dropped and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
         obj!({
             "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
             "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
@@ -101,6 +102,20 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
         left.join("; ")
     );
     ensure!(left.is_empty(), msg);
+    let missing = goals::uncovered(tx, goal.id).await?;
+    ensure!(
+        missing.is_empty(),
+        format!(
+            "Missing proof for {}. Plan a replacement with replaces set to the dropped task number.",
+            missing.join("; ")
+        )
+    );
+    ensure!(
+        tx.query_opt(VERIFIED_RUN_IN_GOAL_TREE, &[&goal.id.0])
+            .await?
+            .is_some(),
+        "The goal has no proven or accepted run. Complete and verify at least one task first."
+    );
     Ok(())
 }
 
@@ -141,6 +156,15 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
             answer["goal"] = json!("stopped");
         }
         Some(State::Open) => {
+            let intake_cfg = crate::intake::load_config(tx).await?;
+            if let crate::intake::GroundsCheck::Invalid { reason, .. } =
+                crate::intake::check_resume_grounds(tx, goal.id, &intake_cfg).await?
+            {
+                return refuse(format!(
+                    "cannot resume goal {}: outside grounds no longer hold ({reason})",
+                    goal.id.0
+                ));
+            }
             if !goals::goal_resume(tx, goal.id).await? {
                 return state_refusal(&goal);
             }
@@ -153,31 +177,6 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
             if !goals::goal_done(tx, goal.id, Some(&line), w, f).await? {
                 check_end(tx, &goal).await?;
                 return state_refusal(&goal);
-            }
-            let chat = session::chat(tx, &goal.agent).await?;
-            let options = [KEEP.to_owned(), CHANGE.to_owned()];
-            for row in tx.query(GROUND, &[&goal.id.0]).await? {
-                let (id, what, why): (i64, String, String) = (row.get(0), row.get(1), row.get(2));
-                let once = format!("decision:{id}");
-                let new = goals::NewTodo {
-                    goal: Some(goal.id),
-                    task: None,
-                    what: &what,
-                    why: &why,
-                    recommend: KEEP,
-                    material: "",
-                    once_key: Some(&once),
-                    options: &options,
-                    due: None,
-                    judgement: true,
-                    held: false,
-                    opened_by: goals::OpenedBy::Agent,
-                };
-                if let Some(todo) = goals::todo_open(tx, &goal.agent, new).await?
-                    && let Some(c) = chat
-                {
-                    point::card(tx, c, todo.0).await?;
-                }
             }
             answer["goal"] = json!("done");
         }

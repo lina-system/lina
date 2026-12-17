@@ -1,13 +1,14 @@
 name: CI
 
-# LINA CI (docs/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
+# LINA CI (docs/development/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
 # classifies the diff once (scripts/ci/classify_changes.py) and unaffected lanes skip. Pull
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64), and saves the core tests' Postgres
+# Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
+# It also saves the core tests' Postgres
 # image to dev's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
@@ -63,6 +64,8 @@ jobs:
       engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
+      # The browser task suite: tests/browser/.
+      browser: ${{ steps.classify.outputs.browser }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -98,6 +101,11 @@ jobs:
         with:
           fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
 
+      - name: Check the canonical web app design
+        run: |
+          node app/scripts/design-tokens.mjs --check
+          node docs/design/prototype/check-canon.mjs
+
       - name: Store migration numbers
         run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
 
@@ -118,6 +126,15 @@ jobs:
       - name: Architecture sections and detailed docs stay linked
         run: python3 scripts/ci/check_arch_doc_links.py
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Check the documentation viewer
+        run: |
+          bun test scripts/docs-viewer
+          bun scripts/docs-viewer/build.mjs --check
+
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
 
@@ -135,6 +152,12 @@ jobs:
 
       - name: The core's own turn loop stays deleted
         run: bash scripts/ci/check_core_loop_stays_deleted.sh
+
+      - name: Only a release changes CHANGELOG.md
+        run: python3 scripts/ci/check_changelog.py
+
+      - name: The core's own model calls are one-shot and tool-free
+        run: python3 scripts/ci/check_core_calls.py
 
       - name: Blob size check
         # Rejects a change that adds or modifies a binary or new file over 500 KiB.
@@ -479,6 +502,44 @@ jobs:
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
+  browser:
+    # The browser task suite in tests/browser (docs/core/browser.md): its type check, then its self-tests, which
+    # run every task against the fixture-reference target in suite order, shuffled and under another seed, a
+    # broken task and an idle target. Runs on the `browser` lane and when detect failed (fail open); skipped
+    # (which passes) otherwise.
+    name: Browser task suite
+    needs: detect
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tests/browser
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/browser/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Install Chromium
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright-core install --with-deps chromium
+
+      - name: Type check
+        run: npm run check
+
+      - name: Self-tests
+        run: npm test
+
   rust-macos:
     # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,
     # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
@@ -601,7 +662,13 @@ jobs:
 
       # WebKit too: the chat layout checks and the chat spec run in both engines (docs/design/chat.md, lina#753).
       - name: Install Chromium and WebKit
-        run: npx playwright install --with-deps chromium webkit
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright install --with-deps chromium webkit
+
+      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         run: npx playwright test
@@ -647,7 +714,10 @@ jobs:
 
       # The maker's simulator draws in WebKitGTK; the test reads its lens with OCR.
       - name: Install WebKitGTK, Xvfb and tesseract
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
 
       - name: Build the glasses client
         run: npm run build:glasses
@@ -779,7 +849,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -787,6 +857,29 @@ jobs:
       - uses: ./.github/actions/engine-native
         with:
           target: darwin-arm64
+      - name: Build the Apple Silicon worker
+        run: |
+          rustup toolchain install
+          cargo build --release --locked --bin lina-node
+      - name: Check the unpacked worker and engine
+        run: |
+          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-engine
+          mkdir "$RUNNER_TEMP/worker"
+          tar -xzf lina-darwin-arm64.tar.gz -C "$RUNNER_TEMP/worker"
+          cd "$RUNNER_TEMP/worker"
+          for bin in lina-node lina-engine; do
+            lipo "$bin" -verify_arch arm64
+            version=$("./$bin" --version)
+            test -n "$version"
+            echo "$version"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        with:
+          name: lina-darwin-arm64
+          path: lina-darwin-arm64.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   engine-test-lina:
     # Static bucket jobs (not a matrix) so skipped runs report exact check names, and Linux test

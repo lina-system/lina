@@ -17,6 +17,8 @@ use crate::support::Database;
 
 pub const TOKEN: &str = "synthetic-app-token";
 pub const KEY: &str = "synthetic-magpie-key";
+/// The embedding model every test core names: no real model's id.
+pub const EMBEDDING: &str = "test-embedding";
 /// The serve arguments of a test that asserts what the goal driver does. Every other test core runs without it, so it
 /// does not queue, wake or judge between a test's steps.
 #[allow(dead_code, reason = "only the binaries that test the driver read it")]
@@ -30,15 +32,16 @@ pub const OWNER_ADDRESS: &str = "100.64.0.1";
 #[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
 pub const OTHER_ADDRESS: &str = "100.64.0.2";
 
-/// A whois of the two addresses above; any other address is not on the tailnet.
 const TAILSCALE: &str = r#"#!/bin/sh
 [ "$1 $2" = "whois --json" ] || exit 1
+login=owner@example.com
 case "$3" in
     100.64.0.1) device=phone ;;
     100.64.0.2) device=stranger ;;
+    100.64.0.3) device=phone; login=other@example.test ;;
     *) exit 1 ;;
 esac
-printf '{"Node":{"ComputedName":"%s","Name":"%s.example.ts.net."},"UserProfile":{"LoginName":"owner@example.com"}}\n' "$device" "$device"
+printf '{"Node":{"ComputedName":"%s","Name":"%s.example.ts.net."},"UserProfile":{"LoginName":"%s"}}\n' "$device" "$device" "$login"
 "#;
 
 /// The `serve` arguments that put the writes behind the gate with the owner `owner@example.com` on the device `phone`,
@@ -87,7 +90,8 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
-        .env("MAGPIE_BASE_URL", magpie.base_url());
+        .env("MAGPIE_BASE_URL", magpie.base_url())
+        .env("LINA_EMBEDDING_MODEL", EMBEDDING);
     // A core does not start without an engine. A target built with the `engine` feature runs every turn of its cores
     // on the real engine. A target built without it builds no real one, so its cores get the stand-in, which is
     // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins.

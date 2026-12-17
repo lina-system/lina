@@ -1,11 +1,13 @@
-//! Daily removal pass (docs/core/storage.md): prunes unreferenced S3 objects and staging folders after
-//! [`UNNAMED_FOR`], scratch and work folders after [`SCRATCH_FOR`], and the files an engine's sessions keep under its home
-//! after [`ENGINE_SESSIONS_FOR`]. Never deletes from buckets or staging on partial read errors.
+//! Removal passes (docs/core/storage.md). The daily pass prunes unreferenced large-file objects and staging folders
+//! after [`UNNAMED_FOR`] and scratch and work folders after [`SCRATCH_FOR`]; it never deletes from buckets or staging on
+//! partial read errors. The hourly pass removes each file an engine's sessions keep under its home at the first check
+//! [`ENGINE_SESSIONS_FOR`] or more after its last write, so a file stays at most that long plus
+//! [`ENGINE_SESSIONS_EVERY`].
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
@@ -19,9 +21,10 @@ use crate::store::{Store, StoreError};
 pub const UNNAMED_FOR: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SCRATCH_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 /// A conversation's files in the engine's home (a saved command output, a file written to `local://`) are there for
-/// following up within the day, and nothing in them is worth more than that. A file an engine left unmasked when it was
-/// killed mid-command is not kept longer either.
+/// following up within the day, and nothing in them is worth more than that.
 pub const ENGINE_SESSIONS_FOR: Duration = Duration::from_secs(24 * 3600);
+/// How often the files of the engine's sessions are checked: the longest a file stays past [`ENGINE_SESSIONS_FOR`].
+pub const ENGINE_SESSIONS_EVERY: Duration = Duration::from_secs(3600);
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 const SCRATCH: [&str; 3] = ["tool-results", "scratch", keep::WORK];
 /// The folder of the engine's sessions under its home (`engine/lina/host.ts`).
@@ -53,15 +56,24 @@ struct Named {
     brain: Result<Option<HashSet<Sha256>>, String>,
 }
 
-pub async fn daily(
-    store: &Store,
-    home: &Path,
-    forge: Option<&Git>,
-    large_files: Option<&LargeFiles>,
-) {
+/// Runs the daily pass every [`EVERY`] and the engine sessions' pass every [`ENGINE_SESSIONS_EVERY`], both from now.
+pub async fn daily(store: &Store, home: &Path, forge: Option<&Git>, large_files: &LargeFiles) {
+    let daily = async {
+        loop {
+            pass(store, home, forge, large_files, unix(SystemTime::now())).await;
+            tokio::time::sleep(EVERY).await;
+        }
+    };
+    tokio::join!(daily, engine_sessions(home));
+}
+
+/// Removes the engine sessions' old files now and then every [`ENGINE_SESSIONS_EVERY`].
+pub async fn engine_sessions(home: &Path) {
+    let mut every = tokio::time::interval(ENGINE_SESSIONS_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        pass(store, home, forge, large_files, unix(SystemTime::now())).await;
-        tokio::time::sleep(EVERY).await;
+        every.tick().await;
+        sweep_engine_sessions(home, unix(SystemTime::now())).await;
     }
 }
 
@@ -69,41 +81,33 @@ pub async fn pass(
     store: &Store,
     home: &Path,
     forge: Option<&Git>,
-    large_files: Option<&LargeFiles>,
+    large_files: &LargeFiles,
     now: i64,
 ) {
     sweep_scratch(home, now).await;
-    sweep_engine_sessions(home, now).await;
     crate::permissions::decision::sweep(store, &home.join(crate::permissions::keep::FOLDER), now)
         .await;
     let Some(forge) = forge else { return };
     // Reset pins and snapshot uncommitted artifact rows BEFORE reading the forge so concurrent commits/reuses cannot slip between.
-    let rows_res = match large_files {
-        Some(lf) => {
-            lf.begin_gc().await;
-            Some((rows(store).await, stored_files(store).await))
-        }
-        None => None,
-    };
+    large_files.begin_gc().await;
+    let (rows_res, stored) = (rows(store).await, stored_files(store).await);
     let named = read_forge(store, forge).await;
-    if let (Some(lf), Some((rows_res, stored))) = (large_files, rows_res) {
-        match rows_res {
-            Ok(rows) => {
-                let files = named.files.clone().and_then(|mut files| {
-                    files.extend(stored?);
-                    Ok(files)
-                });
-                remove_objects(lf, Bucket::Files, files, &rows, now).await;
-                let brain = named.brain.as_ref().map_err(Clone::clone).and_then(|p| {
-                    p.clone()
-                        .ok_or_else(|| "the forge has no brain repository".to_owned())
-                });
-                remove_objects(lf, Bucket::Brain, brain, &Rows::default(), now).await;
-            }
-            Err(why) => {
-                for bucket in [Bucket::Files, Bucket::Brain] {
-                    removed_nothing(&lf.name(bucket), &why);
-                }
+    match rows_res {
+        Ok(rows) => {
+            let files = named.files.clone().and_then(|mut files| {
+                files.extend(stored?);
+                Ok(files)
+            });
+            remove_objects(large_files, Bucket::Files, files, &rows, now).await;
+            let brain = named.brain.as_ref().map_err(Clone::clone).and_then(|p| {
+                p.clone()
+                    .ok_or_else(|| "the forge has no brain repository".to_owned())
+            });
+            remove_objects(large_files, Bucket::Brain, brain, &Rows::default(), now).await;
+        }
+        Err(why) => {
+            for bucket in [Bucket::Files, Bucket::Brain] {
+                removed_nothing(&large_files.name(bucket), &why);
             }
         }
     }
@@ -327,23 +331,28 @@ async fn sweep_scratch(home: &Path, now: i64) {
     }
 }
 
-async fn sweep_engine_sessions(home: &Path, now: i64) {
+/// Removes each file of the engine's sessions last written [`ENGINE_SESSIONS_FOR`] or more before `now`, with one log
+/// line each, and answers the files it removed.
+pub async fn sweep_engine_sessions(home: &Path, now: i64) -> Vec<PathBuf> {
     let folder = home.join(policy::ENGINE).join(ENGINE_SESSIONS);
     let swept = tokio::task::spawn_blocking(move || {
         let limit = now - ENGINE_SESSIONS_FOR.as_secs().cast_signed();
+        let mut removed = Vec::new();
         for session in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            sweep_files(&session.path(), limit);
+            sweep_files(&session.path(), limit, &mut removed);
         }
+        removed
     })
     .await;
-    if let Err(error) = swept {
+    swept.unwrap_or_else(|error| {
         eprintln!("lina-core: sweeping the engine's session folders: {error}");
-    }
+        Vec::new()
+    })
 }
 
 /// Removes each file under `folder` last written at or before `limit`, one log line each, and then each folder that is
 /// left empty and had nothing written in it since `limit`, so a folder an engine has just made is never taken from it.
-fn sweep_files(folder: &Path, limit: i64) {
+fn sweep_files(folder: &Path, limit: i64, removed: &mut Vec<PathBuf>) {
     let Ok(newest) = last_write(folder) else {
         return;
     };
@@ -353,23 +362,59 @@ fn sweep_files(folder: &Path, limit: i64) {
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            sweep_files(&path, limit);
+            sweep_files(&path, limit, removed);
         } else if last_write(&path).is_ok_and(|at| at <= limit) {
-            match fs::remove_file(&path) {
-                Ok(()) => eprintln!(
-                    "lina-core: removed {}, a file of an engine session last written more than {} hours ago",
-                    path.display(),
-                    ENGINE_SESSIONS_FOR.as_secs() / 3600
-                ),
+            match remove_session_file(folder, &path) {
+                Ok(()) => {
+                    eprintln!(
+                        "lina-core: removed {}, a file of an engine session last written more than {} hours ago",
+                        path.display(),
+                        ENGINE_SESSIONS_FOR.as_secs() / 3600
+                    );
+                    removed.push(path);
+                }
                 Err(error) => eprintln!("lina-core: removing {}: {error}", path.display()),
             }
         }
     }
     // An error here means the folder still holds a file, or an engine wrote in it since the pass began.
     if newest <= limit {
-        let _ = fs::remove_dir(folder);
+        let _ = remove_session_dir(folder);
     }
 }
+
+/// Removes an expired session file, restoring owner write permission on its folder if an interrupted engine left it locked.
+fn remove_session_file(folder: &Path, path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            make_dir_writable(folder);
+            fs::remove_file(path)
+        }
+        other => other,
+    }
+}
+
+/// Removes an empty expired session folder, restoring owner write permission on its parent if needed.
+fn remove_session_dir(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            if let Some(parent) = folder.parent() {
+                make_dir_writable(parent);
+            }
+            fs::remove_dir(folder)
+        }
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn make_dir_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn make_dir_writable(_dir: &Path) {}
 
 fn last_write(path: &Path) -> io::Result<i64> {
     let meta = fs::symlink_metadata(path)?;
@@ -405,6 +450,54 @@ mod tests {
 
     struct TempDir(PathBuf);
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    /// A file of an engine session last written `ago` before now.
+    fn engine_file(home: &Path, name: &str, ago: Duration) -> PathBuf {
+        let path = home.join(policy::ENGINE).join(ENGINE_SESSIONS).join("conversation-1").join("local").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "MADE-UP-NOTE").unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(SystemTime::now() - ago).unwrap();
+        path
+    }
+
+    /// Lets the hourly loop run what is due, on the real clock: the sweep's file work runs off the runtime.
+    async fn settle() {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_session_files_are_checked_every_hour_and_removed_at_the_first_check_past_a_day() {
+        let home = TempDir(std::env::temp_dir().join(format!("lina-removal-test-{}", Uuid::new_v4())));
+        let day = ENGINE_SESSIONS_FOR;
+        let old = engine_file(&home.0, "old.log", day + Duration::from_secs(60));
+        let fresh = engine_file(&home.0, "fresh.log", Duration::from_secs(60));
+        let looping = tokio::spawn({ let home = home.0.clone(); async move { engine_sessions(&home).await } });
+        settle().await;
+        assert!(!old.exists(), "a file past a day is removed at the first check");
+        assert!(fresh.exists(), "a fresh file stays");
+
+        let next = engine_file(&home.0, "next.log", day + Duration::from_secs(60));
+        tokio::time::advance(Duration::from_secs(59 * 60)).await;
+        settle().await;
+        assert!(next.exists(), "no check runs before the hour is out");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle().await;
+        assert!(!next.exists(), "the next check, an hour after the last, removes it");
+        assert!(fresh.exists());
+        looping.abort();
+    }
+
+    #[tokio::test]
+    async fn the_engine_sessions_sweep_answers_each_file_it_removed() {
+        let home = TempDir(std::env::temp_dir().join(format!("lina-removal-test-{}", Uuid::new_v4())));
+        let old = engine_file(&home.0, "old.log", ENGINE_SESSIONS_FOR + Duration::from_secs(1));
+        let fresh = engine_file(&home.0, "fresh.log", ENGINE_SESSIONS_FOR - Duration::from_secs(60));
+        assert_eq!(sweep_engine_sessions(&home.0, unix(SystemTime::now())).await, vec![old]);
+        assert!(fresh.exists());
+    }
 
     #[tokio::test]
     async fn prune_staged_dirs_removes_old_orphans_and_preserves_live_or_fresh_ones() {

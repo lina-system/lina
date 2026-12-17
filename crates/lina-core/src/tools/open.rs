@@ -1,4 +1,4 @@
-//! open: paged text reader for search-hit references (`msg:`, `sum:`, `line:`, `page:`, `goal:`, `todo:`, `decision:`, `file:`).
+//! open: paged text reader for search-hit references (`msg:`, `chan:`, `sum:`, `line:`, `page:`, `goal:`, `todo:`, `decision:`, `file:`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,6 +10,8 @@ use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::{self, RunId};
+use crate::memory::reads;
+use crate::memory::trust;
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -22,6 +24,9 @@ const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZO
         concat(coalesce(author, speaker_ref, speaker),
                CASE WHEN source = 'messages' THEN ' in ' || conversation_id END) AS origin
     FROM talk.messages WHERE uid = $1 AND forgotten_at IS NULL";
+
+const CHANNEL: &str =
+    "SELECT date, text, length, origin FROM memory.open_channel_message($1, $2, $3)";
 
 const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
@@ -45,13 +50,21 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
         ARRAY(SELECT 'msg:' || m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
-              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id),
+              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id)
+            || memory.line_channel_refs(l.line_id),
         coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
         l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
         l.contested_with
     FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
     WHERE l.line_id = $1";
+
+const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        'external'::text AS grade, substr(checked.text, $2 + 1, $3) AS text, length(checked.text) AS length, s.origin
+    FROM memory.spans AS p
+    JOIN memory.sources AS s USING (source_id)
+    CROSS JOIN LATERAL memory.read_span(p.span_id) AS checked
+    WHERE p.span_id = $1 AND checked.state = 'ok' AND memory.span_readable(p.span_id)";
 
 const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
         p.agent_id = '*' AS is_shared,
@@ -92,14 +105,15 @@ const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"
 
 const TITLED: &str =
     "SELECT goal_id FROM goals.goals WHERE title = $1 ORDER BY created_at, goal_id";
-const REFS: &str =
-    "msg:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
+const REFS: &str = "msg:..., chan:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
 
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Message(&'a str),
+    Channel(i64),
     Summary(i64),
     Line(i64),
+    Span(i64),
     Page(&'a str),
     Goal(Uuid),
     Title(&'a str),
@@ -113,8 +127,10 @@ impl<'a> Target<'a> {
         let (prefix, rest) = reference.split_once(':')?;
         match prefix {
             "msg" => Some(Self::Message(rest)),
+            "chan" => rest.parse().ok().map(Self::Channel),
             "page" => Some(Self::Page(rest)),
             "line" => rest.parse().ok().map(Self::Line),
+            "span" => rest.parse().ok().map(Self::Span),
             "sum" => rest.parse().ok().map(Self::Summary),
             "decision" => rest.parse().ok().map(Self::Decision),
             "todo" => Uuid::parse_str(rest).ok().map(Self::Todo),
@@ -122,17 +138,19 @@ impl<'a> Target<'a> {
                 let id = rest.trim();
                 Some(Uuid::parse_str(id).map_or(Self::Title(id), Self::Goal))
             }
-            "file" => {
-                let (run, name) = rest.split_once('/')?;
-                Some(Self::File(Uuid::parse_str(run).ok()?, name))
-            }
+            "file" => file_ref(rest).map(|(run, name)| Self::File(run, name)),
             _ => None,
         }
     }
 }
 
+pub(super) fn file_ref(rest: &str) -> Option<(Uuid, &str)> {
+    let (run, name) = rest.split_once('/')?;
+    Some((Uuid::parse_str(run).ok()?, name))
+}
+
 #[derive(Clone)]
-struct Disk {
+pub(super) struct Disk {
     home: PathBuf,
     forge: Option<Arc<Git>>,
 }
@@ -142,7 +160,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         home: needs.services.home.clone(),
         forge: needs.services.forge.clone(),
     };
-    let ctx = (needs.turn.agent.clone(), needs.services.store.clone(), disk);
+    let ctx = (
+        needs.turn.agent.clone(),
+        needs.turn.id,
+        needs.services.store.clone(),
+        disk,
+    );
     let desc = format!(
         "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
@@ -157,11 +180,19 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         |args| arg_str(args, "ref").to_owned(),
         ctx,
-        |(agent, store, disk), args, _| async move { open(&store, &agent, &disk, &args).await },
+        |(agent, turn, store, disk), args, _| async move {
+            open(&store, &agent, reads::Target::Turn(turn), Some(&disk), &args).await
+        },
     );
 }
 
-async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Result<Value, Value> {
+pub(super) async fn open(
+    store: &Store,
+    agent: &AgentId,
+    receipt: reads::Target,
+    disk: Option<&Disk>,
+    args: &Value,
+) -> Result<Value, Value> {
     let reference = arg_str(args, "ref").trim();
     let target = Target::parse(reference).ok_or_else(|| {
         err(format!(
@@ -174,6 +205,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
         .filter(|&n| n >= 0)
         .ok_or_else(|| err("at must be a character position, 0 or more."))?;
     if let Target::File(run, name) = target {
+        let disk = disk.ok_or_else(|| err("Pass a search hit."))?;
         return file(store, agent, disk, reference, (run, name), at).await;
     }
     Ok(scoped_tx(store, agent, async |tx| {
@@ -191,8 +223,10 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
         let reference = resolved.as_deref().unwrap_or(reference);
         let row = match target {
             Target::Message(uid) => tx.query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS]).await?,
+            Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Summary(id) => tx.query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
@@ -200,13 +234,29 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
             Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
         }
         .ok_or_else(|| err(format!("{reference} is not readable.")))?;
+        match target {
+            Target::Line(id) => reads::record_lines(tx, receipt, "open", &[id]).await?,
+            Target::Span(id) => reads::record_span(tx, receipt, "open", id).await?,
+            _ => {}
+        }
         let text: String = row.get("text");
         let end = at + text.chars().count() as i32;
         let next = (end < row.get::<_, i32>("length")).then_some(end);
         let mut answer = match target {
             Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
+            Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": text, "next": next}),
             Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
-            Target::Line(_) => line_open(reference, &row, &text, next),
+            Target::Line(id) => {
+                let verdict = if row.get::<_, &str>("state") == "contested"
+                    && let Some(partner) = row.get::<_, Option<i64>>("contested_with")
+                {
+                    trust::verdicts(tx, &[(id, partner)]).await?.remove(&id)
+                } else {
+                    None
+                };
+                line_open(reference, &row, &text, next, verdict.as_ref())
+            }
+            Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next}),
             Target::Page(_) => {
                 let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": text, "next": next});
                 if let Some(other) = row.get::<_, Option<String>>("other") {
@@ -227,7 +277,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
             answer["external"] = json!(quoted::block(&q));
             answer.as_object_mut().expect("an answer is an object").remove("text");
         }
-        Ok(answer)
+        Ok(crate::permissions::redact::stored_json(&answer))
     }).await)
 }
 
@@ -272,7 +322,13 @@ async fn file(
     )
 }
 
-fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {
+fn line_open(
+    reference: &str,
+    row: &tokio_postgres::Row,
+    text: &str,
+    next: Option<i32>,
+    verdict: Option<&trust::Verdict>,
+) -> Value {
     let state: String = row.get("state");
     let mut line = json!({
         "ref": reference, "kind": "line", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1),
@@ -292,7 +348,11 @@ fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Optio
             line["end_reason"] = json!(row.get::<_, Option<String>>("end_reason"));
         }
         "contested" => {
-            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")))
+            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")));
+            if let Some(verdict) = verdict {
+                line["trusted"] = verdict.trusted_ref().map_or(Value::Null, |t| json!(t));
+                line["trust_reason"] = json!(verdict.reason);
+            }
         }
         _ => {}
     }

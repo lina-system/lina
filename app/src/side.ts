@@ -1,6 +1,10 @@
 export type SideItem =
   | { readonly kind: "agent" }
+  | { readonly kind: "agent-settings" }
+  | { readonly kind: "notebook" }
+  | { readonly kind: "entry"; readonly id: string }
   | { readonly kind: "activity" }
+  | { readonly kind: "automation"; readonly id: string }
   /** A goal, a to-do, or a card: the one item screen. */
   | { readonly kind: "item"; readonly id: string }
   | { readonly kind: "report"; readonly id: string; readonly version?: number }
@@ -14,8 +18,10 @@ const AGENT_PAGE: SideItem = { kind: "agent" };
 export function sameSide(a: SideItem | undefined, b: SideItem | undefined): boolean {
   if (!a || !b || a.kind !== b.kind) return a === b;
   switch (a.kind) {
+    case "entry":
+    case "automation":
     case "item":
-      return a.id === (b as typeof a).id;
+      return b.kind === a.kind && a.id === b.id;
     case "report":
       return a.id === (b as typeof a).id && a.version === (b as typeof a).version;
     case "result":
@@ -26,6 +32,7 @@ export function sameSide(a: SideItem | undefined, b: SideItem | undefined): bool
 }
 
 export function under(item: SideItem): SideStack {
+  if (item.kind === "entry") return [AGENT_PAGE, { kind: "notebook" }, item];
   return item.kind === "agent" ? [AGENT_PAGE] : [AGENT_PAGE, item];
 }
 
@@ -34,6 +41,7 @@ export function opened(stack: SideStack, item: SideItem, from: "chat" | "panel")
   const top = stack[stack.length - 1];
   if (sameSide(top, item)) return stack;
   if (item.kind === "agent") return [AGENT_PAGE];
+  if (top.kind === "result" && item.kind === "result") return [...stack.slice(0, -1), item];
   if (top.kind === "report" && item.kind === "report" && top.id === item.id) return [...stack.slice(0, -1), item];
   return [...stack, item];
 }

@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isEnoent } from "@oh-my-pi/pi-utils";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+import { isEnoent } from "@lina-engine/utils";
+import { LRUCache } from "@lina-engine/utils/lru";
 import localDoc from "../prompts/internal-urls/local.md" with { type: "text" };
 import { AgentRegistry } from "../registry/agent-registry";
 import {
@@ -169,7 +169,13 @@ function listCompletionFiles(localRoot: string): Promise<string[]> {
 }
 
 async function buildListing(url: InternalUrl, localRoot: string): Promise<InternalResource> {
-	const files = await listFilesRecursively(localRoot);
+	let files: string[];
+	try {
+		files = await listFilesRecursively(localRoot);
+	} catch (error) {
+		if (!isEnoent(error)) throw error;
+		files = [];
+	}
 	const listing = files.length === 0 ? "(empty)" : files.map(file => `- [${file}](local://${file})`).join("\n");
 	const content =
 		`# Local\n\n` +
@@ -349,19 +355,19 @@ type ResolvedLocalTarget =
  */
 async function resolveLocalTarget(url: InternalUrl, opts: LocalProtocolOptions): Promise<ResolvedLocalTarget> {
 	const localRoot = path.resolve(resolveLocalRoot(opts));
-	await fs.mkdir(localRoot, { recursive: true });
+	const relativePath = extractRelativePath(url);
 
 	let resolvedRoot: string;
 	try {
 		resolvedRoot = await fs.realpath(localRoot);
 	} catch (error) {
-		if (isEnoent(error)) {
-			throw new Error("Unable to initialize local:// root");
+		if (!isEnoent(error)) throw error;
+		if (!relativePath) {
+			return { kind: "listing", root: localRoot };
 		}
-		throw error;
+		throw new Error(`Local file not found: ${url.href}`);
 	}
 
-	const relativePath = extractRelativePath(url);
 	const targetPath = relativePath ? path.resolve(resolvedRoot, relativePath) : resolvedRoot;
 	ensureWithinRoot(targetPath, resolvedRoot, "local", url.href);
 

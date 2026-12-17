@@ -162,11 +162,18 @@ async fn work_list_spans_truncation_held_and_watcher() {
                 .unwrap()
         );
         let (ogl, dgl) = (view_line(&st, open_g).await, view_line(&st, done_g).await);
-        let r = rs! { wl(&[("call_open", json!({})), ("call_span", json!({"closed_days": 1, "done_days": 1}))]), says("Noted.") };
+        let r = rs! { call1("call_lookup", "tool_search", json!({"query": "work_list"})), wl(&[("call_open", json!({})), ("call_span", json!({"closed_days": 1, "done_days": 1}))]), says("Noted.") };
         let (m, core) = run(&db, r);
         say(&core, "What is open?").await;
         let sent = m.requests();
-        assert_eq!(tool_desc(&sent[0].body, "work_list"), SENTENCE);
+        let lookup = str_in(&sent, "call_lookup");
+        let schema: Value = serde_json::from_str(&lookup)
+            .unwrap_or_else(|_| panic!("tool_search returned {lookup}"));
+        assert_eq!(schema["description"], SENTENCE);
+        assert!(
+            sent.iter()
+                .all(|r| r.body["tools"] == sent[0].body["tools"])
+        );
         let (open, span) = (res_in(&sent, "call_open"), res_in(&sent, "call_span"));
         let open_line = todo_line(
             open_td,
@@ -332,7 +339,7 @@ async fn work_search_from_another_agent_finds_the_goal_the_todo_and_the_decision
             lacks! { sys(r); TOK };
         }
     };
-    let r = rs! { rcall!("call_goal", goal_open {"title": TOK, "purpose": "the bed should last", "direction": "hold it"}), rcall!("call_todo", todo_open {"what": TOK, "why": "needed"}), says("Opened.") };
+    let r = rs! { rcall!("call_goal", goal_open {"title": TOK, "purpose": "the bed should last", "direction": "hold it", "how": "proceed"}), rcall!("call_todo", todo_open {"what": TOK, "why": "needed"}), says("Opened.") };
     let (db, m1, c1) = start_agents("talk_work_search", &["alpha", "beta"], r);
     say(&c1, "Open a goal and a to-do.").await;
     assert_eq!(m1.requests().len(), 3);

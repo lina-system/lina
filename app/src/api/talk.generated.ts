@@ -4,6 +4,45 @@
  */
 
 export interface paths {
+    "/agents/{agent}/notebook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        /** @description Lab notebook entries in reverse order of opening. */
+        get: operations["listNotebookEntries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent}/notebook/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One entry of the agent's lab notebook with its tries, oldest first. */
+        get: operations["getNotebookEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk": {
         parameters: {
             query?: never;
@@ -64,6 +103,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        /** @description Preview up to twelve recent web pages saved by this agent. This reads stored text only and sends no message. */
+        get: operations["listTalkSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/stop": {
         parameters: {
             query?: never;
@@ -75,6 +133,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description With message_id, stop the pending reply opened by that user message and its current queue. A stale, empty or unknown target does nothing. Omitting message_id stops all turns for the agent. */
         post: operations["stopAgentTalk"];
         delete?: never;
         options?: never;
@@ -93,6 +152,7 @@ export interface paths {
         };
         get: operations["itemTalkHistory"];
         put?: never;
+        /** @description A reply to a clarification is queued only while that question is shown and open. A fresh reply to a closed question returns 409 not_open without posting. Read the original item for its outcome. Repeating an accepted id returns duplicate. */
         post: operations["talkWithItemAgent"];
         delete?: never;
         options?: never;
@@ -110,6 +170,26 @@ export interface paths {
         get: operations["listNotices"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notices/{id}/mail-recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Only a registered owner device can request a retry of this notice's held mail read. The attempt expires after five minutes. */
+        get: operations["mailRecoveryQuestion"];
+        put?: never;
+        /** @description The same owner device may confirm one read. A failed read leaves the account on hold. */
+        post: operations["retryHeldMailRead"];
         delete?: never;
         options?: never;
         head?: never;
@@ -157,8 +237,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The core never takes the bytes. */
+        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The bytes go to the signed address and never in a message. */
         post: operations["askTalkFileUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/talk/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read visible chat messages. The search text stays out of the URL. Returns up to 50 matches, newest first. */
+        post: operations["searchTalk"];
         delete?: never;
         options?: never;
         head?: never;
@@ -172,12 +269,14 @@ export interface components {
         AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
+            /** @description Opening message ID to stop while waiting for one answer after a model limit resets. Absent when no wait can be cancelled. */
+            awaiting_reset?: string;
             messages: {
                 answers?: string;
                 /** @enum {string} */
                 cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
                 /** @enum {string} */
-                code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share";
+                code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good";
                 content: string;
                 data?: {
                     [key: string]: unknown;
@@ -190,6 +289,7 @@ export interface components {
                 }[];
                 id: string;
                 kind_label?: components["schemas"]["KindLabel"];
+                outcome?: components["schemas"]["GoalOutcome"];
                 /** @description On the owner's message only: its pictures, files and references in the order they were sent. Its text is text and its forwarded text is on its own row. Absent on a message stored before the core kept them. */
                 parts?: components["schemas"]["MessagePart"][];
                 question?: {
@@ -212,6 +312,8 @@ export interface components {
                 /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
                 text?: string;
                 timestamp: number | null;
+                /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
+                to_goal?: boolean;
                 tools?: components["schemas"]["UsedTool"][];
                 words?: components["schemas"]["ApprovalWords"];
             }[];
@@ -225,7 +327,7 @@ export interface components {
             data: {
                 agent: string;
                 /** @enum {string} */
-                delivery?: "steered" | "queued" | "duplicate";
+                delivery?: "steered" | "queued" | "duplicate" | "routed";
                 message_id?: components["schemas"]["SentMessageId"];
                 session_id: string;
             };
@@ -289,6 +391,47 @@ export interface components {
             session_id: string;
             ts: number;
         };
+        /** @description On the owner's message a goal's turn read: what came of its instruction in that goal (lina#827), with the attempts of the messages that retry it or that it retries. Read from what the store holds, never from the words. Saved is not done: a task is in results only once its newest run was verified and its files are kept. No tool, argument or result of a call is shown. */
+        GoalOutcome: {
+            /** @description Each goal turn that read the instruction, in order, and how it ended: a failed or interrupted attempt is not one that finished. */
+            attempts: {
+                /** @enum {string} */
+                state: "queued" | "running" | "complete" | "failed" | "interrupted";
+            }[];
+            /** Format: uuid */
+            goal: string;
+            /** @description The tasks among those added whose newest run was proven or accepted and keeps files, with the names of those files. */
+            results: {
+                files: string[];
+                n: number;
+                title: string;
+            }[];
+            /** @description The plan changes those turns saved in the goal. */
+            saved: {
+                added: {
+                    n: number;
+                    title: string;
+                }[];
+                /** @description How many decisions they recorded. */
+                decided: number;
+                dropped: number[];
+            };
+            /** @description Some call of an attempt may or may not have run: neither saved nor not saved can be said of it. */
+            uncertain: boolean;
+        };
+        /** @description Only on a new, explicitly addressed goal message with id from an owner device. The file is saved UTF-8 text up to 16 KiB. The core verifies its current Desk access identity and blob, and pins the commit. Reuse the same id on transport retry. */
+        GoalSourceSelection: {
+            file: {
+                path: string;
+                repo: string;
+            };
+            /** Format: uuid */
+            goal: string;
+            /** @description file from the Desk access read */
+            identity: string;
+            /** @description Desk file ETag without quotes */
+            version: string;
+        };
         KindLabel: string;
         MessageFile: {
             media_type: string;
@@ -309,15 +452,26 @@ export interface components {
              */
             type: "image";
         };
-        MessagePart: components["schemas"]["MessageImage"] | components["schemas"]["MessageScreenCapture"] | components["schemas"]["MessageFile"] | components["schemas"]["MessageReference"];
+        MessagePart: components["schemas"]["MessageImage"] | components["schemas"]["MessageScreenCapture"] | components["schemas"]["MessageFile"] | components["schemas"]["MessageReference"] | components["schemas"]["MessagePasted"];
+        MessagePasted: {
+            preview?: string | null;
+            source?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "pasted";
+        };
         MessageRef: {
             id: string;
             /** @enum {string} */
-            kind: "item" | "report";
+            kind: "item" | "report" | "view";
+            /** @description For a view: its title when the card was written. The card opens the newest definition. */
+            title?: string;
         };
         MessageReference: {
             /** @enum {string} */
-            kind: "file" | "url";
+            kind: "file" | "url" | "view";
             target: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -346,6 +500,45 @@ export interface components {
             };
             /** @enum {string} */
             event: "message.started";
+        };
+        NotebookDetail: {
+            entry: components["schemas"]["NotebookEntry"];
+            tries: components["schemas"]["NotebookTry"][];
+        };
+        NotebookEntries: {
+            entries: components["schemas"]["NotebookEntry"][];
+        };
+        NotebookEntry: {
+            agent: string;
+            /** @description The result line the agent predicted when it opened the entry. */
+            expected: string;
+            /** Format: uuid */
+            id: string;
+            idea: string;
+            /** Format: date-time */
+            opened_at: string;
+            /** @enum {string} */
+            verdict: "kept" | "dropped" | "open";
+            /**
+             * Format: date-time
+             * @description When the agent opened the entry or last changed its verdict.
+             */
+            verdict_at: string;
+        };
+        NotebookTry: {
+            /** @description What changed since the agent dropped the idea. */
+            changed: string | null;
+            /** @description One line checked against the source at read time. */
+            measured: string;
+            method: string;
+            source_id: string;
+            /** @enum {string} */
+            source_kind: "web_page" | "file" | "tool_result" | "pasted_text" | "channel_message";
+            span_id: string;
+            /** Format: date-time */
+            tried_at: string;
+            /** Format: uuid */
+            turn_id: string;
         };
         Notice: {
             agent: string;
@@ -402,7 +595,7 @@ export interface components {
         };
         /** @description The id the history gives the message. A message sent with a client-made id has the message id agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, and that is the id of its history entry, so a client that made the id knows the entry without asking. A message sent without an id gets a message id the client learns from talk.started. */
         SentMessageId: string;
-        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded, and a core with no large-file store refuses it with 503 large_files_off. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
+        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
         TalkFile: components["schemas"]["TalkFileInline"] | components["schemas"]["TalkFileStored"];
         TalkFileAsk: {
             sha256: string;
@@ -458,10 +651,22 @@ export interface components {
             /** @description A data URL, data:image/<type>;base64,<data>. */
             url: string;
         };
-        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"];
+        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"] | components["schemas"]["TalkPasted"];
+        TalkPasted: {
+            /** @description Optional origin label for the pasted text. */
+            source?: string;
+            /** @description Text the person pasted from another source. Marked by the client so the core delivers it as quoted outside data, separate from the person's own words. */
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "pasted";
+        };
+        /** @description A file of the agent, a web address, or a view (lina#26) by its id: the view the message is about. A view is named to its owning agent, in the ordinary conversation of that agent. */
         TalkReference: {
             /** @enum {string} */
-            kind: "file" | "url";
+            kind: "file" | "url" | "view";
             target: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -478,6 +683,9 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            /** @description For a goal message, send the agent ID selected with the goal in the URL. Keep both values on every retry. A new message returns 409 goal_unavailable without posting if the goal is no longer open or belongs to another agent. A repeat of an ID already accepted for this agent and goal returns duplicate even after the goal closes or moves. If omitted, the server can check the destination only from its first lookup for this request. Omit for ordinary chat and to-do replies. */
+            expected_agent?: string;
+            goal_source?: components["schemas"]["GoalSourceSelection"];
             /**
              * Format: uuid
              * @description A UUID the client makes for this message, once, and sends again unchanged when it retries after no answer. A request whose id the core already took for this agent posts nothing: it answers 200 with talk.started carrying the first request's message_id and delivery duplicate, then done, and the client reads the outcome from the history. The message id of a message sent with an id is agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, also for a message steered into a running turn. A request with no id is a new message each time. An id that is not a UUID is refused with 400 invalid_talk_body. An id that already names a turn or a message of something else is refused with 409 id_in_use, and nothing is stored.
@@ -485,6 +693,13 @@ export interface components {
             id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
+            /**
+             * Format: uuid
+             * @description The id of an earlier message of the person's in the same conversation, which this new message tries again (lina#827): one instruction with it. A goal's turn that reads the new message is told what every earlier attempt at that instruction saved, and its plan does not add again a task an attempt saved under the same title, nor a decision of the same words. Without retry_of a message is a new instruction, whatever its words. A message with retry_of is never steered into a running turn. A retry_of that names no message of the person's in this conversation is refused with 409 retry_of_unknown, and nothing is stored.
+             */
+            retry_of?: string;
+            /** @description One reference from listTalkSources. Only for agent chat with typed text and no forwarded parts. The server checks the source again before queuing the message. A missing or changed source returns 422 source_unavailable without posting. */
+            source_quote?: string;
         };
         TalkScreenCapture: {
             /**
@@ -495,6 +710,27 @@ export interface components {
             /** @description A data URL of the client's screen, data:image/<type>;base64,<data>. */
             url: string;
         };
+        TalkSearch: {
+            matches: {
+                agent: string;
+                id: components["schemas"]["SentMessageId"];
+                preview: string;
+                /** Format: uuid */
+                session_id: string;
+                /** @description Unix time in seconds. */
+                timestamp: number;
+            }[];
+        };
+        TalkSource: {
+            /** @description The masked text to quote, up to 600 characters. */
+            excerpt: string;
+            origin: string;
+            /** @description Opaque reference for this agent and page. Select the page again after a server restart. */
+            reference: string;
+            /** @description The first line of the saved text, up to 80 characters. */
+            title: string;
+        };
+        TalkSources: components["schemas"]["TalkSource"][];
         TalkText: {
             text: string;
             /**
@@ -510,7 +746,7 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
-            /** @description PUT the bytes here. */
+            /** @description PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no session token to either. */
             url: string;
         };
         ToolEvent: {
@@ -525,7 +761,7 @@ export interface components {
             event: "tool.started" | "tool.completed" | "tool.failed";
         };
         /** @enum {string} */
-        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "other";
+        ToolStep: "searching_the_web" | "reading_a_page" | "running_a_command" | "reading_a_file" | "writing_a_file" | "todo_list" | "goal" | "memory" | "report" | "asking_the_person" | "making_a_view" | "opening_a_view" | "changing_a_view" | "removing_a_view" | "other";
         UsedTool: {
             call_id: string;
             found?: components["schemas"]["Found"];
@@ -560,6 +796,71 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listNotebookEntries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookEntries"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_agent. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getNotebookEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotebookDetail"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_agent or unknown_notebook_entry. An entry owned by another agent also returns unknown_notebook_entry. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     agentTalkHistory: {
         parameters: {
             query?: never;
@@ -692,9 +993,35 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
         };
     };
-    stopAgentTalk: {
+    listTalkSources: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkSources"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+        };
+    };
+    stopAgentTalk: {
+        parameters: {
+            query?: {
+                /** @description Opening talk.started message_id or the first running user message id in history. */
+                message_id?: string;
+            };
             header?: never;
             path: {
                 agent: string;
@@ -790,6 +1117,73 @@ export interface operations {
             };
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    mailRecoveryQuestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        attempt: string;
+                        question: string;
+                    };
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    retryHeldMailRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    attempt: string;
+                    /** @enum {boolean} */
+                    retry: true;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        recovered: true;
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -903,15 +1297,33 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Code large_files_off: the core runs with no large-file store. */
-            503: {
+        };
+    };
+    searchTalk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    query: string;
+                };
+            };
+        };
+        responses: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["TalkSearch"];
                 };
             };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
         };
     };
 }

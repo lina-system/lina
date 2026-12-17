@@ -377,6 +377,78 @@ async fn a_search_finds_the_new_line_and_not_the_replaced_or_ended_one_on_either
 }
 
 #[tokio::test]
+async fn ended_replaced_and_forgotten_lines_nearer_at_2048_do_not_hide_a_current_or_contested_line()
+{
+    let c = Ctx::open("line_states_search_2048").await;
+    let person = said(&c.o, "alpha:person").await;
+    let gone = said(&c.o, "alpha:gone").await;
+    let ins = "INSERT INTO memory.lines (page_slug, at, grade, text, state, ended_at, end_reason) SELECT $1, current_date, 'agent', 'the canoe was at mooring ' || n, 'ended', now(), 'moved' FROM generate_series(1, 50) AS n";
+    run(&c.o, ins, &[&c.p]).await;
+    let (_, old) = c.rem("the canoe is in the shed", person, None, None).await;
+    let (_, live) = c
+        .rem("the canoe is on the trailer", person, Some(old), None)
+        .await;
+    let forgotten = c
+        .add("the boathouse key hangs by the door", gone)
+        .await
+        .unwrap();
+    let tuesday = c.add("the regatta is on tuesday", person).await.unwrap();
+    let friday = c
+        .add("the race was booked for friday morning", person)
+        .await
+        .unwrap();
+    c.contest(tuesday, friday, person).await;
+    // Cosine distance `d` from the query (axis 1), the rest along an axis of the line's own. Every hidden line is
+    // nearer than every shown one, and there are more of them than the leg's limit of 50.
+    let at = |d: f64| {
+        format!(
+            "(SELECT array_agg(CASE WHEN n = 1 THEN {} WHEN n = l.line_id % 2000 + 2 THEN {} ELSE 0 END::real ORDER BY n)::vector FROM generate_series(1, 2048) AS n)",
+            1.0 - d,
+            (1.0 - (1.0 - d).powi(2)).sqrt()
+        )
+    };
+    exec(&c.a, &format!(
+        "SELECT memory.put_vector('line', l.line_id, 'm', CASE l.line_id WHEN {live} THEN {} WHEN {tuesday} THEN {} WHEN {friday} THEN {} ELSE {} END, md5(l.text)) FROM memory.lines AS l",
+        at(0.01), at(0.02), at(0.03), at(0.001)
+    )).await;
+    exec(
+        &c.o,
+        &format!("UPDATE talk.messages SET forgotten_at = now() WHERE message_id = {gone}"),
+    )
+    .await;
+    check! {
+        c.state(old).await.0 => "replaced";
+        count_of(&c.o, "SELECT count(*) FROM memory.embeddings_2048 WHERE kind = 'line'", &[]).await => 55;
+        count_of(&c.o, &format!("SELECT count(*) FROM memory.embeddings_2048 WHERE item_id = {forgotten}"), &[]).await => 1;
+    }
+    let query = "(SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 2048) AS n)";
+    let search = format!(
+        "SELECT ref FROM memory.search(ARRAY['nothing'], {query}, 'm', 50) WHERE kind = 'line'"
+    );
+    let leg = format!(
+        "EXPLAIN SELECT item_id FROM memory.embeddings_2048 ORDER BY embedding <=> {query}::halfvec(2048) LIMIT 50"
+    );
+    for (setting, indexed) in [
+        ("SET enable_seqscan = off; SET enable_indexscan = on", true),
+        ("SET enable_seqscan = on; SET enable_indexscan = off", false),
+    ] {
+        exec(&c.a, setting).await;
+        exec(&c.o, setting).await;
+        let plan = query_strs(&c.o, &leg).await.join("\n");
+        assert_eq!(plan.contains("embeddings_2048_hnsw"), indexed, "{plan}");
+        assert_eq!(
+            query_strs(&c.a, &search).await,
+            [
+                format!("line:{live}"),
+                format!("line:{tuesday}"),
+                format!("line:{friday}")
+            ],
+            "{setting}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fifty_ended_lines_nearer_in_meaning_do_not_hide_a_current_line() {
     let c = Ctx::open("line_states_search_nearest").await;
     let person = said(&c.o, "alpha:person").await;

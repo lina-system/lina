@@ -1,11 +1,24 @@
 //! Memory domain: pages, briefings, channel intake, linking, refinement, and sources.
 
-pub(crate) mod briefing;
+pub(crate) mod admission;
+pub mod briefing;
 pub(crate) mod channel_notice;
+pub(crate) mod corrections;
 pub mod keep;
+pub mod learn;
+pub(crate) mod mail_period;
+pub(crate) mod notebook;
+pub mod ontology;
 pub mod pages;
 pub mod people;
+pub mod readers;
+pub mod reads;
+pub(crate) mod recall;
+pub mod reembed;
 pub(crate) mod refine;
+pub mod routine_outputs;
+pub(crate) mod source_times;
 pub(crate) mod sources;
+pub mod trust;
 
 pub use channel_notice::channel_notices;

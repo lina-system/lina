@@ -12,8 +12,8 @@
  * line and file it processes. Path segments and placeholders share the index space:
  * `name: "Probe"` → `PLACEHOLDER_7` and `agent://Probe` → `agent://seg7`.
  */
-import { editErrorKinds } from "@oh-my-pi/pi-natives";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { editErrorKinds } from "@lina-engine/natives";
+import { isRecord, logger } from "@lina-engine/utils";
 import { getBundledAgentsMap } from "../task/agents";
 import { BUILTIN_TOOL_NAMES, isMCPToolName } from "../tools/builtin-names";
 import { lexShellCommand } from "../tools/shell-tokenize";
@@ -111,6 +111,7 @@ const FIELD_RULES: Record<string, Rule> = {
 		"isolated",
 		"streamIndex",
 		"errorStatus",
+		"gatewayStatus",
 		"errorId",
 		"requestBodyReadTimeoutFullReplay",
 		"errorFromAgentLoop",
@@ -270,6 +271,7 @@ const FIELD_RULES: Record<string, Rule> = {
 		"perCallModelIdentity",
 		"upstreamProvider",
 		"upstreamModel",
+		"responseModel",
 		"advisor",
 		"selector",
 		"resolvedModelIdentity",
@@ -285,6 +287,7 @@ const FIELD_RULES: Record<string, Rule> = {
 		"toolCallId",
 		"call_id",
 		"responseId",
+		"sentRequestId",
 		"firstKeptEntryId",
 		"providerReplayThroughEntryId",
 		"inheritedThroughEntryId",

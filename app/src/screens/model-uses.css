@@ -1,0 +1,30 @@
+.model-uses { container-type: inline-size; }
+.model-use-fields {
+  display: grid;
+  grid-template-columns: 8em minmax(0, 1fr) 7em;
+  align-items: center;
+  /* WebKit draws a desktop select at its own height, so the row holds the settings floor itself. */
+  min-height: var(--row-tall);
+  padding: calc(var(--gap) / 2) var(--gap);
+  gap: calc(var(--gap) / 2);
+}
+.model-use-fields select {
+  min-width: 0;
+  min-height: var(--touch-min);
+  padding-inline: calc(var(--gap) / 2);
+  font: inherit;
+  font-size: var(--text-field);
+  text-overflow: ellipsis;
+  background: var(--bg);
+  color: var(--label);
+  border: var(--field-line-width) solid var(--field-line);
+  border-radius: var(--r-ctl);
+}
+.model-use-fields select:disabled { color: var(--label-2); border-color: var(--separator); }
+.model-use-actions { display: flex; justify-content: flex-end; gap: var(--gap); padding-inline: var(--gap); }
+.model-use-actions button { min-height: var(--touch-min); min-width: var(--touch-min); }
+.model-use-name { overflow-wrap: anywhere; text-align: end; }
+@container (max-width: 30em) {
+  .model-use-fields { grid-template-columns: minmax(0, 1fr) 7em; }
+  .model-use-fields > span { grid-column: 1 / -1; font-size: var(--text-small); }
+}

@@ -3,8 +3,8 @@ import {
 	buildParams,
 	type OpenAIResponsesOptions,
 	streamOpenAIResponses,
-} from "@oh-my-pi/pi-ai/providers/openai-responses";
-import { stream as streamModel, streamSimple } from "@oh-my-pi/pi-ai/stream";
+} from "@lina-engine/ai/providers/openai-responses";
+import { stream as streamModel, streamSimple } from "@lina-engine/ai/stream";
 import type {
 	AssistantMessage,
 	Context,
@@ -13,9 +13,9 @@ import type {
 	ProviderSessionState,
 	SimpleStreamOptions,
 	ToolResultMessage,
-} from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+} from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { withEnv } from "./helpers";
 
 type Body = Record<string, unknown>;

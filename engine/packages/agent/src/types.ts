@@ -21,9 +21,9 @@ import type {
 	ToolResultMessage,
 	ToolResultProviderMetadata,
 	TSchema,
-} from "@oh-my-pi/pi-ai";
-import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
-import type { HarmonyAuditEvent } from "@oh-my-pi/pi-ai/utils/harmony-leak";
+} from "@lina-engine/ai";
+import type { Dialect } from "@lina-engine/ai/dialect";
+import type { HarmonyAuditEvent } from "@lina-engine/ai/utils/harmony-leak";
 import type { AppendOnlyContextManager } from "./append-only-context";
 import type { AgentRunCoverage, AgentRunSummary } from "./run-collector";
 import type { InheritedToolDescriptions } from "./inherited-tool-descriptions";
@@ -730,6 +730,16 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	transformAssistantMessagePreservesToolCalls?: boolean;
 
 	/**
+	 * Called on every assistant message the model wrote before it is appended to
+	 * the context or emitted as `message_end`, after its dispatchable tool calls
+	 * were prepared. It may rewrite the tool calls in place: the context, every
+	 * `message_end` consumer such as persistence, and later provider requests keep
+	 * the rewrite, while a prepared call still executes with the arguments it was
+	 * prepared with. Runs even when the turn was aborted, and receives no signal.
+	 */
+	redactToolCalls?: (message: AssistantMessage) => Promise<void>;
+
+	/**
 	 * Called after a tool finishes executing, before `tool_execution_end` and the
 	 * tool-result message are emitted.
 	 *
@@ -780,7 +790,7 @@ export interface ToolCallContext {
 	 * Settles once every earlier call of this batch that `matches` has finished; `undefined` when none does, so a
 	 * tool with nothing to wait for stays synchronous. The calls of one message start together, so a tool whose
 	 * result depends on an earlier call's effect waits here, e.g. a read for the shell commands before it
-	 * (`effectWaitsFor` in `@oh-my-pi/pi-ai` is the shared rule). Never rejects, except under
+	 * (`effectWaitsFor` in `@lina-engine/ai` is the shared rule). Never rejects, except under
 	 * `steerSkipsWaitingCalls` once a steer interrupted the batch, which skips the call; race it against the call's
 	 * abort signal.
 	 */
@@ -980,7 +990,7 @@ export interface AfterToolCallContext {
  *
  * @example
  * ```typescript
- * declare module "@oh-my-pi/agent" {
+ * declare module "@lina-engine/agent-core" {
  *   interface CustomAgentMessages {
  *     artifact: ArtifactMessage;
  *     notification: NotificationMessage;

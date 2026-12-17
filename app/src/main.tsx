@@ -7,6 +7,8 @@ import { registerServiceWorker } from "./pwa";
 import "./design/tokens.css";
 import "./app.css";
 import "./chat.css";
+import "./ui/canon/canon.css";
+import "./views/view.css";
 
 bindKeyboardInset();
 registerServiceWorker();

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import type { Context, Model } from "@oh-my-pi/pi-ai/types";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import type { Context, Model } from "@lina-engine/ai/types";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { captureRequest } from "./helpers/tai4";
 
 const model = getBundledModel("openai", "gpt-4o-mini") as Model<"openai-responses">;

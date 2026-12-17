@@ -47,7 +47,7 @@ function openAlone(item: SideItem): void {
   const shown = parse(window.location.hash);
   if (item.kind === "item") return shown.name === "todos" ? openTodoPanel({ kind: "detail", id: item.id }) : navigate({ name: "item", id: item.id });
   if (item.kind === "report") return navigate({ name: "report", id: item.id, ...(item.version ? { version: item.version } : {}) }, { replace: shown.name === "report" });
-  if (item.kind === "result") navigate({ name: "result", run: item.run, path: item.path });
+  if (item.kind === "result") navigate({ name: "result", run: item.run, path: item.path }, { replace: shown.name === "result" });
 }
 
 export function useOpen(): (item: SideItem) => void {

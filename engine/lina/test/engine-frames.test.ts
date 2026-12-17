@@ -118,7 +118,7 @@ describe("the engine builds the model request from frames alone", () => {
 });
 
 describe("a turn crosses the wire", () => {
-	test("the model request offers every host tool of the open", async () => {
+	test("the model request offers every essential host tool of the open", async () => {
 		const names = ["artifact", "clarify", "open", "plan", "remember", "search", "todo_open"];
 		const engine = await h.open(await makeLayout(), { tools: names.map(name => ({ ...HOST_SEARCH, name })) });
 		engine.send(say("what is up"));
@@ -143,6 +143,7 @@ describe("a turn crosses the wire", () => {
 		expect(usages).toHaveLength(2);
 		expect(usages.at(-1)).toEqual({
 			type: "usage", model: "recorded-model", input: 11, output: 3, cache_read: 0, cache_write: 0,
+			provided: ["input", "output"], measured: true, prompt_tokens: 11,
 			started_at: expect.any(Number), duration_ms: expect.any(Number), first_token_ms: expect.any(Number), failed: false,
 		});
 		expect(engine.framesOf("line").map(f => JSON.parse(String(f.line))).some(l => l.type === "message" && l.message?.role === "user")).toBe(true);
@@ -151,9 +152,26 @@ describe("a turn crosses the wire", () => {
 		expect(h.recorder.chatBodies[1]!.messages.at(-1)).toMatchObject({ role: "tool", content: "The last build passed." });
 	}, 90_000);
 
+	test("the usage frame carries the prompt cache evidence the gateway reported, and only that", async () => {
+		const engine = await h.open(await makeLayout());
+		h.recorder.script({
+			text: "pong",
+			usage: {
+				prompt_tokens: 11, completion_tokens: 3, total_tokens: 14,
+				prompt_tokens_details: { cache_write_tokens: 7 },
+				prompt_cache: { provider: "upstream-a", eligible_prefix_tokens: 9, new_suffix_write_tokens: 0, expires_at: "2030-01-02T03:04:05Z" },
+			},
+		});
+		engine.send(say("ping"));
+		await engine.untilSettled();
+		const [usage] = engine.framesOf("usage");
+		expect(usage).toMatchObject({ cache_write: 7 });
+		expect(usage!.cache).toStrictEqual({ provider: "upstream-a", eligible_prefix_tokens: 9, new_suffix_write_tokens: 0, expires_at: Date.UTC(2030, 0, 2, 3, 4, 5) });
+	}, 90_000);
+
 	test("an argument a host tool's schema does not allow is refused by name, and the call never runs without it", async () => {
 		const parameters = { type: "object", additionalProperties: false, required: ["query"], properties: { query: { type: "string" }, needs: { type: "object", additionalProperties: false, properties: { os: { type: "string" } } } } };
-		const engine = await h.open(await makeLayout(), { tools: [{ name: "search", description: "Searches the notes.", parameters }] });
+		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, parameters }] });
 		h.recorder.script(call("search", { query: "build status", needs: { cpus: 8 } }), call("search", { query: "build status", depth: 2 }), { text: "Both were refused." });
 		engine.send(say("Is the build green?"));
 		const { calls } = await engine.driveTurn({ onCall: f => toolResult(f.id, "The last build passed.") });
@@ -305,8 +323,13 @@ describe("a turn crosses the wire", () => {
 		const engine = await h.open(layout);
 		h.recorder.script(readCall("notes.md"), call("bash", { command: "printf RA; echo W-COMMAND-OUTPUT; exit 3" }), call("bash", { command: "echo later", async: true }), readCall("notes.md"), { text: "Done." });
 		const masked: string[] = [];
-		let results = 0;
-		engine.masks = texts => { masked.push(...texts); return ++results === 4 ? [] : texts.map(t => t.replace(/RAW/g, "MASKED")); };
+		let reads = 0;
+		engine.masks = texts => {
+			masked.push(...texts);
+			// The core answers no text for the second read of the file.
+			if (texts.some(t => t.includes("RAW-FILE-TEXT")) && ++reads === 2) return [];
+			return texts.map(t => t.replace(/RAW/g, "MASKED"));
+		};
 		engine.send(say("read the notes"));
 		await engine.driveTurn();
 		expect(masked.join("\n")).toContain("RAW-FILE-TEXT");
@@ -350,9 +373,10 @@ describe("a turn crosses the wire", () => {
 		};
 		const masked: string[] = [];
 		engine.masks = texts => { masked.push(...texts); return texts.map(t => t.replace(/RAW/g, "MASKED")); };
-		await turn("seq 1 400000");
-		const plan = path.join(path.dirname(await saved("0.log")), "plan.md");
+		// Written before any call, so no pass takes it for a call's write: only being named by a result could mask it.
+		const plan = path.join(layout.engineHome, "sessions", "conversation-1", "local", "plan.md");
 		await Bun.write(plan, "RAW-PLAN-TEXT\n");
+		await turn("seq 1 400000");
 		const long = "printf RA; echo W-LONG-OUTPUT; seq 1 400000; echo see local://plan.md";
 		await turn(long);
 		expect(nthToolJson(h.recorder.chatBodies.length - 1)).toContain("local://1.log");
@@ -365,7 +389,7 @@ describe("a turn crosses the wire", () => {
 		expect(masked.join("\n")).not.toContain("PLAN-TEXT");
 		engine.masks = undefined;
 		await turn(long);
-		expect(await Bun.file(await saved("2.log")).text()).toBe("This output is not kept: the core did not redact it.\n");
+		expect((await listTree(layout.engineHome)).filter(f => f.endsWith(path.join("local", "2.log")))).toEqual([]);
 		expect(await Bun.file(plan).text()).toBe("RAW-PLAN-TEXT\n");
 	}, 120_000);
 
@@ -610,7 +634,7 @@ describe("retry", () => {
 	}, 90_000);
 
 	test("does not run again a tool call that already ran, even one that failed", async () => {
-		const engine = await h.open(await makeLayout(), { tools: [{ name: "search", description: "Searches.", parameters: { type: "object", properties: {} } }] });
+		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, description: "Searches.", parameters: { type: "object", properties: {} } }] });
 		h.recorder.script(call("search"), { status: 503, body: '{"error":{"message":"busy"}}' }, { text: "Done." });
 		engine.send(say("look it up"));
 		const tc = await engine.nextOfType("tool_call");

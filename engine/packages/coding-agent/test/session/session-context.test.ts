@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AssistantMessage } from "@lina-engine/ai";
 import { INTERRUPTED_THINKING_MESSAGE_TYPE } from "../../src/session/messages";
 import {
 	buildSessionContext,

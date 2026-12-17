@@ -93,12 +93,14 @@ async fn unanswered_cards_and_clarify_flows() {
         );
     }
     {
-        let a = json!({"question": "Pay the deposit?", "recommend": "Pay it", "judgement": true});
+        let why = "The hall holds the date only with it.\nIf it does not, the deposit is lost.";
+        let a = json!({"question": "Pay the deposit?", "judgement": true, "reason": why});
         let (_db, _m, core) = start_alpha(
             "unanswered_card_judgement",
             rs! { call1("call_clarify", "clarify", a), says("I asked.") },
         );
-        assert!(left_unanswered(&core).await.1["todo"]["judgement"] == true);
+        let todo = &left_unanswered(&core).await.1["todo"];
+        assert!(todo["judgement"] == true && todo["reason"] == why, "{todo}");
     }
     // 2. Answering as_recommended answers the todo and opens a turn; typing something else lets it go ahead.
     {
@@ -232,6 +234,44 @@ async fn unanswered_cards_and_clarify_flows() {
                 .contains("My answer to \"Keep the old backups after the move?\": Keep them all")
         );
     }
+}
+
+/// A reply typed to a card's notice is the person's own words on that card's open to-do (lina#33): one answer, seen
+/// twice, as the turn of the character's conversation and on the card's detail. A second reply finds it closed.
+#[tokio::test]
+async fn a_reply_to_a_card_s_notice_reaches_the_chat_and_shows_on_the_card() {
+    let (_db, m, core) = start_alpha("notice_reply_words", clarifies());
+    let (_, todo) = left_unanswered(&core).await;
+    let id = vs(&todo, "id");
+    assert!(card_msg(&core).await["ref"]["id"] == todo["id"]);
+    let typed = "Tuesday, neither of those.";
+    ans_ok(&core, id, json!({"text": typed})).await;
+    let sent = until_requests(&m, 3).await;
+    assert!(last_said(&sent[2]).ends_with(&answered_words("Which day?", typed)));
+    until("the answer in the history", || async {
+        let h = hist(&core).await;
+        let msgs = arr(&h["messages"]);
+        let last = msgs.last().unwrap();
+        (last["role"] == "assistant" && last["content"] == "Friday it is.").then(|| {
+            let marked: Vec<_> = msgs.iter().filter(|m| m.get("answers").is_some()).collect();
+            assert!(
+                marked.len() == 1
+                    && marked[0]["role"] == "user"
+                    && marked[0]["answers"] == todo["id"]
+                    && marked[0].to_string().contains(typed),
+                "{h}"
+            );
+        })
+    })
+    .await;
+    assert_done_item(&item_json(&core, id).await, "person", json!(typed));
+    let (st, res) = answer_card(&core, id, json!({"text": "Monday after all"})).await;
+    assert_eq!(
+        (st, res["error"]["code"].clone()),
+        (409, json!("not_open")),
+        "{res}"
+    );
+    assert_done_item(&item_json(&core, id).await, "person", json!(typed));
 }
 
 #[tokio::test]
@@ -471,7 +511,7 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let (_db, _m, core) = core_with_vault(
             db,
             json!({"mail": {"password": PASSWORD}}),
-            rs! { call1("call_secret", "secrets", call_args), says("I asked.") },
+            rs! { rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), call1("call_secret", "secrets", call_args), says("I asked.") },
             &["--secrets", VAULT],
         );
         say_ok(&core, "Secret action.").await;
@@ -494,12 +534,14 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
         call1("call_run", "bash", cmd.clone()), says("I asked."),
         says("Noted."),
         says("Noted again."),
+        says("Still waiting."),
         call1("call_again", "bash", cmd), says("Sent."),
     };
     let (db, m, core) = start_alpha("approval_explicit_only", r);
     say(&core, "Send the report.").await;
     let card = opened(&core).await;
     let id = vs(&card, "id").to_owned();
+    assert!(card["todo"].get("clarification").is_none());
     // A chat message, even one that reads as a yes, and a message sent as a reply to the card leave it open.
     ev_end(&say(&core, "approve").await, "run.completed done");
     settled(&db, &m, 3).await;
@@ -508,6 +550,8 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
         "run.completed done",
     );
     settled(&db, &m, 4).await;
+    ev_end(&reply_to(&core, &id, "1").await, "run.completed done");
+    settled(&db, &m, 5).await;
     // Words typed on the card are not an approve or a reject.
     let (st, res) = answer_card(&core, &id, json!({"text": "fine by me"})).await;
     assert_eq!(
@@ -525,6 +569,77 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
     );
     // The card's own approve ends it and lets the act run.
     ans_ok(&core, &id, json!({"option": "approve"})).await;
-    settled(&db, &m, 6).await;
+    settled(&db, &m, 7).await;
     assert!(ran(&core) == 1 && on_person(&core).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_card_at_the_gate_is_not_ended_by_the_agent_or_by_an_empty_answer() {
+    // The to-do the agent tries to close; the test sets it once the card exists.
+    let target = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let (aim, cmd) = (target.clone(), asking());
+    let mut step = 0;
+    let m = Magpie::answering(move |_| {
+        step += 1;
+        let todo = aim.lock().unwrap().clone();
+        match step {
+            1 => call1("call_run", "bash", cmd.clone()),
+            2 => says("I asked."),
+            // On the person's words of this turn, and on evidence: neither ends a card at the gate.
+            3 => call1(
+                "call_close_yes",
+                "todo_close",
+                json!({"todo": todo, "answer": "approve", "source": "this_turn"}),
+            ),
+            5 => call1(
+                "call_close_same",
+                "todo_close",
+                json!({"todo": todo, "answer": "the same person", "source": "evidence"}),
+            ),
+            _ => says("Noted."),
+        }
+    });
+    let db = alpha_db("gate_not_closed");
+    let core = Core::start(&db, &m);
+    say(&core, "Send the report.").await;
+    let approval = vs(&opened(&core).await, "id").to_owned();
+    *target.lock().unwrap() = approval.clone();
+    ev_end(&say(&core, "Yes, send it.").await, "run.completed done");
+    settled(&db, &m, 4).await;
+    let linking: String = db_one(
+        &db,
+        "INSERT INTO goals.todos (todo_id, keeper, what, why, recommend, material, once_key, options, opened_by)
+         VALUES (gen_random_uuid(), 'alpha', 'Which of these accounts are the same person?', '', '', 'Synthetic pair 1.',
+                 'linking', '{}', 'agent') RETURNING todo_id::text",
+    )
+    .await;
+    *target.lock().unwrap() = linking.clone();
+    ev_end(
+        &say(&core, "Those two accounts are one person.").await,
+        "run.completed done",
+    );
+    settled(&db, &m, 6).await;
+    let sent = m.requests();
+    for (at, call) in [(3, "call_close_yes"), (5, "call_close_same")] {
+        let res = result_of(&sent[at].body, call);
+        assert!(
+            res.get("closed").is_none() && res.get("already_ended").is_none(),
+            "{call}: {res}"
+        );
+    }
+    // An empty answer is a tick: the matching asks for the person's own answer.
+    let (st, res) = answer_card(&core, &linking, json!({"text": ""})).await;
+    assert_eq!(
+        (st, res["error"]["code"].clone()),
+        (400, json!("not_endable")),
+        "{res}"
+    );
+    let open: i64 = q1(
+        &db,
+        "SELECT count(*) FROM goals.todos WHERE todo_id::text = ANY($1) AND state = 'open'",
+        &[&vec![approval, linking]],
+    )
+    .await;
+    assert_eq!(open, 2, "a card at the gate was ended");
+    assert_eq!(ran(&core), 0);
 }

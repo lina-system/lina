@@ -51,7 +51,7 @@ import {
 	type ThinkingLevel,
 	type ToolChoiceDirective,
 	wireToolsFingerprint,
-} from "@oh-my-pi/pi-agent-core";
+} from "@lina-engine/agent-core";
 import {
 	type CompactionPreparation,
 	type CompactionResult,
@@ -61,7 +61,7 @@ import {
 	getMessageFromEntry,
 	type ShakeConfig,
 	messageEstimateVersion,
-} from "@oh-my-pi/pi-agent-core/compaction";
+} from "@lina-engine/agent-core/compaction";
 import type {
 	AnthropicFallbackCreditHandle,
 	AssistantMessage,
@@ -88,22 +88,22 @@ import type {
 	ToolResultMessage,
 	UsageReport,
 	UserMessage,
-} from "@oh-my-pi/pi-ai";
-import { type Effort, SERVICE_TIER_UNAVAILABLE_FEATURE, serviceTierFamily, streamSimple } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { getOAuthCredentialProvider } from "@oh-my-pi/pi-ai/oauth";
-import { clearAnthropicFastModeFallback } from "@oh-my-pi/pi-ai/providers/anthropic-state";
-import { noteClaudeCacheActivity } from "@oh-my-pi/pi-ai/providers/anthropic-cache-keepalive";
-import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { markPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
-import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { supportsOutputTokenLimit } from "@oh-my-pi/pi-catalog/compat/output-limits";
-import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-my-pi/pi-catalog/compat/tools";
-import { modelsAreEqual, routedModelsAreEqual } from "@oh-my-pi/pi-catalog/models";
-import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { EditStore } from "@oh-my-pi/pi-natives";
+} from "@lina-engine/ai";
+import { type Effort, SERVICE_TIER_UNAVAILABLE_FEATURE, serviceTierFamily, streamSimple } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { getOAuthCredentialProvider } from "@lina-engine/ai/oauth";
+import { clearAnthropicFastModeFallback } from "@lina-engine/ai/providers/anthropic-state";
+import { noteClaudeCacheActivity } from "@lina-engine/ai/providers/anthropic-cache-keepalive";
+import { withCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
+import { markPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
+import { presentNarrationAsAnswer } from "@lina-engine/ai/utils/narration";
+import { toolWireSchema } from "@lina-engine/ai/utils/schema";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { supportsOutputTokenLimit } from "@lina-engine/catalog/compat/output-limits";
+import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@lina-engine/catalog/compat/tools";
+import { modelsAreEqual, routedModelsAreEqual } from "@lina-engine/catalog/models";
+import type { CatalogPolicyInputs } from "@lina-engine/catalog/types";
+import { EditStore } from "@lina-engine/natives";
 import {
 	$env,
 	escapeXmlText,
@@ -123,9 +123,9 @@ import {
 	withTimeout,
 	spillUrl,
 	withFileLock,
-} from "@oh-my-pi/pi-utils";
-import { writeArchive } from "@oh-my-pi/pi-utils/ar";
-import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/utils";
+import { writeArchive } from "@lina-engine/utils/ar";
+import { flattenRichText, type RichText, type RichTextPart } from "@lina-engine/wire";
 import { readerIncludesThinking } from "./messages";
 import {
 	expandUnwrappedPastes,
@@ -319,7 +319,6 @@ import {
 	type AsyncResultEntry,
 	buildAsyncResultBatchMessage,
 	buildTanResultMessages,
-	longReplyMask,
 } from "./async-job-delivery";
 import { type AsyncNotifyEntry, type AsyncNotifySource, buildAsyncNotifyBatchMessage } from "./async-notify";
 import { type BashExecuteOptions, BashRunner, type BashRunnerHost } from "./bash-runner";
@@ -3857,14 +3856,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (result.length <= ASYNC_INLINE_RESULT_MAX_CHARS) {
 			return result;
 		}
-		const mask = longReplyMask();
-		if (mask) {
-			let masked: string;
-			try {
-				masked = await mask(result);
-			} catch {
-				return "The reply is not shown: the core did not redact it.";
-			}
+		// A folder that keeps text only as its host answers it: the reply reaches the model outside any tool result, so
+		// it is masked whole and then cut, and no file holds it.
+		const artifacts = this.sessionManager.getArtifactManager();
+		if (!artifacts.streams) {
+			const masked = await artifacts.keep(result);
+			if (masked === undefined) return "The reply is not shown: the core did not redact it.";
 			return `${masked.slice(0, ASYNC_PREVIEW_MAX_CHARS)}\n\n[Output truncated. Showing first ${ASYNC_PREVIEW_MAX_CHARS.toLocaleString()} characters.]`;
 		}
 		// Strip the already-rendered source notice before taking the smaller preview,
@@ -4032,10 +4029,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			startedAt: new Date().toISOString(),
 		};
 		// The assistant message already persists the full arguments; store only
-		// the command/path projection the resume warning renders.
-		const args = summarizeToolArguments(event.args);
-		if (args) data.args = args;
-		if (event.intent) data.intent = event.intent;
+		// the command/path projection the resume warning renders, taken from the
+		// call as that message keeps it rather than from the arguments it runs with.
+		const call = this.#findLastAssistantMessage()?.content.find(
+			block => block.type === "toolCall" && block.id === event.toolCallId,
+		);
+		if (call?.type === "toolCall") {
+			const args = summarizeToolArguments(call.arguments);
+			if (args) data.args = args;
+			if (call.intent) data.intent = call.intent;
+		}
 		this.sessionManager.appendCustomEntry(TOOL_EXECUTION_START_CUSTOM_TYPE, data);
 	}
 
@@ -7751,9 +7754,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#tools.refreshBaseSystemPrompt(commitIf);
 	}
 
-	/** Replaces connected MCP tools, enabling new names without changing existing selections. */
-	refreshMCPTools(mcpTools: CustomTool[]): Promise<void> {
-		return this.#tools.refreshMCPTools(mcpTools);
+	/**
+	 * Replaces connected MCP tools, enabling new names without changing existing selections.
+	 * `withdrawnToolNames` (the owning manager's snapshot) keeps a disabled tool disabled while its server is withdrawn.
+	 */
+	refreshMCPTools(mcpTools: CustomTool[], withdrawnToolNames?: ReadonlySet<string>): Promise<void> {
+		return this.#tools.refreshMCPTools(mcpTools, withdrawnToolNames);
 	}
 
 	/**

@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::goals::activity::{RetryReason, SubagentState};
 use crate::memory::sources;
 use crate::permissions::redact;
 
@@ -35,17 +36,53 @@ impl<T: Into<String>> From<T> for Words {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// Whether a tool's schema is in every model request (`Essential`) or the model finds it by search first (`Discoverable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[rustfmt::skip]
+pub enum ToolLoadMode { Essential, Discoverable }
+
+/// The tool set a session offers; it fixes which of the core's tools are essential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[rustfmt::skip]
+pub enum ToolPackage { Conversation, Goal, Worker }
+
+impl ToolPackage {
+    pub fn load_mode(self, name: &str) -> ToolLoadMode {
+        let essential: &[&str] = match self {
+            Self::Conversation => &[
+                "clarify",
+                "goal_open",
+                "kind",
+                "open",
+                "remember",
+                "search",
+                "todo_open",
+            ],
+            Self::Goal => &["goal_set", "open", "plan", "search", "todo_open", "verify"],
+            Self::Worker => &["lina_recall", "lina_open", "lina_act"],
+        };
+        if essential.contains(&name) {
+            ToolLoadMode::Essential
+        } else {
+            ToolLoadMode::Discoverable
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+    pub load_mode: ToolLoadMode,
 }
 
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub api: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -67,7 +104,7 @@ impl fmt::Debug for Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
 pub enum Effort { None, Minimal, Low, Medium, High, Xhigh, Max }
@@ -96,6 +133,11 @@ pub struct McpServer {
     pub transport: Transport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// How the server's tools load unless `tool_modes` names one.
+    pub load_mode: ToolLoadMode,
+    /// Overrides of `load_mode`, keyed by the tool's name on the MCP server.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_modes: BTreeMap<String, ToolLoadMode>,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -138,23 +180,50 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// Command timeout in seconds (`--tool-limit`); 0 sets none.
     pub tool_limit: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_limit: Option<std::num::NonZeroU32>,
     /// The most UTF-8 bytes one tool result may take; the engine turns a larger one into the core's block of a preview and a path.
     pub result_max: usize,
     /// Skill variables passed on top of the cleared command environment.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,
-    /// Prefix count of stored lines belonging to ended turns (deterministically truncated).
-    #[serde(skip_serializing_if = "is_zero")]
-    pub ended_lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write: Option<String>,
     /// What the subagents of a turn may spend (crate::talk::subagent).
     pub subagents: Subagents,
     /// The agents `task` offers beside the engine's own.
     pub agents: Vec<Agent>,
+    /// The file edit tool by model pattern, from the worker package's table (`goals::worker::EDIT_TOOLS`); a model no
+    /// pattern matches keeps the engine's default edit tool.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub edit: BTreeMap<String, EditTool>,
+    /// The engine compacts the session itself, as a worker run's one long turn needs; a conversation's compaction is
+    /// the core's, so its `open` leaves the key out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compaction: bool,
+    /// The engine sends `subagent` and `retry` frames only to a core that keeps them (a node's run activity).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worker_activity: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worker_commands: bool,
+    /// Each HTTP request to a model carries an id of its own, which its `usage` frame says ([`Usage::request`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub request_ids: bool,
+}
+
+/// A file edit tool other than the engine's default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditTool {
+    /// The patch format some models were trained on (`*** Begin Patch`).
+    ApplyPatch,
 }
 
 /// The engine holds each as a hard stop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagents {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, crate::settings::ModelChoice>,
     /// How deep subagents nest: a subagent at this depth starts no subagent.
     pub depth: u32,
     /// How many subagents of a turn run at the same time; more wait their turn.
@@ -166,15 +235,68 @@ pub struct Subagents {
 }
 
 /// An agent `task` offers by name; its prompt is the role text of the subagent's block.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub name: String,
     pub description: String,
     pub prompt: String,
+    /// Without a route, the usual size and session defaults apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
 }
 
-fn is_zero(count: &usize) -> bool {
-    *count == 0
+/// The model an agent's subagents ask, and the one a subagent starts over on when the first is not served
+/// (lina#166). Both are ids of `Open::models`; the engine refuses an `open` that names another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawRoute")]
+pub struct Route {
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawRoute {
+    model: String,
+    #[serde(default)]
+    fallback: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RouteError {
+    #[error("a route names no model")]
+    NoModel,
+    #[error("the fallback of a route is its own model, {0}")]
+    SameFallback(String),
+}
+
+impl Route {
+    pub fn new(model: impl Into<String>, fallback: Option<String>) -> Result<Self, RouteError> {
+        let model = model.into();
+        if model.is_empty() || fallback.as_deref() == Some("") {
+            return Err(RouteError::NoModel);
+        }
+        if fallback.as_deref() == Some(model.as_str()) {
+            return Err(RouteError::SameFallback(model));
+        }
+        Ok(Self { model, fallback })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn fallback(&self) -> Option<&str> {
+        self.fallback.as_deref()
+    }
+}
+
+impl TryFrom<RawRoute> for Route {
+    type Error = RouteError;
+
+    fn try_from(raw: RawRoute) -> Result<Self, Self::Error> {
+        Self::new(raw.model, raw.fallback)
+    }
 }
 
 /// Command environment variables; values are secrets, so Debug prints only keys.
@@ -204,7 +326,7 @@ pub enum Verdict { Allow, Block { reason: String } }
 #[rustfmt::skip]
 pub enum ToEngine {
     Line { line: String },
-    Open { version: u32, #[serde(flatten)] open: Open },
+    Open { version: u32, #[serde(flatten)] open: Box<Open> },
     Say {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")] images: Vec<String>,
@@ -228,6 +350,8 @@ pub enum ToEngine {
     /// `note` follows the result of an allowed call.
     Verdict { id: String, #[serde(flatten)] verdict: Verdict, #[serde(skip_serializing_if = "Option::is_none")] note: Option<String> },
     Masked { id: String, texts: Vec<String> },
+    /// The core counted the call of the subagent's `unasked` frame `id`; the subagent's next model request waits for it.
+    Counted { id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -273,11 +397,29 @@ pub struct Unasked {
     pub arguments: Value,
     #[serde(default)]
     pub subagent: bool,
+    /// A subagent's frame carries one: the core answers it with `counted` (lina#844).
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenField {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub model: String,
+    #[serde(default)]
+    pub measured: bool,
+    #[serde(default)]
+    pub provided: Vec<TokenField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -287,8 +429,75 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
     #[serde(default)]
     pub subagent: bool,
+    /// A summary request of the engine's own compaction: spent on the turn, but no answer of it.
+    #[serde(default)]
+    pub compaction: bool,
+    /// What the gateway reported of the request's prompt cache, field by field; none when it reported nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<Box<CacheReport>>,
+    /// The id the engine sent the HTTP request under, only with `request_ids`. The node's journal takes it as the
+    /// request's id, so it is never written beside that.
+    #[serde(default, skip_serializing)]
+    pub request: Option<Box<uuid::Uuid>>,
+    /// The model the gateway's response named, only when it named one: what the gateway says answered, which may be
+    /// the requested `model` echoed back, never a model the engine put in its place (lina#166).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_model: Option<Box<str>>,
+    /// How a failed request failed, as the engine sorted it; none for a request that did not fail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureKind>,
+    /// The HTTP status the gateway itself gave a failed request, as the core's relay saw it; none when the gateway gave
+    /// none, so a `502` of the relay's own is never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+/// How a failed model request failed (engine/lina/failure.ts, lina#166). Only a model not served and a transient
+/// failure move a part; every kind is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[rustfmt::skip]
+pub enum FailureKind { NotServed, Transient, Quota, SignIn, Refusal, Malformed, TooLong, Unknown }
+
+impl FailureKind {
+    /// The kind's name in a usage frame and in `public.model_calls.failure`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NotServed => "not_served",
+            Self::Transient => "transient",
+            Self::Quota => "quota",
+            Self::SignIn => "sign_in",
+            Self::Refusal => "refusal",
+            Self::Malformed => "malformed",
+            Self::TooLong => "too_long",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The prompt-cache facts a gateway reported for one request (lina#20). A field it left out stays out: nothing here is
+/// derived from a total, a catalog price or a configured name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The reusable leading context of this request, which a later request of the same stream can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eligible_prefix_tokens: Option<u64>,
+    /// The part of this request's cache writes that is new material, not a rewritten prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_suffix_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_micro_usd_per_mtok: Option<u64>,
+    /// Epoch milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 /// The first `count` texts of a mask are outside text from `source`: the core quotes them (lina#575).
@@ -313,6 +522,30 @@ pub struct Read {
 #[rustfmt::skip]
 pub enum Body { Text { text: String }, Digest { sha256: String, bytes: u64 } }
 
+/// A part at its start and at its end (lina#166), sent only when `open` asked for parts' activity.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Subagent {
+    /// The engine's id of the part, one of a kind in its session; a part that starts over keeps it.
+    pub id: String,
+    /// One of `Open::agents`, or one of the engine's own.
+    pub agent: String,
+    pub state: SubagentState,
+    /// The model the engine asks, never one a reply named.
+    pub model: String,
+    /// Input and output tokens so far: recorded, and nothing decides by them.
+    pub tokens: u64,
+}
+
+/// Sent before the part `id` asks the model `to` for the first time. A part given again is a new `id`, and `from`
+/// is the model of its first run.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Retry {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub reason: RetryReason,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failed {
     pub message: String,
@@ -327,6 +560,7 @@ pub struct Failed {
 #[rustfmt::skip]
 pub enum Outcome {
     Completed,
+    RoundLimit,
     Stopped,
     Failed(Failed),
     RateLimited { message: String, retry_after: Option<Duration>, model_call: bool },
@@ -335,7 +569,7 @@ pub enum Outcome {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[rustfmt::skip]
-enum Kind { Completed, Stopped, Failed }
+enum Kind { Completed, Stopped, Failed, RoundLimit }
 
 #[derive(Deserialize)]
 struct Cause {
@@ -366,6 +600,7 @@ impl TryFrom<RawSettled> for Settled {
     fn try_from(s: RawSettled) -> Result<Self, Self::Error> {
         let outcome = match (s.outcome, s.error) {
             (Kind::Completed, _) => Outcome::Completed,
+            (Kind::RoundLimit, _) => Outcome::RoundLimit,
             (Kind::Stopped, _) => Outcome::Stopped,
             (Kind::Failed, None) => return Err("a failed outcome has no error"),
             (Kind::Failed, Some(c)) => {
@@ -398,6 +633,14 @@ impl TryFrom<RawSettled> for Settled {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReportCard {
+    pub call: String,
+    pub previous_call: Option<String>,
+    pub title: String,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
 pub enum FromEngine {
@@ -420,10 +663,15 @@ pub enum FromEngine {
         held: redact::Held,
     },
     Piece { answer: String, text: String },
+    ReportCard(ReportCard),
     Usage(Usage),
     Read(Read),
     Settled(Settled),
     Held,
+    Subagent(Subagent),
+    Retry(Retry),
+    CommandDeclared { call: String },
+    CommandStarted { call: String, until: Option<i64> },
     Error { name: String, message: String },
 }
 
@@ -440,9 +688,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 18] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "usage", "read", "settled", "held", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "command_declared", "command_started", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
@@ -471,6 +719,23 @@ mod tests {
     }
 
     #[test]
+    fn a_subagents_unasked_call_carries_the_id_the_cores_count_answers() {
+        let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{},"subagent":true,"id":"u1"}"#) else { panic!("unasked"); };
+        assert_eq!(u.id.as_deref(), Some("u1"));
+        assert_eq!(serde_json::to_value(ToEngine::Counted { id: "u1".into() }).unwrap(), serde_json::json!({"type": "counted", "id": "u1"}));
+    }
+
+    #[test]
+    fn a_parts_activity_decodes_and_an_unknown_state_or_reason_is_malformed() {
+        let Ok(FromEngine::Subagent(s)) = decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"failed","model":"m","tokens":47}"#) else { panic!("subagent"); };
+        assert_eq!((s.id.as_str(), s.agent.as_str(), s.state, s.model.as_str(), s.tokens), ("0-A", "code", SubagentState::Failed, "m", 47));
+        let Ok(FromEngine::Retry(r)) = decode(br#"{"type":"retry","id":"1-A","from":"m","to":"lead","reason":"low_confidence"}"#) else { panic!("retry"); };
+        assert_eq!((r.id.as_str(), r.from.as_str(), r.to.as_str(), r.reason), ("1-A", "m", "lead", RetryReason::LowConfidence));
+        assert!(matches!(decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"paused","model":"m","tokens":0}"#), Err(Broken::Malformed(_))));
+        assert!(matches!(decode(br#"{"type":"retry","id":"0-A","from":"m","to":"n","reason":"cheaper"}"#), Err(Broken::Malformed(_))));
+    }
+
+    #[test]
     fn secrets_hidden_from_debug_and_ask_decodes() {
         let model = Model {
             id: "example-large".into(), api: "openai-completions".into(), base_url: "http://127.0.0.1:4000/v1".into(),
@@ -487,14 +752,32 @@ mod tests {
         let server = McpServer {
             name: "tracker".into(),
             transport: Transport::Http { url: "http://127.0.0.1:4100/mcp".into(), headers: BTreeMap::from([("Authorization".into(), "invented-key".into())]) },
-            timeout_ms: None,
+            timeout_ms: None, load_mode: ToolLoadMode::Discoverable, tool_modes: BTreeMap::new(),
         };
-        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"}}));
+        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"invented-key"},"load_mode":"discoverable"}));
         assert!(!format!("{server:?}").contains("invented-key"));
 
         let env = CommandEnv(BTreeMap::from([("DEPLOY_TOKEN".into(), "invented-token".into())]));
         assert_eq!(serde_json::to_value(&env).unwrap(), serde_json::json!({"DEPLOY_TOKEN": "invented-token"}));
         let printed = format!("{env:?}");
         assert!(printed.contains("DEPLOY_TOKEN") && !printed.contains("invented-token"));
+    }
+
+    #[test]
+    fn load_modes_serialize_and_packages_name_their_essentials() {
+        let tool = Tool { name: "open".into(), description: "d".into(), parameters: serde_json::json!({}), load_mode: ToolPackage::Goal.load_mode("open") };
+        assert_eq!(serde_json::to_value(&tool).unwrap()["load_mode"], "essential");
+        let server = McpServer {
+            name: "notes".into(),
+            transport: Transport::Stdio { command: "prog".into(), args: vec![], env: BTreeMap::new() },
+            timeout_ms: None, load_mode: ToolLoadMode::Discoverable,
+            tool_modes: BTreeMap::from([("find".into(), ToolLoadMode::Essential)]),
+        };
+        assert_eq!(serde_json::to_value(&server).unwrap(), serde_json::json!({"name":"notes","command":"prog","load_mode":"discoverable","tool_modes":{"find":"essential"}}));
+
+        let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
+        assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "kind", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 7);
+        assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
+        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "search", "bash"]), 3);
     }
 }

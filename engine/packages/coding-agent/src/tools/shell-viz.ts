@@ -1,5 +1,5 @@
-import { RunTrace, ShellVisualization, type ShellVizOptions } from "@oh-my-pi/pi-natives";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import { RunTrace, ShellVisualization, type ShellVizOptions } from "@lina-engine/natives";
+import { isRecord, logger } from "@lina-engine/utils";
 import type {
 	ShellTrace,
 	ShellTraceHistoryEvent,
@@ -7,7 +7,7 @@ import type {
 	ShellTraceUnit,
 	ShellVizPreferences,
 	ShellVizPresentation,
-} from "@oh-my-pi/pi-wire";
+} from "@lina-engine/wire";
 
 /** Native live-run or restored-trace owner; the UI never holds shell syntax. */
 export type ShellVisualizationSource = RunTrace | ShellVisualization;
@@ -16,18 +16,22 @@ const kVisualization = Symbol("shellTrace.visualization");
 const kRestoredVisualization = Symbol("shellTrace.restoredVisualization");
 
 interface VisualizedShellTrace extends ShellTrace {
-	[kVisualization]?: RunTrace;
+	[kVisualization]?: WeakRef<RunTrace>;
 	[kRestoredVisualization]?: Promise<ShellVisualization | undefined>;
 }
 
-/** Bind a live run's snapshot to the run before publishing it, so paints present the run itself. */
+/**
+ * Bind a live run's snapshot to the run before publishing it, so paints present the run itself. The binding
+ * is weak: a snapshot lives in the transcript for the whole session, and the native run must not. The run's
+ * executor and any caller drawing it keep it alive.
+ */
 export function attachShellTrace(snapshot: ShellTrace, trace: RunTrace): void {
-	(snapshot as VisualizedShellTrace)[kVisualization] = trace;
+	(snapshot as VisualizedShellTrace)[kVisualization] = new WeakRef(trace);
 }
 
-/** The live run this snapshot was bound to before publishing. */
+/** The live run this snapshot was bound to before publishing, while something still holds it. */
 export function attachedShellVisualization(snapshot: ShellTrace): RunTrace | undefined {
-	return (snapshot as VisualizedShellTrace)[kVisualization];
+	return (snapshot as VisualizedShellTrace)[kVisualization]?.deref();
 }
 
 /** Decode the archive once, on a native worker. Call from outside the paint path. */
@@ -121,6 +125,7 @@ function historyEventWithoutValues(event: ShellTraceHistoryEvent): ShellTraceHis
 		case "CmdExpanded":
 			return { ...event, argv: [], assigns: [], ...(event.redirs ? { redirs: [] } : {}) };
 		case "FuncEnter":
+		case "Spawn":
 			return { ...event, argv: [] };
 		// An unnamed iteration still counts its loop, without binding a value.
 		case "IterStart":

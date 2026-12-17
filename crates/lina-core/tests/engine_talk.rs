@@ -20,20 +20,36 @@ use harness::*;
 mod act_grant;
 #[path = "talk/agent_first.rs"]
 mod agent_first;
+#[path = "talk/approval_retry.rs"]
+mod approval_retry;
 #[path = "talk/asked_again.rs"]
 mod asked_again;
 #[path = "talk/awaiting.rs"]
 mod awaiting;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/bubbles.rs"]
+mod bubbles;
+#[path = "talk/cache_breaks.rs"]
+mod cache_breaks;
+#[path = "talk/calculate.rs"]
+mod calculate;
 #[path = "talk/call_records.rs"]
 mod call_records;
+#[path = "talk/channel_search.rs"]
+mod channel_search;
 #[path = "talk/channels.rs"]
 mod channels;
+#[path = "talk/cold.rs"]
+mod cold;
 #[path = "talk/compact.rs"]
 mod compact;
 #[path = "talk/compress.rs"]
 mod compress;
+#[path = "talk/contested.rs"]
+mod contested;
+#[path = "talk/core_calls.rs"]
+mod core_calls;
 #[path = "talk/embed_calls.rs"]
 mod embed_calls;
 #[path = "talk/engine_masks.rs"]
@@ -46,18 +62,34 @@ mod engine_sources;
 mod external;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/figure_carry.rs"]
+mod figure_carry;
+#[path = "talk/figures.rs"]
+mod figures;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/input.rs"]
 mod input;
+#[path = "talk/intake.rs"]
+mod intake;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/kinds.rs"]
+mod kinds;
+#[path = "talk/marked_file.rs"]
+mod marked_file;
 #[path = "talk/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/mixed_input.rs"]
+mod mixed_input;
+#[path = "talk/model_uses.rs"]
+mod model_uses;
 #[path = "talk/nightly.rs"]
 mod nightly;
+#[path = "talk/others.rs"]
+mod others;
 #[path = "talk/pages.rs"]
 mod pages;
 #[path = "talk/point.rs"]
@@ -66,6 +98,8 @@ mod point;
 mod question_default;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/reads.rs"]
+mod reads;
 #[path = "talk/references.rs"]
 mod references;
 #[path = "talk/refine.rs"]
@@ -74,16 +108,22 @@ mod refine;
 mod remember;
 #[path = "talk/repeat.rs"]
 mod repeat;
+#[path = "talk/report_stream.rs"]
+mod report_stream;
 #[path = "talk/result_bound.rs"]
 mod result_bound;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/safe_retry.rs"]
 mod safe_retry;
+#[path = "talk/search_hits.rs"]
+mod search_hits;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/source_quote.rs"]
+mod source_quote;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]
@@ -96,6 +136,8 @@ mod subagent_rules;
 mod terminal;
 #[path = "talk/todo_own.rs"]
 mod todo_own;
+#[path = "talk/todo_prepare.rs"]
+mod todo_prepare;
 #[path = "talk/turn.rs"]
 mod turn;
 #[path = "talk/unanswered_card.rs"]

@@ -1,0 +1,106 @@
+const goalTalk = (() => {
+  const sessionKey = storeKey + '.talk'
+  let local = {}
+  try {
+    local = JSON.parse(sessionStorage.getItem(sessionKey)) || {}
+  } catch {}
+  const records = goals.map((g) => ({ draft: '', log: [], ...local[g.id] }))
+  const saveMessages = () => {
+    try {
+      sessionStorage.setItem(sessionKey, JSON.stringify(records))
+    } catch {}
+  }
+  const positions = new Map()
+  const rememberPosition = (id, el) => positions.set(id, el.scrollTop)
+  const restore = (id, el) =>
+    (el.scrollTop = positions.get(id) ?? (records[id].log.length ? el.scrollHeight : 0))
+  const initial = (g) => {
+    const [time, question, reply, time2, question2, reply2] = historySamples[g.id]
+    return `<div class="date">12월 15일</div>${bubble(g, question)}${bubble(g, reply, time)}${bubble(g, question2)}${bubble(g, reply2, time2)}`
+  }
+  function bubble(g, text, time = '') {
+    return time
+      ? `<div class="turn"><div class="by">${portrait(g.a)}<b>${names[g.a]}</b><small>${esc(time)}</small></div><p>${esc(text)}</p></div>`
+      : `<div class="mine">${esc(text)}</div>`
+  }
+  const goalLink = (g, label) =>
+    btn(
+      'goal:' + g.id,
+      `<small>${label}</small>${portrait(g.a)}<span>${g.title}</span>${icon('next')}`,
+      'gt-related',
+      label + ' ' + g.title,
+    )
+  const progress = (g) => {
+    const obj = decision(g)
+    const body = g.steps
+      .map(
+        (step, i) =>
+          `<div class="g-step ${i < g.done ? 'passed' : ''}">${i < g.done ? icon('check') : '<i></i>'}${step}</div>`,
+      )
+      .join('')
+    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary>${icon('activity')}진행 ${g.done}/${g.steps.length}<span class="grow">${esc(obj?.done || obj?.title || g.steps[g.done])}</span>${icon('down')}</summary><div>${body}${obj ? `<small>${esc(obj.note)} · ${esc(obj.done || goalStatus(g))}</small>` : ''}</div></details>${g.files.map((i) => btn('file:' + i, icon('desk') + `<span>${files[i].name}</span><small>${files[i].type}</small>` + icon('next'), 'gt-file', files[i].name)).join('')}${g.parent != null ? goalLink(goals[g.parent], '상위 목표') : ''}${goals
+      .filter((c) => c.parent === g.id)
+      .map((c) => goalLink(c, '하위 목표'))
+      .join('')}</div>`
+  }
+  function conversation(id) {
+    const g = goals[id],
+      rec = records[id],
+      destination = g.title + '에 메시지'
+    return `<section class="workspace gt-view"><header class="gt-header">${btn('back', icon('back'), 'square', '뒤로')}<div class="gt-title"><h1>${g.title}</h1><small>${names[g.a]} · ${goalStatus(g)}</small></div>${btn('talk:' + g.a, portrait(g.a) + icon('chat'), 'gt-general', names[g.a] + ' 일반 대화')}${mobile.matches ? goalButton() + phoneMenu() : ''}</header><main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><textarea name="goalText" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><div class="inline"><span class="gt-target">${icon('goal')}${g.title}</span><span class="grow"></span><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
+  }
+  document.addEventListener('input', (e) => {
+    if (e.target.name === 'goalText' && current.page === 'goal') {
+      records[current.id].draft = e.target.value
+      saveMessages()
+    }
+  })
+  document.addEventListener(
+    'toggle',
+    (e) => {
+      if (e.target.matches?.('.gt-progress') && host.contains(e.target) && current.page === 'goal') {
+        records[current.id].progress = e.target.open
+        saveMessages()
+      }
+    },
+    true,
+  )
+  function append(g, body) {
+    const time = new Date().toLocaleTimeString('ko-KR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+    const answer = /승인|발행해|전송|결제|보내줘|보내 줘|취소/.test(body)
+      ? '메시지는 이 목표에 남겼어요. 요청한 동작은 실행되지 않았어요.'
+      : /파일|결과물|문서/.test(body)
+        ? `이 목표에 연결된 결과물은 ${g.files.map((i) => files[i].name).join(', ')}입니다.`
+        : g.id === 1 && /시간|숲|배편|첫차/.test(body)
+          ? '첫차는 7시 10분에 도착하고 첫 배는 7시 30분에 떠나요. 항구에서 해송 숲까지는 걸어서 45분이에요.'
+          : /어디|진행|남았|언제|상태|어때|얼마/.test(body)
+            ? historySamples[g.id][5]
+            : `「${g.title}」에 남겨 뒀어요. ${g.steps[g.done]} 단계에서 함께 볼게요.`
+    const additions = [{ body }, { body: answer, time }]
+    records[g.id].log.push(...additions)
+    positions.delete(g.id)
+    saveMessages()
+    return additions
+  }
+  function post(value) {
+    if (current.page !== 'goal' || !value?.trim()) return
+    const g = goals[current.id]
+    records[g.id].draft = ''
+    const additions = append(g, value.trim())
+    host
+      .querySelector('.gt-new')
+      .insertAdjacentHTML('beforeend', additions.map((m) => bubble(g, m.body, m.time)).join(''))
+    const input = host.querySelector('[name="goalText"]')
+    input.value = ''
+    input.focus({ preventScroll: true })
+    const main = host.querySelector('main')
+    main.scrollTop = main.scrollHeight
+    rememberPosition(g.id, main)
+  }
+
+  return { conversation, post, append, rememberPosition, restore }
+})()

@@ -21,9 +21,9 @@ import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ToolSpeculationPolicy,
-} from "@oh-my-pi/pi-agent-core";
-import type { Usage } from "@oh-my-pi/pi-ai";
-import { $env, isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/agent-core";
+import type { Usage } from "@lina-engine/ai";
+import { $env, isRecord, logger, prompt } from "@lina-engine/utils";
 import type { ToolSession } from "..";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { Settings } from "../config/settings";
@@ -46,6 +46,9 @@ import {
 	canSpawnAtDepth,
 	getTaskSchema,
 	offeredAgents,
+	type PartPlan,
+	PartRefused,
+	type PartSpot,
 	type TaskToolSchemaInstance,
 } from "./types";
 import type { AgentProgress, SingleResult, TaskItem, TaskParams, TaskToolDetails } from "./task-details";
@@ -251,6 +254,9 @@ function validateShapeParams(batchEnabled: boolean, params: TaskParams): string 
 	if (batchEnabled && params.tasks !== undefined && Object.hasOwn(params, "agent")) {
 		return "Top-level `agent` is not part of the batch shape. Set `tasks[].agent` instead.";
 	}
+	if (batchEnabled && params.tasks !== undefined && params.size !== undefined) {
+		return "Set the size on each item in tasks[].";
+	}
 	if (batchEnabled && params.tasks !== undefined && params.model !== undefined) {
 		return "Top-level `model` is not part of the batch shape. Set `tasks[].model` instead.";
 	}
@@ -286,6 +292,9 @@ function validateEffort(effort: TaskEffort | undefined, label: string): string |
  * internal callers and stale transcripts may send either.
  */
 function validateTaskInput(item: TaskItem | undefined, label: string, stepsEnabled: boolean): string | undefined {
+	if (item?.size !== undefined && item.size !== "S" && item.size !== "M" && item.size !== "L") {
+		return `${label} needs a size of S, M, or L.`;
+	}
 	if (item?.task !== undefined && item.steps !== undefined) {
 		return `${label} takes \`task\` or \`steps\`, not both.`;
 	}
@@ -389,8 +398,10 @@ function resolveSpawnItems(params: TaskParams): TaskItem[] {
 	if ("schemaMode" in params) item.schemaMode = params.schemaMode;
 	if ("tools" in params) item.tools = params.tools;
 	if ("effort" in params) item.effort = params.effort;
+	if ("size" in params) item.size = params.size;
 	if ("isolated" in params) item.isolated = params.isolated;
 	if ("model" in params) item.model = params.model;
+	if ("again" in params) item.again = params.again;
 	return [item];
 }
 
@@ -414,7 +425,9 @@ function spawnParamsFor(params: TaskParams, item: TaskItem, defaultAgent: string
 	if ("schemaMode" in item) spawn.schemaMode = item.schemaMode;
 	if ("tools" in item) spawn.tools = item.tools;
 	if ("effort" in item) spawn.effort = item.effort;
+	if ("size" in item) spawn.size = item.size;
 	if ("model" in item) spawn.model = item.model;
+	if (item.again !== undefined) spawn.again = item.again;
 	if (item.isolated !== undefined) {
 		spawn.isolated = item.isolated;
 	} else if ("isolated" in params) {
@@ -871,7 +884,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			evalToolsEnabled: false,
 			structured: this.#isStructured(),
 			steps: cfgTaskSteps.get(this.session.settings),
+			sizeEnabled: this.session.hostedSubagents?.modelForSize !== undefined,
 			perCallModel: perCallModelEnabled(this.session.settings, "task"),
+			again: this.session.hostedSubagents?.parts !== undefined,
 			defaultAgent: this.#defaultAgent(),
 		});
 	}
@@ -1077,6 +1092,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			assignment: spawnAssignment(params),
 			context: this.#isBatchEnabled() ? params.context?.trim() || undefined : undefined,
 			agent: params.agent,
+			size: params.size,
 			...spawnModelFields(params),
 			...this.#resultParams(params),
 			...this.#effortParams(params),
@@ -1922,14 +1938,22 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		const assignment = spawnAssignment(params);
 		const context = this.#isBatchEnabled() ? params.context?.trim() || undefined : undefined;
 		let latestProgress: AgentProgress | undefined;
+		const parts = this.session.hostedSubagents?.parts;
+		const spot: PartSpot = { call: toolCallId, index: spawnIndex };
 		try {
-			const execution = await runStructuredSubagent({
+			let plan = parts?.plan(
+				{ agent: params.agent, task: assignment, again: params.again, size: params.size },
+				spot,
+			);
+			const request = (planned: PartPlan | undefined): StructuredSubagentRequest => ({
 				session: this.session,
 				invocationKind: "task",
-				assignment,
+				assignment: planned?.assignment ?? assignment,
 				context,
-				steps: params.steps,
-				agent: params.agent,
+				steps: planned?.assignment !== undefined ? undefined : params.steps,
+				size: planned?.model === undefined ? params.size : undefined,
+				agent: planned?.agent ?? params.agent,
+				...(planned?.model !== undefined ? { model: planned.model } : {}),
 				...spawnModelFields(params),
 				...this.#resultParams(params),
 				...this.#effortParams(params),
@@ -1950,6 +1974,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				invokedAt: launchTiming?.invokedAt,
 				acquiredAt: launchTiming?.acquiredAt,
 				...this.#sessionRunParams(params),
+				...(planned?.maxRuntimeMs !== undefined ? { maxRuntimeMs: planned.maxRuntimeMs } : {}),
 				signal,
 				...(tools ? { onToolResult: (result: SubagentToolResult) => appendToolResult(tools, result) } : {}),
 				...(onWakeJob ? { onWakeJob } : {}),
@@ -1966,6 +1991,10 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					});
 				},
 			});
+			let execution = await runStructuredSubagent(request(plan));
+			while ((plan = await parts?.settled(execution.result, spot, signal)) !== undefined) {
+				execution = await runStructuredSubagent(request(plan));
+			}
 			return this.#buildResultPayload(
 				execution.result,
 				execution.policy.discovery.projectAgentsDir,
@@ -1973,7 +2002,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				execution.mergeSummary,
 			);
 		} catch (error) {
-			const message = error instanceof StructuredSubagentError ? error.message : String(error);
+			await parts?.settled(undefined, spot);
+			const message =
+				error instanceof StructuredSubagentError || error instanceof PartRefused ? error.message : String(error);
 			// A child that finished before the failure keeps its exit status,
 			// usage, and artifact path. `error` is set so nothing reads a zero
 			// exit code as a completed run.
@@ -1986,7 +2017,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					}
 				: undefined;
 			return {
-				content: [{ type: "text", text: `Task execution failed: ${message}` }],
+				content: [
+					{ type: "text", text: error instanceof PartRefused ? message : `Task execution failed: ${message}` },
+				],
 				isError: true,
 				details: {
 					projectAgentsDir: null,

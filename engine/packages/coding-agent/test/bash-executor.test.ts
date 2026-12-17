@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import type { ImageContent } from "@lina-engine/ai";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
 import {
 	applyDirenvPreflight,
 	type BashExecutorOptions,
@@ -11,22 +11,25 @@ import {
 	executeBash,
 	isPersistentShellCdCommand,
 	releaseShellSessions,
-} from "@oh-my-pi/pi-coding-agent/exec/bash-executor";
-import * as direnvModule from "@oh-my-pi/pi-coding-agent/exec/direnv";
-import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@oh-my-pi/pi-coding-agent/exec/settings";
+	setCommandRunGuard,
+} from "@lina-engine/coding-agent/exec/bash-executor";
+import * as direnvModule from "@lina-engine/coding-agent/exec/direnv";
+import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@lina-engine/coding-agent/exec/settings";
 import {
+	attachedShellVisualization,
 	defaultShellVizPreferences,
 	persistedShellTrace,
 	readShellPresentation,
-} from "@oh-my-pi/pi-coding-agent/tools/shell-viz";
-import { DEFAULT_MAX_BYTES } from "@oh-my-pi/pi-coding-agent/tools/streaming-output";
-import { saveImagesToTemp } from "@oh-my-pi/pi-coding-agent/utils/image-temp";
-import * as shellSnapshot from "@oh-my-pi/pi-coding-agent/utils/shell-snapshot";
-import { encodeTerminalImage } from "@oh-my-pi/pi-coding-agent/utils/terminal-graphics";
-import type { Shell, ShellRunResult } from "@oh-my-pi/pi-natives";
-import * as piNatives from "@oh-my-pi/pi-natives";
-import { $which, removeSyncWithRetries } from "@oh-my-pi/pi-utils";
-import { isShellTrace } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/coding-agent/tools/shell-viz";
+import { DEFAULT_MAX_BYTES } from "@lina-engine/coding-agent/tools/streaming-output";
+import { saveImagesToTemp } from "@lina-engine/coding-agent/utils/image-temp";
+import * as shellSnapshot from "@lina-engine/coding-agent/utils/shell-snapshot";
+import { encodeTerminalImage } from "@lina-engine/coding-agent/utils/terminal-graphics";
+import type { Shell, ShellRunResult } from "@lina-engine/natives";
+import * as piNatives from "@lina-engine/natives";
+import { $which, removeSyncWithRetries } from "@lina-engine/utils";
+import { isShellTrace, type ShellTrace } from "@lina-engine/wire";
+import { liveAfterGc } from "./helpers/gc";
 
 // Schema default for `tools.artifactHeadBytes` (20 KB) used by the output sink.
 const ARTIFACT_HEAD_BYTES_DEFAULT = 20 * 1024;
@@ -186,6 +189,10 @@ describe("executeBash", () => {
 	it.each([
 		["argv", 'v=$(cat token.txt); printf %s "$v" | wc -c'],
 		["a here-string redirect target", 'v=$(cat token.txt); wc -c <<< "$v"'],
+		[
+			"an external command's argv",
+			`v=$(cat token.txt); ${shellQuote(process.execPath)} -e 'process.stdout.write(process.argv.at(-1))' "$v" | wc -c`,
+		],
 	])("persists a trace without the values the run expanded into %s, still restorable", async (_, command) => {
 		const token = "sk-test-0123456789abcdef";
 		fs.writeFileSync(path.join(tempDir, "token.txt"), token);
@@ -202,6 +209,27 @@ describe("executeBash", () => {
 		expect(presentation.executing).toBe(false);
 		expect(presentation.rows.some(row => row.state === "ok")).toBe(true);
 		expect(JSON.stringify(presentation)).not.toContain(token);
+	});
+
+	it("does not retain finished native runs through persisted traces after GC", async () => {
+		const runs: WeakRef<object>[] = [];
+		const persistedTraces: ShellTrace[] = [];
+		for (let i = 0; i < 4; i++) {
+			const result = await run(`echo run-${i}`, { onTrace: () => {} });
+			const persisted = result.trace && persistedShellTrace(result.trace);
+			const live = persisted && attachedShellVisualization(persisted);
+			if (!persisted || !live) throw new Error("Expected a persisted trace bound to its run");
+			runs.push(new WeakRef<object>(live));
+			persistedTraces.push(persisted);
+		}
+		expect(await liveAfterGc(runs)).toBeLessThanOrEqual(1);
+		// Kept persisted trace still restores from its archive.
+		const json = JSON.stringify(persistedTraces[0]);
+		const restored: unknown = JSON.parse(json);
+		if (!isShellTrace(restored)) throw new Error("Expected the persisted trace to validate");
+		const source = new piNatives.ShellVisualization(json);
+		const presentation = readShellPresentation(source, defaultShellVizPreferences(), restored);
+		expect(presentation.executing).toBe(false);
 	});
 
 	it("does not persist a trace that ran script text read at run time", async () => {
@@ -827,4 +855,33 @@ describe("executeBash", () => {
 			killPid(pid);
 		}
 	});
+
+	it("preserves cancelled and timedOut status when commandRunGuard acquisition aborts or times out", async () => {
+		setCommandRunGuard(
+			signal =>
+				new Promise((_, reject) => {
+					if (signal?.aborted) {
+						reject(new Error(String(signal.reason ?? "aborted")));
+						return;
+					}
+					signal?.addEventListener("abort", () => reject(new Error(String(signal.reason ?? "aborted"))), {
+						once: true,
+					});
+				}),
+		);
+		try {
+			const controller = new AbortController();
+			const abortPending = executeBash("echo never", { cwd: tempDir, signal: controller.signal });
+			controller.abort();
+			const aborted = await abortPending;
+			expect(aborted.cancelled).toBe(true);
+			expect(aborted.timedOut).toBeUndefined();
+
+			const timedOut = await executeBash("echo never", { cwd: tempDir, timeout: 1_000 });
+			expect(timedOut.cancelled).toBe(true);
+			expect(timedOut.timedOut).toBe(true);
+		} finally {
+			setCommandRunGuard(undefined);
+		}
+	}, 15_000);
 });

@@ -151,7 +151,7 @@ async fn secrets_off_crud_refusals_and_scratch_files() {
         let cmd = format!(
             r#"printf '{FROM_FILE}\n' > "$TMPDIR/token.txt" && printf 'wrote in %s' "$TMPDIR""#
         );
-        let r = rs! { bash("call_write", &cmd), sec("call_add", json!({"action": "add", "title": "mail", "fields": [field]})), sec("call_labels", json!({"action": "list", "title": "mail"})), says("Stored.") };
+        let r = rs! { call1("call_lookup", "tool_search", json!({"query": "secrets"})), bash("call_write", &cmd), sec("call_add", json!({"action": "add", "title": "mail", "fields": [field]})), sec("call_labels", json!({"action": "list", "title": "mail"})), says("Stored.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &json!({}));
         let f = say(&core, "Get a token for the mail service and store it.").await;
@@ -169,7 +169,7 @@ async fn secrets_off_crud_refusals_and_scratch_files() {
                 && !sc.join("token.txt").exists()
         );
         let reqs = m.requests();
-        has! { tool_desc(&reqs[0].body, "secrets"); "a file a command wrote in $TMPDIR, this conversation's scratch folder" };
+        has! { vs(&parsed(&m, "call_lookup"), "description"); "a file a command wrote in $TMPDIR, this conversation's scratch folder" };
         for (_, content) in results(&reqs.last().unwrap().body) {
             lacks! { &content; FROM_FILE };
         }
@@ -205,7 +205,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         let db = alpha_db("talk_secrets_share");
         let h = home("talk_secrets_share");
         let share = json!({"action": "share", "title": "mail", "addresses": ["friend@example.com"], "once": true});
-        let r = rs! { sec("call_empty", json!({"action": "share", "title": "mail", "addresses": []})), sec("call_share", share), says("Done."), says("Done.") };
+        let r = rs! { rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), sec("call_empty", json!({"action": "share", "title": "mail", "addresses": []})), sec("call_share", share), says("Done."), says("Done.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &items);
         say(&core, "Share the mail login with my friend.").await;
@@ -237,7 +237,7 @@ async fn secrets_share_reject_and_delete_approve_cards() {
         let db = alpha_db("talk_secrets_delete");
         let h = home("talk_secrets_delete");
         let del = json!({"action": "delete", "title": "mail"});
-        let r = rs! { sec("call_delete", del.clone()), says("Done."), sec("call_again", del), sec("call_after", json!({"action": "list"})), says("Done.") };
+        let r = rs! { rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), sec("call_delete", del.clone()), says("Done."), sec("call_again", del), sec("call_after", json!({"action": "list"})), says("Done.") };
         let m = Magpie::start(r);
         let core = core_vault(&db, &m, &h, &items);
         say(&core, "Delete the mail login.").await;

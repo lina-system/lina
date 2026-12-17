@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::talk::failure::Failure;
 use crate::talk::point::Pointer;
+use crate::wire::frame::ReportCard;
 
 macro_rules! steps {
     ($($(#[$meta:meta])* $variant:ident => $name:literal),* $(,)?) => {
@@ -16,7 +17,7 @@ macro_rules! steps {
 
         impl Step {
             #[allow(dead_code, reason = "the step test compares this with the talk contract")]
-            pub const ALL: [Step; 11] = [$(Self::$variant),*];
+            pub const ALL: [Step; 15] = [$(Self::$variant),*];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $name),* }
@@ -36,6 +37,10 @@ steps! {
     Memory => "memory",
     Report => "report",
     AskingThePerson => "asking_the_person",
+    MakingAView => "making_a_view",
+    OpeningAView => "opening_a_view",
+    ChangingAView => "changing_a_view",
+    RemovingAView => "removing_a_view",
     Other => "other",
 }
 
@@ -67,6 +72,8 @@ pub enum Delivery {
     Queued,
     /// The core already took this message; the request posted nothing.
     Duplicate,
+    /// Unified intake routed this message outside the main chat session.
+    Routed,
 }
 
 pub enum Frame {
@@ -83,6 +90,8 @@ pub enum Frame {
         id: String,
         pointer: Option<Pointer>,
         call_id: Option<String>,
+        /// The label of the pair the turn named, shown above this message (lina#522).
+        label: Option<String>,
     },
     AssistantDelta {
         message_id: String,
@@ -99,6 +108,7 @@ pub enum Frame {
     RunCancelled {
         message_id: String,
     },
+    ReportCard(ReportCard),
     ToolStarted(ToolCall),
     ToolEnded {
         call: ToolCall,
@@ -130,6 +140,7 @@ impl Frame {
                     Delivery::Steered => "steered",
                     Delivery::Queued => "queued",
                     Delivery::Duplicate => "duplicate",
+                    Delivery::Routed => "routed",
                 });
                 opt(&mut d, "message_id", message_id);
                 opt(&mut d, "delivery", del);
@@ -143,9 +154,11 @@ impl Frame {
                 id,
                 pointer,
                 call_id,
+                label,
             } => {
                 let mut msg = json!({"id": id, "role": "assistant"});
                 opt(&mut msg, "ref", pointer);
+                opt(&mut msg, "kind_label", label);
                 let mut d = json!({"message": msg});
                 opt(&mut d, "call_id", call_id);
                 ("message.started", d)
@@ -169,6 +182,10 @@ impl Frame {
             Self::RunCancelled { message_id } => {
                 ("run.cancelled", json!({"message_id": message_id}))
             }
+            Self::ReportCard(card) => (
+                "report.card",
+                json!({"call_id": card.call, "title": card.title, "line": card.line}),
+            ),
             Self::ToolStarted(call) => ("tool.started", tool_json(call)),
             Self::ToolEnded {
                 call,

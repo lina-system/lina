@@ -7,17 +7,261 @@ paths:
       operationId: nodeJoin
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /kept:
+    get:
+      operationId: nodeListKeptCopies
+      description: List up to 100 unspent copies for the authenticated node, newest decision first. Read the original SHA-256 from the decision journal independently of the stored bytes.
+      parameters:
+        - {name: before, in: query, description: Return decisions older than this decision ID, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: Saved copies belonging to this node
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: object
+                  required: [decision, snapshot, digest, bytes]
+                  properties:
+                    decision: {type: integer, format: int64}
+                    snapshot: {type: string, format: uuid}
+                    digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+                    bytes: {type: integer, format: int64}
+        '400': {description: Invalid decision ID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /kept/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: nodeKeepCopy
+      description: Save one completed copy for the authenticated node. Retry with identical bytes.
+      parameters:
+        - {name: x-lina-sha256, in: header, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary, maxLength: 33554432}
+      responses:
+        '204': {description: Stored or already saved}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: This copy has changed or expired}
+        '413': {description: The copy exceeds 32 MiB}
+        '422': {description: Incomplete copy or digest mismatch}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '507': {description: The server could not save the file}
+    get:
+      operationId: nodeReadCopy
+      description: Retrieve a saved copy with the same node token authority used to upload it.
+      responses:
+        '200': {description: Verified copy, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: No current copy for this node}
+        '500': {description: Storage or integrity check failed}
   /poll:
     post:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /snapshots/retention:
+    post:
+      operationId: nodeSnapshotRetention
+      description: A joined node reports its SSH snapshots and actual stored bytes. Remove only the returned snapshot after its removal has committed, then measure again. Retry leaves the store intact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [snapshots, expired, bytes, limit]
+              properties:
+                snapshots: {type: array, items: {type: string, format: uuid}}
+                expired: {type: array, items: {type: string, format: uuid}}
+                bytes: {type: integer, minimum: 0}
+                limit: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The store fits, a retry is needed or one removal has committed.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {type: string, enum: [fit, retry]}
+                  - type: object
+                    required: [remove]
+                    properties:
+                      remove: {type: string, format: uuid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /snapshots/next:
+    post:
+      operationId: nodeNextSnapshot
+      description: A joined node reports its previous snapshot result and waits up to 20 seconds for another request. Both sides send null when idle. A ticket belongs to one request on one authenticated node. File contents and executable commands stay off this route.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotReply'}}}}
+      responses:
+        '200': {description: Next request or null, content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotRequest'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/read:
+    post:
+      operationId: nodeWorkerRead
+      description: Only the node that holds the live claim can read as the goal's agent. Stop the run on a stale claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkerRead'}}}}
+      responses:
+        '200': {description: Search hits or one page of text, content: {application/json: {schema: {type: object}}}}
+        '400': {description: Invalid read tool or arguments}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/act:
+    post:
+      operationId: nodeWorkerAct
+      description: A worker engine run's `lina_act` call (lina#165). `begin` declares an outward act before the run does it, and `end` reports how it ended, each in one transaction while the node, the claim, the lease and the engine hold the run. Send each call once; a lost answer is not asked again. Stop the run on a stale claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkerAct'}}}}
+      responses:
+        '200': {description: 'begin: answer go, done, outcome_unknown or wait, with the act key, or refused for a kind Permissions does not list. end: recorded done, failed or outcome_unknown, or null with why.', content: {application/json: {schema: {$ref: '#/components/schemas/WorkerActAnswer'}}}}
+        '400': {description: 'Code invalid_act: the arguments are not a begin or an end.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/usage:
+    post:
+      operationId: nodeUsage
+      description: Record one model request while the node holds the run. Retry a delivery with the same request ID and values. A changed report or a stale claim returns a conflict.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/UsageReport'}}}}
+      responses:
+        '204': {}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/model/chat/completions:
+    post:
+      operationId: nodeModelChat
+      description: |
+        The engine's chat requests, relayed to the gateway while the claim holds the running `lina-engine` run. Send the run's claim as `Authorization: Bearer <claim>`; send no node token. The core checks the claim before it reads the body, and again every 10 seconds of a long answer, which it breaks off when the claim stops holding the run.
+        The engine sets each `Given.engine.models[]` entry's `base_url` to `<core>/api/lina/node/runs/<run>/model` and its `api_key` to the claim. The core adds its own gateway address, key and session id: it forwards no header, address or key of the request, and the gateway's key is never sent to a node.
+        The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
+        A refusal of the core's credential (a 401 or 403, or words of a refused sign-in, even on a 429) answers 502 with code model_authentication and none of the gateway's words, so the node reports authentication and does not wait for a reset. Otherwise the gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else answers 502.
+        When the gateway answered a refused request, `error.gateway` holds its own `status`, and its `code` only when that is `model_not_found`, `account_limit` or `content_filter`. It is for the request's usage report, and for one action: a subagent's request answered `404` with `model_not_found` is not sent again to the same model. Every other retry goes by the core's own status and code. An error without `gateway` is the core's own.
+        An engine may name the request: `x-lina-request`, a UUID new for each HTTP request, and `x-lina-request-by`, one of `run`, `subagent` and `summary`. Send both or neither; the gateway is sent neither. The core keeps a named request with the run until `/runs/{run}/usage` reports that `request_id`, for the same model. When the run ends without that report, a request the core saw go out becomes one row of the model ledger with no token count: answered when the gateway ended its answer, else failed with no failure kind, with the model id the answer's first event named when it named one, and with the gateway's status when it refused; one the core did not see go out is counted nowhere. Neither is sent again.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      security: [{runClaim: []}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
+      responses:
+        '200': {description: 'The gateway''s event stream, byte for byte.', content: {text/event-stream: {schema: {type: string}}}}
+        '400': {description: 'Code invalid_model_request: the body is not a JSON object. Also the gateway''s 400.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {description: 'Code unauthorized: no bearer claim, or not a claim.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '403': {description: 'Code model_not_allowed: the model is not one of Given.engine.models.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'Code stale_claim: the claim does not hold the running run; stop the run. Code model_unavailable: the goal''s agent has no model now. Code request_repeated: a request with this id is on its way.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '413': {description: 'The request is over 64 MiB (a plain-text answer), or the gateway took it as too long (code model_refused).', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: 'Code invalid_model_request: a field is not relayed, the stream is off, messages are empty, reasoning_effort is not an effort, or max_tokens is over the model''s max_output.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '429': {description: 'Code too_many_requests: the run has its most requests open. Code model_limit: the gateway''s limit, with its Retry-After.', headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '502': {description: 'Code model_authentication: the gateway refused the core''s credential. Code model_unavailable: the gateway did not answer, or refused the core otherwise.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /runs/{run}/end-report:
+    post:
+      operationId: nodeRegisterEndReport
+      description: >-
+        Available only when the assignment includes supports_end_report. Send the exact final end body
+        after applying the normal secret and size limits. A new registration commits the private bytes
+        and pending state together. A replay of those bytes can finish delivery and recover a lost reply.
+        Check x-lina-end-digest against the SHA-256 of the submitted bytes and x-lina-end-outcome against
+        the response status. A pending receipt does not release the claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
+      responses:
+        '202': {description: The core durably registered the report. Send the same bytes to /end., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}}
+        '200': {description: Recorded with a pending check. Keep the folder locked., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
+        '204': {description: Recorded or retained with an unknown outcome., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}}
+        '400': {description: Invalid resource measurements.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The claim is stale or the submitted bytes changed.}
+        '413': {description: The report exceeds the end body limit.}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '503': {description: Storage unavailable. Retain the original report.}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
-      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      description: For a registered report send identical bytes. Verify the digest and outcome on success. After a lost reply or 422 retry registration with the same bytes.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: false, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
-      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+      responses:
+        '200': {description: Keep the task folder locked and collect the requested observation once., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
+        '204': {description: No node observation requested., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}}
+        '400': {description: Invalid run resource measurements., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: The report does not match the expected field types.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/StaleClaim'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/check:
+    post:
+      operationId: nodeCheck
+      description: Submit the observation from the same node and locked task folder. Retry the same submission without repeating the check. A changed result, wrong node or wrong request conflicts. A first submission must arrive before the deadline while the run is checking.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CheckSubmission'}}}}
+      responses:
+        '204': {description: Observation stored or already recorded.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/StaleClaim'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /sign-ins/{ask}/prompt:
+    post:
+      operationId: nodeDevicePrompt
+      parameters: [{name: ask, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, pattern: '^[A-Za-z0-9-]{4,32}$'}}}}}}
+      responses:
+        '204': {description: Delivered}
+        '400': {description: Invalid prompt}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Request closed, already answered or assigned to another node}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /sign-ins/{ask}/end:
+    post:
+      operationId: nodeSignInEnd
+      description: Only the receiving node can report once within ten minutes of dispatch. Verified results require a successful status check on the requested tool. Legacy signed_in is treated as unverified. Send no tool output.
+      parameters: [{name: ask, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SignInReport'}}}}
+      responses:
+        '204': {description: Recorded}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Request closed, expired or assigned to another node}
+        '400': {description: Invalid outcome or unexpected field}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /probes/{probe}/end:
+    post:
+      operationId: nodeProbeEnd
+      description: Reports the probe the poll answer gave this node. A pass dates the node's proof; a failure clears it. 409 stale_probe once the probe timed out or is not this node's.
+      parameters: [{name: probe, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ProbeReport'}}}}
+      responses: {'204': {}, '400': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/activity:
+    post:
+      operationId: nodeActivity
+      description: Send rows of the run's activity. The rows are the ActivityLine of goals.yaml, which the app reads from the core. A text whose message is PROGRESS.md carries the run's whole progress file, masked, up to 128 KiB of the file and never cut; for a file over that, the node sends the text 'PROGRESS.md is over 128 KiB, so the core holds no copy of it.' instead. Answers 400 with code invalid_activity when the seq numbers do not continue without a gap from the last stored row or the batch has the wrong shape. Answers 409 with code stale_claim when the claim no longer holds the run.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ActivityReport'}}}}
+      responses: {'204': {}, '400': {$ref: '#/components/responses/InvalidActivity'}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/StaleClaim'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/push:
+    post:
+      operationId: nodePush
+      description: 'Asked before each push of a run''s branch with the commit it pushes, and told the commit origin is at after it (lina#600). 204 while the claim holds the running run and the person does not hold the branch; 409 otherwise, and the node does not push. head is the commit origin''s branch is at as the node saw it last and pushing the commit it pushes next; the core keeps them as the run''s head and pushing. The run of a hand-back asks first with branch_at as head, which gives the branch back to runs.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/sends:
+    post:
+      operationId: nodeSend
+      description: 'A node''s outbound gate asks where a run may send when a request sends to a host not listed for the run (lina#619). The gate holds the request until this answers and treats no answer as refuse. This decides the destination only, never an act on the approval floor.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Send'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SendAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/StaleClaim'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: nodeArtifactPut
@@ -38,31 +282,183 @@ paths:
         '422': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {$ref: '#/components/responses/LargeFilesError'}
-        '503': {$ref: '#/components/responses/LargeFilesOff'}
+  /runs/{run}/preview/next:
+    post:
+      operationId: nodePreviewNext
+      description: 'The node offers the preview of a run it holds and waits for the next request of the owner''s client. The first call opens the offer; it stays open while the node keeps calling. `204` when no request came within the wait.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAsk'}}}}, '204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/preview/answers/{ask}:
+    post:
+      operationId: nodePreviewAnswer
+      description: 'What the run''s web server answered to one request. `404` when the owner''s client no longer waits for it.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: ask, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAnswer'}}}}
+      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '413': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /large-files/{sha256}:
     get:
       operationId: nodeLargeFile
       parameters: [{name: sha256, in: path, required: true, schema: {type: string}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '503': {$ref: '#/components/responses/LargeFilesOff'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Download'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}}
 components:
+  securitySchemes:
+    runClaim: {type: http, scheme: bearer, description: 'The claim of the run the node holds, as the engine''s api_key. It works for this run only, and only while the claim holds the running run.'}
   responses:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     LargeFilesError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    LargeFilesOff: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    SnapshotRequest:
+      type: object
+      nullable: true
+      required: [ticket, operation]
+      properties:
+        ticket: {type: string, format: uuid}
+        operation:
+          oneOf:
+            - type: object
+              required: [action, paths, files, bytes]
+              properties:
+                action: {type: string, enum: [take]}
+                user: {type: string, nullable: true}
+                paths: {type: array, items: {type: string}, minItems: 1}
+                files: {type: integer, minimum: 0}
+                bytes: {type: integer, minimum: 0}
+            - type: object
+              required: [action, id]
+              properties:
+                action: {type: string, enum: [finish, undo]}
+                id: {type: string, format: uuid}
+    SnapshotReply:
+      type: object
+      nullable: true
+      required: [ticket, outcome]
+      properties:
+        ticket: {type: string, format: uuid}
+        outcome:
+          type: object
+          required: [status]
+          properties:
+            status: {type: string, enum: [kept, finished, restored, changed, unavailable]}
+            id: {type: string, format: uuid, description: The snapshot for a kept result.}
+            paths: {type: array, items: {type: string}, description: Kept roots or paths changed since the command ended.}
+            after: {type: array, items: {type: string, nullable: true}, description: Digests at command completion.}
+    ActivityReport:
+      type: object
+      additionalProperties: false
+      required: [claim, lines]
+      properties:
+        claim: {type: string, format: uuid}
+        lines: {type: array, items: {$ref: 'goals.yaml#/components/schemas/ActivityLine'}}
+        restored:
+          type: object
+          description: Send with empty lines after checking both objects and before starting the engine.
+          required: [revision, digest]
+          properties:
+            revision: {type: integer, format: int64}
+            digest: {type: string}
+    WorkerSave:
+      type: object
+      required: [digest, pair]
+      properties:
+        digest: {type: string, description: SHA-256 over the ordered worker snapshot.}
+        pair:
+          type: object
+          required: [run, generation, parent, files, local, deleted, journal, journal_size, journal_digest]
+          properties:
+            run: {type: string, format: uuid}
+            generation: {type: integer, format: int64}
+            parent: {type: integer, format: int64, nullable: true}
+            journal: {type: string, description: Private screened records of the same unfinished run.}
+            journal_size: {type: integer, minimum: 0}
+            journal_digest: {type: string}
+            deleted: {type: array, items: {type: string}}
+            files:
+              type: object
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+            large:
+              type: object
+              description: Canonical large file pointers keyed by relative paths under large/. The destination node verifies the content in its own cache.
+              additionalProperties: {type: string}
+            local:
+              type: object
+              description: Private UTF-8 files under this run's local:// root, keyed by relative path.
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+    SavedFile:
+      type: object
+      required: [executable, size, sha256, bytes]
+      properties:
+        executable: {type: boolean}
+        size: {type: integer, minimum: 0}
+        sha256: {type: string}
+        bytes: {type: string, format: byte}
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
-    PollRequest:
+    StartedRuntime:
       type: object
-      required: [room, tools, claims, facts]
+      additionalProperties: false
+      required: [node, setup]
       properties:
+        node: {type: string}
+        engine: {type: string, nullable: true}
+        protocol: {type: integer, minimum: 0, nullable: true}
+        kit: {type: string, nullable: true}
+        checkout: {type: string, nullable: true}
+        setup: {type: string}
+        image: {type: string, nullable: true}
+    PollRequest:
+      oneOf:
+        - {$ref: '#/components/schemas/RegularPoll'}
+        - type: object
+          required: [start]
+          properties:
+            start:
+              type: object
+              required: [run, claim, observed]
+              properties:
+                run: {type: string, format: uuid}
+                claim: {type: string, format: uuid}
+                observed: {$ref: '#/components/schemas/StartedRuntime'}
+        - type: object
+          required: [checkout_failed]
+          description: A fresh repository checkout failed before start. Send the run for review without releasing input.
+          properties:
+            checkout_failed: {$ref: '#/components/schemas/Held'}
+        - type: object
+          required: [release]
+          properties:
+            release: {$ref: '#/components/schemas/Held'}
+            not_handed: {type: boolean, default: false, description: The approved input never reached the worker.}
+    RegularPoll:
+      type: object
+      required: [tools, claims, facts]
+      anyOf:
+        - required: [room]
+        - required: [live]
+      properties:
+        build: {type: string, description: Node build offered for new work.}
+        accepts_device_sign_in: {type: boolean, default: false}
+        accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
-        room: {type: integer, minimum: 0}
+        room: {type: integer, minimum: 0, description: Legacy offer for new work. Ignored when live is present.}
+        live: {$ref: '#/components/schemas/Live'}
         free_gpus: {type: array, items: {type: integer, minimum: 0}}
         tools: {type: array, items: {type: string}}
         failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
         claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
+    Live:
+      type: object
+      description: The latest authenticated capacity report stays in core memory. With live the core renews held claims and makes no room-based placement. Report zero available memory and CPUs under backpressure or drain.
+      required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
+      properties:
+        avail_memory_mib: {type: integer, minimum: 0}
+        avail_cpus: {type: number, minimum: 0}
+        free_gpus: {type: array, items: {type: integer, minimum: 0}}
+        pressure: {type: string, enum: [ok, backpressure, drain]}
+        build_runs: {type: integer, minimum: 0}
+        unrealized_memory_mib: {type: integer, minimum: 0}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]
@@ -74,49 +470,384 @@ components:
         permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
         unconfined: {type: array, items: {type: string}}
         user_setup: {type: array, items: {type: string}}
-        gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}}}}
+        gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}}}}
         gpu_slots: {type: integer, minimum: 1}
         slots: {type: integer, minimum: 0}
         steady: {type: boolean}
         fast_link: {type: boolean}
         hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
+        os_only: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
     Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
-    PollAnswer:
+    SignIn:
       type: object
-      required: [run, stop, notes, lease]
-      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
-    Given:
+      required: [ask, tool]
+      properties: {ask: {type: string, format: uuid}, tool: {type: string}, device: {type: boolean, default: false}}
+    SignInReport:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu]
+      additionalProperties: false
+      required: [outcome]
+      properties: {outcome: {type: string, enum: [codex_verified, claude_verified, signed_out, unverified, check_failed, signed_in, cancelled, failed]}}
+    Preparation:
+      type: object
+      description: Check the local runtime before requesting input. Release the claim if preparation fails.
+      required: [run, claim, task, goal, setup]
       properties:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
         task: {type: string, format: uuid}
+        goal: {type: string, format: uuid}
+        tool: {type: string, nullable: true}
+        branch: {type: string, nullable: true}
+        branch_pushed: {type: boolean}
+        branch_at: {type: string, nullable: true}
+        repo: {type: string, nullable: true}
+        base: {type: string, nullable: true}
+        gpu: {type: integer, nullable: true}
+        setup: {type: string}
+        kit: {type: string, nullable: true}
+        pinned: {oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]}
+        workspace_head: {type: string, nullable: true}
+    ProtectedVersions:
+      description: Keep all versions when unknown. Otherwise keep each version listed in complete.
+      oneOf:
+        - {enum: [unknown]}
+        - type: object
+          required: [complete]
+          properties:
+            complete: {type: array, items: {$ref: '#/components/schemas/StartedRuntime'}}
+    PollAnswer:
+      type: object
+      required: [run, stop, notes, lease]
+      properties: {prepare: {oneOf: [{$ref: '#/components/schemas/Preparation'}, {enum: [null]}]}, protected: {$ref: '#/components/schemas/ProtectedVersions'}, active_sign_ins: {type: array, items: {type: string, format: uuid}, description: 'Dispatched requests still active on this node. When present, stop other login commands and use checked outcomes.'}, sign_in: {$ref: '#/components/schemas/SignIn'}, run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
+    RunAnswer:
+      type: object
+      description: "One answer on a to-do of the run's task (lina#573). The node writes the answers to runs/<run>/answers/answers.md, a folder of mode 0700 the run cannot write: a container slot mounts it read-only at its own path, a macOS account slot reads it through an entry for that run's account alone, and the brief ends with the line 'Answers file: <path>'."
+      required: [todo, question, answer, by]
+      properties:
+        todo: {type: string, format: uuid}
+        question: {type: string}
+        answer: {type: string}
+        by: {type: string, enum: [person, agent, recommendation], description: 'person: the person answered. agent: an agent recorded the answer. recommendation: nobody answered and the work went ahead on the recommendation (lina#112).'}
+    Probe:
+      type: object
+      description: One check the owner asked of this node, given once and omitted otherwise. Check the version of each tool in tools, then write, read back and remove a file under probes/<probe>/ in the node folder, and report within the lease.
+      required: [probe, tools]
+      properties:
+        probe: {type: string, format: uuid}
+        tools: {type: array, items: {type: string}}
+    ProbeReport:
+      type: object
+      additionalProperties: false
+      required: [passed, reason, elapsed_ms]
+      properties:
+        passed: {type: boolean}
+        reason: {type: string, nullable: true, pattern: '^[a-z0-9_:.-]{1,64}$', description: 'Null exactly when passed. missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+        elapsed_ms: {type: integer, minimum: 0, maximum: 4294967295}
+    Given:
+      type: object
+      required: [run, claim, task, tool, brief, answers, repo, base, skills, secrets, after, gpu, branch, branch_pushed, branch_at]
+      properties:
+        run: {type: string, format: uuid}
+        claim: {type: string, format: uuid}
+        task: {type: string, format: uuid}
+        goal: {type: string, format: uuid, description: 'The goal this run belongs to, attached as the lina.goal owner label on the node (lina#1035).'}
         tool: {type: string}
-        brief: {type: string}
+        brief: {type: string, description: "The run's brief. The person's answers are never in it: they come in answers."}
+        answers: {type: array, items: {$ref: '#/components/schemas/RunAnswer'}, description: "The task's answers as they are at this claim, apart from the brief (lina#573). Every claim gives them, a resumed run's too; write them to the run's answers file before the tool starts, also when the list is empty."}
+        worker: {$ref: '#/components/schemas/Worker'}
+        engine: {$ref: '#/components/schemas/Engine'}
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        checkpoint:
+          type: object
+          required: [generation, revision, restore]
+          properties:
+            generation: {type: integer, format: int64}
+            revision: {type: integer, format: int64, nullable: true}
+            restore: {nullable: true, allOf: [{$ref: '#/components/schemas/WorkerSave'}]}
+        supports_end_report: {type: boolean, default: false, description: Register the final report before sending it to /end.}
+        supports_command_until: {type: boolean, default: false, description: 'Only true permits the node to send command_until for this claim.'}
+        activity_after: {type: integer, format: int64, minimum: 0, default: 0, description: 'The seq of the last activity row the core holds for the run. A resumed run sends its next rows from the seq after it. Absent means 0.'}
+        activity_usage: {type: object, additionalProperties: {type: integer, format: int64, minimum: 0}, description: Token totals by model at the last saved activity row. A new run starts at zero.}
+        branch: {type: string, nullable: true, description: 'The branch a code task''s run works on and pushes to (lina#600): lina/<task id>, then lina/<task id>-<n> after the person took it over n-1 times.'}
+        branch_pushed: {type: boolean, description: 'The branch was the person''s: the run starts only from it on origin, as they pushed it, and fails its set-up when it is not there.'}
+        branch_at: {type: string, nullable: true, description: 'The commit the person handed the branch back at, for the run of that hand-back: it starts only from a new clone with the branch on origin at exactly this commit, and ends with cause not_handed otherwise.'}
+        preview: {type: boolean, description: 'Only on a run whose task asked for a preview of its web result (lina#601); left out otherwise.'}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
-        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean}, value: {type: string, format: byte}}}}
+        secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
+        write: {type: string, description: "The one absolute path outside its folders that the person allowed this run, and only this run, to write on this node. Left out when nothing was allowed; a node that does not read it holds the run to its folders."}
+        outbound: {$ref: '#/components/schemas/Outbound'}
+    Outbound:
+      type: object
+      description: 'Destinations a run may send to besides the core (lina#619).'
+      properties:
+        model: {type: string, nullable: true, description: 'Optional model gateway address when distinct from the core origin.'}
+        files: {type: string, nullable: true, description: 'Optional large-file store address when distinct from the core origin.'}
+        hosts: {type: array, default: [], items: {type: string}, description: 'Lowercase host names declared by the task work kit.'}
+    Send:
+      type: object
+      required: [host, size]
+      properties:
+        host: {type: string, description: 'The destination origin: scheme, host and port, such as https://api.example.com:443.'}
+        size: {type: integer, minimum: 0, nullable: true, description: 'The bytes of the request body; null when the gate cannot count them before sending.'}
+    SendAnswer:
+      type: object
+      required: [answer, reason]
+      properties:
+        answer: {type: string, enum: [allow, refuse]}
+        reason: {type: string}
+    Worker:
+      type: object
+      required: [system_prompt, brief, tools, kit]
+      properties:
+        system_prompt: {type: string}
+        brief: {type: string}
+        tools:
+          type: array
+          items:
+            type: object
+            required: [name, description, parameters, load_mode]
+            properties:
+              name: {type: string, enum: [lina_recall, lina_open]}
+              description: {type: string}
+              parameters: {type: object}
+              load_mode: {type: string, enum: [essential, discoverable]}
+        kit: {$ref: '#/components/schemas/Skills'}
+        edit:
+          type: object
+          default: {}
+          additionalProperties: {type: string, enum: [apply_patch]}
+          description: 'The file edit tool by model pattern, which the node passes to the engine in open. A model whose id contains no pattern keeps the default edit tool.'
+        agents:
+          type: array
+          default: []
+          items:
+            type: object
+            required: [name, description, prompt]
+            properties:
+              name: {type: string}
+              description: {type: string}
+              prompt: {type: string}
+    Engine:
+      type: object
+      description: 'Only on a run of the tool lina-engine. Chosen by the core: the goal agent''s model and effort, the subagent models of the settings, and the subagent limits. The core hands out no address and no key; see the relay at /runs/{run}/model/chat/completions. A goal agent with no model ends the run unstarted with cause model: ...'
+      required: [models, model, effort, subagents, tool_limit]
+      properties:
+        models: {type: array, minItems: 1, items: {$ref: '#/components/schemas/EngineModel'}}
+        model: {type: string, description: 'The id of the one of models the run starts on, for example model-a.'}
+        effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
+        subagents: {$ref: '#/components/schemas/Subagents'}
+        tool_limit: {type: integer, minimum: 0, description: 'Command timeout in seconds; 0 sets none.'}
+        resume: {type: boolean, default: false, description: 'The run goes on where an earlier claim left it (a limit wait), so its journal must be on the node; the node must not start it fresh.'}
+    EngineModel:
+      type: object
+      description: The core leaves out base_url and api_key. The node sets base_url to the relay and api_key to the claim.
+      required: [id, api, context_window, max_output, reasoning, images]
+      properties:
+        id: {type: string, description: 'For example model-a or model-b.'}
+        api: {type: string, enum: [openai-completions]}
+        base_url: {type: string}
+        api_key: {type: string}
+        context_window: {type: integer, minimum: 0}
+        max_output: {type: integer, minimum: 0}
+        reasoning: {type: boolean}
+        images: {type: boolean}
+    Subagents:
+      type: object
+      required: [depth, at_once, answers, turn_requests]
+      properties:
+        models: {type: object, default: {}, description: 'Keyed by subagent size (S, M, L).', additionalProperties: {type: object, required: [model, reasoning_effort], properties: {model: {type: string}, reasoning_effort: {type: string}}}}
+        depth: {type: integer, minimum: 0}
+        at_once: {type: integer, minimum: 0}
+        answers: {type: integer, minimum: 0}
+        turn_requests: {type: integer, minimum: 0}
+    WorkerRead:
+      type: object
+      additionalProperties: false
+      required: [claim, name, args]
+      properties:
+        claim: {type: string, format: uuid}
+        name: {type: string}
+        args: {type: object}
+      oneOf:
+        - properties:
+            name: {type: string, enum: [lina_recall]}
+            args:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1}
+                limit: {type: integer, minimum: 1, maximum: 50}
+        - properties:
+            name: {type: string, enum: [lina_open]}
+            args:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref: {type: string, minLength: 1, description: A search hit reference}
+                at: {type: integer, minimum: 0}
+    WorkerAct:
+      type: object
+      additionalProperties: false
+      required: [claim, args]
+      properties:
+        claim: {type: string, format: uuid}
+        args:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [call, kind, summary, content]
+              properties:
+                call: {type: string, enum: [begin]}
+                kind: {type: string, description: 'One of the kinds Permissions lists for a run (docs/core/permissions.md, Outward acts of a run). Any other kind answers refused and records nothing.'}
+                summary: {type: string, minLength: 1, maxLength: 500}
+                content: {description: Everything the act sends. Its key is the sha256 of the kind and this content with object keys in order; it is not stored.}
+            - type: object
+              additionalProperties: false
+              required: [call, key, result]
+              properties:
+                call: {type: string, enum: [end]}
+                key: {type: string, pattern: '^[0-9a-f]{64}$'}
+                ok: {type: boolean, description: 'true: it took effect. false: it did not happen. Left out: the run cannot tell.'}
+                result: {type: string, maxLength: 4000}
+    WorkerActAnswer:
+      type: object
+      properties:
+        answer: {type: string, enum: [go, done, outcome_unknown, wait, refused]}
+        key: {type: string}
+        result: {type: string, nullable: true}
+        todo: {type: string, format: uuid}
+        recorded: {type: string, nullable: true, enum: [done, failed, outcome_unknown, null]}
+        why: {type: string}
     Skills:
       type: object
       required: [version, skills]
       properties: {version: {type: string}, skills: {type: array, items: {type: object, required: [name, files], properties: {name: {type: string}, files: {type: array, items: {type: object, required: [path, content, executable], properties: {path: {type: string}, content: {type: string, format: byte}, executable: {type: boolean}}}}}}}}
+    UsageReport:
+      type: object
+      additionalProperties: false
+      required: [claim, request_id, model, measured, provided, input, output, cache_read, cache_write, started_at, duration_ms, failed]
+      properties:
+        claim: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        model: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-zA-Z0-9._:/@+\-]+$'}
+        measured: {type: boolean, description: True when the response included at least one token count in provided.}
+        provided:
+          type: array
+          uniqueItems: true
+          description: A zero counts only when its field is listed. A cost or a total alone supplies no count.
+          items: {type: string, enum: [input, output, cache_read, cache_write]}
+        prompt_tokens: {type: integer, minimum: 0, description: Original prompt total including cached tokens. Required only when input is listed.}
+        input: {type: integer, minimum: 0}
+        output: {type: integer, minimum: 0}
+        cache_read: {type: integer, minimum: 0}
+        cache_write: {type: integer, minimum: 0}
+        cost: {type: number, nullable: true, minimum: 0}
+        started_at: {type: integer, minimum: 0, description: Milliseconds since the Unix epoch.}
+        duration_ms: {type: integer, minimum: 0, maximum: 2147483647}
+        first_token_ms: {type: integer, nullable: true, minimum: 0, maximum: 2147483647}
+        subagent: {type: boolean, default: false}
+        reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max], description: Only for a subagent. Send together with selection.}
+        selection: {type: string, enum: [subagent.S, subagent.M, subagent.L, 'inherit:omitted', 'inherit:unmapped:S', 'inherit:unmapped:M', 'inherit:unmapped:L'], description: The rule that selected the subagent model and reasoning effort.}
+        compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
+        failed: {type: boolean}
+        response_model: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:/@+-]+$', description: The model id the gateway's response named. Omit it when the response named none; never send the asked model in its place.}
+        failure: {type: string, enum: [not_served, transient, quota, sign_in, refusal, malformed, too_long, unknown], description: How a failed request failed. Only with failed true; a node that does not sort failures omits it.}
+        status: {type: integer, minimum: 100, maximum: 599, description: The HTTP status the gateway itself gave a failed request (error.gateway.status of the relay). Omit it when the gateway gave none; a status of the relay itself is not sent. Only with failure.}
+    CheckRequest:
+      type: object
+      required: [check_id, deadline, spec, fingerprint, head]
+      properties:
+        check_id: {type: string, format: uuid}
+        deadline: {type: integer, format: int64, description: Unix time in seconds.}
+        spec: {type: string, description: The validated command or file or URL condition as a JSON string.}
+        fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the UTF-8 spec.}
+        head: {type: string, nullable: true}
+    CheckSubmission:
+      type: object
+      additionalProperties: false
+      required: [check_id, fingerprint, head, observation]
+      properties:
+        check_id: {type: string, format: uuid}
+        fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        head: {type: string, nullable: true}
+        observation:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, exit_code, stdout_matches]
+              properties:
+                kind: {type: string, enum: [command]}
+                exit_code: {type: integer, nullable: true}
+                stdout_matches: {type: boolean}
+            - type: object
+              additionalProperties: false
+              required: [kind, sha256, json_matches]
+              properties:
+                kind: {type: string, enum: [file]}
+                sha256: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+                json_matches: {type: boolean}
+            - type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind: {type: string, enum: [missing]}
+            - type: object
+              additionalProperties: false
+              required: [kind, status, body_matches]
+              properties:
+                kind: {type: string, enum: [get]}
+                status: {type: integer, minimum: 100, maximum: 599}
+                body_matches: {type: boolean}
+            - type: object
+              additionalProperties: false
+              required: [kind, reason]
+              properties:
+                kind: {type: string, enum: [unavailable]}
+                reason: {type: string, minLength: 1, maxLength: 256, description: A short reason without output or secrets. Maximum 256 UTF-8 bytes.}
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
       properties:
+        checks: {type: boolean, default: false, description: The node can keep the folder locked to check the result. Repeating the same claim while a check is pending returns the same request.}
         claim: {type: string, format: uuid}
-        cause: {type: string, enum: [exit, timeout, stopped]}
+        cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed, round_limit], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
+        incomplete_checkout:
+          type: boolean
+          default: false
+          description: >-
+            Set to true when the node cannot verify a clean task folder at the pushed commit.
+            Send stopped as the cause and keep the actual exit code so older cores reject the run.
+            The core rejects a flagged code run even if the cause is exit and the exit code is zero.
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
+        checkpoint: {$ref: '#/components/schemas/WorkerSave'}
+        resume_error: {type: string, enum: [workspace, large_file_mismatch, large_file_unavailable, journal, missing_journal, session_files, snapshot, confirmation]}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
+        read: {type: array, items: {type: string, format: uuid}, description: "The receipt (answer) of each note that was written into the tool's input before its result (lina#1058). Only a note handed under this claim counts, and only for the version of the answer it carried; the core accepts no run that ends with an answer of the person it has not read."}
+        resources:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: Optional measurements from the first accepted end of the run. Omit when unavailable.
+          required: [class_key, peak_anon_mib, cpu_secs, wall_secs]
+          properties:
+            class_key: {type: string, minLength: 1, maxLength: 256, description: Nonblank command class without arguments or secrets. At most 256 UTF-8 bytes.}
+            peak_anon_mib: {type: integer, minimum: 0, maximum: 2147483647}
+            cpu_secs: {type: number, minimum: 0}
+            wall_secs: {type: number, minimum: 0, not: {enum: [0]}}
+    # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.
+    PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
+    PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
+    PreviewHeaders: {type: array, items: {type: array, minItems: 2, maxItems: 2, items: {type: string}}}
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
-    Download: {type: object, required: [url, expires_at], properties: {url: {type: string}, expires_at: {type: integer}}}
-    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}, gateway: {type: object, required: [status], description: Only from the model relay., properties: {status: {type: integer}, code: {type: string, enum: [model_not_found, account_limit, content_filter]}}}}}}}

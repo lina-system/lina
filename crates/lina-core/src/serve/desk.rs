@@ -7,10 +7,10 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,11 +18,12 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::large_files::{
-    Ask, FileBody, check_or_upload, large_answer, large_artifact, pointer_as_file, store, store_for,
+    Ask, FileBody, check_or_upload, large_answer, large_artifact, pointer_as_file, store_for,
 };
 use super::node::TICK;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::artifacts::{self, Unread};
+use crate::forge::sync::OutsideSync;
 use crate::forge::{self, Author, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::goals::{self, GoalFolder, RunId};
 use crate::large_files::{Bucket, For, Pointer};
@@ -65,14 +66,12 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) fn routes(file_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route("/goals/items/{id}/sources", get(super::goal_sources::list))
         .route("/desk/accept", post(accept))
         .route("/desk/diff", get(diff))
-        .route(
-            "/desk/file",
-            get(file).merge(put(save).layer(DefaultBodyLimit::max(file_limit))),
-        )
+        .route("/desk/file", get(file).put(save))
         .route("/desk/history", get(history))
         .route("/desk/large-file", post(save_large))
         .route("/desk/lookup", get(lookup))
@@ -96,7 +95,7 @@ fn forge_error(context: &str, message: &str, error: &dyn Display) -> Refusal {
     Refusal::new(StatusCode::BAD_GATEWAY, "forge_error", message)
 }
 
-fn refused(error: ForgeError) -> Refusal {
+pub(super) fn refused(error: ForgeError) -> Refusal {
     match error {
         ForgeError::Missing => {
             Refusal::not_found("unknown_file", "the repository has no such file or version")
@@ -114,7 +113,7 @@ fn refused(error: ForgeError) -> Refusal {
     }
 }
 
-fn forge(app: &App) -> Result<&Git, Refusal> {
+pub(super) fn forge(app: &App) -> Result<&Git, Refusal> {
     app.services.forge.as_deref().ok_or_else(|| {
         forge_error(
             "the Desk's forge",
@@ -142,11 +141,11 @@ fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
         .ok_or_else(|| Refusal::bad_request("invalid_commit", "a commit is 40 or 64 hex digits"))
 }
 
-async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
+pub(super) async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
-async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
+pub(super) async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || (goals::valid_area(&repo) && areas(app).await?.contains(&repo)) {
         return Ok(repo);
@@ -333,7 +332,7 @@ async fn write_version(
     device: &Device,
     message: &str,
 ) -> Res {
-    match forge
+    let result = forge
         .replace(
             repo,
             &path,
@@ -342,19 +341,22 @@ async fn write_version(
             &device.author(),
             message,
         )
-        .await
-    {
+        .await;
+    write_result(
+        result,
+        "the file changed since it was read; read it again and keep your text",
+    )
+}
+
+fn write_result(result: Result<(String, String), ForgeError>, stale: impl Into<String>) -> Res {
+    match result {
         Ok((commit, version)) => Ok((
             [(header::ETAG, etag(&version))],
             Json(json!({"commit": commit})),
         )
             .into_response()),
         Err(ForgeError::Stale(now)) => {
-            let refusal = Refusal::new(
-                StatusCode::PRECONDITION_FAILED,
-                "stale",
-                "the file changed since it was read; read it again and keep your text",
-            );
+            let refusal = Refusal::new(StatusCode::PRECONDITION_FAILED, "stale", stale);
             let mut answer = refusal.into_response();
             if let Some(now) = now {
                 answer.headers_mut().insert(header::ETAG, etag(&now));
@@ -375,7 +377,7 @@ async fn file(State(app): AppState, uri: Uri) -> Res {
         .await
         .map_err(refused)?;
     let mut answer: Response = match Pointer::parse(&bytes) {
-        Some(pointer) => large_answer(&app, bucket(&repo), &pointer.sha256, pointer.size)?,
+        Some(pointer) => large_answer(&app, bucket(&repo), &path, &pointer.sha256, pointer.size)?,
         None => ([(header::CONTENT_TYPE, media_type(&path))], bytes).into_response(),
     };
     answer.headers_mut().insert(header::ETAG, etag(&version));
@@ -407,7 +409,6 @@ async fn save_large(
     headers: HeaderMap,
     Json(ask): Json<Ask>,
 ) -> Res {
-    store(&app)?;
     let path = file_path(query(&uri, "path"))?;
     let was = precondition(&headers)?;
     let large_files = store_for(&app, ask.size)?;
@@ -476,10 +477,16 @@ async fn restore(State(app): AppState, device: Device, headers: HeaderMap, body:
     let was = precondition(&headers)?;
     let forge = forge(&app)?;
     let repo = desk_repo(&app, Some(restore.repo)).await?;
-    let bytes = forge
-        .read(&repo, Some(&commit), &path)
-        .await
-        .map_err(refused)?;
+    let bytes = match forge.read(&repo, Some(&commit), &path).await {
+        Ok(bytes) => bytes,
+        Err(ForgeError::Missing) if was.is_none() && repo != forge::BRAIN => {
+            let result = forge
+                .revert_deletion(&repo, &path, &commit, &device.author())
+                .await;
+            return write_result(result, format!("{path} changed after the deletion"));
+        }
+        Err(error) => return Err(refused(error)),
+    };
     let message = format!("Restore {path} to {}", &commit[..12]);
     write_version(forge, (&repo, path), bytes, was, &device, &message).await
 }
@@ -527,13 +534,16 @@ async fn accept(State(app): AppState, _device: Device, body: Bytes) -> JsonRes {
 }
 
 async fn looked_up(app: &App, repo: String, path: String) -> JsonRes {
-    let touches = match run_file(&path) {
+    let mut touches = match run_file(&path) {
         Some((goal, name)) => {
             app.shared(async |tx| goals::artifact_lookup(tx, &repo, goal, name).await)
                 .await?
         }
         None => Vec::new(),
     };
+    if app.services.forge.is_some() {
+        touches.retain(|touch| touch.commit.is_some());
+    }
     let artifacts: Vec<Value> = touches
         .iter()
         .map(|t| {
@@ -590,7 +600,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
         .await?
         .ok_or_else(unknown_artifact)?;
     if artifact.large {
-        return large_artifact(&app, &artifact.sha256, artifact.bytes);
+        return large_artifact(&app, &name, &artifact.sha256, artifact.bytes);
     }
     let bytes = artifacts::read_settled(
         &app.services.store,
@@ -613,7 +623,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
-pub(super) async fn committing(app: Arc<App>) {
+pub(super) async fn committing(app: Arc<App>, mut sync: Option<OutsideSync>) {
     let forge = app
         .services
         .forge
@@ -623,9 +633,14 @@ pub(super) async fn committing(app: Arc<App>) {
         eprintln!("lina-core: checking out the inbox: {error}");
     }
     let mut interval = tokio::time::interval(TICK);
+    let mut pulls_failed = HashMap::new();
     loop {
         interval.tick().await;
         forge::drive(&app.services.store, &app.services.home, forge).await;
+        forge::pulls::drive(&app.services.store, forge, &mut pulls_failed).await;
+        if let Some(sync) = &mut sync {
+            sync.drive(forge).await;
+        }
     }
 }
 

@@ -24,12 +24,11 @@ DEV_CONTEXT = "dev green"
 DEV_FIX_LABEL = "dev-red-fix"
 DEV_APPROVED_LABEL = "dev-red-approved"
 FREEZE_CONTEXT = "Manifesto freeze"
-# A frozen file and the label that carries the owner's yes to a change of it.
 FROZEN_PATHS = {
-    "MANIFESTO.md": "manifesto-approved",
-    "MANIFESTO.ko.md": "manifesto-approved",
-    "ARCHITECTURE.md": "architecture-approved",
-    "ARCHITECTURE.ko.md": "architecture-approved",
+    f"{folder}{name}{suffix}": label
+    for folder in ("docs/", "")
+    for name, label in (("MANIFESTO", "manifesto-approved"), ("ARCHITECTURE", "architecture-approved"))
+    for suffix in (".md", ".ko.md")
 }
 RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure"})
 GATE_JOB = "Set merge gate statuses"
@@ -49,7 +48,7 @@ _HTTP_STATUS = re.compile(r"HTTP (\d{3})")
 
 _CLOSING_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {"
-    " pullRequest(number: $number) { closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner } } } } } }"
+    " pullRequest(number: $number) { mergeQueueEntry { headCommit { oid } } closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner } } } } } }"
 )
 _QUEUE_QUERY = (
     'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
@@ -117,16 +116,19 @@ def linked_issue_status(repo: str, branch: str, closing: list[dict[str, Any]], l
 def frozen_touched(files: list[dict[str, Any]]) -> list[str]:
     return sorted({name for f in files for name in (f.get("filename"), f.get("previous_filename")) if name in FROZEN_PATHS})
 
-def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_labels: frozenset[str]) -> Status:
+def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_labels: frozenset[str],
+                  recorded: frozenset[str]) -> Status:
     """``owner_labels``: the labels whose latest ``labeled`` event came from an admin, as for ``dev-red-approved``."""
     if not (touched := frozen_touched(files)):
         return Status("success", "Manifesto and architecture files unchanged")
     needed = sorted({FROZEN_PATHS[name] for name in touched})
     if missing := [label for label in needed if label not in labels]:
-        return Status("failure", _limit(f"Files are frozen: a change needs the owner's yes in the ledger and the {' and '.join(missing)} label{'s' * (len(missing) > 1)} ({', '.join(touched)})"))
+        return Status("failure", _limit(f"Files are frozen: need {' and '.join(missing)} and a record for each document"))
     if foreign := [label for label in needed if label not in owner_labels]:
-        return Status("failure", _limit(f"Files are frozen: only the owner can set the {' and '.join(foreign)} label{'s' * (len(foreign) > 1)} ({', '.join(touched)})"))
-    return Status("success", _limit(f"{', '.join(touched)} changed with the owner's {' and '.join(needed)} label{'s' * (len(needed) > 1)}"))
+        return Status("failure", _limit(f"Files are frozen: an administrator must apply {' and '.join(foreign)}"))
+    if absent := [label for label in needed if label not in recorded]:
+        return Status("failure", _limit(f"Files are frozen: missing owner approval record for {' and '.join(absent)} on this revision"))
+    return Status("success", _limit(f"Owner approval recorded for {' and '.join(needed)} on this revision"))
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
                      head_checks: list[dict[str, Any]], owner_approved: bool = False) -> Status:
@@ -218,18 +220,52 @@ def latest_dev_run(repo: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
               "--jq", ".jobs[] | select(.conclusion != null) | [.name, .conclusion] | @tsv")
     return run, frozenset(name for name, _, conclusion in (line.partition("\t") for line in out.splitlines()) if conclusion in RED)
 
-def last_labelers(events: list[dict[str, Any]]) -> dict[str, str | None]:
-    """Each label's latest ``labeled`` actor: a re-add after a removal is judged by who re-added it."""
-    return {e["label"]["name"]: (e.get("actor") or {}).get("login") for e in events if e.get("event") == "labeled"}
-
-def _owner_labels(repo: str, pr: int, wanted: frozenset[str]) -> frozenset[str]:
-    """The labels of ``wanted`` that an admin set last. Reads nothing when ``wanted`` is empty."""
+def _owner_labels(repo: str, pr: int, wanted: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Keep the current admin's event so a new review round has a distinct identity."""
     if not wanted:
-        return frozenset()
-    by = last_labelers(_gh_list(f"repos/{repo}/issues/{pr}/events?per_page=100"))
-    actors = {by[label] for label in wanted if by.get(label)}
-    admins = {a for a in actors if gh_json(f"repos/{repo}/collaborators/{a}/permission")["permission"] == "admin"}
-    return frozenset(label for label in wanted if by.get(label) in admins)
+        return {}
+    current = {}
+    for event in _gh_list(f"repos/{repo}/issues/{pr}/events?per_page=100"):
+        label = (event.get("label") or {}).get("name")
+        if label in wanted and event.get("event") in ("labeled", "unlabeled"):
+            current[label] = event
+    actors = {label: (event.get("actor") or {}).get("login") for label, event in current.items()
+              if event["event"] == "labeled"}
+    admins = {a for a in set(actors.values()) if a and gh_json(f"repos/{repo}/collaborators/{a}/permission")["permission"] == "admin"}
+    return {label: current[label] for label, actor in actors.items() if actor in admins}
+
+def _recorded_documents(repo: str, pr: int, head: str, owner_labels: dict[str, dict[str, Any]],
+                        comments: list[dict[str, Any]]) -> frozenset[str]:
+    """GitHub attests to the administrator's record. The delegate checks the private decision."""
+    recorded = set()
+    for label, event in owner_labels.items():
+        if label == DEV_APPROVED_LABEL or not event.get("id") or not event.get("created_at"):
+            continue
+        expected = f"Owner approval recorded for {repo}#{pr} at {head} ({label}, event {event['id']})."
+        for comment in comments:
+            if not comment.get("id") or (comment.get("user") or {}).get("login") != event["actor"]["login"]:
+                continue
+            created = comment.get("created_at")
+            if not created or created < event["created_at"] or created != comment.get("updated_at"):
+                continue
+            if (comment.get("body") or "").strip() == expected:
+                recorded.add(label)
+                break
+    return frozenset(recorded)
+
+def _queue_matches(repo: str, head: str, queued: str, documents: frozenset[str]) -> bool:
+    """The queue can merge newer base text into a document after the owner read it."""
+    parents = gh_json(f"repos/{repo}/git/commits/{queued}")["parents"]
+    if len(parents) != 2 or parents[1]["sha"] != head:
+        return False
+    editions = []
+    for sha in (head, queued):
+        tree = gh_json(f"repos/{repo}/git/trees/{sha}?recursive=1")
+        if tree["truncated"]:
+            return False
+        editions.append({row["path"]: (row["mode"], row["sha"]) for row in tree["tree"]
+                         if FROZEN_PATHS.get(row["path"]) in documents})
+    return editions[0] == editions[1]
 
 def _head_check_runs(repo: str, sha: str) -> list[dict[str, Any]]:
     return _gh_ndjson("--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", ".check_runs[] | {name, status, conclusion}")
@@ -246,29 +282,38 @@ def _emit_and_post(repo: str, number: int, sha: str, context: str, status: Statu
         _log_gh_failure(exc)
         return False
 
-def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]]) -> tuple[
-    dict[str, Any], dict[str, Status] | None, tuple[frozenset[str], list[dict[str, Any]], bool]
+def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]], queue_sha: str = "") -> tuple[
+    dict[str, Any], dict[str, Status] | None, tuple[frozenset[str], list[dict[str, Any]], bool, str]
 ]:
     pull = gh_json(f"repos/{repo}/pulls/{pr}")
     if pull.get("state") != "open" or pull.get("merged"):
-        return pull, None, (frozenset(), [], False)
+        return pull, None, (frozenset(), [], False, "")
     head_sha = pull["head"]["sha"]
     labels = frozenset(label["name"] for label in pull["labels"])
     checks = _head_check_runs(repo, head_sha)
     files = _gh_list(f"repos/{repo}/pulls/{pr}/files?per_page=100")
     owner_labels = _owner_labels(repo, pr, labels & {DEV_APPROVED_LABEL, *(FROZEN_PATHS[name] for name in frozen_touched(files))})
+    comments = _gh_list(f"repos/{repo}/issues/{pr}/comments?per_page=100")
+    recorded = _recorded_documents(repo, pr, head_sha, owner_labels, comments)
     approved = DEV_APPROVED_LABEL in owner_labels
-    closing = _gh_graphql(repo, _CLOSING_QUERY, number=pr)["pullRequest"]["closingIssuesReferences"]["nodes"]
+    details = _gh_graphql(repo, _CLOSING_QUERY, number=pr)["pullRequest"]
+    closing = details["closingIssuesReferences"]["nodes"]
+    queued = ((details.get("mergeQueueEntry") or {}).get("headCommit") or {}).get("oid", "")
+    freeze = freeze_status(files, labels, frozenset(owner_labels), recorded)
+    if len(files) != pull.get("changed_files", len(files)):
+        freeze = Status("failure", "Incomplete pull request file list")
+    elif queue_sha and recorded and freeze.state == "success" and not _queue_matches(repo, head_sha, queue_sha, recorded):
+        freeze = Status("failure", "Queued document differs from the reviewed revision. Update the branch and review it again.")
     statuses = {
         REVIEW_CONTEXT: review_status(
             head_sha, _gh_list(f"repos/{repo}/pulls/{pr}/reviews?per_page=100"),
-            _gh_list(f"repos/{repo}/pulls/{pr}/comments?per_page=100"), _gh_list(f"repos/{repo}/issues/{pr}/comments?per_page=100"),
+            _gh_list(f"repos/{repo}/pulls/{pr}/comments?per_page=100"), comments,
         ),
         LINKED_CONTEXT: linked_issue_status(repo, pull["head"]["ref"], closing, labels),
         DEV_CONTEXT: dev_green_status(*dev, labels, checks, approved),
-        FREEZE_CONTEXT: freeze_status(files, labels, owner_labels),
+        FREEZE_CONTEXT: freeze,
     }
-    return pull, statuses, (labels, checks, approved)
+    return pull, statuses, (labels, checks, approved, queued)
 
 def _sweep_all(repo: str, dry_run: bool, target_url: str) -> list[int]:
     missed: list[int] = []
@@ -334,9 +379,9 @@ def main(argv: list[str] | None = None) -> int:
     for number in numbers:
         posted: dict[str, Status] = {}
         try:
-            pull, statuses, facts = judge(args.repo, number, dev)
+            pull, statuses, facts = judge(args.repo, number, dev, args.sha if args.merge_group else "")
             if statuses is not None:
-                labels, checks, approved = facts
+                labels, checks, approved, queued = facts
                 if not args.dry_run:
                     posted = _latest_posted(args.repo, args.sha if args.merge_group else pull["head"]["sha"])
                 statuses[DEV_CONTEXT] = dev_green_status(*latest_dev_run(args.repo), labels, checks, approved)
@@ -348,6 +393,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"#{number} skipped: pull request is no longer open")
             continue
         target_sha = args.sha if args.merge_group else pull["head"]["sha"]
+        # A withdrawal after enqueue must reach the separate commit the queue is waiting on.
+        if not args.merge_group and queued and statuses[FREEZE_CONTEXT].state == "failure":
+            if not _emit_and_post(args.repo, number, queued, FREEZE_CONTEXT, statuses[FREEZE_CONTEXT],
+                                  args.target_url or pull["html_url"], args.dry_run):
+                missed.append(number)
         for context in (DEV_CONTEXT, *(c for c in statuses if c != DEV_CONTEXT)):
             if not _emit_and_post(args.repo, number, target_sha, context, statuses[context],
                                   args.target_url or pull["html_url"], args.dry_run, posted.get(context) == statuses[context]):

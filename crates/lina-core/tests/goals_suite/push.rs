@@ -131,7 +131,7 @@ impl Device {
             format!("{}/{}", svc.origin, self.name),
             self.key.public_key().to_sec1_point(false),
         );
-        sh! { s, |tx| push::push_subscribe(tx, &ep, pk.as_bytes(), &self.auth, None).await };
+        sh! { s, |tx| push::push_subscribe(tx, &ep, pk.as_bytes(), &self.auth, None, None).await };
     }
     fn read(&self, pushed: &Pushed) -> Value {
         eq! { pushed.device, self.name };
@@ -248,8 +248,10 @@ fn shown(mut msg: Value) -> Value {
     msg.as_object_mut().unwrap().remove("at");
     msg
 }
+/// Each push names the card in its agent's chat, the address the app opens it at (lina#33).
 fn show(todo: TodoId, title: &str) -> Value {
-    json!({"v": 1, "type": "show", "tag": format!("todo:{}", todo.0), "kind": "ask", "target": todo.0.to_string(), "title": title, "body": "Alpha"})
+    json!({"v": 1, "type": "show", "tag": format!("todo:{}", todo.0), "kind": "ask", "target": todo.0.to_string(), "title": title, "body": "Alpha",
+        "navigate": format!("#/talk/alpha?card={}", todo.0)})
 }
 fn close(todo: TodoId) -> Value {
     json!({"v": 1, "type": "close", "tag": format!("todo:{}", todo.0)})

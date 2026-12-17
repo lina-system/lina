@@ -47,7 +47,10 @@ case " $* " in
     fi
     ;;
 esac
-script=${brief%%Rules of this run:*}
+nl='
+'
+script=${brief#*"$nl$nl"}
+script=${script%%Rules of this run:*}
 if [ -n "$events" ]; then
   exec 3<&0
   perl -MJSON::PP -e '
@@ -204,6 +207,10 @@ struct Passage {
     client: reqwest::Client,
     open: watch::Sender<bool>,
     waiting: watch::Sender<bool>,
+    pause_after: std::sync::Mutex<Option<(&'static str, tokio::sync::oneshot::Sender<()>)>>,
+    reject_end: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Bytes>>>,
+    /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
+    lost: std::sync::Mutex<(u32, u32)>,
 }
 
 impl Gate {
@@ -213,6 +220,9 @@ impl Gate {
             client: reqwest::Client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
+            pause_after: std::sync::Mutex::new(None),
+            reject_end: std::sync::Mutex::new(None),
+            lost: std::sync::Mutex::new((0, 0)),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -231,8 +241,38 @@ impl Gate {
             .await
             .unwrap();
     }
+    pub fn lose_reply(&self, suffix: &'static str) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.passage.pause_after.lock().unwrap() = Some((suffix, tx));
+        rx
+    }
+    pub fn reject_next_end(&self) -> tokio::sync::oneshot::Receiver<Bytes> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.passage.reject_end.lock().unwrap() = Some(tx);
+        rx
+    }
     pub fn open(&self) {
         self.passage.open.send_replace(true);
+    }
+    /// The next `before` `/push` asks never reach the core, and the answers to the `after` ones after them are lost.
+    pub fn lose_pushes(&self, before: u32, after: u32) {
+        *self.passage.lost.lock().unwrap() = (before, after);
+    }
+}
+
+/// Which of a `/push` ask and its answer the gate loses: 0 none, 1 the ask, 2 the answer.
+fn lose(p: &Passage, path: &str) -> u8 {
+    let mut lost = p.lost.lock().unwrap();
+    match (path.ends_with("/push"), *lost) {
+        (true, (b, a)) if b > 0 => {
+            *lost = (b - 1, a);
+            1
+        }
+        (true, (0, a)) if a > 0 => {
+            *lost = (0, a - 1);
+            2
+        }
+        _ => 0,
     }
 }
 
@@ -241,21 +281,55 @@ async fn pass(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> (StatusCode, Bytes) {
+) -> (StatusCode, HeaderMap, Bytes) {
     if uri.path().ends_with("/end") {
         p.waiting.send_replace(true);
         p.open.subscribe().wait_for(|o| *o).await.unwrap();
+        if let Some(tx) = p.reject_end.lock().unwrap().take() {
+            tx.send(body).unwrap();
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                HeaderMap::new(),
+                Bytes::new(),
+            );
+        }
     }
-    let resp = p
+    let lost = lose(&p, uri.path());
+    if lost == 1 {
+        return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
+    }
+    let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
         .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    (resp.status(), resp.bytes().await.unwrap())
+        .body(body);
+    if let Some(claim) = headers.get("x-lina-claim") {
+        request = request.header("x-lina-claim", claim);
+    }
+    let resp = request.send().await.unwrap();
+    if lost == 2 {
+        return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
+    }
+    let mut returned = HeaderMap::new();
+    for name in ["x-lina-end-digest", "x-lina-end-outcome"] {
+        if let Some(v) = resp.headers().get(name) {
+            returned.insert(name, v.clone());
+        }
+    }
+    let pause = {
+        let mut guard = p.pause_after.lock().unwrap();
+        if guard.as_ref().is_some_and(|(s, _)| uri.path().ends_with(s)) {
+            guard.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, tx)) = pause {
+        let _ = tx.send(());
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+    (resp.status(), returned, resp.bytes().await.unwrap())
 }
 
 pub fn home(folder: &Path) -> PathBuf {
@@ -290,6 +364,7 @@ impl Runner {
             &serde_json::json!({"core": base, "token": token, "room": room}),
             bin,
             flags,
+            &[],
         )
     }
     pub fn start_unconfined(folder: &Path, core: &Core, token: &str, bin: &Path) -> Self {
@@ -298,9 +373,40 @@ impl Runner {
             &serde_json::json!({"core": base(core), "token": token, "room": 1, "unconfined": true}),
             bin,
             &[],
+            &[],
         )
     }
-    fn start_with(folder: &Path, state: &serde_json::Value, bin: &Path, flags: &[&str]) -> Self {
+    pub fn start_with_env(
+        folder: &Path,
+        base: &str,
+        token: &str,
+        room: u32,
+        bin: &Path,
+        flags: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> Self {
+        Self::start_with(
+            folder,
+            &serde_json::json!({"core": base, "token": token, "room": room}),
+            bin,
+            flags,
+            env_vars,
+        )
+    }
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+    fn start_with(
+        folder: &Path,
+        state: &serde_json::Value,
+        bin: &Path,
+        flags: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> Self {
         fs::create_dir_all(folder).unwrap();
         fs::write(folder.join("state.json"), state.to_string()).unwrap();
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
@@ -313,6 +419,7 @@ impl Runner {
             .env("PATH", path)
             .env("HOME", home)
             .envs(GIT)
+            .envs(env_vars.iter().copied())
             .spawn()
             .unwrap();
         Self { child }

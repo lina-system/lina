@@ -16,6 +16,15 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "turn/figure_checks.rs"]
+mod figure_checks;
+#[path = "turn/node_undo.rs"]
+mod node_undo;
+#[path = "notebook.rs"]
+mod notebook;
+#[path = "turn/source_dates.rs"]
+mod source_dates;
+
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const MISSING: &str = "does not exist";
 
@@ -33,6 +42,14 @@ impl TurnCtx {
     }
 
     async fn with_args(name: &str, setup: &[&str]) -> Self {
+        Self::with_server(name, setup, |_| Vec::new()).await
+    }
+
+    async fn with_server(
+        name: &str,
+        setup: &[&str],
+        args: impl FnOnce(&Path) -> Vec<String>,
+    ) -> Self {
         let database = support::database(&format!("engine_turn_{name}"));
         if setup.is_empty() {
             alpha(&database);
@@ -41,7 +58,10 @@ impl TurnCtx {
         }
         let magpie = Magpie::start(Vec::new());
         let stand_in = StandIn::new("engine-turn", name);
-        let core = stand_in.core_default(&database, &magpie);
+        let extra = args(stand_in.home.parent().unwrap());
+        let mut flags = vec!["--engine", stand_in.script.to_str().unwrap()];
+        flags.extend(extra.iter().map(String::as_str));
+        let core = Core::start_with_args(&database, &magpie, &flags);
         let owner = owner_client(&database).await;
         Self {
             database,
@@ -318,6 +338,23 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     );
 }
 
+/// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before.
+#[tokio::test]
+async fn a_conversation_leaves_compaction_to_the_core() {
+    let c = TurnCtx::new("compaction-off").await;
+    c.post(&format!(
+        "send:{}",
+        json!([{"type": "settled", "says": 1, "outcome": "completed"}])
+    ))
+    .await;
+    let opens = c.of("open");
+    assert!(!opens.is_empty());
+    assert!(
+        opens.iter().all(|o| o.get("compaction").is_none()),
+        "{opens:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_engine_opens_at_the_turns_effort() {
     let c = TurnCtx::with_args(
@@ -343,13 +380,19 @@ async fn the_engine_opens_at_the_turns_effort() {
 
 fn arguments(tool: &str) -> Value {
     match tool {
+        "calculate" => super::calculation_args(),
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
         }
         "goal_open" => {
-            json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
+            json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "how": "organize"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
+        "kind" => json!({"how": "organize"}),
+        "mcp_connection" => {
+            json!({"action": "connect", "url": "https://example.invalid/mcp", "route": "sample", "account": "default"})
+        }
+        "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
         "report" => {
@@ -362,6 +405,8 @@ fn arguments(tool: &str) -> Value {
         "skills_list" => json!({}),
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Read the notes"}),
+        "todo_prepare" => json!({"todo": "no-such-todo", "line": "The notes are read."}),
+        "view" => json!({"do": "guide"}),
         "work_list" => json!({}),
         other => panic!("no arguments for the host tool {other}: add a line for it"),
     }
@@ -513,6 +558,107 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     post(&core, &awaiting(&json!([command("c-4", push)]))).await;
     assert_eq!(c.answer("c-3")["verdict"], "allow");
     assert_card(&c.stand_in, "c-4");
+}
+
+#[tokio::test]
+async fn a_stale_approval_view_cannot_issue_a_grant() {
+    let c = TurnCtx::new("stale_approval").await;
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 example"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    c.owner.execute(
+        "UPDATE goals.todos SET approval = approval || jsonb_build_object('data', jsonb_build_object('valid_until', extract(epoch FROM now()) - 1)) WHERE todo_id = $1",
+        &[&Uuid::parse_str(id).unwrap()],
+    ).await.unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    let (status, _) = exchange(client().post(url).json(&json!({"option":"approve"}))).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
+            .await,
+        0
+    );
+    assert_eq!(c.turns().await.len(), 1);
+    assert_eq!(c.on_person().await[0]["id"], id);
+}
+
+#[tokio::test]
+async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_through() {
+    let c = TurnCtx::new("approval_race").await;
+    let ask = |id| command(id, "chmod 777 example");
+    c.post(&awaiting(&json!([
+        tool_call("occupied", "work_list", json!({})),
+        ask("original")
+    ])))
+    .await;
+    let card = &c.on_person().await[0];
+    let url = format!(
+        "{}/goals/items/{}/answer",
+        api(&c.core),
+        card["id"].as_str().unwrap()
+    );
+    let approve = || exchange(client().post(&url).json(&json!({"option": "approve"})));
+    c.owner
+        .batch_execute(
+            "ALTER TABLE permissions.call_grants ADD CONSTRAINT fail_answer CHECK (false)",
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve().await.0, 500);
+    assert_eq!(c.on_person().await[0]["id"], card["id"]);
+    c.owner
+        .batch_execute(
+            "ALTER TABLE permissions.call_grants DROP CONSTRAINT fail_answer;
+             ALTER TABLE talk.tool_calls ADD CONSTRAINT fail_stage CHECK (call_id <> 'failed')",
+        )
+        .await
+        .unwrap();
+    c.stand_in.next(&[answer_frame("noted", None, "Noted.")]);
+    assert_eq!(approve().await.0, 200);
+    c.settled(2).await;
+    let mut reused = ask("reused");
+    reused["call"] = json!("occupied");
+    c.post(&awaiting(&json!([
+        reused,
+        ask("failed"),
+        answer_frame("retry", None, "Try again.")
+    ])))
+    .await;
+    assert_eq!(c.answer("reused")["verdict"], "block");
+    assert_eq!(c.answer("failed")["verdict"], "block");
+    assert!(c.on_person().await.is_empty());
+
+    c.owner
+        .batch_execute("BEGIN; LOCK TABLE permissions.call_grants IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let both = awaiting(&json!([ask("first"), ask("second")]));
+    tokio::join!(c.post(&both), async {
+        wait_until("both calls must be waiting for the grant", async || {
+            let waiting: i64 = c
+                .scalar(
+                    "SELECT count(DISTINCT pid) FROM pg_locks
+                     WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                       AND relation = 'permissions.call_grants'::regclass AND NOT granted",
+                    &[],
+                )
+                .await;
+            (waiting == 2).then_some(())
+        })
+        .await;
+        c.owner.batch_execute("COMMIT").await.unwrap();
+    });
+    let (winner, other) = if c.answer("first")["verdict"] == "allow" {
+        ("first", "second")
+    } else {
+        ("second", "first")
+    };
+    assert_eq!(c.answer(winner)["verdict"], "allow");
+    c.assert_one_card(other).await;
 }
 
 #[tokio::test]
@@ -1032,10 +1178,13 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
 #[tokio::test]
 async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
     let c = TurnCtx::new("usage").await;
-    let failed = json!({"type": "usage", "model": "test-model", "input": 100, "output": 20, "cache_read": 30,
-        "cache_write": 5, "cost": 0.01, "started_at": 1_767_225_600_000_u64, "duration_ms": 1500, "first_token_ms": 300, "failed": true});
-    let answered = json!({"type": "usage", "model": "test-model", "input": 10, "output": 2, "cache_read": 0,
-        "cache_write": 0, "started_at": 1_767_225_602_000_u64, "duration_ms": 800, "failed": false});
+    let all = ["input", "output", "cache_read", "cache_write"];
+    let failed = json!({"type": "usage", "model": "test-model", "measured": true, "provided": all, "prompt_tokens": 135,
+        "input": 100, "output": 20, "cache_read": 30, "cache_write": 5, "cost": 0.01, "started_at": 1_767_225_600_000_u64,
+        "duration_ms": 1500, "first_token_ms": 300, "failed": true});
+    let answered = json!({"type": "usage", "model": "test-model", "measured": true, "provided": all, "prompt_tokens": 10,
+        "input": 10, "output": 2, "cache_read": 0, "cache_write": 0, "started_at": 1_767_225_602_000_u64,
+        "duration_ms": 800, "failed": false});
     let stream = c
         .post(&sending(&[
             failed,
@@ -1047,7 +1196,9 @@ async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
     let calls: Vec<(String, i64, bool, i32, Option<i32>, Value)> = c.owner
         .query("SELECT purpose, (extract(epoch FROM started_at) * 1000)::bigint, failed, duration_ms, first_token_ms, usage FROM public.model_calls WHERE turn_id = $1 AND agent_id = 'alpha' ORDER BY started_at", &[&t[0].0])
         .await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))).collect();
-    let last = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 0}});
+    // A cache write the engine reported stays apart from the reads, and a reported zero stays a zero.
+    let last = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+        "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}});
     assert_eq!(
         calls,
         [
@@ -1057,7 +1208,8 @@ async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
                 true,
                 1500,
                 Some(300),
-                json!({"prompt_tokens": 135, "completion_tokens": 20, "total_tokens": 155, "prompt_tokens_details": {"cached_tokens": 30}, "cost": 0.01})
+                json!({"prompt_tokens": 135, "completion_tokens": 20, "total_tokens": 155,
+                    "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 5}, "cost": 0.01})
             ),
             (
                 "turn".into(),
@@ -1359,4 +1511,236 @@ async fn a_search_and_a_page_read_keep_what_they_found_with_the_step() {
         .map(|r| r.get(0))
         .collect();
     assert_eq!(rows, ["the full result"; 5]);
+}
+
+#[tokio::test]
+async fn each_card_answer_survives_reopening_and_only_the_current_one_grants() {
+    let mut c = TurnCtx::new("approval_answers").await;
+    c.core.terminate();
+    let args = crate::server::owner_args(&c.stand_in.home);
+    c.core = c.stand_in.core(
+        &c.database,
+        &c.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.post(&awaiting(&json!([command(
+        "question",
+        "chmod 777 synthetic-path"
+    )])))
+    .await;
+    let card = &c.on_person().await[0];
+    let id = card["id"].as_str().unwrap();
+    let url = format!("{}/goals/items/{id}", api(&c.core));
+    let request = |action: &str| {
+        client()
+            .post(format!("{url}/{action}"))
+            .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+    };
+    let mut answers = Vec::new();
+    for (i, choice) in ["approve", "reject", "approve"].iter().enumerate() {
+        if i > 0 {
+            assert_eq!(exchange(request("reopen")).await.0, 200);
+            let active:i64 = c.scalar("SELECT count(*) FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL", &[]).await;
+            assert_eq!(active, 0);
+        }
+        c.stand_in
+            .next(&[answer_frame(&format!("reply-{i}"), None, "Noted.")]);
+        assert_eq!(
+            exchange(request("answer").json(&json!({"option":choice})))
+                .await
+                .0,
+            200
+        );
+        let turns = c.settled(i + 2).await;
+        let native: Value = c
+            .scalar(
+                "SELECT native FROM talk.messages WHERE turn_id=$1 AND role='user'",
+                &[&turns[i + 1].0],
+            )
+            .await;
+        assert_eq!(native["answers"], id);
+        let answer = native["approval_answer_id"]
+            .as_i64()
+            .expect("the follow-up identifies this answer");
+        assert!(!answers.contains(&answer));
+        answers.push(answer);
+        let active:Option<i64> = c.scalar("SELECT max(answer_id) FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL", &[]).await;
+        assert_eq!(active, (*choice == "approve").then_some(answer));
+    }
+    c.core.terminate();
+    c.core = c.stand_in.core(
+        &c.database,
+        &c.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let rows = c.owner.query("SELECT decision_id,choice,evidence,what FROM permissions.decisions WHERE kind='approval_answer' ORDER BY decision_id", &[]).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.get::<_, i64>(0), answers[i]);
+        assert_eq!(row.get::<_, &str>(1), ["approve", "reject", "approve"][i]);
+        let evidence: Value = row.get(2);
+        assert_eq!(evidence["card"], id);
+        assert_eq!(evidence["method"], "button");
+        assert_eq!(evidence["by"]["device"], "phone");
+        assert_eq!(evidence["request_turn"], c.turns().await[0].0.to_string());
+        assert!(!evidence.to_string().contains("synthetic-path"));
+        assert!(!row.get::<_, &str>(3).contains("synthetic-path"));
+    }
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM permissions.standing_decisions WHERE kind='approval_answer'",
+            &[]
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn approval_interruption_before_use_revokes_the_answer() {
+    let mut c = TurnCtx::new("stop_before_use").await;
+    c.core.terminate();
+    let args = crate::server::owner_args(&c.stand_in.home);
+    c.core = c.stand_in.core(
+        &c.database,
+        &c.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 synthetic-path"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    c.stand_in.next(&[
+        json!({"type":"wait","for":"stop"}),
+        json!({"type":"settled","says":1,"outcome":"stopped"}),
+    ]);
+    assert_eq!(
+        exchange(
+            client()
+                .post(&url)
+                .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+                .json(&json!({"option":"approve"}))
+        )
+        .await
+        .0,
+        200
+    );
+    wait_until("answer reached the engine", async || {
+        (c.of("say").len() >= 2).then_some(())
+    })
+    .await;
+    let stop = client()
+        .post(format!("{}/alpha/talk/stop", c.core.agents))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop.status(), 204);
+    assert_eq!(c.settled(2).await[1].1, "interrupted");
+    assert!(c.scalar::<bool>("SELECT used_at IS NULL AND revoked_at IS NOT NULL AND answer_id IS NOT NULL FROM permissions.call_grants",&[]).await);
+    assert_eq!(c.scalar::<i64>("SELECT count(*) FROM permissions.decisions WHERE kind='approval_answer' AND choice='approve'",&[]).await,1);
+}
+
+#[tokio::test]
+async fn approval_ref_must_match_the_current_registered_answer() {
+    use lina_core::permissions::ApprovalRef;
+    use lina_core::store::{AgentId, Store};
+    use lina_core::talk::{interrupt_approval, take_approval};
+    let mut c = TurnCtx::new("bound_answer").await;
+    c.core.terminate();
+    let args = crate::server::owner_args(&c.stand_in.home);
+    c.core = c.stand_in.core(
+        &c.database,
+        &c.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.post(&awaiting(&json!([command(
+        "question",
+        "chmod 777 synthetic-path"
+    )])))
+    .await;
+    let card = &c.on_person().await[0];
+    let id = card["id"].as_str().unwrap();
+    let card_id = Uuid::parse_str(id).unwrap();
+    let url = format!("{}/goals/items/{id}", api(&c.core));
+    let request = |a: &str| {
+        client()
+            .post(format!("{url}/{a}"))
+            .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+    };
+    c.owner.execute("UPDATE goals.todos SET approval=approval || jsonb_build_object('code','delete_for_good','data',jsonb_build_object('action','forget','scope','page_and_history')) WHERE todo_id=$1", &[&card_id]).await.unwrap();
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let mut previous = None;
+    for (i, choice) in ["approve", "reject", "approve"].into_iter().enumerate() {
+        if i > 0 {
+            assert_eq!(exchange(request("reopen")).await.0, 200);
+        }
+        c.stand_in
+            .next(&[answer_frame(&format!("reply-{i}"), None, "Noted.")]);
+        let (status, body) = exchange(request("answer").json(&json!({"option":choice}))).await;
+        assert_eq!(status, 200, "{body}");
+        let turns = c.settled(i + 2).await;
+        let turn = turns[i + 1].0;
+        let answer_id:i64=c.scalar("SELECT (native->>'approval_answer_id')::bigint FROM talk.messages WHERE turn_id=$1 AND role='user'",&[&turn]).await;
+        let current = ApprovalRef {
+            answer_id,
+            card_id,
+            request_turn: turns[0].0,
+        };
+        store
+            .scoped(&AgentId::new("other"), async |tx| {
+                assert!(
+                    tx.query_opt(
+                        "SELECT decision_id FROM permissions.decisions WHERE decision_id=$1",
+                        &[&answer_id]
+                    )
+                    .await?
+                    .is_none()
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.scoped(&agent,async |tx| {
+            let row=tx.query_one("SELECT conversation_id,content_version,summary FROM permissions.call_grants",&[]).await?;
+            let (conv,version,stored):(Uuid,&str,&str)=(row.get(0),row.get(1),row.get(2));
+            let summary=card["title"].as_str().unwrap();
+            assert_ne!(summary,stored);
+            assert!(!take_approval(tx,conv,version,stored,None).await?);
+            for reference in [None,previous, Some(ApprovalRef{card_id:Uuid::new_v4(),..current}),Some(ApprovalRef{request_turn:Uuid::new_v4(),..current})]{
+                assert!(!take_approval(tx,conv,version,summary,reference).await?);
+            }
+            assert!(!take_approval(tx,conv,"changed",summary,Some(current)).await?);
+            assert!(!take_approval(tx,conv,version,"changed",Some(current)).await?);
+            if choice=="reject" { assert!(!take_approval(tx,conv,version,summary,Some(current)).await?); return Ok(()); }
+            tx.batch_execute("SAVEPOINT apply_answer").await?;
+            assert!(take_approval(tx,conv,version,summary,Some(current)).await?);
+            assert!(!take_approval(tx,conv,version,summary,Some(current)).await?);
+            tx.batch_execute("ROLLBACK TO SAVEPOINT apply_answer").await?;
+            if i==2 {
+                interrupt_approval(tx,turn).await?;
+                assert!(!take_approval(tx,conv,version,summary,Some(current)).await?);
+                tx.batch_execute("ROLLBACK TO SAVEPOINT apply_answer").await?;
+                assert!(take_approval(tx,conv,version,summary,Some(current)).await?);
+            }
+            Ok(())
+        }).await.unwrap();
+        if choice == "approve" {
+            previous = Some(current);
+        }
+    }
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM permissions.call_grants WHERE used_at IS NOT NULL",
+            &[]
+        )
+        .await,
+        1
+    );
 }

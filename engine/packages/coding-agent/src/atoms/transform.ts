@@ -1,4 +1,4 @@
-import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@oh-my-pi/pi-wire";
+import { flattenRichText, type RichText, type RichTextAtom, type RichTextPart } from "@lina-engine/wire";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { richTextFromProviderText } from "./format";
 

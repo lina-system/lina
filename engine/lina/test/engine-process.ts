@@ -3,7 +3,8 @@ import { afterAll, afterEach, beforeAll, expect, onTestFinished } from "bun:test
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readLines } from "@oh-my-pi/pi-utils/stream";
+import { readLines } from "@lina-engine/utils/stream";
+import { unlockSessionTree } from "../session-guard";
 import { type ChatBody, outboundAtRecorder, type Recorder, startRecorder } from "./recorder";
 
 const CLI = path.join(import.meta.dir, "..", "bin.ts");
@@ -11,7 +12,7 @@ export type Frame = { type: string } & Record<string, unknown>;
 export interface Layout { root: string; home: string; engineHome: string; project: string; tmp: string }
 
 export const HOST_SEARCH = {
-	name: "search", description: "Searches the notes.",
+	name: "search", load_mode: "essential", description: "Searches the notes.",
 	parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 };
 export const say = (text: string, when: "now" | "after" = "now", extra: Record<string, unknown> = {}): Frame => ({ type: "say", text, when, ...extra });
@@ -46,7 +47,10 @@ export const answersOf = (frames: readonly Frame[]) =>
 
 export async function makeLayout(): Promise<Layout> {
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lina-frames-")));
-	onTestFinished(() => fs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
+	onTestFinished(async () => {
+		await unlockSessionTree(path.join(root, "engine-home")).catch(() => {});
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
+	});
 	const layout = {
 		root, home: path.join(root, "home"), engineHome: path.join(root, "engine-home"),
 		project: path.join(root, "project"), tmp: path.join(root, "tmp"),
@@ -92,9 +96,10 @@ export function useHarness() {
 
 export class EngineProcess {
 	readonly seen: Frame[] = [];
-	masks: ((texts: string[]) => string[]) | undefined = texts => texts;
-	/** How long the answer to each `mask` frame is held back, as a slow core would. */
-	maskDelayMs = 0;
+	/** The core's answer to a `mask` frame; undefined leaves it unanswered, as a core that never answers. */
+	masks: ((texts: string[]) => string[] | undefined) | undefined = texts => texts;
+	/** How long the answer to each `mask` frame is held back, as a slow core would; a function decides per frame. */
+	maskDelayMs: number | ((texts: string[]) => number) = 0;
 	readonly #child: Bun.Subprocess<"pipe", "pipe", "pipe">;
 	readonly #waiting: Array<() => void> = [];
 	#cursor = 0;
@@ -120,9 +125,11 @@ export class EngineProcess {
 		for await (const bytes of readLines(stdout)) {
 			const frame = JSON.parse(new TextDecoder().decode(bytes)) as Frame;
 			this.seen.push(frame);
-			if (frame.type === "mask" && this.masks) {
-				const answer = { type: "masked", id: frame.id, texts: this.masks(frame.texts as string[]) };
-				if (this.maskDelayMs > 0) setTimeout(() => this.send(answer), this.maskDelayMs); else this.send(answer);
+			const texts = this.masks && frame.type === "mask" ? this.masks(frame.texts as string[]) : undefined;
+			if (texts) {
+				const answer = { type: "masked", id: frame.id, texts };
+				const delay = typeof this.maskDelayMs === "number" ? this.maskDelayMs : this.maskDelayMs(frame.texts as string[]);
+				if (delay > 0) setTimeout(() => this.send(answer), delay); else this.send(answer);
 			}
 			for (const wake of this.#waiting.splice(0)) wake();
 		}

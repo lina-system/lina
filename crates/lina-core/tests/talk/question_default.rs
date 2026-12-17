@@ -113,9 +113,9 @@ async fn a_chat_shows_one_question_card_at_a_time() {
         "clarify",
         json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A"}),
     );
-    let (db, _m, core) = start_alpha(
+    let (db, m, core) = start_alpha(
         "question_default_one_card",
-        rs! { asks_day("call_ask"), second, says("I asked."), says("Noted.") },
+        rs! { asks_day("call_ask"), second, says("I asked."), says("Noted."), says("Room B.") },
     );
     ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
     let first = cards(&hist(&core).await);
@@ -135,6 +135,7 @@ async fn a_chat_shows_one_question_card_at_a_time() {
     );
 
     ans_ok(&core, &first[0], json!({"option": "Monday"})).await;
+    settled(&db, &m, 4).await;
     let shown = cards(&hist(&core).await);
     assert_eq!(
         shown.len(),
@@ -146,16 +147,32 @@ async fn a_chat_shows_one_question_card_at_a_time() {
         (r.get(0), r.get(1))
     };
     assert_eq!(room, (true, true), "its wait starts when it is shown");
+
+    let before = turns(&db).await;
+    assert_eq!(before, ["complete", "complete"]);
+    let path = format!("/goals/items/{}/talk", first[0]);
+    let (status, result) = post_json(&core, &path, &typed("2")).await;
+    assert_eq!(status, 409);
+    assert_eq!(result["error"]["code"], "not_open");
+    assert_eq!(turns(&db).await, before);
+    assert_eq!(todo_row(&db, DAY).await.1.as_deref(), Some("Monday"));
+    assert_eq!(todo_row(&db, "Which room?").await.0, "open");
+    assert_eq!(on_person(&core).await[0]["id"], shown[1]);
+    ev_end(&say(&core, "2").await, "run.completed done");
+    assert_eq!(turns(&db).await, ["complete", "complete", "complete"]);
+    assert_eq!(todo_row(&db, "Which room?").await.1.as_deref(), Some("B"));
 }
 
 #[tokio::test]
-async fn a_to_do_with_no_options_needs_no_recommendation_and_never_goes_ahead_and_a_judgement_does()
-{
+async fn a_to_do_with_no_options_and_a_judgement_take_no_recommendation_and_never_go_ahead() {
     let drive = json!({"what": "Plug in the backup drive", "why": "The copy needs it."});
-    let pay = json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "recommend": "Wait", "judgement": true});
+    let pay =
+        json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "judgement": true});
+    let mut chosen = pay.clone();
+    chosen["recommend"] = json!("Wait");
     let (db, m, core) = start_alpha(
         "question_default_action",
-        rs! { call1("call_todo", "todo_open", drive), says("Asked."), call1("call_pay", "clarify", pay), says("I asked.") },
+        rs! { call1("call_todo", "todo_open", drive), says("Asked."), call1("call_chosen", "clarify", chosen), call1("call_pay", "clarify", pay), says("I asked."), says("Sunny.") },
     );
     ev_end(
         &say(&core, "Back up the photos.").await,
@@ -182,10 +199,13 @@ async fn a_to_do_with_no_options_needs_no_recommendation_and_never_goes_ahead_an
         !wait("Plug in the backup drive").await,
         "a to-do with no options took a wait"
     );
-    assert!(
-        wait("Pay the deposit?").await,
-        "a judgement with a recommendation does not go ahead"
+    assert!(result(&m, "call_chosen").contains("a judgement takes no recommend"));
+    assert!(!wait("Pay the deposit?").await, "a judgement took a wait");
+    ev_end(
+        &say(&core, "How is the weather?").await,
+        "run.completed done",
     );
+    assert_eq!(todo_row(&db, "Pay the deposit?").await.0, "open");
 }
 
 #[tokio::test]

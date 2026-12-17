@@ -1,0 +1,1768 @@
+//! Linux container slot execution and one-sweep reclaim (docs/core/machines.md, docs/core/nodes.md, lina#1039).
+//!
+//! When container slot mode is enabled, each worker run (`lina-engine` or external tool), its tools,
+//! preview server, and any spawned descendants execute inside one container with the slot's memory
+//! and CPU limits, `#1035` owner labels (`lina.run`, `lina.goal`, `lina.expires`), write-ahead
+//! ledger recording (`ledger.jsonl`), an empty per-run home, and no published host ports.
+//! One sweep (`sweep_once`) removes all containers, volumes, networks, and temp folders left by
+//! runs that ended normally, were stopped, or survived a node kill.
+
+#![allow(
+    dead_code,
+    reason = "Linux container slot implementation also exercised by integration tests on non-Linux hosts"
+)]
+
+use std::collections::{BTreeMap, HashSet};
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use lina_core::nodes::GpuVendor;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::owner::{
+    ContainerOp, EXPIRES_LABEL, Ledger, NODE_LABEL, ObjectKind, ObjectSpec, Owner, OwnerError,
+    RUN_LABEL, RUNS_DIR, RunTemp, Runtime, node_id_for_folder,
+};
+
+pub const DEFAULT_SLOT_MEMORY_MIB: u64 = 4096;
+pub const DEFAULT_SLOT_CPUS: f64 = 2.0;
+pub const NODE_BIN_IN_CONTAINER: &str = "/run/lina-node-bin";
+pub const FETCH_SOCK_IN_CONTAINER: &str = "/run/lina-fetch.sock";
+pub const OUTBOUND_SOCK_IN_CONTAINER: &str = "/run/lina-outbound.sock";
+pub const OUTBOUND_CA_IN_CONTAINER: &str = "/run/lina-outbound-ca.pem";
+
+const DEFAULT_RUNTIMES: [&str; 2] = ["docker", "podman"];
+const AMD_PCI_VENDOR_ID: &str = "0x1002";
+const AMD_KFD_DEVICE: &str = "/dev/kfd";
+const AMD_DRI_DIR: &str = "/dev/dri";
+const DRM_SYSFS_DIR: &str = "/sys/class/drm";
+const SYSTEM_BIN_DIRS: [&str; 6] = [
+    "/bin",
+    "/usr/bin",
+    "/sbin",
+    "/usr/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum SlotError {
+    #[error("invalid container slot configuration: {0}")]
+    Config(String),
+    #[error("no container runtime (docker or podman) found on PATH")]
+    NoRuntime,
+    #[error(transparent)]
+    Owner(#[from] OwnerError),
+    #[error("could not prepare container slot: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Per-node container slot configuration stored in `state.json` or passed on the CLI.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct ContainerConfig {
+    /// OCI image used for container slots.
+    pub image: String,
+    /// Container runtime binary name or path; auto-detects `docker` then `podman` when omitted.
+    #[serde(default)]
+    pub runtime: Option<PathBuf>,
+    /// Memory limit per slot in MiB.
+    #[serde(default = "default_slot_memory_mib")]
+    pub memory_mib: u64,
+    /// CPU limit per slot (passed as `--cpus`).
+    #[serde(default = "default_slot_cpus")]
+    pub cpus: f64,
+}
+
+pub fn default_slot_memory_mib() -> u64 {
+    DEFAULT_SLOT_MEMORY_MIB
+}
+
+pub fn default_slot_cpus() -> f64 {
+    DEFAULT_SLOT_CPUS
+}
+
+impl ContainerConfig {
+    pub fn validate(&self) -> Result<(), SlotError> {
+        if self.image.trim().is_empty() {
+            return Err(SlotError::Config("container image is empty".to_owned()));
+        }
+        if self.memory_mib == 0 {
+            return Err(SlotError::Config(
+                "slot memory_mib must be greater than zero".to_owned(),
+            ));
+        }
+        if !self.cpus.is_finite() || self.cpus <= 0.0 {
+            return Err(SlotError::Config(
+                "slot cpus must be a positive finite number".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn resolve_runtime(&self) -> Result<Runtime, SlotError> {
+        self.validate()?;
+        if let Some(bin) = &self.runtime {
+            if bin.components().count() > 1 || bin.is_absolute() {
+                if bin.is_file() {
+                    return Ok(Runtime::new(bin.clone()));
+                }
+                return Err(SlotError::Config(format!(
+                    "container runtime {} does not exist",
+                    bin.display()
+                )));
+            }
+            if let Some(name) = bin.to_str()
+                && let Some(found) = find_on_path(name)
+            {
+                return Ok(Runtime::new(found));
+            }
+            return Err(SlotError::Config(format!(
+                "container runtime {} was not found on PATH",
+                bin.display()
+            )));
+        }
+        for name in DEFAULT_RUNTIMES {
+            if let Some(found) = find_on_path(name) {
+                return Ok(Runtime::new(found));
+            }
+        }
+        Err(SlotError::NoRuntime)
+    }
+}
+
+pub fn container_name(run: Uuid) -> String {
+    format!("lina-slot-{run}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotMount {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub readonly: bool,
+}
+
+/// GPU passthrough configuration for a Linux container slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlotGpu {
+    /// NVIDIA GPU passed via `--gpus device=<device_index>`, re-indexed to ordinal 0 inside the
+    /// container.
+    Nvidia { device_index: u32 },
+    /// AMD ROCm GPU passed via `--device /dev/kfd` and its mapped DRM device nodes (or `/dev/dri`
+    /// fallback), with non-root device-access groups via `--group-add <gid>`.
+    Amd {
+        device_index: u32,
+        devices: Vec<String>,
+        group_ids: Vec<u32>,
+    },
+}
+
+impl SlotGpu {
+    pub fn nvidia(device_index: u32) -> Self {
+        Self::Nvidia { device_index }
+    }
+
+    pub fn amd(device_index: u32) -> Self {
+        Self::amd_from_host(
+            device_index,
+            Path::new(DRM_SYSFS_DIR),
+            Path::new(AMD_DRI_DIR),
+            Path::new(AMD_KFD_DEVICE),
+        )
+    }
+
+    pub fn amd_from_sysfs(device_index: u32, drm_sysfs: &Path, dev_dri: &Path) -> Self {
+        Self::amd_from_host(device_index, drm_sysfs, dev_dri, Path::new(AMD_KFD_DEVICE))
+    }
+
+    pub fn amd_from_host(
+        device_index: u32,
+        drm_sysfs: &Path,
+        dev_dri: &Path,
+        kfd_path: &Path,
+    ) -> Self {
+        let devices = resolve_amd_container_devices(drm_sysfs, dev_dri, device_index);
+        let group_ids = resolve_amd_device_groups(kfd_path, dev_dri, &devices);
+        Self::Amd {
+            device_index,
+            devices,
+            group_ids,
+        }
+    }
+
+    pub fn amd_with_devices(device_index: u32, devices: Vec<String>, group_ids: Vec<u32>) -> Self {
+        Self::Amd {
+            device_index,
+            devices,
+            group_ids,
+        }
+    }
+
+    pub fn from_vendor(vendor: Option<GpuVendor>, device_index: u32) -> Option<Self> {
+        match vendor {
+            Some(GpuVendor::Nvidia) | None => Some(Self::nvidia(device_index)),
+            Some(GpuVendor::Amd) => Some(Self::amd(device_index)),
+            Some(GpuVendor::Apple) => None,
+        }
+    }
+}
+
+/// Resolves the host device paths to expose for an assigned AMD ROCm GPU.
+///
+/// Always includes `/dev/kfd`. When `drm_sysfs` maps `device_index` (0-based across AMD cards
+/// sorted by DRM card number) to existing `renderD*` (and optional `card*`) nodes under
+/// `dev_dri`, exposes only those nodes; otherwise falls back to `/dev/dri`.
+pub fn resolve_amd_container_devices(
+    drm_sysfs: &Path,
+    dev_dri: &Path,
+    device_index: u32,
+) -> Vec<String> {
+    let mut devices = vec![AMD_KFD_DEVICE.to_owned()];
+    if let Some(mapped) = map_amd_drm_devices(drm_sysfs, dev_dri, device_index) {
+        devices.extend(mapped);
+    } else {
+        devices.push(AMD_DRI_DIR.to_owned());
+    }
+    devices
+}
+
+/// Resolves sorted, deduplicated non-root GIDs owning `/dev/kfd` and the exposed `/dev/dri`
+/// device nodes so non-root (`--user uid:gid`) container slots retain device access.
+pub fn resolve_amd_device_groups(kfd_path: &Path, dev_dri: &Path, devices: &[String]) -> Vec<u32> {
+    let mut paths = Vec::new();
+    for device in devices {
+        if device == AMD_KFD_DEVICE {
+            paths.push(kfd_path.to_path_buf());
+        } else if device == AMD_DRI_DIR {
+            if let Ok(entries) = fs::read_dir(dev_dri) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if let Some(text) = name.to_str()
+                        && (is_numbered_node(text, "renderD") || is_numbered_node(text, "card"))
+                    {
+                        paths.push(entry.path());
+                    }
+                }
+            }
+        } else if let Some(node) = device.strip_prefix("/dev/dri/") {
+            paths.push(dev_dri.join(node));
+        } else {
+            paths.push(PathBuf::from(device));
+        }
+    }
+    collect_non_root_gids(&paths)
+}
+
+fn is_numbered_node(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn amd_uses_single_render_node(devices: &[String]) -> bool {
+    let mut render_nodes = 0usize;
+    for device in devices {
+        if device == AMD_DRI_DIR {
+            return false;
+        }
+        if let Some(node) = device.strip_prefix("/dev/dri/")
+            && is_numbered_node(node, "renderD")
+        {
+            render_nodes += 1;
+        }
+    }
+    render_nodes == 1
+}
+
+#[cfg(unix)]
+fn collect_non_root_gids(paths: &[PathBuf]) -> Vec<u32> {
+    use std::os::unix::fs::MetadataExt;
+
+    let gids: std::collections::BTreeSet<u32> = paths
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|meta| meta.gid())
+        .filter(|&gid| gid != 0)
+        .collect();
+    gids.into_iter().collect()
+}
+
+#[cfg(not(unix))]
+fn collect_non_root_gids(_paths: &[PathBuf]) -> Vec<u32> {
+    Vec::new()
+}
+
+fn map_amd_drm_devices(drm_sysfs: &Path, dev_dri: &Path, device_index: u32) -> Option<Vec<String>> {
+    let entries = fs::read_dir(drm_sysfs).ok()?;
+    let mut cards: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let text = name.to_str()?;
+            let rest = text.strip_prefix("card")?;
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some((rest.parse::<u32>().ok()?, entry.path()))
+        })
+        .collect();
+    cards.sort_by_key(|(n, _)| *n);
+    let (card_num, card_path) = cards
+        .into_iter()
+        .filter(|(_, path)| {
+            fs::read_to_string(path.join("device/vendor"))
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case(AMD_PCI_VENDOR_ID))
+        })
+        .nth(usize::try_from(device_index).ok()?)?;
+
+    let mut render_nodes: Vec<(u32, String)> = fs::read_dir(card_path.join("device/drm"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let text = name.to_str()?;
+            let rest = text.strip_prefix("renderD")?;
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let num = rest.parse::<u32>().ok()?;
+            dev_dri
+                .join(text)
+                .exists()
+                .then(|| (num, format!("{AMD_DRI_DIR}/{text}")))
+        })
+        .collect();
+    render_nodes.sort_by_key(|(n, _)| *n);
+    if render_nodes.is_empty() {
+        return None;
+    }
+
+    let mut nodes = Vec::with_capacity(render_nodes.len() + 1);
+    let card_name = format!("card{card_num}");
+    if dev_dri.join(&card_name).exists() {
+        nodes.push(format!("{AMD_DRI_DIR}/{card_name}"));
+    }
+    nodes.extend(render_nodes.into_iter().map(|(_, path)| path));
+    Some(nodes)
+}
+
+/// Complete specification for creating one run's isolated container slot.
+#[derive(Clone, Debug)]
+pub struct SlotSpec {
+    pub name: String,
+    pub image: String,
+    pub memory_mib: u64,
+    pub cpus: f64,
+    pub workdir: PathBuf,
+    pub mounts: Vec<SlotMount>,
+    /// Non-secret environment variables set on the container.
+    pub env: Vec<(String, String)>,
+    /// Secret environment variables passed by key name only (`-e KEY`) with values supplied via the
+    /// runtime process environment so secrets never appear in process argv.
+    pub secret_env: Vec<(String, String)>,
+    pub gpu: Option<SlotGpu>,
+    pub user: Option<String>,
+    pub command: Vec<String>,
+}
+
+/// Returns GPU visibility environment variables for a container slot.
+///
+/// For NVIDIA, `--gpus device=<host_gpu>` exposes only that single physical GPU into the
+/// container, so it is re-indexed to ordinal `0` inside the container namespace. For AMD ROCm,
+/// when a single `/dev/dri/renderD*` node is mapped into the container, ROCr filters inaccessible
+/// render nodes first so the mapped GPU is container-local ordinal `0`; when falling back to the
+/// full `/dev/dri` directory, `ROCR_VISIBLE_DEVICES` selects the vendor-local host index while
+/// `HIP_VISIBLE_DEVICES=0` addresses the single ROCR-filtered device.
+pub fn container_gpu_env(gpu: Option<&SlotGpu>) -> Vec<(String, String)> {
+    match gpu {
+        Some(SlotGpu::Nvidia { .. }) => vec![
+            ("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()),
+            ("CUDA_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
+        ],
+        Some(SlotGpu::Amd {
+            device_index,
+            devices,
+            ..
+        }) => {
+            let rocr_index = if amd_uses_single_render_node(devices) {
+                "0".to_owned()
+            } else {
+                device_index.to_string()
+            };
+            vec![
+                ("ROCR_VISIBLE_DEVICES".to_owned(), rocr_index),
+                ("HIP_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
+            ]
+        }
+        None => Vec::new(),
+    }
+}
+
+/// Normalizes a path to an absolute path suitable for container bind mounts and `--workdir`.
+///
+/// Uses `fs::canonicalize` when the path exists; otherwise joins with `env::current_dir()` and
+/// lexically collapses `.` and `..` components so relative node folders never produce invalid
+/// relative bind targets.
+pub fn absolute_mount_path(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+impl SlotSpec {
+    pub fn to_object_spec(&self) -> ObjectSpec {
+        let workdir = absolute_mount_path(&self.workdir);
+        let mut args = vec![
+            "--init".to_owned(),
+            "--interactive".to_owned(),
+            "--network".to_owned(),
+            "none".to_owned(),
+            "--memory".to_owned(),
+            format!("{}m", self.memory_mib),
+            "--cpus".to_owned(),
+            format_cpus(self.cpus),
+            "--workdir".to_owned(),
+            workdir.to_string_lossy().into_owned(),
+        ];
+        if let Some(user) = &self.user {
+            args.push("--user".to_owned());
+            args.push(user.clone());
+        }
+        match &self.gpu {
+            Some(SlotGpu::Nvidia { device_index }) => {
+                args.push("--gpus".to_owned());
+                args.push(format!("device={device_index}"));
+            }
+            Some(SlotGpu::Amd {
+                devices, group_ids, ..
+            }) => {
+                if devices.is_empty() {
+                    args.push("--device".to_owned());
+                    args.push(AMD_KFD_DEVICE.to_owned());
+                    args.push("--device".to_owned());
+                    args.push(AMD_DRI_DIR.to_owned());
+                } else {
+                    for device in devices {
+                        args.push("--device".to_owned());
+                        args.push(device.clone());
+                    }
+                }
+                let mut gids = group_ids.clone();
+                gids.retain(|&gid| gid != 0);
+                gids.sort_unstable();
+                gids.dedup();
+                for gid in gids {
+                    args.push("--group-add".to_owned());
+                    args.push(gid.to_string());
+                }
+            }
+            None => {}
+        }
+        for mount in &self.mounts {
+            let source = absolute_mount_path(&mount.source);
+            let target = absolute_mount_path(&mount.target);
+            let mut spec = format!(
+                "type=bind,source={},target={}",
+                source.to_string_lossy(),
+                target.to_string_lossy()
+            );
+            if mount.readonly {
+                spec.push_str(",readonly");
+            }
+            args.push("--mount".to_owned());
+            args.push(spec);
+        }
+        for (key, value) in &self.env {
+            args.push("-e".to_owned());
+            args.push(format!("{key}={value}"));
+        }
+        for (key, _) in &self.secret_env {
+            args.push("-e".to_owned());
+            args.push(key.clone());
+        }
+        args.push(self.image.clone());
+        args.extend(self.command.iter().cloned());
+        ObjectSpec::Container {
+            name: self.name.clone(),
+            op: ContainerOp::Create,
+            args,
+        }
+    }
+}
+
+/// Resolves how a host binary path should be invoked inside the container.
+///
+/// Binaries in standard system directories resolve by filename from the container image's `PATH`;
+/// binaries outside system directories (such as custom installs or test stand-ins) are bind-mounted
+/// read-only at their own path.
+pub fn container_binary(binary: &Path) -> (String, Option<SlotMount>) {
+    let in_system = binary
+        .parent()
+        .and_then(Path::to_str)
+        .is_some_and(|dir| SYSTEM_BIN_DIRS.contains(&dir));
+    if in_system && let Some(name) = binary.file_name().and_then(|n| n.to_str()) {
+        return (name.to_owned(), None);
+    }
+    let path = fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let cmd = path.to_string_lossy().into_owned();
+    let mount = SlotMount {
+        source: path.clone(),
+        target: path,
+        readonly: true,
+    };
+    (cmd, Some(mount))
+}
+
+/// Returns a read-only mount for the current `lina-node` binary so in-container preview forwarding
+/// can use `lina-node preview-connect` when ABI-compatible.
+pub fn node_binary_mount() -> Option<SlotMount> {
+    let exe = env::current_exe().ok()?;
+    let real = fs::canonicalize(exe).ok()?;
+    real.is_file().then(|| SlotMount {
+        source: real,
+        target: PathBuf::from(NODE_BIN_IN_CONTAINER),
+        readonly: true,
+    })
+}
+
+/// Current process `uid:gid` string on Unix so bind-mounted files keep the node user's ownership.
+pub fn current_uid_gid() -> String {
+    let uid = rustix::process::getuid().as_raw();
+    let gid = rustix::process::getgid().as_raw();
+    format!("{uid}:{gid}")
+}
+
+/// Owned handle to one run's container slot. Dropping it force-removes the container if it has not
+/// already been removed.
+pub struct SlotContainer {
+    runtime: Runtime,
+    name: String,
+    removed: AtomicBool,
+}
+
+impl SlotContainer {
+    pub fn create(
+        node_folder: &Path,
+        config: &ContainerConfig,
+        owner: &Owner,
+        spec: &SlotSpec,
+    ) -> Result<Self, SlotError> {
+        let runtime = config.resolve_runtime()?;
+        let ledger = Ledger::in_folder(node_folder);
+        let owned = if owner.node.is_some() {
+            owner.clone()
+        } else {
+            owner.clone().with_node(node_id_for_folder(node_folder))
+        };
+        runtime.create_object_with_env(
+            &ledger,
+            &owned,
+            &spec.to_object_spec(),
+            &spec.secret_env,
+        )?;
+        Ok(Self {
+            runtime,
+            name: spec.name.clone(),
+            removed: AtomicBool::new(false),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    pub fn start_args(&self) -> Vec<OsString> {
+        vec![
+            "start".into(),
+            "-a".into(),
+            "-i".into(),
+            self.name.clone().into(),
+        ]
+    }
+
+    pub fn start_command(&self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(&self.runtime.binary);
+        cmd.args(self.start_args());
+        cmd
+    }
+
+    /// Force-removes the container (killing all processes inside its PID namespace and cgroup).
+    /// Idempotent: calling more than once is a no-op.
+    pub fn remove(&self) {
+        if self.removed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = remove_container(&self.runtime, &self.name);
+    }
+
+    pub async fn remove_async(&self) {
+        if self.removed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let name = self.name.clone();
+        let _ = tokio::task::spawn_blocking(move || remove_container(&runtime, &name)).await;
+    }
+}
+
+impl Drop for SlotContainer {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    pub removed_containers: Vec<String>,
+    pub removed_volumes: Vec<String>,
+    pub removed_networks: Vec<String>,
+    pub removed_temp_dirs: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+
+impl SweepReport {
+    pub fn total_removed(&self) -> usize {
+        self.removed_containers.len()
+            + self.removed_volumes.len()
+            + self.removed_networks.len()
+            + self.removed_temp_dirs.len()
+    }
+}
+
+/// Reclaims every container, volume, network, and per-run temp directory owned by an ended or
+/// expired run in a single sweep.
+///
+/// Sources unioned:
+/// 1. `ledger.jsonl` (write-ahead owner ledger)
+/// 2. Live container runtime labelled objects (`lina.run`)
+/// 3. `runs/<run_id>` directories on disk
+///
+/// Active runs in `active_runs` whose expiry has not passed are left untouched.
+pub fn sweep_once(
+    node_folder: &Path,
+    runtime: Option<&Runtime>,
+    active_runs: &HashSet<Uuid>,
+    now: i64,
+) -> SweepReport {
+    sweep_once_with_active(node_folder, runtime, &|run| active_runs.contains(&run), now)
+}
+
+/// One-sweep reclaim that re-checks `is_active(run)` both during discovery and right before each
+/// removal so a run registered concurrently cannot have its resources removed.
+pub fn sweep_once_with_active<F>(
+    node_folder: &Path,
+    runtime: Option<&Runtime>,
+    is_active: &F,
+    now: i64,
+) -> SweepReport
+where
+    F: Fn(Uuid) -> bool,
+{
+    let mut report = SweepReport::default();
+    let ledger = Ledger::in_folder(node_folder);
+    let node_id = node_id_for_folder(node_folder);
+
+    let mut containers: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
+    let mut volumes: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
+    let mut networks: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
+    let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64)> = BTreeMap::new();
+
+    match ledger.read_all() {
+        Ok(entries) => {
+            for entry in entries {
+                if !should_reclaim_with(entry.owner.run, entry.owner.expires, is_active, now) {
+                    continue;
+                }
+                let meta = (entry.owner.run, entry.owner.expires);
+                match entry.kind {
+                    ObjectKind::Container => {
+                        containers.insert(entry.id, meta);
+                    }
+                    ObjectKind::Volume => {
+                        volumes.insert(entry.id, meta);
+                    }
+                    ObjectKind::Network => {
+                        networks.insert(entry.id, meta);
+                    }
+                    ObjectKind::TempDir => {
+                        temp_dirs.insert(PathBuf::from(entry.id), meta);
+                    }
+                    ObjectKind::Image | ObjectKind::Account => {}
+                }
+            }
+        }
+        Err(err) => {
+            report.errors.push(format!("ledger read failed: {err}"));
+        }
+    }
+
+    if let Some(rt) = runtime {
+        for (name, run, expires) in query_labelled_containers(rt, &node_id) {
+            if should_reclaim_with(run, expires, is_active, now) {
+                containers.insert(name, (run, expires));
+            }
+        }
+        for (name, run, expires) in query_labelled_volumes(rt, &node_id) {
+            if should_reclaim_with(run, expires, is_active, now) {
+                volumes.insert(name, (run, expires));
+            }
+        }
+        for (name, run, expires) in query_labelled_networks(rt, &node_id) {
+            if should_reclaim_with(run, expires, is_active, now) {
+                networks.insert(name, (run, expires));
+            }
+        }
+    }
+
+    let runs_dir = node_folder.join(RUNS_DIR);
+    if let Ok(entries) = fs::read_dir(&runs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let meta = match RunTemp::read_owner(&path) {
+                Ok(owner) => Some((owner.run, owner.expires)),
+                Err(_) => path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                    .map(|run| (run, 0)),
+            };
+            if let Some((run, expires)) = meta
+                && should_reclaim_with(run, expires, is_active, now)
+            {
+                temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path), (run, expires));
+            }
+        }
+    }
+
+    let mut reclaimed_keys: HashSet<(ObjectKind, String)> = HashSet::new();
+
+    // Remove containers first so volumes and networks attached to them can be removed in this sweep.
+    if let Some(rt) = runtime {
+        for (name, (run, expires)) in containers {
+            if !should_reclaim_with(run, expires, is_active, now) {
+                continue;
+            }
+            match remove_container(rt, &name) {
+                Ok(()) => {
+                    reclaimed_keys.insert((ObjectKind::Container, name.clone()));
+                    report.removed_containers.push(name);
+                }
+                Err(err) => report
+                    .errors
+                    .push(format!("remove container {name}: {err}")),
+            }
+        }
+        for (name, (run, expires)) in volumes {
+            if !should_reclaim_with(run, expires, is_active, now) {
+                continue;
+            }
+            match remove_volume(rt, &name) {
+                Ok(()) => {
+                    reclaimed_keys.insert((ObjectKind::Volume, name.clone()));
+                    report.removed_volumes.push(name);
+                }
+                Err(err) => report.errors.push(format!("remove volume {name}: {err}")),
+            }
+        }
+        for (name, (run, expires)) in networks {
+            if !should_reclaim_with(run, expires, is_active, now) {
+                continue;
+            }
+            match remove_network(rt, &name) {
+                Ok(()) => {
+                    reclaimed_keys.insert((ObjectKind::Network, name.clone()));
+                    report.removed_networks.push(name);
+                }
+                Err(err) => report.errors.push(format!("remove network {name}: {err}")),
+            }
+        }
+    }
+
+    for (dir, (run, expires)) in temp_dirs {
+        if !should_reclaim_with(run, expires, is_active, now) {
+            continue;
+        }
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => {
+                reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
+                report.removed_temp_dirs.push(dir);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
+            }
+            Err(err) => report
+                .errors
+                .push(format!("remove temp dir {}: {err}", dir.display())),
+        }
+    }
+
+    if !reclaimed_keys.is_empty()
+        && let Err(err) =
+            ledger.retain(|entry| !reclaimed_keys.contains(&(entry.kind, entry.id.clone())))
+    {
+        report.errors.push(format!("ledger compact failed: {err}"));
+    }
+
+    report
+}
+
+pub fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn should_reclaim_with<F>(run: Uuid, expires: i64, is_active: &F, now: i64) -> bool
+where
+    F: Fn(Uuid) -> bool,
+{
+    !is_active(run) || (expires > 0 && expires <= now)
+}
+
+fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
+    let format = format!(
+        "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
+    );
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
+    query_labelled(
+        runtime,
+        &[
+            "ps",
+            "-a",
+            "--filter",
+            &run_filter,
+            "--filter",
+            &node_filter,
+            "--format",
+            &format,
+        ],
+        node_id,
+    )
+}
+
+fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
+    let format = format!(
+        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
+    );
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
+    query_labelled(
+        runtime,
+        &[
+            "volume",
+            "ls",
+            "--filter",
+            &run_filter,
+            "--filter",
+            &node_filter,
+            "--format",
+            &format,
+        ],
+        node_id,
+    )
+}
+
+fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
+    let format = format!(
+        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
+    );
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
+    query_labelled(
+        runtime,
+        &[
+            "network",
+            "ls",
+            "--filter",
+            &run_filter,
+            "--filter",
+            &node_filter,
+            "--format",
+            &format,
+        ],
+        node_id,
+    )
+}
+
+fn query_labelled(
+    runtime: &Runtime,
+    args: &[&str],
+    expected_node: &str,
+) -> Vec<(String, Uuid, i64)> {
+    let Ok(output) = Command::new(&runtime.binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), expected_node)
+}
+
+fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64)> {
+    let mut rows = Vec::new();
+    for line in stdout.lines() {
+        let mut parts = line.split('\t');
+        let Some(name) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(run) = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let expires = parts
+            .next()
+            .map(str::trim)
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        let node = parts.next().map(str::trim).unwrap_or_default();
+        if node != expected_node {
+            continue;
+        }
+        rows.push((name.to_owned(), run, expires));
+    }
+    rows
+}
+
+fn remove_container(runtime: &Runtime, name: &str) -> Result<(), String> {
+    run_remove(runtime, &["rm", "-f", name])
+}
+
+fn remove_volume(runtime: &Runtime, name: &str) -> Result<(), String> {
+    run_remove(runtime, &["volume", "rm", "-f", name])
+}
+
+fn remove_network(runtime: &Runtime, name: &str) -> Result<(), String> {
+    run_remove(runtime, &["network", "rm", name])
+}
+
+fn run_remove(runtime: &Runtime, args: &[&str]) -> Result<(), String> {
+    let output = Command::new(&runtime.binary)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("no such") || lower.contains("not found") {
+        return Ok(());
+    }
+    Err(if stderr.is_empty() {
+        format!("exit status {}", output.status)
+    } else {
+        stderr
+    })
+}
+
+fn format_cpus(cpus: f64) -> String {
+    if cpus.fract() == 0.0 {
+        format!("{}", cpus as u64)
+    } else {
+        format!("{cpus}")
+    }
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::owner::{GOAL_LABEL, prepare_run_temp};
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let p = env::temp_dir().join(format!(
+                "lina-slot-{tag}-{}-{}",
+                std::process::id(),
+                Uuid::new_v4()
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_exec(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn fake_slot_runtime(dir: &Path, state_dir: &Path, log: &Path) -> PathBuf {
+        fs::create_dir_all(state_dir).unwrap();
+        let bin = dir.join("fake-docker");
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+STATE="{state}"
+LOG="{log}"
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:slot-image\n'
+  exit 0
+fi
+printf '%s\n' "$*" >> "$LOG"
+filter_rows() {{
+  ext="$1"
+  shift
+  want_node=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --filter)
+        case "$2" in
+          label={node_lbl}=*) want_node="${{2#label={node_lbl}=}}" ;;
+        esac
+        shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  for f in "$STATE"/*."$ext"; do
+    [ -f "$f" ] || continue
+    if [ -n "$want_node" ]; then
+      row_node=$(awk -F '\t' '{{print $4}}' "$f")
+      [ "$row_node" = "$want_node" ] || continue
+    fi
+    cat "$f"
+  done
+}}
+case "${{1:-}}" in
+  create)
+    name=""
+    run_id=""
+    expires="0"
+    node_id=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift 2 ;;
+        --label)
+          case "$2" in
+            {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
+            {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
+            {node_lbl}=*) node_id="${{2#{node_lbl}=}}" ;;
+          esac
+          shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    printf '%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" > "$STATE/$name.container"
+    ;;
+  ps)
+    shift
+    filter_rows container "$@"
+    ;;
+  rm)
+    shift
+    [ "${{1:-}}" = "-f" ] && shift
+    rm -f "$STATE/$1.container"
+    ;;
+  volume)
+    sub="${{2:-}}"
+    shift 2 || true
+    case "$sub" in
+      ls) filter_rows volume "$@" ;;
+      rm)
+        [ "${{1:-}}" = "-f" ] && shift
+        rm -f "$STATE/$1.volume"
+        ;;
+    esac
+    ;;
+  network)
+    sub="${{2:-}}"
+    shift 2 || true
+    case "$sub" in
+      ls) filter_rows network "$@" ;;
+      rm)
+        rm -f "$STATE/$1.network"
+        ;;
+    esac
+    ;;
+esac
+"#,
+            state = state_dir.display(),
+            log = log.display(),
+            run_lbl = RUN_LABEL,
+            exp_lbl = EXPIRES_LABEL,
+            node_lbl = NODE_LABEL,
+        );
+        write_exec(&bin, &script);
+        bin
+    }
+
+    #[test]
+    fn config_validation_rejects_invalid_values() {
+        let base = ContainerConfig {
+            image: "alpine:3.20".to_owned(),
+            runtime: None,
+            memory_mib: 4096,
+            cpus: 2.0,
+        };
+        assert!(base.validate().is_ok());
+        assert!(
+            ContainerConfig {
+                image: "   ".to_owned(),
+                ..base.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ContainerConfig {
+                memory_mib: 0,
+                ..base.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        for bad_cpu in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                ContainerConfig {
+                    cpus: bad_cpu,
+                    ..base.clone()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn slot_spec_applies_limits_no_host_ports_and_hides_secrets_from_argv() {
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
+        let spec = SlotSpec {
+            name: container_name(run),
+            image: "lina-slot:test".to_owned(),
+            memory_mib: 8192,
+            cpus: 4.0,
+            workdir: PathBuf::from("/work"),
+            mounts: vec![SlotMount {
+                source: PathBuf::from("/host/work"),
+                target: PathBuf::from("/work"),
+                readonly: false,
+            }],
+            env: vec![("LINA_PREVIEW_PORT".to_owned(), "18080".to_owned())],
+            secret_env: vec![("API_KEY".to_owned(), "super-secret-value".to_owned())],
+            gpu: None,
+            user: Some("1000:1000".to_owned()),
+            command: vec!["lina-engine".to_owned(), "lina".to_owned()],
+        };
+        let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
+        let joined = argv.join(" ");
+        assert!(joined.contains("--init"));
+        assert!(joined.contains("--network none"));
+        assert!(joined.contains("--memory 8192m"));
+        assert!(joined.contains("--cpus 4"));
+        assert!(joined.contains(&format!("--label {RUN_LABEL}={run}")));
+        assert!(joined.contains(&format!("--label {GOAL_LABEL}={goal}")));
+        assert!(joined.contains("-e LINA_PREVIEW_PORT=18080"));
+        assert!(joined.contains("-e API_KEY"));
+        assert!(
+            !joined.contains("super-secret-value"),
+            "secret value must never appear in container argv"
+        );
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a == "-p" || a == "--publish" || a == "--publish-all"),
+            "container slot must never publish host ports"
+        );
+    }
+
+    #[test]
+    fn slot_spec_maps_host_gpu_to_container_ordinal_zero() {
+        assert!(container_gpu_env(None).is_empty());
+
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
+        let gpu = SlotGpu::nvidia(1);
+        let spec = SlotSpec {
+            name: container_name(run),
+            image: "lina-slot:test".to_owned(),
+            memory_mib: 4096,
+            cpus: 2.0,
+            workdir: PathBuf::from("/work"),
+            mounts: Vec::new(),
+            env: container_gpu_env(Some(&gpu)),
+            secret_env: Vec::new(),
+            gpu: Some(gpu),
+            user: None,
+            command: vec!["true".to_owned()],
+        };
+        let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
+        let joined = argv.join(" ");
+        assert!(joined.contains("--gpus device=1"), "{joined}");
+        assert!(!joined.contains("--device /dev/kfd"), "{joined}");
+        assert!(
+            joined.contains("-e CUDA_DEVICE_ORDER=PCI_BUS_ID"),
+            "{joined}"
+        );
+        assert!(joined.contains("-e CUDA_VISIBLE_DEVICES=0"), "{joined}");
+        assert!(!joined.contains("CUDA_VISIBLE_DEVICES=1"), "{joined}");
+        assert!(!joined.contains("ROCR_VISIBLE_DEVICES"), "{joined}");
+    }
+
+    #[test]
+    fn slot_spec_passes_amd_rocm_devices_and_visibility_env() {
+        let temp = TestDir::new("slot_amd_gpu");
+        let sysfs = temp.path().join("sys_drm");
+        let dev_dri = temp.path().join("dev_dri");
+        fs::create_dir_all(&dev_dri).unwrap();
+
+        // Non-AMD card0 (NVIDIA) should be skipped when indexing AMD devices.
+        let card0 = sysfs.join("card0/device");
+        fs::create_dir_all(card0.join("drm/renderD127")).unwrap();
+        fs::write(card0.join("vendor"), "0x10de\n").unwrap();
+        fs::write(dev_dri.join("card0"), "").unwrap();
+        fs::write(dev_dri.join("renderD127"), "").unwrap();
+
+        // AMD card1 -> device_index 0 (renderD128 + card1).
+        let card1 = sysfs.join("card1/device");
+        fs::create_dir_all(card1.join("drm/card1")).unwrap();
+        fs::create_dir_all(card1.join("drm/renderD128")).unwrap();
+        fs::write(card1.join("vendor"), "0x1002\n").unwrap();
+        fs::write(dev_dri.join("card1"), "").unwrap();
+        fs::write(dev_dri.join("renderD128"), "").unwrap();
+
+        // AMD card2 -> device_index 1 (renderD129 + card2).
+        let card2 = sysfs.join("card2/device");
+        fs::create_dir_all(card2.join("drm/card2")).unwrap();
+        fs::create_dir_all(card2.join("drm/renderD129")).unwrap();
+        fs::write(card2.join("vendor"), "0x1002\n").unwrap();
+        fs::write(dev_dri.join("card2"), "").unwrap();
+        fs::write(dev_dri.join("renderD129"), "").unwrap();
+
+        assert_eq!(
+            resolve_amd_container_devices(&sysfs, &dev_dri, 0),
+            vec!["/dev/kfd", "/dev/dri/card1", "/dev/dri/renderD128"]
+        );
+        assert_eq!(
+            resolve_amd_container_devices(&sysfs, &dev_dri, 1),
+            vec!["/dev/kfd", "/dev/dri/card2", "/dev/dri/renderD129"]
+        );
+        // Out-of-range AMD index falls back to /dev/dri.
+        assert_eq!(
+            resolve_amd_container_devices(&sysfs, &dev_dri, 2),
+            vec!["/dev/kfd", "/dev/dri"]
+        );
+        // Missing sysfs directory falls back to /dev/dri.
+        assert_eq!(
+            resolve_amd_container_devices(&temp.path().join("missing"), &dev_dri, 0),
+            vec!["/dev/kfd", "/dev/dri"]
+        );
+
+        // Render-only node (no card1 in dev_dri) still maps the render node.
+        fs::remove_file(dev_dri.join("card1")).unwrap();
+        assert_eq!(
+            resolve_amd_container_devices(&sysfs, &dev_dri, 0),
+            vec!["/dev/kfd", "/dev/dri/renderD128"]
+        );
+        // Missing render node falls back to /dev/dri.
+        fs::remove_file(dev_dri.join("renderD128")).unwrap();
+        assert_eq!(
+            resolve_amd_container_devices(&sysfs, &dev_dri, 0),
+            vec!["/dev/kfd", "/dev/dri"]
+        );
+
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
+        let kfd_file = temp.path().join("kfd");
+        fs::write(&kfd_file, "").unwrap();
+        let gpu = SlotGpu::amd_from_host(1, &sysfs, &dev_dri, &kfd_file);
+        let spec = SlotSpec {
+            name: container_name(run),
+            image: "lina-slot:test".to_owned(),
+            memory_mib: 4096,
+            cpus: 2.0,
+            workdir: PathBuf::from("/work"),
+            mounts: Vec::new(),
+            env: container_gpu_env(Some(&gpu)),
+            secret_env: Vec::new(),
+            gpu: Some(gpu),
+            user: Some("1000:1000".to_owned()),
+            command: vec!["true".to_owned()],
+        };
+        let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
+        let joined = argv.join(" ");
+        assert!(joined.contains("--device /dev/kfd"), "{joined}");
+        assert!(joined.contains("--device /dev/dri/card2"), "{joined}");
+        assert!(joined.contains("--device /dev/dri/renderD129"), "{joined}");
+        assert!(!joined.contains("/dev/dri/card1"), "{joined}");
+        assert!(!joined.contains("/dev/dri/renderD128"), "{joined}");
+        assert!(!joined.contains("--gpus"), "{joined}");
+        // Single mapped renderD node re-indexes to container-local ROCr ordinal 0.
+        assert!(joined.contains("-e ROCR_VISIBLE_DEVICES=0"), "{joined}");
+        assert!(!joined.contains("ROCR_VISIBLE_DEVICES=1"), "{joined}");
+        assert!(joined.contains("-e HIP_VISIBLE_DEVICES=0"), "{joined}");
+        assert!(!joined.contains("CUDA_VISIBLE_DEVICES"), "{joined}");
+
+        // Full /dev/dri fallback keeps host vendor-local device_index for ROCR_VISIBLE_DEVICES,
+        // and --group-add flags are deduplicated, sorted, and omit root GID 0.
+        let fallback_gpu = SlotGpu::amd_with_devices(
+            1,
+            vec!["/dev/kfd".to_owned(), "/dev/dri".to_owned()],
+            vec![109, 44, 0, 109],
+        );
+        let fallback_spec = SlotSpec {
+            env: container_gpu_env(Some(&fallback_gpu)),
+            gpu: Some(fallback_gpu),
+            ..spec.clone()
+        };
+        let (_, _, fallback_argv) = fallback_spec.to_object_spec().build_args(&owner).unwrap();
+        let fallback_joined = fallback_argv.join(" ");
+        assert!(
+            fallback_joined.contains("--device /dev/kfd --device /dev/dri"),
+            "{fallback_joined}"
+        );
+        assert!(
+            fallback_joined.contains("--group-add 44 --group-add 109"),
+            "{fallback_joined}"
+        );
+        assert!(
+            !fallback_joined.contains("--group-add 0"),
+            "{fallback_joined}"
+        );
+        assert!(
+            fallback_joined.contains("-e ROCR_VISIBLE_DEVICES=1"),
+            "{fallback_joined}"
+        );
+        assert!(
+            fallback_joined.contains("-e HIP_VISIBLE_DEVICES=0"),
+            "{fallback_joined}"
+        );
+        assert!(!fallback_joined.contains("--gpus"), "{fallback_joined}");
+
+        // Empty devices fallback also emits /dev/kfd + /dev/dri and host device_index.
+        let empty_gpu = SlotGpu::amd_with_devices(2, Vec::new(), Vec::new());
+        let empty_spec = SlotSpec {
+            env: container_gpu_env(Some(&empty_gpu)),
+            gpu: Some(empty_gpu),
+            ..spec
+        };
+        let (_, _, empty_argv) = empty_spec.to_object_spec().build_args(&owner).unwrap();
+        let empty_joined = empty_argv.join(" ");
+        assert!(
+            empty_joined.contains("--device /dev/kfd --device /dev/dri"),
+            "{empty_joined}"
+        );
+        assert!(
+            empty_joined.contains("-e ROCR_VISIBLE_DEVICES=2"),
+            "{empty_joined}"
+        );
+        assert!(
+            empty_joined.contains("-e HIP_VISIBLE_DEVICES=0"),
+            "{empty_joined}"
+        );
+        assert!(!empty_joined.contains("--group-add"), "{empty_joined}");
+
+        // Verify resolve_amd_device_groups reads non-root GIDs from existing host nodes.
+        let resolved_gids = resolve_amd_device_groups(
+            &kfd_file,
+            &dev_dri,
+            &["/dev/kfd".to_owned(), "/dev/dri".to_owned()],
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let expected_gid = fs::metadata(&kfd_file).unwrap().gid();
+            if expected_gid != 0 {
+                assert_eq!(resolved_gids, vec![expected_gid]);
+            } else {
+                assert!(resolved_gids.is_empty());
+            }
+        }
+
+        assert_eq!(
+            SlotGpu::from_vendor(Some(GpuVendor::Nvidia), 2),
+            Some(SlotGpu::nvidia(2))
+        );
+        assert_eq!(SlotGpu::from_vendor(None, 0), Some(SlotGpu::nvidia(0)));
+        assert!(matches!(
+            SlotGpu::from_vendor(Some(GpuVendor::Amd), 1),
+            Some(SlotGpu::Amd {
+                device_index: 1,
+                ..
+            })
+        ));
+        assert_eq!(SlotGpu::from_vendor(Some(GpuVendor::Apple), 0), None);
+    }
+
+    #[test]
+    fn slot_spec_canonicalizes_relative_mounts_and_workdir() {
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
+        let rel_task = PathBuf::from("./rel-node/tasks/t1");
+        let rel_work = rel_task.join("work");
+        let spec = SlotSpec {
+            name: container_name(run),
+            image: "lina-slot:test".to_owned(),
+            memory_mib: 4096,
+            cpus: 2.0,
+            workdir: rel_work,
+            mounts: vec![SlotMount {
+                source: rel_task.clone(),
+                target: rel_task,
+                readonly: false,
+            }],
+            env: Vec::new(),
+            secret_env: Vec::new(),
+            gpu: None,
+            user: None,
+            command: vec!["true".to_owned()],
+        };
+        let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
+        let workdir_idx = argv.iter().position(|a| a == "--workdir").unwrap();
+        let workdir_arg = &argv[workdir_idx + 1];
+        assert!(
+            Path::new(workdir_arg).is_absolute(),
+            "workdir must be absolute: {workdir_arg}"
+        );
+        assert!(
+            workdir_arg.ends_with("/rel-node/tasks/t1/work"),
+            "unexpected workdir: {workdir_arg}"
+        );
+        assert!(!workdir_arg.contains("/./"), "{workdir_arg}");
+
+        let mount_idx = argv.iter().position(|a| a == "--mount").unwrap();
+        let mount_arg = &argv[mount_idx + 1];
+        let mut src = None;
+        let mut dst = None;
+        for part in mount_arg.split(',') {
+            if let Some(v) = part.strip_prefix("source=") {
+                src = Some(v);
+            } else if let Some(v) = part.strip_prefix("target=") {
+                dst = Some(v);
+            }
+        }
+        let src = src.expect("source= present");
+        let dst = dst.expect("target= present");
+        assert!(
+            Path::new(src).is_absolute(),
+            "source must be absolute: {src}"
+        );
+        assert!(
+            Path::new(dst).is_absolute(),
+            "target must be absolute: {dst}"
+        );
+        assert!(src.ends_with("/rel-node/tasks/t1"), "{src}");
+        assert!(dst.ends_with("/rel-node/tasks/t1"), "{dst}");
+        assert!(!src.contains("/./") && !dst.contains("/./"), "{mount_arg}");
+    }
+
+    #[test]
+    fn sweep_once_reclaims_ended_and_expired_runs_but_keeps_active_ones() {
+        let temp = TestDir::new("slot_sweep");
+        let node = temp.path().join("node");
+        let state_dir = temp.path().join("rt_state");
+        let log = temp.path().join("rt.log");
+        let rt_bin = fake_slot_runtime(temp.path(), &state_dir, &log);
+        let config = ContainerConfig {
+            image: "lina-slot:test".to_owned(),
+            runtime: Some(rt_bin),
+            memory_mib: 4096,
+            cpus: 2.0,
+        };
+        let runtime = config.resolve_runtime().unwrap();
+
+        let active_run = Uuid::new_v4();
+        let ended_run = Uuid::new_v4();
+        let expired_run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let now = unix_now();
+
+        let active_owner = Owner::new(active_run, Some(goal), now + 3600).unwrap();
+        let ended_owner = Owner::new(ended_run, Some(goal), now + 3600).unwrap();
+        let expired_owner = Owner::new(expired_run, Some(goal), now - 10).unwrap();
+
+        let active_temp = prepare_run_temp(&node, &active_owner).unwrap();
+        let ended_temp = prepare_run_temp(&node, &ended_owner).unwrap();
+        let expired_temp = prepare_run_temp(&node, &expired_owner).unwrap();
+
+        for (run, owner) in [
+            (active_run, &active_owner),
+            (ended_run, &ended_owner),
+            (expired_run, &expired_owner),
+        ] {
+            let spec = SlotSpec {
+                name: container_name(run),
+                image: config.image.clone(),
+                memory_mib: config.memory_mib,
+                cpus: config.cpus,
+                workdir: temp.path().to_path_buf(),
+                mounts: Vec::new(),
+                env: Vec::new(),
+                secret_env: Vec::new(),
+                gpu: None,
+                user: None,
+                command: vec!["true".to_owned()],
+            };
+            let slot = SlotContainer::create(&node, &config, owner, &spec).unwrap();
+            // Simulate a crash / SIGKILL by disarming the drop guard.
+            slot.removed.store(true, Ordering::Release);
+        }
+
+        let active_set = HashSet::from([active_run, expired_run]);
+        let report = sweep_once(&node, Some(&runtime), &active_set, now);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.removed_containers.len(), 2);
+        assert!(
+            report
+                .removed_containers
+                .contains(&container_name(ended_run))
+        );
+        assert!(
+            report
+                .removed_containers
+                .contains(&container_name(expired_run))
+        );
+        assert!(
+            !report
+                .removed_containers
+                .contains(&container_name(active_run))
+        );
+        assert!(active_temp.root.exists());
+        assert!(!ended_temp.root.exists());
+        assert!(!expired_temp.root.exists());
+
+        // Ledger was compacted to keep only the active run's entries.
+        let remaining = Ledger::in_folder(&node).read_all().unwrap();
+        assert!(remaining.iter().all(|e| e.owner.run == active_run));
+        assert_eq!(remaining.len(), 2);
+
+        // Second sweep is a no-op.
+        let second = sweep_once(&node, Some(&runtime), &active_set, now);
+        assert_eq!(second.total_removed(), 0);
+    }
+
+    #[test]
+    fn sweep_once_ignores_other_nodes_resources_on_shared_runtime() {
+        let temp = TestDir::new("slot_shared_runtime");
+        let node = temp.path().join("node-a");
+        fs::create_dir_all(&node).unwrap();
+        let state_dir = temp.path().join("rt_state");
+        let log = temp.path().join("rt.log");
+        let rt_bin = fake_slot_runtime(temp.path(), &state_dir, &log);
+        let runtime = Runtime::new(&rt_bin);
+
+        let now = unix_now();
+        let this_node_id = node_id_for_folder(&node);
+        let other_node_id = "other-node";
+        let own_run = Uuid::new_v4();
+        let other_run = Uuid::new_v4();
+
+        // Seed ended objects belonging to this node (container, volume, network).
+        fs::write(
+            state_dir.join("own-c.container"),
+            format!("own-c\t{own_run}\t{}\t{this_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("own-v.volume"),
+            format!("own-v\t{own_run}\t{}\t{this_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("own-n.network"),
+            format!("own-n\t{own_run}\t{}\t{this_node_id}\n", now + 3600),
+        )
+        .unwrap();
+
+        // Seed objects belonging to another node on the same shared runtime.
+        fs::write(
+            state_dir.join("other-c.container"),
+            format!("other-c\t{other_run}\t{}\t{other_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("other-v.volume"),
+            format!("other-v\t{other_run}\t{}\t{other_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("other-n.network"),
+            format!("other-n\t{other_run}\t{}\t{other_node_id}\n", now + 3600),
+        )
+        .unwrap();
+
+        let report = sweep_once(&node, Some(&runtime), &HashSet::new(), now);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.removed_containers, vec!["own-c".to_owned()]);
+        assert_eq!(report.removed_volumes, vec!["own-v".to_owned()]);
+        assert_eq!(report.removed_networks, vec!["own-n".to_owned()]);
+
+        // Other node's container, volume, and network must remain untouched.
+        assert!(state_dir.join("other-c.container").exists());
+        assert!(state_dir.join("other-v.volume").exists());
+        assert!(state_dir.join("other-n.network").exists());
+        assert!(!state_dir.join("own-c.container").exists());
+        assert!(!state_dir.join("own-v.volume").exists());
+        assert!(!state_dir.join("own-n.network").exists());
+
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains(&format!("label={NODE_LABEL}={this_node_id}")),
+            "runtime discovery must filter by lina.node: {log_text}"
+        );
+    }
+
+    #[test]
+    fn sweep_once_rechecks_active_runs_before_removing_newly_started_run() {
+        use std::sync::{Arc, Mutex};
+
+        let temp = TestDir::new("slot_sweep_race");
+        let node = temp.path().join("node");
+        fs::create_dir_all(&node).unwrap();
+        let state_dir = temp.path().join("rt_state");
+        let log = temp.path().join("rt.log");
+        let rt_bin = fake_slot_runtime(temp.path(), &state_dir, &log);
+        let config = ContainerConfig {
+            image: "lina-slot:test".to_owned(),
+            runtime: Some(rt_bin),
+            memory_mib: 4096,
+            cpus: 2.0,
+        };
+        let runtime = config.resolve_runtime().unwrap();
+
+        let ended_run = Uuid::new_v4();
+        let newly_active_run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let now = unix_now();
+        let node_id = node_id_for_folder(&node);
+
+        let ended_owner = Owner::new(ended_run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone());
+        let new_owner = Owner::new(newly_active_run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id);
+
+        let ended_temp = prepare_run_temp(&node, &ended_owner).unwrap();
+        let new_temp = prepare_run_temp(&node, &new_owner).unwrap();
+
+        for (run, owner) in [(ended_run, &ended_owner), (newly_active_run, &new_owner)] {
+            let spec = SlotSpec {
+                name: container_name(run),
+                image: config.image.clone(),
+                memory_mib: config.memory_mib,
+                cpus: config.cpus,
+                workdir: temp.path().to_path_buf(),
+                mounts: Vec::new(),
+                env: Vec::new(),
+                secret_env: Vec::new(),
+                gpu: None,
+                user: None,
+                command: vec!["true".to_owned()],
+            };
+            let slot = SlotContainer::create(&node, &config, owner, &spec).unwrap();
+            slot.removed.store(true, Ordering::Release);
+        }
+
+        // Simulate newly_active_run becoming active after discovery has already seen it, right
+        // before removal executes.
+        let active = Arc::new(Mutex::new(HashSet::<Uuid>::new()));
+        let seen_discovery = Arc::new(AtomicBool::new(false));
+        let active_ref = Arc::clone(&active);
+        let seen_ref = Arc::clone(&seen_discovery);
+
+        let report = sweep_once_with_active(
+            &node,
+            Some(&runtime),
+            &move |run| {
+                let mut set = active_ref.lock().unwrap();
+                if run == newly_active_run && !seen_ref.swap(true, Ordering::AcqRel) {
+                    // First check (discovery) misses the run, then it registers as active.
+                    set.insert(newly_active_run);
+                    return false;
+                }
+                set.contains(&run)
+            },
+            now,
+        );
+
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.removed_containers, vec![container_name(ended_run)]);
+        assert!(!ended_temp.root.exists());
+        assert!(
+            new_temp.root.exists(),
+            "newly active run temp dir must not be removed"
+        );
+        assert!(
+            state_dir
+                .join(format!("{}.container", container_name(newly_active_run)))
+                .exists(),
+            "newly active run container must not be removed"
+        );
+        let remaining = Ledger::in_folder(&node).read_all().unwrap();
+        assert!(remaining.iter().all(|e| e.owner.run == newly_active_run));
+        assert_eq!(remaining.len(), 2);
+    }
+}

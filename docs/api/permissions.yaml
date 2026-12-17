@@ -2,6 +2,52 @@ openapi: 3.0.3
 info: {title: LINA permissions API, version: 0.1.0, description: LINA permissions API}
 servers: [{url: /api/lina}]
 paths:
+  /oauth/flows:
+    post:
+      operationId: oauthStart
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthStart'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthStarted'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/flows/{flow_id}:
+    get:
+      operationId: oauthStatus
+      parameters: [{name: flow_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthStatus'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/flows/{flow_id}/complete:
+    post:
+      operationId: oauthComplete
+      parameters: [{name: flow_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthQuery'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthCompleted'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/flows/{flow_id}/cancel:
+    post:
+      operationId: oauthCancel
+      parameters: [{name: flow_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthCancelled'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/grants/{grant_id}/revoke:
+    post:
+      operationId: oauthRevoke
+      parameters: [{name: grant_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthRevoked'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
   /decisions/{id}/undo:
     post:
       operationId: undoDecision
@@ -28,6 +74,24 @@ paths:
       operationId: removePairing
       parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PairingRemoved'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /desk/access:
+    get:
+      operationId: getDeskAccess
+      description: 'Who may read or edit one Desk file now (lina#26). The answer names agents and what each may do, and nothing of their conversations or memory.'
+      parameters: [{name: repo, in: query, required: true, schema: {type: string}}, {name: path, in: query, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskAccess'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ErrorResponse'}}
+  /desk/access/allow:
+    post:
+      operationId: allowDeskAccess
+      description: 'The owner allows one agent one file, from an owner device. Code file_replaced (409): another file is at the path than the one the request names, and nothing is allowed. Codes unknown_repo, unknown_file, unknown_agent (404), invalid_access (400).'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskAllow'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskAllowed'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskFileReplaced'}}}}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ErrorResponse'}}
+  /desk/access/revoke:
+    post:
+      operationId: revokeDeskAccess
+      description: 'The owner takes back what an agent was allowed at a path, from an owner device. What an agent reads as the keeper of a goal is no allowance and stays.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskRevoke'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskRevoked'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
@@ -37,6 +101,27 @@ components:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    OAuthMode: {type: string, enum: [loopback_ip, loopback_localhost, deep_link, manual_paste]}
+    OAuthStart: {type: object, additionalProperties: false, required: [agent, route], properties: {agent: {type: string}, route: {type: string}, account: {type: string}, redirect_mode: {$ref: '#/components/schemas/OAuthMode'}}}
+    OAuthQuery: {type: object, additionalProperties: false, required: [query], properties: {query: {type: string}}}
+    OAuthStarted:
+      type: object
+      additionalProperties: false
+      required: [flow_id, grant_id, state, authorize_url, redirect_mode, redirect_uri, redirect_candidates, expires_at, status]
+      properties:
+        flow_id: {type: string, format: uuid}
+        grant_id: {type: string, format: uuid}
+        state: {type: string, minLength: 1}
+        authorize_url: {type: string, format: uri}
+        redirect_mode: {$ref: '#/components/schemas/OAuthMode'}
+        redirect_uri: {type: string}
+        redirect_candidates: {type: array, items: {type: string}}
+        expires_at: {type: integer}
+        status: {type: string, enum: [pending]}
+    OAuthStatus: {type: object, required: [flow_id, grant_id, agent, route, account, status, expires_at], properties: {flow_id: {type: string}, grant_id: {type: string}, agent: {type: string}, route: {type: string}, account: {type: string}, status: {type: string, enum: [pending, completed, cancelled, expired, failed]}, expires_at: {type: integer}, generation: {type: integer}, error: {type: string}}}
+    OAuthCompleted: {type: object, required: [flow_id, status, grant_id, generation], properties: {flow_id: {type: string}, status: {type: string, enum: [completed]}, grant_id: {type: string}, generation: {type: integer}}}
+    OAuthCancelled: {type: object, required: [flow_id, status], properties: {flow_id: {type: string}, status: {type: string}}}
+    OAuthRevoked: {type: object, required: [grant_id, revoked], properties: {grant_id: {type: string}, revoked: {type: boolean}}}
     Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     PairingRequest: {type: object, required: [name], properties: {name: {type: string}}}
@@ -47,4 +132,37 @@ components:
     ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
     Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
     PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}
+    DeskAccess:
+      type: object
+      additionalProperties: false
+      required: [repo, path, file, agents]
+      properties:
+        repo: {type: string}
+        path: {type: string}
+        file: {type: string, description: 'Names the file that is at the path now, whatever its content. Another file that takes the path has another. Send it back with an allowance.'}
+        agents:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [agent, can, by, granted_at]
+            properties:
+              agent: {type: string}
+              can: {type: string, enum: [read, edit], description: 'edit includes read.'}
+              by: {type: string, enum: [owner, core, goal], description: 'owner: allowed from an owner device. core: a file the core made for a view of this agent. goal: the file is a result of a goal this agent keeps, which is no allowance and is not taken back here.'}
+              granted_at: {type: integer, nullable: true, description: 'Seconds since the epoch. Null for goal.'}
+    DeskAllow:
+      type: object
+      additionalProperties: false
+      required: [repo, path, file, agent, can]
+      properties:
+        repo: {type: string, description: 'The inbox or an area.'}
+        path: {type: string}
+        file: {type: string, description: 'The file the screen showed, as GET /desk/access named it.'}
+        agent: {type: string}
+        can: {type: string, enum: [read, edit]}
+    DeskAllowed: {type: object, additionalProperties: false, required: [agent, can], properties: {agent: {type: string}, can: {type: string, enum: [read, edit]}}}
+    DeskFileReplaced: {type: object, additionalProperties: false, required: [error, file], properties: {error: {type: object, required: [code, message], properties: {code: {type: string, enum: [file_replaced]}, message: {type: string}}}, file: {type: string, description: 'The file that is at the path now.'}}}
+    DeskRevoke: {type: object, additionalProperties: false, required: [repo, path, agent], properties: {repo: {type: string}, path: {type: string}, agent: {type: string}}}
+    DeskRevoked: {type: object, additionalProperties: false, required: [revoked], properties: {revoked: {type: boolean, description: 'False when the agent was allowed nothing there.'}}}
     PairingRemoved: {type: object, additionalProperties: false, required: [ok, removed], properties: {ok: {type: boolean}, removed: {type: boolean}}}

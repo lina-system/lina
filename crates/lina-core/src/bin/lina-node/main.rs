@@ -1,23 +1,38 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
+mod activity;
+mod answers;
+mod build_cache;
+mod check;
+mod device_sign_in;
 mod disk;
 mod drive;
 mod fetch;
 mod folder;
-mod protocol;
+pub mod mac_slot;
+mod outbound;
+mod outbox;
+pub mod owner;
+mod preview;
+mod probe;
+pub mod protocol;
 mod seal;
 mod secrets;
-mod skills;
+mod sign_in;
+pub mod skills;
+pub mod slot;
 mod upkeep;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use lina_core::goals::node_tools::{self, Mode};
@@ -32,15 +47,23 @@ use uuid::Uuid;
 use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
-use protocol::{CallError, Core, Failing, Given, Held};
-use upkeep::{Every, Kept, Note};
+use protocol::{CallError, Core, Failing, Given, Held, Noted, Probe};
+use upkeep::{AssignedGpu, Every, Kept, Note, ProbedGpu};
 
 const USAGE: &str = "\
 usage: lina-node --version
        lina-node join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
-                        [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
+                        [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
+                        [--container-image <image>] [--container-runtime <path>]
+                        [--slot-memory <MiB>] [--slot-cpus <n>]
+                        [--mac-account-slots] [--mac-account-helper <path>]
+                        [--mac-account-home-root <path>] [--build-cache <path>]
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
+                        [--os-only] [--container-image <image>] [--container-runtime <path>]
+                        [--slot-memory <MiB>] [--slot-cpus <n>]
+                        [--mac-account-slots] [--mac-account-helper <path>]
+                        [--mac-account-home-root <path>] [--build-cache <path>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -54,6 +77,7 @@ const DEFAULT_EVERY: Every = Every {
 };
 const DEFAULT_ROOM: u32 = 2;
 pub(crate) const PAUSE: Duration = Duration::from_secs(5);
+const PROBE_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -91,9 +115,17 @@ struct State {
     #[serde(default)]
     unconfined: bool,
     #[serde(default)]
+    os_only: bool,
+    #[serde(default)]
     gpus: Option<Vec<u32>>,
     #[serde(default = "one")]
     gpu_slots: u32,
+    #[serde(default)]
+    container: Option<slot::ContainerConfig>,
+    #[serde(default)]
+    mac_account: Option<mac_slot::MacAccountConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build_cache: Option<build_cache::BuildCacheConfig>,
 }
 
 fn yes() -> bool {
@@ -103,7 +135,7 @@ fn one() -> u32 {
     1
 }
 
-fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Facts {
+fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only: bool) -> Facts {
     // SAFETY: sysconf takes a name and touches no memory of ours.
     let sys = |name| u64::try_from(unsafe { libc::sysconf(name) }).unwrap_or_default();
     Facts {
@@ -124,6 +156,7 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Fact
         steady,
         fast_link,
         hostname: hostname(),
+        os_only,
     }
 }
 
@@ -174,29 +207,121 @@ fn free_gpus(
         .collect()
 }
 
+fn resolve_assigned_gpu(probed: &[ProbedGpu], index: u32) -> AssignedGpu {
+    probed
+        .iter()
+        .find(|p| p.gpu.index == index)
+        .map(|p| AssignedGpu {
+            index: p.gpu.index,
+            device_index: p.device_index,
+            vendor: p.gpu.vendor,
+        })
+        .unwrap_or(AssignedGpu {
+            index,
+            device_index: index,
+            vendor: None,
+        })
+}
+
 struct Holding {
     claim: Uuid,
     stop: oneshot::Sender<()>,
     tool: Option<String>,
     gpu: Option<u32>,
-    notes: mpsc::UnboundedSender<String>,
+    notes: mpsc::UnboundedSender<Noted>,
 }
 
 struct Runner {
     folder: PathBuf,
     core: Arc<Core>,
     facts: Facts,
+    probed_gpus: Vec<ProbedGpu>,
     offered: Option<Vec<u32>>,
     limits: Limits,
     every: Every,
     unconfined: bool,
+    container: Option<slot::ContainerConfig>,
+    mac_account: Option<mac_slot::MacAccountConfig>,
+    build_cache: Option<build_cache::BuildCacheConfig>,
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     batches: Vec<Batch>,
     full: bool,
     drives: HashMap<Uuid, JoinHandle<()>>,
+    sign_ins: HashMap<Uuid, JoinHandle<()>>,
     reported: mpsc::UnboundedSender<Uuid>,
     notes: mpsc::UnboundedSender<(usize, Note)>,
+}
+
+/// Removes `run` from `active_runs` when the drive task finishes, stops, or panics.
+struct ActiveRunGuard {
+    run: Uuid,
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        self.active_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.run);
+    }
+}
+
+async fn run_sweep(
+    folder: PathBuf,
+    container: Option<slot::ContainerConfig>,
+    mac_account: Option<mac_slot::MacAccountConfig>,
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+) {
+    if container.is_none() && mac_account.is_none() {
+        return;
+    }
+    let _gate = sweep_gate.lock().await;
+    let _ = tokio::task::spawn_blocking(move || {
+        let is_active = |run: Uuid| {
+            active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&run)
+        };
+        if let Some(container) = container {
+            let runtime = container.resolve_runtime().ok();
+            let report = slot::sweep_once_with_active(
+                &folder,
+                runtime.as_ref(),
+                &is_active,
+                slot::unix_now(),
+            );
+            for err in report.errors {
+                eprintln!("lina-node: sweep: {err}");
+            }
+        }
+        if let Some(mac_account) = mac_account {
+            let node_id = owner::node_id_for_folder(&folder);
+            let is_active_account = |acct: &str| {
+                active_runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .any(|&r| mac_slot::account_name(&node_id, r) == acct)
+            };
+            let report = mac_slot::sweep_once_with_active(
+                &folder,
+                &mac_account,
+                &is_active,
+                &is_active_account,
+                slot::unix_now(),
+            );
+            for err in report.errors {
+                eprintln!("lina-node: mac sweep: {err}");
+            }
+        }
+    })
+    .await;
 }
 
 fn try_lock(file: &File) -> io::Result<bool> {
@@ -221,7 +346,7 @@ impl Runner {
 
     fn free_gpus(&mut self) -> Vec<u32> {
         let held = self.held.values().filter_map(|h| h.gpu);
-        let proofs = self.tools.iter().filter_map(|k| k.gpu);
+        let proofs = self.tools.iter().filter_map(|k| k.gpu.map(|g| g.index));
         free_gpus(&self.facts.gpus, held.chain(proofs), &mut self.batches)
     }
 
@@ -252,7 +377,19 @@ impl Runner {
         fits
     }
 
+    async fn sweep(&self) {
+        run_sweep(
+            self.folder.clone(),
+            self.container.clone(),
+            self.mac_account.clone(),
+            Arc::clone(&self.active_runs),
+            Arc::clone(&self.sweep_gate),
+        )
+        .await;
+    }
+
     async fn poll(&mut self) -> Duration {
+        self.sweep().await;
         self.facts.permissions = upkeep::read_permissions().await;
         let names_if = |pred: fn(&Kept) -> bool| -> Vec<String> {
             self.tools
@@ -263,48 +400,40 @@ impl Runner {
         };
         self.facts.unconfined = names_if(|k| k.passed() == Some(Mode::Unconfined));
         self.facts.user_setup = names_if(|k| k.passed().is_some() && k.tool.reads_user);
-        let mut avail = room(&self.facts, self.held.values().map(|h| h.gpu));
-        // Poll with room=0 when full so held leases still renew.
-        if avail > 0 && !self.fits().await {
-            avail = 0;
-        }
-        let (gpus, (names, failing)) = (self.free_gpus(), self.standing());
-        let claims: Vec<Held> = self
-            .held
-            .iter()
-            .map(|(&run, h)| Held {
-                run,
-                claim: h.claim,
-            })
-            .collect();
-        let answer = match self
-            .core
-            .poll(&self.facts, avail, &gpus, &names, &failing, &claims)
-            .await
-        {
-            Ok(answer) => answer,
-            Err(error) => {
-                eprintln!("lina-node: {error}");
-                return PAUSE;
-            }
-        };
-        for run in answer.stop {
-            if let Some(h) = self.held.remove(&run) {
-                let _ = h.stop.send(());
-            }
-        }
-        for noted in answer.notes {
-            if let Some(h) = self.held.get(&noted.run) {
-                let _ = h.notes.send(noted.words);
-            }
-        }
-        if let Some(given) = answer.run {
-            self.start(given);
-        }
-        Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE)
+        drain_poll(self).await
     }
 
-    fn start(&mut self, given: Given) {
+    /// Runs a probe beside the runs: it takes no slot and touches no `held`, so it never delays a run.
+    fn run_probe(&self, given: Probe) {
+        let pinned: Vec<(String, Option<PathBuf>)> = given
+            .tools
+            .into_iter()
+            .map(|name| {
+                let binary = self
+                    .tools
+                    .iter()
+                    .find(|k| k.tool.name == name)
+                    .map(|k| k.binary.clone());
+                (name, binary)
+            })
+            .collect();
+        let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
+        tokio::spawn(async move {
+            let report = probe::run(&folder, probe, &pinned).await;
+            for attempt in 1..=PROBE_ATTEMPTS {
+                match core.probe_end(probe, &report).await {
+                    Ok(()) => return,
+                    Err(e) => eprintln!("lina-node: probe {probe}: {e}"),
+                }
+                if attempt < PROBE_ATTEMPTS {
+                    tokio::time::sleep(PAUSE).await;
+                }
+            }
+        });
+        eprintln!("lina-node: took probe {}", given.probe);
+    }
+
+    async fn start(&mut self, given: Given) {
         let (run, task) = (given.run, given.task);
         let tool = self
             .tools
@@ -327,23 +456,52 @@ impl Runner {
                 notes,
             },
         );
-        let (folder, limits) = (self.folder.clone(), self.limits);
+        let (folder, limits, container, mac_account, build_cache) = (
+            self.folder.clone(),
+            self.limits,
+            self.container.clone(),
+            self.mac_account.clone(),
+            self.build_cache.clone(),
+        );
+        let active_runs = Arc::clone(&self.active_runs);
+        let sweep_gate = Arc::clone(&self.sweep_gate);
+        {
+            // Serialize run registration with any in-flight sweep so newly started runs cannot be
+            // reclaimed by a concurrent after-run sweep.
+            let _gate = sweep_gate.lock().await;
+            active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run);
+        }
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, d| !d.is_finished());
         let (gpu, group) = (given.gpu, Arc::new(OnceLock::new()));
+        let assigned_gpu = gpu.map(|index| resolve_assigned_gpu(&self.probed_gpus, index));
         let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            let guard = ActiveRunGuard {
+                run,
+                active_runs: Arc::clone(&active_runs),
+            };
             if let Some(before) = before {
                 let _ = before.await;
             }
             let ties = drive::Ties {
                 led: &led,
+                reported: &reported,
                 notes: noted,
+                gpu: assigned_gpu,
+                container: container.as_ref(),
+                mac_account: mac_account.as_ref(),
+                build_cache: build_cache.as_ref(),
             };
-            let Some(report) =
-                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await
-            else {
+            let pending =
+                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
+            drop(guard);
+            run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
+            let Some(pending) = pending else {
                 return;
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
@@ -351,8 +509,8 @@ impl Runner {
                 loop {
                     tokio::select! {
                         _ = &mut stopped => return,
-                        res = core.end(held, &report) => match res {
-                            Ok(()) => break,
+                        res = pending.deliver(&core) => match res {
+                            Ok(_) => break,
                             Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
                     }
@@ -380,8 +538,10 @@ impl Runner {
         mut reported: mpsc::UnboundedReceiver<Uuid>,
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
+        self.sweep().await;
         loop {
-            self.facts.gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
+            self.probed_gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
+            self.facts.gpus = self.probed_gpus.iter().map(|p| p.gpu).collect();
             let free = self.free_gpus();
             let busy: Vec<&str> = self
                 .held
@@ -392,7 +552,7 @@ impl Runner {
                 &mut self.tools,
                 &busy,
                 upkeep::Gpus {
-                    offered: &self.facts.gpus,
+                    offered: &self.probed_gpus,
                     free,
                 },
                 &self.folder,
@@ -406,7 +566,11 @@ impl Runner {
             loop {
                 tokio::select! {
                     () = &mut sleep => break,
-                    Some(run) = reported.recv() => { self.held.remove(&run); break; }
+                    Some(run) = reported.recv() => {
+                        self.held.remove(&run);
+                        self.sweep().await;
+                        break;
+                    }
                     Some((index, note)) = notes.recv() => {
                         self.tools[index].apply(note);
                         if self.standing() != standing { break; }
@@ -417,8 +581,145 @@ impl Runner {
     }
 }
 
+enum PollStep {
+    Claimed(Duration),
+    Idle(Duration),
+    Error,
+}
+
+trait PollDriver {
+    async fn available_room(&mut self) -> u32;
+    async fn poll_once(&mut self, avail: u32) -> PollStep;
+}
+
+/// Claims queued runs back-to-back within one poll cycle until local slots fill, the queue
+/// empties, or an error occurs.
+async fn drain_poll(driver: &mut impl PollDriver) -> Duration {
+    let mut avail = driver.available_room().await;
+    loop {
+        match driver.poll_once(avail).await {
+            PollStep::Claimed(wait) => {
+                avail = driver.available_room().await;
+                if avail == 0 {
+                    return wait;
+                }
+            }
+            PollStep::Idle(wait) => return wait,
+            PollStep::Error => return PAUSE,
+        }
+    }
+}
+
+impl PollDriver for Runner {
+    async fn available_room(&mut self) -> u32 {
+        let avail = room(&self.facts, self.held.values().map(|h| h.gpu));
+        // Poll with room=0 when full so held leases still renew.
+        if avail > 0 && !self.fits().await {
+            0
+        } else {
+            avail
+        }
+    }
+
+    async fn poll_once(&mut self, avail: u32) -> PollStep {
+        let (gpus, (names, failing)) = (self.free_gpus(), self.standing());
+        let claims: Vec<Held> = self
+            .held
+            .iter()
+            .map(|(&run, h)| Held {
+                run,
+                claim: h.claim,
+            })
+            .collect();
+        let answer = match self
+            .core
+            .poll(&self.facts, avail, &gpus, &names, &failing, &claims)
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                eprintln!("lina-node: {error}");
+                return PollStep::Error;
+            }
+        };
+        for run in answer.stop {
+            if let Some(h) = self.held.remove(&run) {
+                let _ = h.stop.send(());
+            }
+        }
+        for noted in answer.notes {
+            if let Some(h) = self.held.get(&noted.run) {
+                let _ = h.notes.send(noted);
+            }
+        }
+        let claimed = if let Some(given) = answer.prepare {
+            self.start(given).await;
+            true
+        } else {
+            if let Some(legacy) = answer.run {
+                let held = Held {
+                    run: legacy.run,
+                    claim: legacy.claim,
+                };
+                let mut refusal = drive::failed(protocol::Cause::Exit);
+                refusal.line = Some(
+                    if legacy.goal.is_none() {
+                        "run has no goal id"
+                    } else {
+                        "core did not negotiate a runtime"
+                    }
+                    .to_owned(),
+                );
+                let body = Core::end_body(held, &refusal, false);
+                if let Err(error) = self.core.send_end(held, &body, false, false).await {
+                    eprintln!("lina-node: {error}");
+                }
+            }
+            false
+        };
+        self.sign_ins.retain(|_, task| !task.is_finished());
+        if let Some(active) = &answer.active_sign_ins {
+            for (_, task) in self.sign_ins.extract_if(|ask, _| !active.contains(ask)) {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        if let Some(request) = answer.sign_in {
+            let binary = self
+                .tools
+                .iter()
+                .find(|k| k.tool.name == request.tool)
+                .filter(|_| self.container.is_none() && self.mac_account.is_none())
+                .map(|k| k.binary.clone());
+            self.sign_ins.insert(
+                request.ask,
+                tokio::spawn(sign_in::run(
+                    Arc::clone(&self.core),
+                    request,
+                    binary,
+                    answer.active_sign_ins.is_some(),
+                )),
+            );
+        }
+        if let Some(given) = answer.probe {
+            self.run_probe(given);
+        }
+        let wait = Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE);
+        if claimed {
+            PollStep::Claimed(wait)
+        } else {
+            PollStep::Idle(wait)
+        }
+    }
+}
+
 fn gib(text: &str) -> Option<u64> {
     text.parse().ok().filter(|&n| n > 0)
+}
+fn positive_f64(text: &str) -> Option<f64> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.0)
 }
 fn seconds(text: &str) -> Option<Duration> {
     text.parse::<f64>()
@@ -427,10 +728,84 @@ fn seconds(text: &str) -> Option<Duration> {
         .and_then(|s| Duration::try_from_secs_f64(s).ok())
 }
 
+#[derive(Default)]
+struct ContainerFlags {
+    image: Option<String>,
+    runtime: Option<PathBuf>,
+    memory_mib: Option<u64>,
+    cpus: Option<f64>,
+}
+
+impl ContainerFlags {
+    fn into_config(
+        self,
+        base: Option<slot::ContainerConfig>,
+    ) -> Option<Option<slot::ContainerConfig>> {
+        let any = self.image.is_some()
+            || self.runtime.is_some()
+            || self.memory_mib.is_some()
+            || self.cpus.is_some();
+        if !any {
+            return Some(base);
+        }
+        let image = self
+            .image
+            .or_else(|| base.as_ref().map(|b| b.image.clone()))?;
+        let cfg = slot::ContainerConfig {
+            image,
+            runtime: self
+                .runtime
+                .or_else(|| base.as_ref().and_then(|b| b.runtime.clone())),
+            memory_mib: self
+                .memory_mib
+                .or_else(|| base.as_ref().map(|b| b.memory_mib))
+                .unwrap_or_else(slot::default_slot_memory_mib),
+            cpus: self
+                .cpus
+                .or_else(|| base.as_ref().map(|b| b.cpus))
+                .unwrap_or_else(slot::default_slot_cpus),
+        };
+        cfg.validate().ok()?;
+        Some(Some(cfg))
+    }
+}
+
+#[derive(Default)]
+struct MacAccountFlags {
+    enabled: bool,
+    helper: Option<PathBuf>,
+    home_root: Option<PathBuf>,
+}
+
+impl MacAccountFlags {
+    fn into_config(
+        self,
+        base: Option<mac_slot::MacAccountConfig>,
+    ) -> Option<Option<mac_slot::MacAccountConfig>> {
+        let any = self.enabled || self.helper.is_some() || self.home_root.is_some();
+        if !any {
+            return Some(base);
+        }
+        let cfg = mac_slot::MacAccountConfig {
+            helper: self
+                .helper
+                .or_else(|| base.as_ref().and_then(|b| b.helper.clone())),
+            home_root: self
+                .home_root
+                .or_else(|| base.as_ref().and_then(|b| b.home_root.clone())),
+        };
+        cfg.validate().ok()?;
+        Some(Some(cfg))
+    }
+}
+
 fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> {
     let (mut room, mut folder) = (DEFAULT_ROOM, None);
-    let (mut steady, mut fast_link, mut unconfined) = (true, true, false);
+    let (mut steady, mut fast_link, mut unconfined, mut os_only) = (true, true, false, false);
     let (mut gpus, mut gpu_slots) = (None, None);
+    let mut container = ContainerFlags::default();
+    let mut mac_account = MacAccountFlags::default();
+    let mut build_cache = None;
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -450,11 +825,29 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
             "--unsteady" => steady = false,
             "--slow-link" => fast_link = false,
             "--unconfined" => unconfined = true,
+            "--os-only" => os_only = true,
             "--folder" => folder = Some(PathBuf::from(it.next()?)),
+            "--container-image" => container.image = Some(it.next()?.clone()),
+            "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
+            "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
+            "--slot-cpus" => container.cpus = Some(positive_f64(it.next()?)?),
+            "--mac-account-slots" => mac_account.enabled = true,
+            "--mac-account-helper" => mac_account.helper = Some(PathBuf::from(it.next()?)),
+            "--mac-account-home-root" => mac_account.home_root = Some(PathBuf::from(it.next()?)),
+            "--build-cache" => {
+                let cfg = build_cache::BuildCacheConfig::new(PathBuf::from(it.next()?));
+                cfg.validate().ok()?;
+                build_cache = Some(cfg);
+            }
             _ => return None,
         }
     }
     if gpu_slots.is_some_and(|s| !(1..=room).contains(&s)) {
+        return None;
+    }
+    let container = container.into_config(None)?;
+    let mac_account = mac_account.into_config(None)?;
+    if container.is_some() && mac_account.is_some() {
         return None;
     }
     let state = State {
@@ -464,10 +857,63 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         steady,
         fast_link,
         unconfined,
+        os_only,
         gpus,
         gpu_slots: gpu_slots.unwrap_or_else(one),
+        container,
+        mac_account,
+        build_cache,
     };
     Some((state, folder))
+}
+
+struct RunOptions {
+    limits: Limits,
+    every: Every,
+    container: ContainerFlags,
+    mac_account: MacAccountFlags,
+    build_cache: Option<build_cache::BuildCacheConfig>,
+    os_only: bool,
+}
+
+fn parse_run(flags: &[String]) -> Option<RunOptions> {
+    let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
+    let mut container = ContainerFlags::default();
+    let mut mac_account = MacAccountFlags::default();
+    let mut build_cache = None;
+    let mut os_only = false;
+    let mut it = flags.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--disk" => limits.disk = gib(it.next()?)?,
+            "--push-every" => limits.push_every = seconds(it.next()?)?,
+            "--wall" => limits.wall = seconds(it.next()?)?,
+            "--update-every" => every.update = seconds(it.next()?)?,
+            "--retry-every" => every.retry = seconds(it.next()?)?,
+            "--os-only" => os_only = true,
+            "--container-image" => container.image = Some(it.next()?.clone()),
+            "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
+            "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
+            "--slot-cpus" => container.cpus = Some(positive_f64(it.next()?)?),
+            "--mac-account-slots" => mac_account.enabled = true,
+            "--mac-account-helper" => mac_account.helper = Some(PathBuf::from(it.next()?)),
+            "--mac-account-home-root" => mac_account.home_root = Some(PathBuf::from(it.next()?)),
+            "--build-cache" => {
+                let cfg = build_cache::BuildCacheConfig::new(PathBuf::from(it.next()?));
+                cfg.validate().ok()?;
+                build_cache = Some(cfg);
+            }
+            _ => return None,
+        }
+    }
+    Some(RunOptions {
+        limits,
+        every,
+        container,
+        mac_account,
+        build_cache,
+        os_only,
+    })
 }
 
 async fn dispatch(args: &[String]) -> Result<(), Error> {
@@ -481,21 +927,8 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                 [folder, flags @ ..] if !folder.starts_with("--") => (PathBuf::from(folder), flags),
                 flags => (home_folder()?, flags),
             };
-            let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
-            for pair in flags.chunks(2) {
-                let [flag, val] = pair else {
-                    return Err(Error::Usage);
-                };
-                match flag.as_str() {
-                    "--disk" => limits.disk = gib(val).ok_or(Error::Usage)?,
-                    "--push-every" => limits.push_every = seconds(val).ok_or(Error::Usage)?,
-                    "--wall" => limits.wall = seconds(val).ok_or(Error::Usage)?,
-                    "--update-every" => every.update = seconds(val).ok_or(Error::Usage)?,
-                    "--retry-every" => every.retry = seconds(val).ok_or(Error::Usage)?,
-                    _ => return Err(Error::Usage),
-                }
-            }
-            run(&folder, limits, every).await
+            let options = parse_run(flags).ok_or(Error::Usage)?;
+            run(&folder, options).await
         }
         [cmd, flags @ .., target] if cmd == "fetch" => {
             let disk = match flags {
@@ -580,11 +1013,100 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
         joined.node,
         folder.display()
     );
-    run(&folder, DEFAULT_LIMITS, DEFAULT_EVERY).await
+    run(
+        &folder,
+        RunOptions {
+            limits: DEFAULT_LIMITS,
+            every: DEFAULT_EVERY,
+            container: ContainerFlags::default(),
+            mac_account: MacAccountFlags::default(),
+            build_cache: None,
+            os_only: false,
+        },
+    )
+    .await
 }
 
-async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
+async fn retain_snapshots(core: &Core, folder: &Path) -> bool {
+    use lina_core::permissions::keep::remote::{Inventory, Retention, remove};
+    loop {
+        let dir = folder.to_owned();
+        let Ok(inventory) = tokio::task::spawn_blocking(move || Inventory::read(&dir)).await else {
+            return false;
+        };
+        if inventory.snapshots.is_empty() {
+            return true;
+        }
+        match core.retention(&inventory).await {
+            Ok(Retention::Fit) => return true,
+            Ok(Retention::Remove(id)) if inventory.snapshots.contains(&id) => {
+                let dir = folder.to_owned();
+                if !tokio::task::spawn_blocking(move || remove(&dir, id))
+                    .await
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time::Instant) {
+    use lina_core::nodes::copies::Reply;
+    use lina_core::permissions::keep::remote::{Outcome, remove};
+    let mut next_check = now();
+    let mut reply = None;
+    loop {
+        if now() >= next_check && retain_snapshots(&core, &folder).await {
+            next_check = now() + Duration::from_secs(86_400);
+        }
+        match core.snapshot(&reply).await {
+            Ok(Some(request)) => {
+                let dir = folder.clone();
+                let ticket = request.ticket;
+                let mut outcome = tokio::task::spawn_blocking(move || request.operation.run(&dir))
+                    .await
+                    .unwrap_or(Outcome::Unavailable);
+                if let Outcome::Kept { id, .. } = outcome
+                    && !retain_snapshots(&core, &folder).await
+                {
+                    let dir = folder.clone();
+                    let _ = tokio::task::spawn_blocking(move || remove(&dir, id)).await;
+                    outcome = Outcome::Unavailable;
+                }
+                reply = Some(Reply { ticket, outcome });
+            }
+            Ok(None) => reply = None,
+            Err(_) => {
+                next_check = now();
+                tokio::time::sleep(PAUSE).await;
+            }
+        }
+    }
+}
+
+async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
+    let container = options
+        .container
+        .into_config(state.container)
+        .ok_or(Error::Usage)?;
+    let mac_account = options
+        .mac_account
+        .into_config(state.mac_account)
+        .ok_or(Error::Usage)?;
+    if container.is_some() && mac_account.is_some() {
+        return Err(Error::Usage);
+    }
+    let build_cache = options
+        .build_cache
+        .or(state.build_cache)
+        .or_else(build_cache::BuildCacheConfig::from_env);
+    if let Some(cfg) = &build_cache {
+        cfg.validate().map_err(|_| Error::Usage)?;
+    }
     let ((reported, reports), (notes, noted)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
     let tools: Vec<Kept> = node_tools::found()
@@ -594,23 +1116,43 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
     let runner = Runner {
-        folder: folder.to_owned(),
+        folder: folder.canonicalize()?,
         core: Arc::new(Core::new(&state.core, state.token)?),
-        facts: read_facts(state.room, state.gpu_slots, state.steady, state.fast_link),
+        facts: read_facts(
+            state.room,
+            state.gpu_slots,
+            state.steady,
+            state.fast_link,
+            state.os_only || options.os_only,
+        ),
+        probed_gpus: Vec::new(),
         offered: state.gpus,
-        limits,
-        every,
+        limits: options.limits,
+        every: options.every,
         unconfined: state.unconfined,
+        container,
+        mac_account,
+        build_cache,
+        active_runs: Arc::new(Mutex::new(HashSet::new())),
+        sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
         batches: Vec::new(),
         full: false,
         drives: HashMap::new(),
+        sign_ins: HashMap::new(),
         reported,
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    outbox::restore(folder, &runner.core)?;
+    let snapshots = tokio::spawn(snapshots(
+        Arc::clone(&runner.core),
+        folder.to_owned(),
+        std::time::Instant::now,
+    ));
     runner.serve(reports, noted).await;
+    snapshots.abort();
     Ok(())
 }
 
@@ -623,6 +1165,43 @@ async fn main() -> ExitCode {
     if args.as_deref() == Some(&["--version".to_owned()]) {
         println!("lina-node {}", lina_core::VERSION);
         return ExitCode::SUCCESS;
+    }
+    if let Some([cmd, port_str]) = args.as_deref()
+        && cmd == "preview-connect"
+    {
+        let Ok(port) = port_str.parse::<u16>() else {
+            eprintln!("lina-node: invalid preview port: {port_str}");
+            return ExitCode::FAILURE;
+        };
+        return match preview::connect_loopback(port) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lina-node: preview-connect: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some([cmd, rest @ ..]) = args.as_deref()
+        && cmd == "outbound-bridge"
+    {
+        return outbound::run_bridge(rest);
+    }
+    if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
+        && cmd == "oci-wrap"
+    {
+        return match owner::exec_oci_wrap(
+            endpoint,
+            token,
+            Path::new(run_root),
+            Path::new(real_bin),
+            rest,
+        ) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("lina-node: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let result = match args.as_deref() {
         Some(args) => dispatch(args).await,
@@ -660,6 +1239,21 @@ pub(crate) mod test_support {
     }
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
+    // A writable fd opened in this multi-threaded process can be inherited by another
+    // test's fork, and Linux then rejects execve of this script with ETXTBSY.
+    pub fn script(dir: &Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
+
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, data).unwrap();
@@ -695,17 +1289,134 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn idle_node_rechecks_snapshots_each_day_without_another_take() {
+        use axum::{Json, Router, routing::post};
+        use lina_core::permissions::keep::{
+            self,
+            remote::{Inventory, Operation, Outcome, Retention},
+        };
+        let dir = test_support::TempDir::new("idle-retention");
+        let folder = dir.path().join("node");
+        let path = dir.path().join("file");
+        std::fs::write(&path, "old").unwrap();
+        let Outcome::Kept { id, .. } = (Operation::Take {
+            user: None,
+            paths: vec![path.display().to_string()],
+            files: 8,
+            bytes: 64,
+        })
+        .run(&folder) else {
+            panic!("take")
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!((Operation::Finish { id }).run(&folder), Outcome::Finished { .. }));
+        let saved = keep::stored(&folder.join(keep::FOLDER), id);
+        let (polls, mut polled) = tokio::sync::mpsc::unbounded_channel();
+        let (resume, release) = tokio::sync::watch::channel(0);
+        let server = Router::new()
+            .route(
+                "/api/lina/node/snapshots/next",
+                post(async move || {
+                    let mut release = release.clone();
+                    release.borrow_and_update();
+                    polls.send(()).unwrap();
+                    release.changed().await.unwrap();
+                    Json(serde_json::Value::Null)
+                }),
+            )
+            .route(
+                "/api/lina/node/snapshots/retention",
+                post(async move |Json(report): Json<Inventory>| {
+                    Json(if report.expired.contains(&id) {
+                        Retention::Remove(id)
+                    } else {
+                        Retention::Fit
+                    })
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fixture".into(),
+        )
+        .unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let start = std::time::Instant::now();
+        let clock = resume.subscribe();
+        let worker = tokio::spawn(snapshots(Arc::new(core), folder.clone(), move || start + Duration::from_secs(*clock.borrow())));
+        tokio::time::timeout(Duration::from_secs(5), polled.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::File::open(&saved)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(saved.exists());
+        assert!(matches!(
+            (Operation::Undo { id }).run(&folder),
+            Outcome::Unavailable
+        ));
+        resume.send(86_399).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), polled.recv()).await.unwrap().unwrap();
+        assert!(saved.exists());
+        resume.send(86_400).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), polled.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!saved.exists());
+        assert!(!path.exists());
+        worker.abort();
+        serving.abort();
+    }
+
     #[test]
     fn slots_and_stopped_gpu_release() {
-        let facts = read_facts(4, 3, true, true);
+        let facts = read_facts(4, 3, true, true, false);
         for (held, exp) in [(vec![None, None], 2), (vec![Some(0)], 1), (vec![None, Some(0)], 0), (vec![Some(0), Some(1)], 0)] {
             assert_eq!(room(&facts, held.into_iter()), exp);
         }
     }
 
+    #[test]
+    fn join_and_run_parse_os_only_and_legacy_state_defaults_false() {
+        let flags = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (default_state, _) = parse_join("http://core.local", &flags(&[])).unwrap();
+        assert!(!default_state.os_only);
+        let (restricted_state, _) = parse_join("http://core.local", &flags(&["--os-only"])).unwrap();
+        assert!(restricted_state.os_only);
+
+        let run_default = parse_run(&flags(&["--disk", "20"])).unwrap();
+        assert!(!run_default.os_only);
+        assert!(run_default.build_cache.is_none());
+        let run_restricted = parse_run(&flags(&["--os-only", "--disk", "20"])).unwrap();
+        assert!(run_restricted.os_only);
+        assert_eq!(run_restricted.limits.disk, 20);
+        assert!(parse_run(&flags(&["--disk"])).is_none());
+
+        let (cached_join, _) = parse_join("http://core.local", &flags(&["--build-cache", "/var/cache/lina"])).unwrap();
+        assert_eq!(
+            cached_join.build_cache,
+            Some(build_cache::BuildCacheConfig::new(PathBuf::from("/var/cache/lina")))
+        );
+        assert!(parse_join("http://core.local", &flags(&["--build-cache", "relative/cache"])).is_none());
+        let cached_run = parse_run(&flags(&["--build-cache", "/var/cache/lina"])).unwrap();
+        assert_eq!(
+            cached_run.build_cache,
+            Some(build_cache::BuildCacheConfig::new(PathBuf::from("/var/cache/lina")))
+        );
+        assert!(parse_run(&flags(&["--build-cache", "relative/cache"])).is_none());
+
+        let legacy: State = serde_json::from_str(r#"{"core":"http://core.local","token":"t","room":2}"#).unwrap();
+        assert!(!legacy.os_only);
+        assert!(legacy.build_cache.is_none());
+    }
+
     #[tokio::test]
     async fn a_stopped_runs_gpu_is_free_only_when_its_process_group_is_gone() {
-        let offered = [0, 1].map(|index| Gpu { index, memory: 24564 });
+        let offered = [0, 1].map(|index| Gpu { index, memory: 24564, vendor: Some(lina_core::nodes::GpuVendor::Nvidia) });
         let mut tool = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
         let group = Pid::from_raw(i32::try_from(tool.id()).unwrap()).unwrap();
         let drive = tokio::spawn(async {});
@@ -716,5 +1427,108 @@ mod tests {
         tool.wait().unwrap();
         assert_eq!(while_alive, [1]);
         assert_eq!(free_gpus(&offered, iter::empty(), &mut batches), [0, 1]);
+    }
+
+    #[test]
+    fn mixed_vendor_gpu_slots_and_device_indexes_do_not_collide() {
+        use lina_core::nodes::GpuVendor;
+        let probed = [
+            ProbedGpu { gpu: Gpu { index: 0, memory: 24564, vendor: Some(GpuVendor::Nvidia) }, device_index: 0 },
+            ProbedGpu { gpu: Gpu { index: 1, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+            ProbedGpu { gpu: Gpu { index: 2, memory: 32768, vendor: Some(GpuVendor::Amd) }, device_index: 1 },
+        ];
+        let offered: Vec<Gpu> = probed.iter().map(|p| p.gpu).collect();
+        let mut batches = Vec::new();
+        assert_eq!(free_gpus(&offered, iter::once(0), &mut batches), [1, 2]);
+        assert_eq!(free_gpus(&offered, iter::once(1), &mut batches), [0, 2]);
+        assert_eq!(free_gpus(&offered, [0, 1, 2].into_iter(), &mut batches), Vec::<u32>::new());
+
+        let nv = resolve_assigned_gpu(&probed, 0);
+        assert_eq!(nv.env_vars(), vec![("CUDA_DEVICE_ORDER", "PCI_BUS_ID".to_owned()), ("CUDA_VISIBLE_DEVICES", "0".to_owned())]);
+        let amd0 = resolve_assigned_gpu(&probed, 1);
+        assert_eq!(amd0.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "0".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
+        let amd1 = resolve_assigned_gpu(&probed, 2);
+        assert_eq!(amd1.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "1".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
+    }
+
+    #[derive(Clone, Copy)]
+    enum FakeReply {
+        Run(Option<u32>),
+        Empty,
+        Error,
+    }
+
+    struct FakePollDriver {
+        facts: Facts,
+        held: Vec<Option<u32>>,
+        responses: std::collections::VecDeque<FakeReply>,
+        lease_secs: f64,
+        seen_avail: Vec<u32>,
+    }
+
+    impl FakePollDriver {
+        fn new(slots: u32, responses: impl IntoIterator<Item = FakeReply>) -> Self {
+            Self {
+                facts: read_facts(slots, 1, true, true, false),
+                held: Vec::new(),
+                responses: responses.into_iter().collect(),
+                lease_secs: 30.0,
+                seen_avail: Vec::new(),
+            }
+        }
+    }
+
+    impl PollDriver for FakePollDriver {
+        async fn available_room(&mut self) -> u32 {
+            room(&self.facts, self.held.iter().copied())
+        }
+
+        async fn poll_once(&mut self, avail: u32) -> PollStep {
+            self.seen_avail.push(avail);
+            let wait = Duration::try_from_secs_f64(self.lease_secs / 3.0).unwrap_or(PAUSE);
+            match self.responses.pop_front() {
+                Some(FakeReply::Run(gpu)) => {
+                    self.held.push(gpu);
+                    PollStep::Claimed(wait)
+                }
+                Some(FakeReply::Empty) => PollStep::Idle(wait),
+                Some(FakeReply::Error) => PollStep::Error,
+                None => panic!("unexpected extra poll with avail={avail}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_drains_all_six_slots_in_one_cycle_before_sleeping() {
+        let mut driver = FakePollDriver::new(6, iter::repeat_n(FakeReply::Run(None), 6));
+        let wait = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 6);
+        assert_eq!(driver.seen_avail, vec![6, 5, 4, 3, 2, 1]);
+        assert_eq!(wait, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn poll_stops_draining_and_sleeps_when_queue_empties() {
+        let mut driver = FakePollDriver::new(
+            6,
+            [FakeReply::Run(None), FakeReply::Run(None), FakeReply::Empty],
+        );
+        let wait = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 2);
+        assert_eq!(driver.seen_avail, vec![6, 5, 4]);
+        assert_eq!(wait, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn poll_stops_draining_on_error_and_backs_off() {
+        let mut driver = FakePollDriver::new(
+            6,
+            [FakeReply::Run(None), FakeReply::Error, FakeReply::Run(None)],
+        );
+        let wait = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 1);
+        assert_eq!(driver.seen_avail, vec![6, 5]);
+        assert_eq!(driver.responses.len(), 1);
+        assert_eq!(wait, PAUSE);
     }
 }

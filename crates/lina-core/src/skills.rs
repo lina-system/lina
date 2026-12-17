@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Turn};
@@ -74,6 +75,46 @@ pub fn folders(home: &Path, agent: &AgentId) -> [PathBuf; 2] {
     ]
 }
 
+/// Content-addressed version of a skill folder from its sorted files.
+pub fn version(dir: &Path) -> String {
+    let mut paths = Vec::new();
+    collect_files(dir, Path::new(""), &mut paths);
+    paths.sort();
+    let mut hasher = Sha256::new();
+    for rel in paths {
+        hasher.update(rel.as_bytes());
+        hasher.update([0]);
+        if let Ok(bytes) = fs::read(dir.join(&rel)) {
+            hasher.update((bytes.len() as u64).to_be_bytes());
+            hasher.update(bytes);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn collect_files(dir: &Path, rel: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = rel.join(entry.file_name());
+        if kind.is_dir() {
+            collect_files(&entry.path(), &path, out);
+        } else if kind.is_file() {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+}
+
 /// First tier holding a name decides (ambiguous or disallowed skills stay there instead of falling through).
 pub fn resolve(home: &Path, agent: &AgentId, role: &str) -> BTreeMap<String, Found> {
     let mut resolved = BTreeMap::new();
@@ -100,6 +141,21 @@ pub fn worker_index(home: &Path, role: &str) -> BTreeMap<String, String> {
             allows(skill.roles.as_ref(), role).then(|| (name, one_line(&skill.description)))
         })
         .collect()
+}
+
+/// Only explicit multi-model requests belong in the goal's index. The kit supplies the rest.
+pub const GATED: [&str; 3] = ["arena", "swarm", "interrogate"];
+
+pub fn goal_index(home: &Path, _role: &str) -> BTreeMap<String, String> {
+    let mut index = BTreeMap::new();
+    for (name, skills) in read_tier(&home.join("skills"), true) {
+        if GATED.contains(&name.as_str())
+            && let Ok([skill]) = <[Skill; 1]>::try_from(skills)
+        {
+            index.insert(name, one_line(&skill.description));
+        }
+    }
+    index
 }
 
 pub fn missing(home: &Path, role: &str, names: &[&str]) -> Option<String> {
@@ -309,7 +365,7 @@ pub async fn library_note(
     turn: &Turn,
     role: &str,
 ) -> Result<(), StoreError> {
-    let mut lines: Vec<String> = worker_index(home, role)
+    let mut lines: Vec<String> = goal_index(home, role)
         .into_iter()
         .map(|(name, desc)| format!("- {name}: {desc}"))
         .collect();
@@ -344,7 +400,7 @@ mod tests {
         for name in ["DEPLOY_TOKEN", "_token", "a1"] {
             assert!(settable(name), "{name}");
         }
-        for name in "|1TOKEN|DEPLOY-TOKEN|A B|PATH|HOME|USER|LANG|LC_ALL|TMPDIR|BASH_ENV|ENV|IFS|SHELL|PWD|LD_PRELOAD|LINA_HOME|PI_NATIVES_DIR".split('|') {
+        for name in "|1TOKEN|DEPLOY-TOKEN|A B|PATH|HOME|USER|LANG|LC_ALL|TMPDIR|BASH_ENV|ENV|IFS|SHELL|PWD|LD_PRELOAD|LINA_HOME|PI_CONFIG_DIR|LINA_ENGINE_NATIVES_DIR".split('|') {
             assert!(!settable(name), "{name}");
         }
     }

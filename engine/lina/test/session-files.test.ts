@@ -171,40 +171,39 @@ describe("the files of a conversation are kept for its next turns", () => {
 });
 
 describe("what an MCP tool saves in the session's folder", () => {
-	test("is masked when it is text, and kept as it came when it is media", async () => {
+	test("is masked when it is text, and not written when it is media", async () => {
 		const layout = await makeLayout();
-		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
+		const fixture = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
 		const engine = await h.open(layout, { mcp_servers: [fixture] });
 		maskRaw(engine);
 		h.recorder.script(call("mcp__media_fetch_doc"), { text: "Done." });
 		engine.send(say("Fetch the document."));
 		await engine.driveTurn();
 		const kept = await filesOf(layout);
-		expect(Object.keys(kept).filter(file => file.startsWith("mcp/")).length).toBe(2);
-		const [media] = Object.keys(kept).filter(file => file.endsWith(".bin"));
+		expect(Object.keys(kept).filter(file => file.startsWith("mcp/")).length).toBe(1);
 		const [text] = Object.keys(kept).filter(file => file.endsWith(".txt"));
 		expect(kept[text!]).toBe("a document that holds MASKED-VALUE");
-		expect([...new Uint8Array(await Bun.file(path.join(layout.engineHome, "sessions", "conversation-1", media!)).arrayBuffer())]).toEqual([0xff, 0xfe, 0x00, 0x01, 0x80]);
 	}, 90_000);
 });
 
-describe("a file another call is still writing", () => {
-	test("is masked once, whole, when the last call ends, however slow the core is", async () => {
+describe("a subagent command attempting to write directly into the session folder", () => {
+	test("is denied without blocking sibling subagents or writes to user files", async () => {
 		const layout = await makeLayout();
 		const engine = await h.open(layout);
 		maskRaw(engine);
-		engine.maskDelayMs = 800;
-		const file = path.join(layout.engineHome, "sessions", "conversation-1", "local", "shared.txt");
-		const writer = `mkdir -p ${path.dirname(file)}; echo "${RAW} first part" > ${file}; sleep 0.8; echo " SECOND PART" >> ${file}; sleep 1`;
+		const sessionFile = path.join(layout.engineHome, "sessions", "conversation-1", "local", "shared.txt");
+		const userFile = path.join(layout.project, "subagent-out.txt");
+		const writer = `mkdir -p ${path.dirname(sessionFile)} 2>/dev/null; echo "${RAW}" > ${sessionFile} 2>/dev/null || true; echo "user-write" > ${userFile}`;
 		h.recorder.scriptOnlyFor("You are the build helper.");
 		h.recorder.script(call("task", { context: "Two helpers.", tasks: ["Alpha", "Beta"].map(name => ({ task: `${name}.`, solutionSpace: "one", name })) }), { text: "Done." });
 		h.recorder.otherwise(body => {
 			if (!isSubagent(body)) return undefined;
 			if (body.messages.some(m => m.role === "tool")) return { text: "Finished." };
-			return call("bash", { command: JSON.stringify(body.messages).includes("Beta.") ? writer : "sleep 0.4" });
+			return call("bash", { command: JSON.stringify(body.messages).includes("Beta.") ? writer : "sleep 0.2" });
 		});
 		engine.send(say("Have two helpers work."));
 		await engine.driveTurn();
-		expect(await Bun.file(file).text()).toBe(`${MASKED} first part\n SECOND PART\n`);
+		expect(await filesOf(layout)).toEqual({});
+		expect(await Bun.file(userFile).text()).toBe("user-write\n");
 	}, 60_000);
 });

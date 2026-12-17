@@ -1,13 +1,22 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod approval;
+#[cfg(feature = "test-tools")]
+pub use approval::{interrupted as interrupt_approval, take as take_approval};
+pub(crate) mod attempts;
 pub(crate) mod awaiting;
+pub mod calculate;
+pub(crate) mod cold;
 mod compact;
 pub(crate) mod desk_notice;
 pub mod failure;
+pub mod figures;
 pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod input;
+pub(crate) mod kinds;
 mod notice;
+pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub(crate) mod references;
@@ -15,11 +24,13 @@ pub(crate) mod repeats;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
+pub(crate) mod source_quote;
 pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
 pub(crate) mod tool_notice;
+pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
@@ -35,6 +46,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::events;
+use crate::goals::follow_up;
 use crate::goals::session as goal;
 use crate::memory::briefing;
 use crate::model::{self, with_images};
@@ -42,6 +54,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
+use crate::world::others::others;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -50,25 +63,36 @@ use point::{Pointer, PointerKind};
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
-    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-     VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
+    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+     VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
 const CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
+/// `created_at` is the clock when the turn is queued, not the transaction's start: the goal driver begins its
+/// transaction before it waits on events::LOCK, and an answer committed in that wait is newer than `now()` though the
+/// turn already reacts to it (lina#1233).
 const QUEUE_TURN: &str =
-    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-     VALUES ($1, $2, $3, 'queued', $4, $5)";
+    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
+     VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
 const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
      VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(), $7)";
-const PAUSED: &str = "SELECT system_prompt FROM talk.conversations AS c
+const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations AS c
      WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
-const RENDERED: &str =
-    "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
+const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+/// Each placement of a summary in one of the conversations' prefixes in `($2, $3]`, kept by the store as the placement
+/// is written.
+const COMPACTED: &str =
+    "SELECT c.agent_id, c.conversation_id, (extract(epoch FROM t.at) * 1000)::bigint
+     FROM talk.conversations AS c CROSS JOIN LATERAL unnest(c.compacted_at) AS t(at)
+     WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
+const SET_PROMPT_RULES: &str =
+    "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const UNKNOWN: &str =
     "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 const START_TURN: &str =
@@ -82,12 +106,26 @@ const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at =
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
 const LAST: &str = "SELECT uid FROM talk.messages
-     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded']) IS NOT TRUE
+     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted', 'kinds']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
          EXISTS (SELECT FROM talk.turns WHERE turn_id = $2)";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
+/// The owner's message that opened goal `$2`, while no turn of conversation `$3` has completed.
+const OPENED_BY: &str = "SELECT message_id, turn_id FROM talk.messages
+    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND native -> 'opened' ? $2
+        AND NOT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $3 AND state = 'complete')
+    ORDER BY message_id DESC LIMIT 1";
+const OPENED_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messages m
+    CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
+    WHERE m.message_id = $1 AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
+    ORDER BY p.n";
+/// The forwarded or pasted text of the owner's message `$1`: the `outside` row right after it in its turn.
+const OPENED_OUTSIDE: &str =
+    "SELECT o.content, o.native -> 'forwarded', o.native -> 'pasted' FROM talk.messages o
+    WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted'] AND o.message_id = (
+        SELECT min(n.message_id) FROM talk.messages n WHERE n.turn_id = $2 AND n.message_id > $1)";
 
 /// What the store holds under a message id a client made.
 pub(crate) enum Seen {
@@ -101,6 +139,12 @@ pub(crate) enum Seen {
 pub(crate) enum Admission {
     Admitted(Turn),
     UnknownAgent,
+    /// The message tries again one this conversation does not hold as the person's.
+    UnknownRetry,
+    UnavailableGoal,
+    ClosedQuestion,
+    Duplicate,
+    IdInUse,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +157,14 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
+    pub(crate) direct_goal: Option<goal::Destination>,
+    pub(crate) clarification: bool,
+}
+
+impl Target {
+    pub(crate) fn goal(&self) -> Option<Uuid> {
+        self.direct_goal.map(|goal| goal.id)
+    }
 }
 
 pub struct Turn {
@@ -120,7 +172,10 @@ pub struct Turn {
     pub conversation: Uuid,
     pub id: Uuid,
     pub message: String,
+    /// The visible owner message when a quiet reset reply opens with a hidden note.
+    pub(crate) reset_for: Option<String>,
     pub content: String,
+    pub(crate) routine: bool,
 }
 
 impl Turn {
@@ -140,11 +195,42 @@ impl Turn {
     }
 }
 
+pub(crate) async fn pending_owner_references(
+    tx: &Transaction<'_>,
+    include_failed: bool,
+) -> Result<Vec<Uuid>, StoreError> {
+    const REFERRED: &str = "SELECT DISTINCT native #>> '{ref,id}' FROM talk.messages m
+        WHERE role = 'user' AND speaker = 'owner' AND native ? 'ref'
+        AND (NOT native ? 'told' OR ($1 AND EXISTS (SELECT FROM talk.turns t
+            WHERE t.turn_id::text = m.native ->> 'told' AND t.state = 'failed')))";
+    Ok(tx
+        .query(REFERRED, &[&include_failed])
+        .await?
+        .iter()
+        .filter_map(|r| r.get::<_, Option<&str>>(0)?.parse().ok())
+        .collect())
+}
+
+/// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
+/// message id, and `{conversation}` is a bound parameter or expression for the conversation.
+pub(crate) fn turn_of_message_complete(message: &str, conversation: &str) -> String {
+    format!(
+        "EXISTS (SELECT FROM talk.messages m
+            JOIN talk.turns c ON c.turn_id = m.turn_id
+            WHERE m.message_id = {message}
+              AND c.conversation_id = {conversation} AND c.state = 'complete')"
+    )
+}
+
 pub(crate) fn uid(agent: &AgentId) -> String {
     opening(agent, Uuid::new_v4())
 }
 
 /// Opening message uid of turn `id`, used so steers can name the message before storage.
+/// The person's message of this conversation a new try names by its client id (crate::talk::attempts).
+const RETRIED: &str = "SELECT message_id FROM talk.messages
+    WHERE agent_id = $1 AND uid = $2 AND conversation_id = $3 AND role = 'user' AND speaker = 'owner'";
+
 pub(crate) fn opening(agent: &AgentId, id: Uuid) -> String {
     format!("agent:{}:{}", agent.as_str(), id.simple())
 }
@@ -165,6 +251,7 @@ pub(crate) fn pointed(
     pointer: Pointer,
     content: &str,
     call_id: Option<String>,
+    label: Option<&str>,
 ) {
     send(
         frames,
@@ -172,6 +259,7 @@ pub(crate) fn pointed(
             id: message.clone(),
             pointer: Some(pointer),
             call_id,
+            label: label.map(str::to_owned),
         },
     );
     send(
@@ -183,11 +271,44 @@ pub(crate) fn pointed(
     );
 }
 
+/// The owner's own messages among `ids` whose text holds `holding`, case ignored: their id, text and when they were
+/// said.
+pub(crate) async fn owner_words(
+    tx: &Transaction<'_>,
+    ids: &[i64],
+    holding: &str,
+) -> Result<Vec<(i64, String, std::time::SystemTime)>, StoreError> {
+    let q = "SELECT message_id, content, coalesce(ts, observed_at) FROM talk.messages
+        WHERE message_id = ANY($1) AND role = 'user' AND speaker = 'owner' AND strpos(lower(content), lower($2)) > 0";
+    let rows = tx.query(q, &[&ids, &holding]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
+}
+
 pub(crate) async fn agent(
     tx: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
+}
+
+/// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
+/// conversation and the epoch milliseconds of the placement (lina#20).
+pub(crate) async fn compacted(
+    tx: &Transaction<'_>,
+    conversations: &[Uuid],
+    after: std::time::SystemTime,
+    until: std::time::SystemTime,
+) -> Result<Vec<(String, Uuid, i64)>, StoreError> {
+    let rows = tx
+        .query(COMPACTED, &[&conversations, &after, &until])
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
 }
 
 pub(crate) async fn app_conversation(
@@ -198,10 +319,11 @@ pub(crate) async fn app_conversation(
     if let Some(found) = tx.query_opt(CONVERSATION, &[&agent.as_str()]).await? {
         return Ok(found.get(0));
     }
-    let system = system(tx, agent, row).await?;
+    let (system, rules) = system(tx, agent, row).await?;
+    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(
         CREATE_CONVERSATION,
-        &[&Uuid::new_v4(), &agent.as_str(), &system],
+        &[&Uuid::new_v4(), &agent.as_str(), &system, &rules_json],
     )
     .await?;
     Ok(tx.query_one(CONVERSATION, &[&agent.as_str()]).await?.get(0))
@@ -211,14 +333,18 @@ pub(crate) async fn system(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
-) -> Result<String, StoreError> {
-    Ok(prompt::system(
+) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    let rendered = briefing::render(tx, agent).await?;
+    let others = others(tx, agent).await?;
+    let text = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
-        &briefing::render(tx, agent).await?,
-    ))
+        &rendered,
+        &others,
+    );
+    Ok((text, rendered.rule_receipts().to_vec()))
 }
 
 /// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client
@@ -227,6 +353,8 @@ pub(crate) async fn system(
 pub(crate) enum Said<'a> {
     Owner(&'a Input),
     Core(Opener, &'a str),
+    /// The core's words with the pictures of an owner's message it passes on, read back from that message's row.
+    Relayed(Opener, &'a str, &'a [String]),
 }
 
 #[derive(Clone, Copy)]
@@ -250,21 +378,21 @@ impl<'a> Said<'a> {
     fn label(self) -> &'static str {
         match self {
             Self::Owner(_) => "[LINA app]",
-            Self::Core(opener, _) => opener.label(),
+            Self::Core(opener, _) | Self::Relayed(opener, ..) => opener.label(),
         }
     }
 
     fn speaker(self) -> &'static str {
         match self {
             Self::Owner(_) => "owner",
-            Self::Core(..) => "gateway",
+            Self::Core(..) | Self::Relayed(..) => "gateway",
         }
     }
 
     fn words(self) -> &'a str {
         match self {
             Self::Owner(input) => input.words(),
-            Self::Core(_, words) => words,
+            Self::Core(_, words) | Self::Relayed(_, words, _) => words,
         }
     }
 
@@ -272,12 +400,13 @@ impl<'a> Said<'a> {
         match self {
             Self::Owner(input) => input.images(),
             Self::Core(..) => &[],
+            Self::Relayed(_, _, images) => images,
         }
     }
 }
 
 pub(crate) fn pointing(item: Option<Uuid>) -> Option<Value> {
-    item.map(|item| json!({"ref": Pointer { kind: PointerKind::Item, id: item.to_string() }}))
+    item.map(|item| json!({"ref": Pointer::to(PointerKind::Item, item.to_string())}))
 }
 
 pub(crate) async fn queue_turn(
@@ -287,8 +416,22 @@ pub(crate) async fn queue_turn(
     conversation: Uuid,
     id: Uuid,
 ) -> Result<Turn, StoreError> {
+    queue_turn_with_model(tx, agent, row, conversation, id, None).await
+}
+
+pub(crate) async fn queue_turn_with_model(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    id: Uuid,
+    choice: Option<crate::settings::ModelChoice>,
+) -> Result<Turn, StoreError> {
     tx.execute(LOCK_CONVERSATION, &[&conversation]).await?;
-    let (model, effort): (&str, &str) = (row.get("model"), row.get("reasoning_effort"));
+    let (model, effort): (&str, &str) = match &choice {
+        Some(choice) => (&choice.model, &choice.reasoning_effort),
+        None => (row.get("model"), row.get("reasoning_effort")),
+    };
     tx.execute(
         QUEUE_TURN,
         &[&id, &agent.as_str(), &conversation, &model, &effort],
@@ -299,7 +442,9 @@ pub(crate) async fn queue_turn(
         conversation,
         id,
         message: opening(agent, id),
+        reset_for: None,
         content: String::new(),
+        routine: false,
     })
 }
 
@@ -315,6 +460,7 @@ pub(crate) async fn queue(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(tx, agent, row, conversation, id).await?;
+    turn.routine = matches!(said, Said::Core(Opener::Routine, _));
     let tz = row.get("timezone");
     turn.content = insert_message(tx, &turn, &turn.message, tz, said, native).await?;
     Ok(turn)
@@ -346,8 +492,9 @@ async fn add_user_msg(
 }
 
 /// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input. An
-/// owner's forwarded text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
-/// for the model.
+/// owner's forwarded or pasted text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
+/// for the model. An owner's correction on a done goal's item opens the goal that follows it with the row, which names
+/// that goal in `opened` (crate::goals::follow_up).
 pub(crate) async fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
@@ -364,12 +511,24 @@ pub(crate) async fn insert_message(
         format!("{first}\n\n{}", said.words()),
         said.images().to_vec(),
     );
-    let owner = match said {
-        Said::Owner(input) => Some(input.native()),
-        Said::Core(..) => None,
+    let (owner, next) = match said {
+        Said::Owner(input) => {
+            // The item the message was written on, as `pointing` names it.
+            let item = native.as_ref().and_then(|n| n.pointer("/ref/id")?.as_str());
+            let typed = input.typed();
+            let said = follow_up::Said {
+                item,
+                typed: &typed,
+                words: input.words(),
+            };
+            let next = follow_up::on_correction(tx, &turn.agent, turn.conversation, said).await?;
+            (Some(input.native()), next)
+        }
+        Said::Core(..) | Said::Relayed(..) => (None, None),
     };
+    let opened = next.map(|id| json!({"opened": [id.0.to_string()]}));
     let mut members = Map::new();
-    for set in [parts, native, owner] {
+    for set in [parts, native, owner, opened] {
         if let Some(Value::Object(set)) = set {
             members.extend(set);
         }
@@ -379,7 +538,14 @@ pub(crate) async fn insert_message(
     if let Said::Owner(input) = said
         && let Some(block) = input.outside()
     {
-        let native = Some(json!({"forwarded": input.forwarded()}));
+        let mut outside_native = Map::new();
+        if !input.forwarded().is_empty() {
+            outside_native.insert("forwarded".into(), json!(input.forwarded()));
+        }
+        if !input.pasted().is_empty() {
+            outside_native.insert("pasted".into(), json!(input.pasted()));
+        }
+        let native = Some(Value::Object(outside_native));
         add_user_msg(
             tx,
             &self::uid(&turn.agent),
@@ -389,6 +555,14 @@ pub(crate) async fn insert_message(
             &native,
         )
         .await?;
+    }
+    if let Some(id) = next {
+        let note = format!(
+            "The person's message corrects this goal's result, so the core opened goal {} with it, which follows this \
+             goal. This goal stays done.",
+            id.0
+        );
+        insert_note(tx, turn, &note, json!({"note": {"follow_up": id.0}})).await?;
     }
     Ok(content)
 }
@@ -416,21 +590,105 @@ pub(crate) async fn insert_note(
     .await
 }
 
+struct CarriedOutside {
+    block: String,
+    forwarded: Option<Value>,
+    pasted: Option<Value>,
+}
+
+/// What the model read of an owner's message besides its words: its pictures and its forwarded or pasted text, kept as
+/// the quoted outside block with where each piece came from.
+#[derive(Default)]
+pub(crate) struct Carried {
+    pub(crate) images: Vec<String>,
+    outside: Option<CarriedOutside>,
+}
+
+/// What the owner's message that opened `goal` (its `native.opened`) carried besides its words, while no turn of
+/// `conversation` has completed: a goal opened by a correction reads it until a turn of its own has read it (lina#55).
+pub(crate) async fn carried(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+) -> Result<Carried, StoreError> {
+    let goal = goal.to_string();
+    let opened = tx
+        .query_opt(OPENED_BY, &[&agent.as_str(), &goal, &conversation])
+        .await?;
+    let Some(opened) = opened else {
+        return Ok(Carried::default());
+    };
+    let (message, turn): (i64, Uuid) = (opened.get(0), opened.get(1));
+    let images = tx.query(OPENED_IMAGES, &[&message]).await?;
+    let outside = tx.query_opt(OPENED_OUTSIDE, &[&message, &turn]).await?;
+    Ok(Carried {
+        images: images.iter().map(|r| r.get(0)).collect(),
+        outside: outside.map(|r| CarriedOutside {
+            block: r.get(0),
+            forwarded: r.get(1),
+            pasted: r.get(2),
+        }),
+    })
+}
+
+/// Writes the forwarded or pasted text `carried` holds into `turn` as an `outside` row, as the owner's message had it.
+/// The row is a note, so the history of `turn`'s conversation shows only what was said there.
+pub(crate) async fn insert_carried(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    carried: &Carried,
+) -> Result<(), StoreError> {
+    let Some(outside) = &carried.outside else {
+        return Ok(());
+    };
+    let mut native = Map::new();
+    if let Some(forwarded) = &outside.forwarded {
+        native.insert("forwarded".into(), forwarded.clone());
+    }
+    if let Some(pasted) = &outside.pasted {
+        native.insert("pasted".into(), pasted.clone());
+    }
+    native.insert("note".into(), json!({}));
+    add_user_msg(
+        tx,
+        &uid(&turn.agent),
+        turn,
+        "outside",
+        &outside.block,
+        &Some(Value::Object(native)),
+    )
+    .await
+}
+
+pub(crate) async fn accepted_goal(
+    store: &Store,
+    agent: &AgentId,
+    id: Uuid,
+    goal: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    store.scoped(agent,async |tx| {
+        Ok(tx.query_opt("SELECT conversation_id::uuid FROM talk.messages WHERE uid=$1 AND agent_id=$2 AND speaker='owner' AND native#>>'{ref,kind}'='item' AND native#>>'{ref,id}'=$3", &[&opening(agent,id), &agent.as_str(), &goal.to_string()]).await?.map(|row|row.get(0)))
+    }).await
+}
+
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,
 /// so asking memory first leaves no moment in which neither holds it.
 pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
     store
-        .scoped(agent, async |tx| {
-            let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
-            let speaker: Option<&str> = row.get(0);
-            Ok(match speaker {
-                Some("owner") => Seen::Owner,
-                Some(_) => Seen::Other,
-                None if row.get(1) => Seen::Other,
-                None => Seen::Fresh,
-            })
-        })
+        .scoped(agent, async |tx| seen_in(tx, agent, id).await)
         .await
+}
+
+async fn seen_in(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
+    let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
+    let speaker: Option<&str> = row.get(0);
+    Ok(match speaker {
+        Some("owner") => Seen::Owner,
+        Some(_) => Seen::Other,
+        None if row.get(1) => Seen::Other,
+        None => Seen::Fresh,
+    })
 }
 
 /// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
@@ -440,6 +698,7 @@ pub(crate) async fn admit(
     target: Target,
     id: Uuid,
     input: &Input,
+    retry_of: Option<Uuid>,
 ) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |tx| {
@@ -450,31 +709,107 @@ pub(crate) async fn admit(
                 Some(c) => c,
                 None => app_conversation(tx, agent, &row).await?,
             };
-            // Settle open questions before locking the conversation (goals mutations take the events lock first).
-            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
-            let native = pointing(target.item);
-            let turn = match goal::of_conversation(tx, conversation).await? {
-                Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
-                None => {
-                    queue(
-                        tx,
-                        agent,
-                        &row,
-                        conversation,
-                        id,
-                        Said::Owner(input),
-                        native,
-                    )
-                    .await?
+            let retried = match retry_of {
+                Some(earlier) => {
+                    let found = tx
+                        .query_opt(
+                            RETRIED,
+                            &[
+                                &agent.as_str(),
+                                &opening(agent, earlier),
+                                &conversation.to_string(),
+                            ],
+                        )
+                        .await?;
+                    match found {
+                        Some(row) => Some(row.get::<_, i64>(0)),
+                        None => return Ok(Admission::UnknownRetry),
+                    }
                 }
+                None => None,
             };
-            if let Some(note) = todo::went_ahead_note(&went) {
-                let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
-                insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+            if let Some(destination) = target.direct_goal && !goal::lock_destination(tx, destination, conversation).await? {
+                return Ok(Admission::UnavailableGoal);
             }
+            let mut native = pointing(target.item);
+            if let Some(source) = &input.source {
+                // Take the goal writers' lock before checking the destination. A source instruction never answers a card.
+                tx.execute(crate::events::LOCK, &[]).await?;
+                let Some(destination) = goal::of_conversation(tx, conversation).await? else {
+                    return Ok(Admission::UnavailableGoal);
+                };
+                if destination.state != "open" || destination.agent != *agent || Some(destination.id.0) != target.item {
+                    return Ok(Admission::UnavailableGoal);
+                }
+                native.get_or_insert_with(|| json!({}))["desk_source"] = json!(source);
+                let turn = goal::admit_words(tx, &destination, &row, id, input, native).await?;
+                insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
+                return Ok(Admission::Admitted(turn));
+            }
+            if let Some(earlier) = retried {
+                native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
+            }
+            if target.clarification && let Some(item) = target.item {
+                let open = crate::goals::todo_lock_reply(
+                    tx, crate::goals::TodoId(item), agent, &todo::prefix(conversation),
+                ).await?;
+                match seen_in(tx, agent, id).await? {
+                    Seen::Owner => return Ok(Admission::Duplicate),
+                    Seen::Other => return Ok(Admission::IdInUse),
+                    Seen::Fresh if !open => return Ok(Admission::ClosedQuestion),
+                    Seen::Fresh => {}
+                }
+            }
+            let turn = admit_owner_turn(
+                tx,
+                agent,
+                &row,
+                conversation,
+                target.item,
+                id,
+                input,
+                native,
+            )
+            .await?;
             Ok(Admission::Admitted(turn))
         })
         .await
+}
+
+/// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
+/// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
+/// note if any unanswered card went ahead on its recommendation.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the transaction, agent, conversation, and input arguments of talk::queue"
+)]
+pub(crate) async fn admit_owner_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    item: Option<Uuid>,
+    id: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<Turn, StoreError> {
+    let reply = item.and_then(|_| input.view_reply());
+    let went = todo::heard(
+        tx,
+        conversation,
+        item,
+        reply.as_deref().unwrap_or_else(|| input.words()),
+    )
+    .await?;
+    let turn = match goal::of_conversation(tx, conversation).await? {
+        Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
+        None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
+    };
+    if let Some(note) = todo::went_ahead_note(&went) {
+        let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
+        insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+    }
+    Ok(turn)
 }
 
 pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, StoreError> {
@@ -486,8 +821,42 @@ pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, Stor
     )
 }
 
-pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    tx.execute(START_TURN, &[&turn.id]).await?;
+pub(crate) async fn pending_routines(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<Turn>, StoreError> {
+    let sql = "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
+        JOIN talk.messages m ON m.turn_id = t.turn_id
+        WHERE t.agent_id = $1 AND t.state = 'queued' AND talk.pending_routine(t)
+          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq";
+    Ok(tx
+        .query(sql, &[&agent.as_str()])
+        .await?
+        .iter()
+        .map(|row| Turn {
+            agent: agent.clone(),
+            id: row.get(0),
+            conversation: row.get(1),
+            message: row.get(2),
+            reset_for: None,
+            content: row.get(3),
+            routine: true,
+        })
+        .collect())
+}
+
+pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
+}
+
+pub(crate) async fn set_prompt_rules(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    receipts: &[briefing::RuleReceipt],
+) -> Result<(), StoreError> {
+    let rules_json = serde_json::to_value(receipts).expect("rule receipts serialize");
+    tx.execute(SET_PROMPT_RULES, &[&conversation, &rules_json])
+        .await?;
     Ok(())
 }
 
@@ -495,14 +864,26 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
 pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
+        if let Some(row) = tx
+            .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
+            .await?
+        {
+            let prompt: &str = row.get(0);
+            let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
+            if !receipts.is_empty() {
+                set_prompt_rules(tx, turn.conversation, &receipts).await?;
+            }
+        }
         return Ok(());
     };
     let Some(row) = agent(tx, &turn.agent).await? else {
         return Ok(());
     };
-    let system = system(tx, &turn.agent, &row).await?;
-    if system != stored.get::<_, &str>(0) {
-        tx.execute(RENDERED, &[&turn.conversation, &system]).await?;
+    let (system, rules) = system(tx, &turn.agent, &row).await?;
+    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
+    if system != stored.get::<_, &str>(0) || rules_json != stored.get::<_, Value>(1) {
+        tx.execute(RENDERED, &[&turn.conversation, &system, &rules_json])
+            .await?;
     }
     Ok(())
 }
@@ -521,7 +902,7 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
-pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
+pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
             tx.execute(UNKNOWN, &[&turn.id]).await?;
@@ -538,6 +919,9 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
                 .await?
                 == 1
             {
+                if follow_up && !turn.routine {
+                    awaiting::defer(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
             }
             Ok(())

@@ -1,11 +1,11 @@
-import { resolveModelPolicy, resolveOpenAISamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
-import { calculateCost } from "@oh-my-pi/pi-catalog/models";
-import type { ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
-import { clinePassClientHeaders } from "@oh-my-pi/pi-catalog/wire/cline-pass";
-import { $env, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils";
+import { resolveModelPolicy, resolveOpenAISamplingParameters } from "@lina-engine/catalog/compat/resolve";
+import { isKimiCodeEndpoint } from "@lina-engine/catalog/compat/kimi-code";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { resolveWireModelId } from "@lina-engine/catalog/model-thinking";
+import { calculateCost } from "@lina-engine/catalog/models";
+import type { ResolvedOpenAICompat } from "@lina-engine/catalog/types";
+import { clinePassClientHeaders } from "@lina-engine/catalog/wire/cline-pass";
+import { $env, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@lina-engine/utils";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";
@@ -40,6 +40,7 @@ import type {
 	ToolChoice,
 	ToolResultMessage,
 } from "../types";
+import { REQUEST_ID_HEADER } from "../types";
 import { normalizeSystemPrompts, normalizeToolCallId, resolveCacheRetention } from "../utils";
 import { createAbortSourceTracker } from "../utils/abort";
 import {
@@ -51,6 +52,7 @@ import {
 } from "../utils/block-symbols";
 import {
 	hasVisibleAssistantContent,
+	priorRequest,
 	transportExhaustedMessages,
 	withReplaySafeStreamRetry,
 } from "../utils/empty-completion-retry";
@@ -153,7 +155,8 @@ import {
 	joinTextWithImagePlaceholder,
 	NON_VISION_IMAGE_PLACEHOLDER,
 } from "./vision-guard";
-import { createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
+import { applyFinalizeResult, createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
+import { reportedCache, reportedCounts, tokenCount as count } from "./token-counts";
 
 export { applyOpenRouterRoutingVariant } from "./openai-shared";
 
@@ -463,6 +466,7 @@ type OpenAICompletionsUsageLike = {
 	prompt_cache_miss_tokens?: unknown;
 	prompt_tokens_details?: unknown;
 	completion_tokens_details?: unknown;
+	prompt_cache?: unknown;
 	// Vertex/Gemini reports cache hits here (camelCase) when fronted by an
 	// OpenAI-compatible gateway; the OpenAI-shaped cached fields stay absent.
 	cachedContentTokenCount?: unknown;
@@ -1083,6 +1087,7 @@ const streamOpenAICompletionsOnce = (
 			const completionsUrl = query
 				? `${trimmedBaseUrl}/chat/completions?${new URLSearchParams(query)}`
 				: `${trimmedBaseUrl}/chat/completions`;
+			let sentAt = 0;
 			const createCompletionsStream = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
 				const effectiveToolStrictModeOverride = disableStrictTools ? "none" : toolStrictModeOverride;
 				const builtParams = buildParams(model, context, options, effectiveToolStrictModeOverride);
@@ -1123,9 +1128,15 @@ const streamOpenAICompletionsOnce = (
 						requestTimeoutMs,
 					);
 				}
+				if (headers[REQUEST_ID_HEADER] !== undefined) {
+					output.sentRequestId = crypto.randomUUID();
+					sentAt = Date.now();
+				}
 				try {
 					const headersWithTimeout = withStainlessTimeout(
-						headers,
+						output.sentRequestId === undefined
+							? headers
+							: { ...headers, [REQUEST_ID_HEADER]: output.sentRequestId },
 						options?.omitStainlessTimeoutHeader ? undefined : requestTimeoutMs,
 					);
 					const { events, response, requestId } = await postOpenAIStream<ChatCompletionChunk>({
@@ -1171,6 +1182,18 @@ const streamOpenAICompletionsOnce = (
 				openaiStream = await createCompletionsStream();
 			} catch (error) {
 				const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
+				const sendAgain = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
+					if (output.sentRequestId !== undefined) {
+						const rejected = { ...output, timestamp: sentAt, duration: Date.now() - sentAt };
+						const { api, provider, id } = model;
+						applyFinalizeResult(
+							rejected,
+							await AIError.finalize(error, { api, provider, model: id, abortTracker, capturedErrorResponse }),
+						);
+						output.priorRequests = [...(output.priorRequests ?? []), priorRequest(rejected)];
+					}
+					return createCompletionsStream(toolStrictModeOverride);
+				};
 				// A caller disable with a retained effort preference is still an
 				// explicit disable: without this, a fieldless rejection of the
 				// resulting `none` resolves to a delete-effort retry that gets
@@ -1187,7 +1210,7 @@ const streamOpenAICompletionsOnce = (
 					if (attemptedReasoningEffortFallbacks.has(retryMarker)) throw error;
 					attemptedReasoningEffortFallbacks.add(retryMarker);
 					requestReasoningEffortFallbacks.set(activeReasoningEffortFallbackKey, reasoningEffortFallback);
-					openaiStream = await createCompletionsStream();
+					openaiStream = await sendAgain();
 					// Explicit-disable fallbacks stay per-request so a reasoning-off
 					// side request cannot downgrade later normal turns sharing
 					// the session state.
@@ -1205,7 +1228,7 @@ const streamOpenAICompletionsOnce = (
 				) {
 					disableStrictToolsForScope(providerSessionState, strictToolsScope);
 					disableStrictTools = true;
-					openaiStream = await createCompletionsStream("none");
+					openaiStream = await sendAgain("none");
 				} else {
 					if (
 						!shouldRetryWithoutStrictTools(error, capturedErrorResponse, {
@@ -1220,7 +1243,7 @@ const streamOpenAICompletionsOnce = (
 					// subsequent request doesn't pay a strict-400 + retry round-trip.
 					disableStrictToolsForScope(providerSessionState, strictToolsScope);
 					disableStrictTools = true;
-					openaiStream = await createCompletionsStream("none");
+					openaiStream = await sendAgain("none");
 				}
 			}
 			if (premiumRequestsTotal !== undefined) {
@@ -1536,6 +1559,7 @@ const streamOpenAICompletionsOnce = (
 			let repetitionStop: string | undefined;
 			let nativeFinishError: string | undefined;
 			const applyUsagePayload = (rawUsage: object): void => {
+				const reported = output.usage.cache;
 				output.usage = parseChunkUsage(
 					rawUsage,
 					model,
@@ -1543,6 +1567,8 @@ const streamOpenAICompletionsOnce = (
 					output.timestamp,
 					parseFireworksCachedPromptTokens(responseHeaders),
 				);
+				// A later usage chunk may report only part of the evidence: each field keeps its last reported value.
+				if (reported) output.usage.cache = { ...reported, ...output.usage.cache };
 				sawUsagePayload = true;
 				awaitTrailingUsageDetails = !hasPositiveCacheReadTokenField(rawUsage);
 			};
@@ -1589,6 +1615,8 @@ const streamOpenAICompletionsOnce = (
 				// OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
 				// and each chunk in a streamed completion carries the same id.
 				output.responseId ||= chunk.id;
+				if (!output.responseModel && typeof chunk.model === "string" && chunk.model.length > 0)
+					output.responseModel = chunk.model;
 
 				// Aggregators (OpenRouter, Vercel AI Gateway, …) report the upstream
 				// provider that actually served the request via a top-level `provider`
@@ -2565,43 +2593,38 @@ export function parseChunkUsage(
 	const promptTokens = usageLike.prompt_tokens;
 	const cachedTokens = usageLike.cached_tokens;
 	const promptCacheHitTokens = usageLike.prompt_cache_hit_tokens;
-	const promptCacheMissTokens = usageLike.prompt_cache_miss_tokens;
 	const promptTokenCachedTokens = promptTokenDetails?.cached_tokens;
 	const cachedContentTokenCount = usageLike.cachedContentTokenCount;
 	const completionReasoningTokens = completionTokenDetails?.reasoning_tokens;
 	const cacheWriteTokens = promptTokenDetails?.cache_write_tokens;
-	const outputTokens = typeof completionTokens === "number" ? completionTokens : 0;
+	const outputTokens = count(completionTokens) ? completionTokens : 0;
 	// droid CLI parity: the Factory completions route can report prompt-cache
 	// hits only through the `fireworks-cached-prompt-tokens` response header
 	// when the body omits `cached_tokens` (the CLI's transport reads it as a
 	// fallback for exactly that case). Body fields win when present.
-	const bodyCachedTokens = firstPositiveNumber(
-		cachedTokens,
-		promptCacheHitTokens,
-		promptTokenCachedTokens,
-		cachedContentTokenCount,
-	);
+	const reads = [cachedTokens, promptCacheHitTokens, promptTokenCachedTokens, cachedContentTokenCount].filter(count);
 	const resolvedCachedTokens =
-		bodyCachedTokens > 0 ||
-		cachedTokens === 0 ||
-		promptCacheHitTokens === 0 ||
-		promptTokenCachedTokens === 0 ||
-		cachedContentTokenCount === 0
-			? bodyCachedTokens
-			: typeof cachedTokensHeader === "number" && cachedTokensHeader > 0
-				? cachedTokensHeader
-				: 0;
+		reads.length > 0 ? firstPositiveNumber(...reads) : count(cachedTokensHeader) ? cachedTokensHeader : 0;
 	const accounting = calculateOpenAIUsageAccounting({
-		promptTokens: typeof promptTokens === "number" ? promptTokens : 0,
+		promptTokens: count(promptTokens) ? promptTokens : 0,
 		outputTokens,
 		cachedTokens: resolvedCachedTokens,
-		reasoningTokens: typeof completionReasoningTokens === "number" ? completionReasoningTokens : 0,
-		cacheWriteOpenRouter: typeof cacheWriteTokens === "number" ? cacheWriteTokens : undefined,
-		cacheWriteDeepSeek: typeof promptCacheMissTokens === "number" ? promptCacheMissTokens : undefined,
-		hasDeepSeekCacheHitAndMiss: typeof promptCacheHitTokens === "number" && typeof promptCacheMissTokens === "number",
+		reasoningTokens: count(completionReasoningTokens) ? completionReasoningTokens : 0,
+		cacheWriteOpenRouter: count(cacheWriteTokens) ? cacheWriteTokens : undefined,
+		cacheWriteDeepSeek: undefined,
+		hasDeepSeekCacheHitAndMiss: false,
 	});
+	const cache = reportedCache(usageLike.prompt_cache);
 	const usage: AssistantMessage["usage"] = {
 		...accounting,
+		...(cache && { cache }),
+		...(count(promptTokens) && { promptTokens, totalTokens: promptTokens + outputTokens }),
+		...reportedCounts({
+			input: promptTokens,
+			output: completionTokens,
+			cache_read: reads[0] ?? cachedTokensHeader,
+			cache_write: cacheWriteTokens,
+		}),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		...(premiumRequests !== undefined ? { premiumRequests } : {}),
 	};

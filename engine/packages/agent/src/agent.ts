@@ -22,13 +22,13 @@ import {
 	type Tool,
 	type ToolChoice,
 	type ToolResultMessage,
-} from "@oh-my-pi/pi-ai";
-import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
-import type { HarmonyAuditEvent } from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { Laps, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import type { Dialect } from "@lina-engine/ai/dialect";
+import * as AIError from "@lina-engine/ai/error";
+import { openAIResponsesReplaysNativeHistory } from "@lina-engine/ai/providers/openai-responses-state";
+import type { HarmonyAuditEvent } from "@lina-engine/ai/utils/harmony-leak";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { Laps, logger } from "@lina-engine/utils";
 import {
 	AgentLoopError,
 	abortReasonText,
@@ -336,6 +336,8 @@ export interface AgentOptions extends AgentToolCallingOptions {
 	transformAssistantMessage?: AgentLoopConfig["transformAssistantMessage"];
 	/** See {@link AgentLoopConfig.transformAssistantMessagePreservesToolCalls}. */
 	transformAssistantMessagePreservesToolCalls?: boolean;
+	/** See {@link AgentLoopConfig.redactToolCalls}. */
+	redactToolCalls?: AgentLoopConfig["redactToolCalls"];
 
 	/**
 	 * Opt-in OpenTelemetry instrumentation. Passing `{}` enables the loop's
@@ -497,6 +499,7 @@ export class Agent {
 	#onSseEvent?: SimpleStreamOptions["onSseEvent"];
 	#onAssistantMessageEvent?: (message: AssistantMessage, event: AssistantMessageEvent) => void;
 	#onHarmonyLeak?: (event: HarmonyAuditEvent) => void | Promise<void>;
+	readonly #redactToolCalls: AgentLoopConfig["redactToolCalls"];
 	#onBeforeYield?: () => Promise<void> | void;
 	#onTurnEnd?: (messages: AgentMessage[], signal?: AbortSignal, context?: AgentTurnEndContext) => Promise<void> | void;
 	#onModelCallSystemPrompt?: (systemPrompt: string[]) => void;
@@ -616,6 +619,7 @@ export class Agent {
 		this.#onToolChoiceUnavailable = opts.onToolChoiceUnavailable;
 		this.#onAssistantMessageEvent = opts.onAssistantMessageEvent;
 		this.#onHarmonyLeak = opts.onHarmonyLeak;
+		this.#redactToolCalls = opts.redactToolCalls;
 		this.beforeToolCall = opts.beforeToolCall;
 		this.afterToolCall = opts.afterToolCall;
 		this.transformAssistantMessage = opts.transformAssistantMessage;
@@ -2157,6 +2161,7 @@ export class Agent {
 				? (message, signal) => this.transformAssistantMessage?.(message, signal)
 				: undefined,
 			transformAssistantMessagePreservesToolCalls: this.transformAssistantMessagePreservesToolCalls,
+			redactToolCalls: this.#redactToolCalls,
 			onAssistantMessageEvent: this.#onAssistantMessageEvent,
 			onHarmonyLeak: this.#onHarmonyLeak,
 			onTurnEnd: (messages, signal, context) => this.#onTurnEnd?.(messages, signal, context),

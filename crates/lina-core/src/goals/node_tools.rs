@@ -26,6 +26,13 @@ pub struct Unconfined {
     pub state: &'static [&'static str],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Engine,
+    CodingApp,
+    Machine,
+}
+
 pub struct Tool {
     pub name: &'static str,
     binary: &'static str,
@@ -40,15 +47,24 @@ pub struct Tool {
     pub notes: Option<&'static [&'static str]>,
     pub needs: Needs,
     pub proof: Option<Proof>,
+    pub kind: Kind,
 }
 
-pub struct Proof {
-    pub brief: &'static str,
-    pub file: &'static str,
+pub enum Proof {
+    /// The tool is briefed to make `file`, and its run ends with the file made.
+    Run {
+        brief: &'static str,
+        file: &'static str,
+    },
+    /// The tool starts with no model, says hello on its frame pipe at the protocol version the core speaks,
+    /// and ends cleanly when its input closes.
+    Handshake,
 }
 
 pub const VERSION: &str = "--version";
 pub const UPDATE: &str = "update";
+pub const ENGINE: &str = "lina-engine";
+pub const SHELL: &str = "shell";
 
 const fn unc(
     args: &'static [&'static str],
@@ -85,6 +101,7 @@ const fn coding(
         notes: None,
         needs: Needs::NONE,
         proof: None,
+        kind: Kind::CodingApp,
     }
 }
 
@@ -109,16 +126,34 @@ const fn gpu(
             os: None,
             memory: None,
             gpu_memory: Some(8000),
+            gpu_vendor: None,
             permissions: Vec::new(),
             steady: true,
             fast_link: false,
+            preview: false,
         },
-        proof: Some(Proof { brief, file }),
+        proof: Some(Proof::Run { brief, file }),
+        kind: Kind::Machine,
     }
 }
 
 /// Checked on Linux (lina#1636, lina#1760) with claude 2.1.332, codex-cli 0.172.0, cursor-agent 2026.12.02, agy 1.5.23.
 pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: ENGINE,
+        binary: "lina-engine",
+        args: &["lina"],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        notes: None,
+        needs: Needs::NONE,
+        proof: Some(Proof::Handshake),
+        kind: Kind::Engine,
+    },
     // --safe-mode skips user config while keeping OAuth (--bare skips OAuth); ultracode=false avoids 10m bg hangs.
     const {
         let mut t = coding(
@@ -226,6 +261,24 @@ pub const TOOLS: &[Tool] = &[
             &[".gemini"],
         ),
     ),
+    Tool {
+        name: SHELL,
+        binary: "sh",
+        args: &[],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        notes: None,
+        needs: Needs::NONE,
+        proof: Some(Proof::Run {
+            brief: "printf 'ok\\n' > proof.txt\n",
+            file: "proof.txt",
+        }),
+        kind: Kind::Machine,
+    },
     gpu(
         "transcribe",
         "transcribe",
@@ -280,6 +333,32 @@ pub fn reads_web(name: &str, unconfined: bool) -> bool {
     lookup(name).is_some_and(|t| t.reads_web(unconfined))
 }
 
+pub fn outside(name: &str) -> bool {
+    lookup(name).is_some_and(|t| t.kind == Kind::CodingApp)
+}
+
+pub fn is_machine(name: &str) -> bool {
+    lookup(name).is_some_and(|t| t.kind == Kind::Machine)
+}
+
+pub fn for_new_work(named: Option<&str>) -> String {
+    match named {
+        Some(name) if !outside(name) => name.to_owned(),
+        _ => ENGINE.to_owned(),
+    }
+}
+
+/// The tool a run that names none takes on a node offering `tools`: the engine when offered, else (runs queued
+/// before the engine existed) the first non-machine tool that needs nothing.
+pub fn default_of(tools: &[String]) -> Option<&str> {
+    let plain = |t: &&str| needs(t).is_empty() && !is_machine(t);
+    tools
+        .iter()
+        .map(String::as_str)
+        .find(|&t| t == ENGINE)
+        .or_else(|| tools.iter().map(String::as_str).find(plain))
+}
+
 pub fn needs(name: &str) -> Needs {
     lookup(name).map(|t| t.needs.clone()).unwrap_or_default()
 }
@@ -301,4 +380,49 @@ pub fn found() -> Vec<(&'static Tool, PathBuf)> {
                 .map(|p| (tool, p))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Brief, ENGINE, Kind, Mode, SHELL, TOOLS, default_of, for_new_work, is_machine, outside,
+    };
+
+    // A run claimed again after its usage limit counts the answers its claim gives as read (crate::goals::answers),
+    // which holds only while a continued session gets the brief, and with it the answers file, as a new one does.
+    #[test]
+    fn a_continued_run_is_given_its_brief_as_a_new_one_is() {
+        for tool in TOOLS.iter().filter(|t| matches!(t.brief, Brief::After(_))) {
+            for mode in [Mode::Confined, Mode::Unconfined] {
+                for continued in [false, true] {
+                    let args = tool.args(mode, "the brief", continued);
+                    assert!(
+                        args.iter().any(|a| a == "the brief"),
+                        "{} {continued}",
+                        tool.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_is_registered_as_explicit_machine_tool_and_keeps_engine_default() {
+        let shell = TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        assert!(shell.kind == Kind::Machine);
+        assert!(shell.needs.is_empty());
+        assert!(is_machine(SHELL));
+        assert!(!outside(SHELL));
+        assert_eq!(for_new_work(None), ENGINE);
+        assert_eq!(for_new_work(Some("claude")), ENGINE);
+        assert_eq!(for_new_work(Some(SHELL)), SHELL);
+        assert_eq!(default_of(&[SHELL.to_owned()]), None);
+        assert_eq!(
+            default_of(&[SHELL.to_owned(), ENGINE.to_owned()]),
+            Some(ENGINE)
+        );
+    }
 }

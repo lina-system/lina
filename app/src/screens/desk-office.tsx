@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { fetchContent, PreviewStatus, type Content } from "./desk-media";
+import { fetchContent, PreviewStatus, readFailure, type Content, type PreviewState } from "./desk-media";
 
-export type Office = "document" | "sheet" | "slides";
+export type Office = "document" | "sheet" | "csv" | "slides";
 const PAGE = "section.docx { padding: 16px !important; margin-bottom: 12px; background: #fff; box-shadow: none; border: var(--line) solid var(--separator); }";
 
 function keepSafeLinks(root: ParentNode) {
@@ -20,18 +20,8 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
     await renderAsync(bytes, page, page, { inWrapper: false, ignoreWidth: true, ignoreHeight: true, renderAltChunks: false, ignoreFonts: true });
     keepSafeLinks(root);
   },
-  async sheet(bytes, holder) {
-    const { read, utils } = await import("xlsx"), book = read(bytes, { type: "array" });
-    for (const name of book.SheetNames) {
-      const title = document.createElement("h3"), table = document.createElement("table");
-      title.textContent = name;
-      for (const row of utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1, raw: false, defval: "" })) {
-        const line = table.insertRow();
-        for (const cell of row) line.insertCell().textContent = String(cell);
-      }
-      holder.append(title, table);
-    }
-  },
+  csv: (bytes, holder) => renderSheets(bytes, holder, true),
+  sheet: (bytes, holder) => renderSheets(bytes, holder, false),
   async slides(bytes, holder) {
     const { init } = await import("pptx-preview"), width = holder.clientWidth;
     const slides = init(holder, { width, height: Math.round((width * 9) / 16), mode: "list" });
@@ -40,14 +30,28 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
   },
 };
 
+async function renderSheets(bytes: ArrayBuffer, holder: HTMLElement, csv: boolean) {
+  const { read, utils } = await import("xlsx");
+  const book = csv ? read(new TextDecoder().decode(bytes), { type: "string", raw: true, FS: "," }) : read(bytes, { type: "array" });
+  for (const name of book.SheetNames) {
+    if (!csv) holder.appendChild(document.createElement("h3")).textContent = name;
+    const table = document.createElement("table");
+    for (const row of utils.sheet_to_json<unknown[]>(book.Sheets[name], { header: 1, raw: false, defval: "" })) {
+      const line = table.insertRow();
+      for (const cell of row) line.insertCell().textContent = String(cell);
+    }
+    holder.append(table);
+  }
+}
+
 export function OfficePreview({ kind, content }: { kind: Office; content: Content }) {
-  const holder = useRef<HTMLDivElement>(null), [state, setState] = useState<"loading" | "drawn" | "failed">("loading");
+  const holder = useRef<HTMLDivElement>(null), [state, setState] = useState<PreviewState>("loading");
   useEffect(() => {
     const into = holder.current!;
     let live = true, undo: (() => void) | void;
     setState("loading");
     void fetchContent(content).then((r) => r.arrayBuffer()).then((b) => (live ? RENDER[kind](b, into) : undefined))
-      .then((done) => { undo = done; if (live) setState("drawn"); }, () => live && setState("failed"));
+      .then((done) => { undo = done; if (live) setState("drawn"); }, (error: unknown) => live && setState(readFailure(error)));
     return () => { live = false; undo?.(); into.replaceChildren(); };
   }, [kind, content]);
   return <><div class={`desk-office desk-${kind}`} ref={holder} /><PreviewStatus state={state} /></>;

@@ -94,7 +94,17 @@ export class Actions {
   }
 
   async reopen(id: string) { await this.guarded(cardKey(id), (s) => s.reopen(id), (r) => (r.ok ? this.hiddenKeys.delete(`decide:${id}`) : this.errors.set(cardKey(id), { line: writeError("reopen", r) }))); }
+  async takeOver(id: string) { await this.branch(id, (s) => s.takeOver(id)); }
+  async handBack(id: string, head: string) { await this.branch(id, (s) => s.handBack(id, head)); }
+  private async branch(id: string, write: (s: Source) => Promise<WriteResult<unknown>>) { await this.guarded(cardKey(id), write, (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("branch", r) }); }); }
   rename(id: string, title: string): Promise<boolean> { return this.guarded(`title:${id}`, (s) => s.rename(id, { title }), (r) => { if (!r.ok) this.errors.set(`title:${id}`, { line: (r.code && W.renameRefused[r.code]) || W.renameFailed }); }); }
+  /** The run's preview address, or null with the reason kept under `preview:<run>`. */
+  async openPreview(run: string): Promise<string | null> {
+    let address: string | null = null;
+    await this.guarded(`preview:${run}`, (s) => s.openPreview(run), (r) => { if (r.ok) address = r.data.address; else this.errors.set(`preview:${run}`, { line: r.status === 404 ? W.previewClosed : W.writeFailed }); });
+    return address;
+  }
+  checkTogether(ids: readonly string[]): Promise<boolean> { return this.guarded(CHECK_TOGETHER, (s) => s.check(ids), (r) => { if (!r.ok) this.errors.set(CHECK_TOGETHER, { line: writeError("answer", r) }); }); }
   async choose(id: string, body: Answer) { await this.guarded(cardKey(id), (s) => s.answer(id, body), (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("answer", r) }); }); }
 
   private async sendAnswer(key: string, target: DecisionTarget, body: Answer): Promise<void> {
@@ -107,6 +117,7 @@ export class Actions {
   }
 }
 
+export const CHECK_TOGETHER = "check:evidence";
 export const ActionsCtx = createContext<Actions | null>(null);
 export const useActions = () => needContext(ActionsCtx, "useActions");
 export function useActionsFor(store: Store, closeNotifications?: (match: CloseMatch) => void): Actions {

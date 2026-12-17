@@ -1,15 +1,15 @@
 import { deserialize, serialize } from "bun:jsc";
 import * as path from "node:path";
-import type { ApiKeyResolver, FetchImpl, ResolvedApiKey, UsageProvider } from "@oh-my-pi/pi-ai";
-import { type AuthApiKeyOptions, type AuthPeekOptions, oauthAccountKey } from "@oh-my-pi/pi-ai/auth-storage";
-import { registerCustomApi, unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
-import { registerOAuthProvider, unregisterOAuthProvider, unregisterOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
-import type { OAuthCredentials, OAuthLoginCallbacks } from "@oh-my-pi/pi-ai/oauth/types";
-import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
-import { getEnvApiKey } from "@oh-my-pi/pi-ai/env-api-key";
-import { OAuthRefreshUnavailableError } from "@oh-my-pi/pi-ai/error";
-import { serviceTierOffersByAccount } from "@oh-my-pi/pi-ai/types";
+import type { ApiKeyResolver, FetchImpl, ResolvedApiKey, UsageProvider } from "@lina-engine/ai";
+import { type AuthApiKeyOptions, type AuthPeekOptions, oauthAccountKey } from "@lina-engine/ai/auth-storage";
+import { registerCustomApi, unregisterCustomApis } from "@lina-engine/ai/api-registry";
+import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@lina-engine/ai/provider-hooks";
+import { registerOAuthProvider, unregisterOAuthProvider, unregisterOAuthProviders } from "@lina-engine/ai/oauth";
+import type { OAuthCredentials, OAuthLoginCallbacks } from "@lina-engine/ai/oauth/types";
+import { getProviderDefinition } from "@lina-engine/ai/registry";
+import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
+import { OAuthRefreshUnavailableError } from "@lina-engine/ai/error";
+import { serviceTierOffersByAccount } from "@lina-engine/ai/types";
 import type {
 	Api,
 	Context,
@@ -19,28 +19,28 @@ import type {
 	SimpleStreamOptions,
 	StreamOptions,
 	ThinkingConfig,
-} from "@oh-my-pi/pi-ai/types";
-import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { litellmUsageProvider } from "@oh-my-pi/pi-ai/usage/litellm";
-import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@oh-my-pi/pi-catalog/build";
+} from "@lina-engine/ai/types";
+import type { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { litellmUsageProvider } from "@lina-engine/ai/usage/litellm";
+import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@lina-engine/catalog/build";
 import {
 	cascadeRulesRevision,
 	catalogAxisProviders,
 	hasRuntimeProviderRules,
 	setRuntimeProviderRule,
-} from "@oh-my-pi/pi-catalog/compat/cascade";
+} from "@lina-engine/catalog/compat/cascade";
 import { setFallbackProviderImageBudget } from "../session/provider-image-budget";
-import { collapseBuiltVariants, reviewedCollapseTable } from "@oh-my-pi/pi-catalog/compat/collapse";
-import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
-import { UNREGISTERED_PROVIDERS } from "@oh-my-pi/pi-catalog/compat/unregistered-providers";
+import { collapseBuiltVariants, reviewedCollapseTable } from "@lina-engine/catalog/compat/collapse";
+import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@lina-engine/catalog/compat/endpoint-detection";
+import { UNREGISTERED_PROVIDERS } from "@lina-engine/catalog/compat/unregistered-providers";
 import {
 	clampCodexContextWindow,
 	clampsContextOverride,
 	resolveMaxContextWindow,
-} from "@oh-my-pi/pi-catalog/compat/context-window";
-import { hasVertexUrlTemplate, vertexUrlTemplateValues } from "@oh-my-pi/pi-catalog/hosts";
-import { getBundledModelReferenceIndex } from "@oh-my-pi/pi-catalog/identity/bundled";
-import { applyCatalogMetrics, CatalogMetricsIndex, catalogMetricsOf } from "@oh-my-pi/pi-catalog/identity/metrics";
+} from "@lina-engine/catalog/compat/context-window";
+import { hasVertexUrlTemplate, vertexUrlTemplateValues } from "@lina-engine/catalog/hosts";
+import { getBundledModelReferenceIndex } from "@lina-engine/catalog/identity/bundled";
+import { applyCatalogMetrics, CatalogMetricsIndex, catalogMetricsOf } from "@lina-engine/catalog/identity/metrics";
 import {
 	areModelCacheRowsAbsent,
 	type CacheEntry,
@@ -54,7 +54,7 @@ import {
 	retainModelCacheConnection,
 	staticCatalogSources,
 	writeComposedCatalog,
-} from "@oh-my-pi/pi-catalog/model-cache";
+} from "@lina-engine/catalog/model-cache";
 import {
 	createModelManager,
 	DEFAULT_CACHE_TTL_MS,
@@ -63,13 +63,13 @@ import {
 	type ModelRefreshStrategy,
 	resolveProviderModels,
 	shouldFetchRemoteSources,
-} from "@oh-my-pi/pi-catalog/model-manager";
+} from "@lina-engine/catalog/model-manager";
 import {
 	getBundledCatalogHash,
 	getBundledModels,
 	getBundledModelSlice,
 	getBundledProviders,
-} from "@oh-my-pi/pi-catalog/models";
+} from "@lina-engine/catalog/models";
 import {
 	isCredentialScopedModelCacheProvider,
 	kiroModelManagerOptions,
@@ -82,12 +82,12 @@ import {
 	resolveModelCacheProviderId,
 	resolveOllamaModelCacheProviderId,
 	resolvePiNativeModelCacheProviderId,
-} from "@oh-my-pi/pi-catalog/provider-models";
-import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
-import { withThinkingCapability } from "@oh-my-pi/pi-catalog/thinking-capability";
-import { apiServesKind, modelKind, type ModelKind } from "@oh-my-pi/pi-catalog/types";
-import { isOfficialCodexApiUrl } from "@oh-my-pi/pi-catalog/wire/codex";
-import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/provider-models";
+import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
+import { withThinkingCapability } from "@lina-engine/catalog/thinking-capability";
+import { apiServesKind, modelKind, type ModelKind } from "@lina-engine/catalog/types";
+import { isOfficialCodexApiUrl } from "@lina-engine/catalog/wire/codex";
+import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@lina-engine/utils";
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
 import type { AuthStorage } from "../session/auth-storage";
 import { redactUrlForLog } from "../utils/redact-url";

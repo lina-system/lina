@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent } from "@oh-my-pi/pi-agent-core";
+import { type } from "@lina-engine/schema";
+import { Agent } from "@lina-engine/agent-core";
 import {
 	agentLoop,
 	agentLoopContinue,
@@ -8,8 +8,8 @@ import {
 	resolveToolEffect,
 	TERMINAL_TOOL_RESULT_ABORT_REASON,
 	TOOL_INTERRUPT_ABORT_REASON,
-} from "@oh-my-pi/pi-agent-core/agent-loop";
-import { SpeculativeOperationCoordinator } from "@oh-my-pi/pi-agent-core/speculative-execution";
+} from "@lina-engine/agent-core/agent-loop";
+import { SpeculativeOperationCoordinator } from "@lina-engine/agent-core/speculative-execution";
 import type {
 	AgentContext,
 	AgentEvent,
@@ -22,8 +22,8 @@ import type {
 	ToolCallContext,
 	ToolChoiceDirective,
 	ToolSpeculationStreamSession,
-} from "@oh-my-pi/pi-agent-core/types";
-import { ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@oh-my-pi/pi-agent-core/types";
+} from "@lina-engine/agent-core/types";
+import { ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@lina-engine/agent-core/types";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -33,19 +33,19 @@ import type {
 	ToolEffect,
 	ToolResultMessage,
 	TSchema,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import {
 	createMockModel,
 	type MockModel,
 	type MockResponse,
 	type MockResponseSource,
-} from "@oh-my-pi/pi-ai/providers/mock";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { kCursorExecResolved, setStreamingPartialJson } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import type { HarmonyDetection } from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import * as harmonyLeak from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/ai/providers/mock";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import { kCursorExecResolved, setStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import type { HarmonyDetection } from "@lina-engine/ai/utils/harmony-leak";
+import * as harmonyLeak from "@lina-engine/ai/utils/harmony-leak";
+import { INTENT_FIELD } from "@lina-engine/wire";
 import {
 	createAssistantMessage,
 	createHarmonyMitigationModel,
@@ -54,7 +54,7 @@ import {
 	withToolCall,
 } from "./helpers";
 
-declare module "@oh-my-pi/pi-agent-core/types" {
+declare module "@lina-engine/agent-core/types" {
 	interface CustomAgentMessages {
 		advisor: {
 			role: "custom";
@@ -2820,6 +2820,88 @@ describe("agentLoopContinue with AgentMessage", () => {
 		expect(executed).toEqual(["revised"]);
 		expect(eventsOf(events, "tool_execution_start")[0].args).toEqual({ value: "revised" });
 		expect(assistants(messages)[0].content[0]).toMatchObject({ type: "toolCall", arguments: { value: "revised" } });
+	});
+});
+
+describe("agentLoop redactToolCalls", () => {
+	const written = {
+		command: "print RAW-1 and the rest",
+		count: 3,
+		flag: true,
+		none: null,
+		list: ["RAW-2", 4],
+		nested: { note: "plain text" },
+	};
+	const redacted = {
+		command: "print MASKED-1 and the rest",
+		count: 3,
+		flag: true,
+		none: null,
+		list: ["MASKED-2", 4],
+		nested: { note: "plain text" },
+	};
+	const mask = (value: unknown): unknown =>
+		typeof value === "string"
+			? value.replaceAll("RAW", "MASKED")
+			: Array.isArray(value)
+				? value.map(mask)
+				: value !== null && typeof value === "object"
+					? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mask(item)]))
+					: value;
+	const redactToolCalls = async (message: AssistantMessage) => {
+		message.content = message.content.map(block =>
+			block.type === "toolCall" ? { ...block, arguments: mask(block.arguments) as Record<string, unknown> } : block,
+		);
+	};
+	const toolCallsOf = (messages: readonly AgentMessage[]) =>
+		messages.flatMap(message =>
+			message.role === "assistant" ? message.content.filter(block => block.type === "toolCall") : [],
+		);
+
+	it("keeps redacted calls in history and the next request, and runs the tool with what the model wrote", async () => {
+		const ran: unknown[] = [];
+		const probe = tool({
+			name: "probe",
+			parameters: type({
+				command: "string",
+				count: "number",
+				flag: "boolean",
+				none: "null",
+				list: "(string | number)[]",
+				nested: { note: "string" },
+			}),
+			execute: async (_toolCallId, params) => {
+				ran.push(structuredClone(params));
+				return { content: [{ type: "text", text: "ok" }] };
+			},
+		});
+		const { events, messages, mock } = await runLoop({
+			tools: [probe],
+			responses: [{ content: [call("probe", written, "tool-1")] }, DONE],
+			redactToolCalls,
+		});
+
+		expect(ran).toEqual([written]);
+		expect(eventsOf(events, "tool_execution_start")[0].args).toEqual(written);
+		const ended = eventsOf(events, "message_end").map(event => event.message);
+		expect(toolCallsOf(ended).map(block => block.arguments)).toEqual([redacted]);
+		expect(toolCallsOf(messages).map(block => block.arguments)).toEqual([redacted]);
+		const nextRequest = mock.calls[1]!.context.messages;
+		expect(toolCallsOf(nextRequest).map(block => block.arguments)).toEqual([redacted]);
+		expect(JSON.stringify(nextRequest)).not.toContain("RAW");
+	});
+
+	it("redacts the calls of a turn that cannot dispatch them", async () => {
+		const executed: string[] = [];
+		const { events } = await runLoop({
+			tools: [echoTool(executed)],
+			responses: [{ content: [call("echo", { value: "RAW-cut" }, "tool-1")], stopReason: "length" }, DONE],
+			redactToolCalls,
+		});
+
+		expect(executed).toEqual([]);
+		const ended = eventsOf(events, "message_end").map(event => event.message);
+		expect(toolCallsOf(ended).map(block => block.arguments)).toEqual([{ value: "MASKED-cut" }]);
 	});
 });
 

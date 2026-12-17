@@ -306,21 +306,6 @@ async function dragBy(page, locator, dx, dy) {
   await page.mouse.up();
 }
 
-// Text under 4.5:1 that only a palette change clears (lina-app#213): white on the accent fill (a selected row, the
-// current sidebar row in light), the accent as a text button's colour in light, and the state red and orange as words.
-// The contrast sweep lets these exact pairs through and fails on any other. In dark the current sidebar row and the
-// sidebar's red counts reach 4.5:1 (lina-app#232), so their pairs are not open.
-const OPEN_CONTRAST = new Set([
-  "#ffffff on #007aff",
-  "#007aff on #ffffff",
-  "#007aff on #f2f2f7",
-  "#ff3b30 on #ffffff",
-  "#ff3b30 on #f2f2f7",
-  "#ff3b30 on #efeff4",
-  "#ff9500 on #ffffff",
-  "#ff9500 on #f2f2f7",
-]);
-
 // Rows show a title and the card's own name, both never cut (they wrap and the row grows, lina-app#156), and one
 // status line (a stopped row's, with its ask, wraps at a word beside its button). A line drawn to wrap (a goal's title
 // and done condition, a decision's question, lina-app#167) may take as many lines as it needs (lina-app#172). A work
@@ -411,7 +396,14 @@ async function swipe(page, from, to) {
   await page.evaluate(
     ({ from, to }) => {
       const touch = (point) => new Touch({ identifier: 1, target: document.elementFromPoint(point.x, point.y) || document.body, clientX: point.x, clientY: point.y });
-      const send = (type, point, active) => document.elementFromPoint(from.x, from.y).dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: active ? [touch(point)] : [], changedTouches: [touch(point)] }));
+      const target = document.elementFromPoint(from.x, from.y);
+      let timeStamp = 0;
+      const send = (type, point, active) => {
+        const event = new TouchEvent(type, { bubbles: true, cancelable: true, touches: active ? [touch(point)] : [], changedTouches: [touch(point)] });
+        Object.defineProperty(event, "timeStamp", { value: timeStamp });
+        timeStamp += 100;
+        target.dispatchEvent(event);
+      };
       send("touchstart", from, true);
       for (let step = 1; step <= 6; step += 1) send("touchmove", { x: from.x + ((to.x - from.x) * step) / 6, y: from.y + ((to.y - from.y) * step) / 6 }, true);
       send("touchend", to, false);
@@ -478,6 +470,7 @@ async function turnControls(page, step, where) {
     check((await stopped.innerText()).trim() === "중단됨", "the stopped line reads " + (await stopped.innerText()));
     check((await box.getByTestId("write-error").count()) === 0, "a stopped turn reads 답을 받지 못함");
     check((await box.getByTestId("talk-live").count()) === 0, "the typing dots stayed");
+    check((await box.getByTestId("talk-stop").count()) === 0, "the stopped message still offers Stop");
     await field().fill("다시");
     await field().press("Enter");
     await waitCheck(box.getByTestId("talk-live").waitFor({ timeout: 5_000 }), "the next message did not start a turn");
@@ -485,14 +478,128 @@ async function turnControls(page, step, where) {
   });
 }
 
+export async function deskContext(page) {
+  const original = "inbox/G3/contract.pdf", search = page.getByTestId("desk-search");
+  const file = page.getByTestId("screen-file"), context = file.getByTestId("file-context");
+  const find = async (query) => {
+    const field = search.getByRole("textbox");
+    await field.fill(query);
+    await field.press("Enter");
+  };
+  const openContract = async () => {
+    await openApp(page, "#/desk");
+    await find("contract.pdf");
+    await search.getByRole("link", { name: "home/G3/contract.pdf", exact: true }).waitFor();
+    await search.getByRole("link", { name: original, exact: true }).click();
+    await file.locator("canvas").waitFor();
+    check(new URL(page.url()).hash === `#/desk/${original}`, "opened a different contract");
+  };
+  await openApp(page, "#/desk");
+  await find("Backup schedule");
+  await search.getByText("brain/client.md", { exact: true }).waitFor();
+  await openContract();
+  await file.getByText("최종본", { exact: true }).waitFor();
+  await context.getByRole("link", { name: "client.md", exact: true }).click();
+  await file.getByText(/Backup schedule/).waitFor();
+  for (const target of ["#/goals/G3", "#/items/G3-ask"]) {
+    await openContract();
+    const work = context.locator(`a[href="${target}"]`);
+    const run = await context.locator('a[href^="#/runs/"]').getAttribute("href");
+    await work.click();
+    const result = page.getByTestId("item-results").getByRole("link").nth(1);
+    check(await text(result) === "contract.pdf", "the second result is not the contract");
+    await result.click();
+    const source = file.getByRole("link", { name: original, exact: true });
+    await source.waitFor();
+    check(new URL(page.url()).hash === run, "opened a different run");
+    await source.click();
+    await work.waitFor();
+    await file.locator("canvas").waitFor();
+    check(new URL(page.url()).hash === `#/desk/${original}`, "the result led to a different original");
+  }
+  return original;
+}
+
 const drivers = {
   async "item-detail"(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    const frame = page.getByTestId("detail-frame");
+    for (const [hash, content] of [
+      ["#/goals/G1", "screen-goal"], ["#/items/k-101", "screen-item"], ["#/cards/k-105", "screen-item"],
+      ["#/runs/00000000-0000-4000-8000-000000000009/백업 기록 요약", "screen-file"],
+      ["#/reports/rep_3a7c0e5f9b21", "report"], ["#/settings/device/모래톱", "setting-page"], ["#/items/T2", "screen-item"],
+      ["#/todos?detail=G1", "screen-goal"], ["#/todos?detail=T3", "screen-item"],
+    ]) {
+      await step(`open ${hash} in the shared detail frame`, async () => {
+        await openApp(page, hash, "&reports=demo");
+        await page.getByTestId(content).waitFor();
+        check(await frame.count() === 1 && await frame.getByTestId(content).isVisible(), `${hash} is outside the detail frame`);
+        await finishAnimations(frame);
+        const box = await frame.boundingBox(), { width, height } = page.viewportSize();
+        const form = await frame.getAttribute("data-frame");
+        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === width : form === "sheet" && box.y > 0 && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
+        if (content === "screen-file") await frame.getByTestId("head-line").waitFor();
+        return { form, box };
+      });
+    }
     const history = async () => {
       const rows = page.getByTestId("item-history").getByTestId("history-row");
       await rows.first().waitFor();
+      const wrapped = await rows.evaluateAll((lines) => lines.filter((line) => line.offsetHeight > Math.ceil(parseFloat(getComputedStyle(line).lineHeight))).map((line) => line.innerText));
+      check(!wrapped.length, "history wraps: " + JSON.stringify(wrapped));
       return (await rows.allInnerTexts()).map((line) => line.trim());
     };
     const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
+    await step("a card tapped in a chat opens in the same frame, the chat's sidebar (lina#68)", async () => {
+      await openApp(page, "#/talk/ag-1", "&cards=demo");
+      await page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
+      const side = page.locator("[data-frame]");
+      await side.getByTestId("screen-goal").waitFor();
+      await finishAnimations(side);
+      const box = await side.boundingBox(), { width, height } = page.viewportSize(), form = await side.getAttribute("data-frame");
+      check(await side.count() === 1 && (wide ? form === "panel" && Math.abs(box.x + box.width - width) <= 1 : form === "sheet" && Math.abs(box.y + box.height - height) <= 1), `the card opened in ${form} at ${JSON.stringify(box)}`);
+      return { form, box };
+    });
+    await step("a closed goal's record: a question, a merge and the close, one timed sentence each, oldest first (lina#68)", async () => {
+      await openApp(page, "#/goals/G9", "&cards=demo");
+      const lines = await history();
+      const said = lines.map((line) => line.replace(clock, ""));
+      check(lines.every((line) => clock.test(line)) && JSON.stringify(said) === JSON.stringify(["이사 날짜 결정 필요 · 다음 달 첫 주", "병합 승인 · 검사 통과 후 병합", "완료 · 새 집 체크리스트를 공유 폴더에 올림"]), "기록 reads " + JSON.stringify(lines));
+      return lines.join(" | ");
+    });
+    await step("a done goal's card opens its report: the result beside the expected line, the tasks by who checked them, and back to the chat by keyboard (lina#125)", async () => {
+      await openApp(page, "#/talk/ag-1", "&cards=demo");
+      const card = page.locator('[data-testid=item-card][data-item="G9"]'), title = card.getByRole("button", { name: "이사 체크리스트", exact: true });
+      await title.waitFor();
+      const line = (await card.locator(".item-card-status .one-line").innerText()).trim();
+      await title.focus();
+      await page.keyboard.press("Enter");
+      const goal = page.getByTestId("screen-goal");
+      const read = async () => {
+        await goal.getByTestId("finish-not_proven").waitFor();
+        return goal.locator("section.box:not([data-testid=item-results])").evaluateAll((all) => Object.fromEntries(all.map((box) => [box.dataset.testid, box.innerText.split("\n").map((text) => text.trim()).filter(Boolean)])));
+      };
+      const told = await read(), order = Object.keys(told);
+      check(JSON.stringify(order) === JSON.stringify(["item-why", "item-expected", "finish-result", "finish-proven", "finish-not_proven", "item-decided", "item-history"]), "the report's boxes are " + JSON.stringify(order));
+      const wanted = {
+        "item-expected": ["기대 결과", "이사 전날까지 할 일 14개가 날짜순으로 한 장에 있음"], "finish-result": ["실제 결과", line],
+        "finish-proven": ["자동 검증", "업체 연락처 모으기", "업체 세 곳의 전화번호가 표에 있음", "공유 폴더 열어 보기", "공유 폴더에서 체크리스트가 열림"],
+        "finish-not_proven": ["에이전트 판단", "체크리스트 쓰기", "할 일이 날짜순으로 한 장에 있음"],
+      };
+      for (const [id, lines] of Object.entries(wanted)) check(JSON.stringify(told[id]) === JSON.stringify(lines), `${id} reads ${JSON.stringify(told[id])}`);
+      const task = goal.getByTestId("finish-proven").getByRole("link").first();
+      await task.focus();
+      await page.keyboard.press("Enter");
+      await page.getByTestId("screen-item").locator(".detail-title").filter({ hasText: "업체 연락처 모으기" }).waitFor();
+      await page.getByTestId("side-back").click();
+      check(JSON.stringify(await read()) === JSON.stringify(told), "the report reads otherwise after its task");
+      await goal.getByTestId("finish-result").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(evidenceRoot, "item-detail", `goal-finish-${page.viewportSize().width}.png`) });
+      await page.keyboard.press("Escape");
+      await waitHash(page, "#/talk/ag-1", "Escape does not return to the chat");
+      check(await page.getByTestId("side-panel").count() === 0 && await title.isVisible(), "the chat is not back at the goal's card");
+      return told;
+    });
     await step("a running task: why, then three runs", async () => {
       await openApp(page, "#/items/k-101");
       await page.getByTestId("screen-item").waitFor();
@@ -504,7 +611,22 @@ const drivers = {
       check(lines[0].includes("검증 통과") && !lines[0].includes("완료"), "the first run reads " + lines[0]);
       check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약이 빠짐"), "the second run reads " + lines[1]);
       check(lines[2].includes("진행 중"), "the last run reads " + lines[2]);
+      const activity = page.getByRole("region", { name: "실행", exact: true });
+      check(await activity.getByRole("button").count() === 1, "one stop button on a running task");
+      await activity.getByRole("button", { name: "중단", exact: true }).click();
+      await activity.getByRole("status").filter({ hasText: "중단됨" }).waitFor();
+      check(await activity.getByRole("button").count() === 0, "a cancelled run has no stop button");
       return lines.join(" | ");
+    });
+    await step("a long history entry stays on one line with enlarged text and its end remains reachable", async () => {
+      await page.addStyleTag({ content: "[data-testid=item-history] { --text-small: 48px; }" });
+      const lines = await history();
+      const end = await page.getByTestId("history-row").nth(1).evaluate((row) => {
+        row.scrollLeft = row.scrollWidth;
+        return { width: row.clientWidth, full: row.scrollWidth, offset: row.scrollLeft };
+      });
+      check(end.offset > 0 && end.width + end.offset >= end.full - 1, "cannot reach the end of " + lines[1]);
+      return end;
     });
     await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기열 (lina-app#411), a checking task 검증 중, a goal waiting on the person 결정 필요, never 진행 중 (lina-app#337)", async () => {
       const state = async (id) => {
@@ -519,6 +641,21 @@ const drivers = {
       check(read["k-108"] === "검증 중", "the checking task reads " + read["k-108"]);
       check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
+    });
+    await step("a goal keeps each task's state and shows current work when folded", async () => {
+      await openApp(page, "#/items/G2");
+      const plan = page.getByTestId("goal-plan"), rows = plan.getByTestId("row");
+      await rows.nth(2).waitFor();
+      const states = await rows.getByTestId("state").allTextContents();
+      check(states.join(",") === "진행 중,중단됨,대기", "step states read " + states.join(","));
+      const toggle = plan.getByText("계획", { exact: true });
+      await toggle.click();
+      check(await plan.getByRole("link", { name: /위키: 결제 화면 문서 정리/ }).isVisible(), "current work disappeared");
+      await toggle.click();
+      await rows.nth(1).getByRole("link").click();
+      await page.getByTestId("screen-item").waitFor();
+      check(new URL(page.url()).hash === "#/items/k-103", "the stopped task did not open");
+      return states.join(", ");
     });
     await step("a goal shows its own line and one way to its agent's chat, no talk box, the same after a reload (lina-app#337, #430)", async () => {
       await openApp(page, "#/items/G1");
@@ -539,11 +676,11 @@ const drivers = {
       check(JSON.stringify(after) === JSON.stringify(before), "after a reload it reads " + JSON.stringify(after));
       return before.line + " | " + before.way;
     });
-    await step("an unverified run reads 검증 중, never 완료", async () => {
+    await step("an unverified run reads 검증 안 됨, never 검증 중 or 완료", async () => {
       await openApp(page, "#/items/k-104");
       await history();
       const run = (await page.getByTestId("item-history").locator("[data-kind=run]").first().innerText()).trim();
-      check(Boolean(run && run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
+      check(Boolean(run && run.includes("검증 안 됨") && !run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
       return run ?? "";
     });
     await step("a stopped task: head 중단됨 · 52분 전, and its last run with no line reads 중단됨 alone (lina-app#411)", async () => {
@@ -585,6 +722,82 @@ const drivers = {
       await link.click();
       await waitHash(page, "#/items/k-105", "the link opened " + page.url());
       return title + " → " + hashOf(page);
+    });
+    await step("a running run's preview (lina#601): offered runs draw 미리보기 among the run's actions, after 브랜치; its button opens the address in a new tab that cannot reach back; a queued or stopped run draws none and no empty box", async () => {
+      await openApp(page, "#/items/k-102");
+      const box = page.getByTestId("run-preview");
+      await box.waitFor();
+      const run = await page.evaluate(() => window.__linaScene.rows.find((r) => r.id === "k-102").task.runs[0].run);
+      const order = await page.getByTestId("screen-item").evaluate((card) => [...card.querySelectorAll("[data-testid=item-history], [data-testid=run-branch], [data-testid=run-preview]")].map((el) => el.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["item-history", "run-branch", "run-preview"]), "the card's boxes read " + JSON.stringify(order));
+      const fits = await box.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= document.documentElement.clientWidth + 1);
+      check(fits, "미리보기 spills past the card");
+      const button = box.getByRole("button", { name: "미리보기 열기" });
+      check((await button.count()) === 1 && (await box.innerText()).trim().split("\n").filter(Boolean).length === 2, "미리보기 reads " + JSON.stringify(await box.innerText()));
+      await box.screenshot({ path: path.join(evidenceRoot, "item-detail", `run-preview-${page.viewportSize().width}.png`) });
+      const [tab] = await Promise.all([page.waitForEvent("popup"), button.click()]);
+      await waitCheck(tab.waitForURL((url) => url.pathname === `/preview/${run}/`, { timeout: 5_000 }), "the tab never went to the run's address: " + tab.url());
+      const opener = await tab.evaluate(() => window.opener === null);
+      await tab.close();
+      check(opener, "the preview tab can reach back to the app");
+      await openApp(page, "#/items/k-101");
+      await page.getByTestId("run-preview").waitFor();
+      check((await page.getByTestId("run-branch").count()) === 0, "a task with no branch draws 브랜치 beside 미리보기");
+      for (const id of ["k-107", "k-103"]) {
+        await openApp(page, `#/items/${id}`);
+        await page.waitForFunction(() => document.querySelector("[data-testid=screen-item]") && !document.querySelector("[data-testid=detail-loading]"));
+        check((await page.getByTestId("run-preview").count()) === 0 && (await page.getByTestId("screen-item").locator(".box:empty").count()) === 0, id + " draws 미리보기 or an empty box");
+      }
+      return `k-102 ${order.join(" → ")} → /preview/${run}/`;
+    });
+    await step("a code task's branch (lina#600): its commit and open command, a take-over to the person's own branch and start command, and a hand-back at their pushed commit that keeps the branch theirs until the run found it; a task with no repository draws no box", async () => {
+      await openApp(page, "#/items/k-102");
+      const box = page.getByTestId("run-branch");
+      await box.waitFor();
+      const text = async (id) => (await box.getByTestId(id).innerText()).trim();
+      const scene = () => page.evaluate(() => { const row = window.__linaScene.rows.find((r) => r.id === "k-102"); return { holder: row.task.branch_holder, runs: row.task.runs.map((r) => [r.state, r.branch?.name, r.branch?.head]) }; });
+      // A word of a command, an option such as --detach or a commit id, stays on one line wherever the box wraps.
+      const splitWords = (id) => box.getByTestId(id).locator(".command-word").evaluateAll((words) => words.filter((word) => word.getClientRects().length > 1).map((word) => word.textContent));
+      const opened = { name: await text("branch-name"), head: await text("branch-head"), command: await text("branch-command") };
+      check((await splitWords("branch-command")).length === 0, "the open command splits " + JSON.stringify(await splitWords("branch-command")));
+      check(opened.name === "lina/k-102", "the branch reads " + opened.name);
+      check(/^마지막 커밋 [0-9a-f]{7}$/.test(opened.head), "the commit reads " + opened.head);
+      check(opened.command.startsWith("git fetch origin lina/k-102 && git worktree add --detach ") && !/push|:\/\//.test(opened.command), "the open command reads " + opened.command);
+      await box.getByRole("button", { name: "내가 넘겨받기" }).click();
+      await waitCheck(box.getByTestId("branch-yours").waitFor({ timeout: 5_000 }), "the take-over drew no branch of the person's");
+      const mine = { name: await text("branch-name"), yours: await text("branch-yours"), start: await text("branch-start-command") };
+      check(mine.name === "lina/k-102-2" && mine.yours === "내가 맡는 중 · 실행 없음", "the person's branch reads " + JSON.stringify(mine));
+      check(mine.start.includes("git worktree add -b lina/k-102-2 ") && !mine.start.includes("push") && (await box.getByTestId("branch-command").count()) === 0, "the start command reads " + mine.start);
+      check((await splitWords("branch-start-command")).length === 0, "the start command splits " + JSON.stringify(await splitWords("branch-start-command")));
+      check((await scene()).runs[0][0] === "cancelled", "the run goes on: " + JSON.stringify(await scene()));
+      const rows = await box.locator(".branch-line").evaluateAll((lines) => lines.map((line) => Math.round(line.getBoundingClientRect().top)));
+      check(rows.length === 3 && new Set(rows).size === 3, "the repository, the commit and who holds the branch share a row: " + JSON.stringify(rows));
+      const field = box.getByRole("textbox", { name: "올린 커밋 ID" });
+      const handBack = box.getByRole("button", { name: "돌려주기" });
+      check((await box.getByTestId("branch-hand-back-note").count()) === 0 && !(await box.innerText()).includes("push한 뒤"), "a note on pushing is drawn beside 돌려주기");
+      for (const typed of ["", "main", "c0ffee", "c0ffee".padEnd(41, "0"), "g".repeat(40), "C0FFEE".padEnd(40, "0")]) {
+        await field.fill(typed);
+        check(await handBack.isDisabled(), "돌려주기 is enabled for " + JSON.stringify(typed));
+      }
+      // A pasted id is in view whole, its first and last digits included, with nothing scrolled out of the field.
+      const whole = () => field.evaluate((el) => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1 && el.scrollTop === 0);
+      const pushed = "c0ffee".padEnd(39, "0") + "9";
+      for (const id of ["b".repeat(63) + "c", pushed]) {
+        await field.fill(id);
+        check(!(await handBack.isDisabled()) && (await whole()) && (await field.inputValue()) === id, "a " + id.length + " digit id is not in view whole or not taken");
+      }
+      await handBack.click();
+      await waitCheck(page.waitForFunction(() => document.querySelector("[data-testid=branch-yours]")?.textContent?.includes("찾는 중"), null, { timeout: 5_000 }), "the hand-back did not read that the run looks for the commit");
+      const looking = { yours: await text("branch-yours"), buttons: await box.getByRole("button", { name: /돌려주기|넘겨받기/ }).count(), holder: (await scene()).holder };
+      check(looking.yours === "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치" && looking.buttons === 0 && looking.holder === "owner", "while the run looks: " + JSON.stringify(looking));
+      await waitCheck(box.getByTestId("branch-yours").waitFor({ state: "detached", timeout: 5_000 }), "the branch never went back to the runs");
+      const back = await scene();
+      check(back.holder === "run" && JSON.stringify(back.runs[1]) === JSON.stringify(["running", "lina/k-102-2", pushed]), "after the run found it: " + JSON.stringify(back));
+      check((await box.getByRole("button", { name: "내가 넘겨받기" }).count()) === 1, "no take-over is offered once the runs hold it again");
+      await openApp(page, "#/items/k-103");
+      await page.getByTestId("item-history").waitFor();
+      check((await page.getByTestId("run-branch").count()) === 0 && (await page.getByTestId("screen-item").locator(".box:empty").count()) === 0, "a task with no repository draws a branch box or an empty one");
+      return opened.name + " → " + mine.name + " → " + back.runs[1].join(" ");
     });
     const article = page.getByTestId("screen-item");
     // lina-app#386: who keeps the to-do, and no place to type or answer on its detail.
@@ -643,6 +856,58 @@ const drivers = {
       await waitCheck(row.waitFor({ timeout: 15_000 }), "기록 has no question with the answer");
       return (await row.innerText()).trim();
     });
+    await step("select the second file from a goal and a linked to-do, keeping each run distinct", async () => {
+      const documents = { earlier: "Earlier document", retry: "Retried document", later: "Verified document" };
+      const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
+      try {
+        const own = await context.newPage(), reads = [];
+        const { scene } = await serveScene(own, {}, (source) => {
+          const task = source.scene.rows.find((item) => item.id === "k-105").task;
+          const run = task.runs[0];
+          task.runs = [
+            { ...run, run: "earlier", state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "retry", attempt: 2, state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "later", attempt: 3, artifacts: ["summary.txt", "archive/notes.md"] },
+          ];
+        });
+        await own.route("**/goals/items?conversation=*", (route) => {
+          const id = new URL(route.request().url()).searchParams.get("conversation");
+          return route.fulfill({ json: { items: scene.rows.filter((row) => row.conversation_id === id) } });
+        });
+        await own.route("**/runs/*/artifacts/**", (route) => {
+          const address = new URL(route.request().url()).pathname;
+          reads.push(address);
+          return route.fulfill({ contentType: "application/octet-stream", body: documents[address.split("/")[4]] });
+        });
+        const title = scene.rows.find((row) => row.id === "k-105").title;
+        const headings = { later: "검증 통과", earlier: "검증 실패 · 실행 1", retry: "검증 실패 · 실행 2" };
+        for (const id of ["G3", "G3-ask"]) for (const parent of ["", "talk/ag-3/"]) {
+          for (const [run, status] of Object.entries(headings)) {
+            const before = reads.length;
+            await own.goto(`/app/#/${parent}items/${id}`);
+            const list = own.getByTestId("item-results"), group = list.getByRole("group", { name: `${title} · ${status}`, exact: true });
+            const link = group.getByRole("link", { name: "archive/notes.md" });
+            await link.waitFor();
+            check(await list.getByRole("link", { name: "archive/notes.md" }).count() === 3, "same-name result missing");
+            if (run === "later") check(await group.getByRole("link").nth(1).innerText() === "archive/notes.md", "the selected file was not second");
+            check(reads.length === before, "opened a file before selection");
+            const stem = path.join(evidenceRoot, "item-detail", `${id}-${parent ? "panel" : "direct"}-${page.viewportSize().width}`);
+            if (run === "later") await own.screenshot({ path: `${stem}-choices.png` });
+            await link.click();
+            await own.getByTestId("screen-file").getByText(documents[run], { exact: true }).waitFor();
+            check(reads.length === before + 1 && reads[before] === `/api/lina/runs/${run}/artifacts/archive/notes.md`, `unexpected result reads ${reads}`);
+            await own.screenshot({ path: `${stem}-${run}.png` });
+          }
+        }
+        await own.goto("/app/#/items/k-105");
+        const historyRuns = own.getByTestId("item-history").locator("[data-kind=run]");
+        await historyRuns.nth(2).waitFor();
+        const lines = await historyRuns.allInnerTexts();
+        check(lines.length === 3 && lines.every((line) => clock.test(line.trim())), "missing run time in history");
+        await own.screenshot({ path: path.join(evidenceRoot, "item-detail", `history-${page.viewportSize().width}.png`) });
+        return reads.join(", ");
+      } finally { await context.close(); }
+    });
   },
 
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or as a sheet over it, and the
@@ -652,7 +917,7 @@ const drivers = {
     const QUERY = "&chats=demo&cards=demo&reports=demo";
     const side = () => page.getByTestId("side-panel");
     const panel = () => page.getByTestId("talk-panel");
-    const card = () => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리" });
+    const card = () => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리", exact: true });
     const hash = () => new URL(page.url()).hash;
     const openChat = async () => {
       await openApp(page, "#/talk/ag-1", QUERY);
@@ -668,6 +933,50 @@ const drivers = {
         return { index, offset: Math.round(items[index].getBoundingClientRect().top - top), scroll: Math.round(scroller.scrollTop) };
       }, !wide);
     const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
+    await step("agent settings keep refused edits, save the six fields and return focus to the same draft", async () => {
+      await openChat();
+      const field = page.getByRole("textbox", { name: "메시지", exact: true });
+      await field.fill("Draft");
+      const settings = async () => {
+        await panel().click();
+        await side().getByRole("button", { name: "에이전트 설정" }).click();
+        await side().getByText("짧은 목록을 좋아해요.").waitFor();
+        await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
+      };
+      await settings();
+      const edits = { 이름: "Elm", "얼굴 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
+      for (const [label, value] of Object.entries(edits)) await side().getByLabel(label, { exact: true }).fill(value);
+      const color = side().getByLabel("얼굴 색"), save = side().getByRole("button", { name: "저장" });
+      await color.fill("#12");
+      await save.click();
+      const refusal = side().getByText("color: the color must be # and six hexadecimal digits, as #1a2b3c");
+      await refusal.waitFor();
+      if (!wide) {
+        await side().getByTestId("side-body").evaluate((body) => body.scrollTop = body.scrollHeight);
+        for (const control of [save, refusal]) check(await control.evaluate((node) => {
+          const rect = node.getBoundingClientRect(), body = node.closest(".side-body").getBoundingClientRect();
+          return rect.top >= body.top && rect.bottom <= Math.min(body.bottom, innerHeight);
+        }), "the refused edit cannot be reviewed and saved at the bottom");
+        await save.click();
+        await refusal.waitFor();
+        check(await color.inputValue() === "#12", "lost the refused colour");
+        check(await save.evaluate((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)"), "save lost its background after a tap");
+      }
+      await color.fill(edits["얼굴 색"]);
+      await save.click();
+      await page.getByTestId("agent-talk-name").filter({ hasText: "Elm" }).waitFor();
+      await side().getByTestId("side-close").click();
+      await side().waitFor({ state: "detached" });
+      await settings();
+      for (const [label, value] of Object.entries(edits)) check(await side().getByLabel(label, { exact: true }).inputValue() === value, label);
+      await side().getByRole("button", { name: "대화로 바꾸기" }).click();
+      await side().waitFor({ state: "detached" });
+      check(await field.evaluate((input) => input === document.activeElement && input.value === "Draft"), "lost the draft or focus");
+      await field.fill("");
+      await openApp(page, "#/talk/ag-2/settings", QUERY);
+      await side().getByText("아직 관계 기록이 없어요.").waitFor();
+      check(await side().getByText("취향").count() === 0, "empty tastes section");
+    });
     await step("the panel button opens the agent's page with one close and no back; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
       await panel().click();
@@ -690,6 +999,36 @@ const drivers = {
       await side().getByTestId("side-agent").waitFor();
       check((await side().getByTestId("side-back").count()) === 0, "the panel button reopened on the item");
       return "me -> items/G7 -> back -> close -> panel: the agent's page";
+    });
+    await step("the agent's goals and routine open above the agent page", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await panel().click();
+      const goals = side().getByRole("list", { name: "목표" }).getByRole("button");
+      await goals.nth(1).waitFor();
+      check((await text(goals.first())).includes("릴리스 노트 정리") && (await text(goals.last())).includes("온보딩 문서 갱신"), "expected the running goal before the completed goal");
+      await goals.last().click();
+      await waitFor(() => location.hash === "#/talk/ag-1/items/G4");
+      await side().getByTestId("side-back").click();
+      await side().getByRole("button", { name: /아침 요약/ }).click();
+      const fires = side().getByRole("list", { name: "실행 기록" }).getByRole("listitem");
+      await fires.first().waitFor();
+      const count = await fires.count();
+      const pause = side().getByRole("button", { name: "일시 중지", exact: true });
+      const resume = side().getByRole("button", { name: "재개", exact: true });
+      await pause.click();
+      await resume.waitFor();
+      await side().getByRole("button", { name: "지금 실행", exact: true }).click();
+      await fires.nth(count).waitFor();
+      await resume.click();
+      await pause.waitFor();
+      await side().getByTestId("side-back").click();
+      await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
+      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
+      const history = await fires.allTextContents();
+      check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
+      await side().getByTestId("side-back").click();
+      return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed, saw ${history.join(", ")}`;
     });
     await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
       await openChat();
@@ -812,8 +1151,10 @@ const drivers = {
       const grab = page.getByTestId("side-grab");
       await dragBy(page, grab, 0, -300);
       await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
+      await finishAnimations(side());
       await dragBy(page, grab, 0, 200);
       await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "half");
+      await finishAnimations(side());
       await dragBy(page, grab, 0, 300);
       await side().waitFor({ state: "detached", timeout: 5_000 });
       return "half, full, half, closed";
@@ -840,16 +1181,70 @@ const drivers = {
       check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the footer holds the Desk, the nodes and the settings in that order, and the nodes row opens the nodes screen", async () => {
+    await step("Desk precedes the conversations, Settings precedes Nodes and the nodes row opens its screen", async () => {
       await openApp(page, "#/talk");
       const foot = page.getByTestId("sidebar-foot");
-      const order = await foot.locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-desk", "nav-nodes", "nav-settings"]), "the footer reads " + JSON.stringify(order));
+      const order = await page.getByTestId("sidebar").locator("li[data-testid], [data-testid=person]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-todos", "nav-desk", "nav-talk-0", "nav-talk-2", "nav-talk-1", "nav-settings", "nav-nodes", "person"]), "the menu reads " + JSON.stringify(order));
       await foot.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
       if (wide) check((await page.getByTestId("nav-nodes").getAttribute("class")).includes("is-current"), "the nodes row is not current");
       return order.join(" ") + "; " + new URL(page.url()).hash;
+    });
+  },
+
+  async desk(page, step) {
+    const tree = page.getByTestId("screen-desk"), file = page.getByTestId("screen-file");
+    await step("open a PDF from the Desk inbox", async () => {
+      await openApp(page, "#/talk");
+      await page.getByTestId("nav-desk").getByRole("link").click();
+      await tree.getByRole("link", { name: "quote.pdf" }).click();
+      await file.locator("canvas").waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("follow a nested text link and close it to see its folder", async () => {
+      await openApp(page, "#/desk/studio/notes/mix/take-1.txt");
+      await file.getByText(/vocal -3 dB/).waitFor();
+      await page.getByTestId("frame-close").click();
+      await tree.getByRole("link", { name: "take-1.txt" }).waitFor();
+      return new URL(page.url()).hash;
+    });
+    await step("open a large file with no address and retry", async () => {
+      await tree.getByRole("button", { name: "media" }).click();
+      await tree.getByRole("link", { name: "session.wav" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      await file.getByRole("button", { name: "다시 시도" }).click();
+      await file.getByText(/파일 주소 없음/).waitFor();
+      return text(file);
+    });
+    await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
+  },
+
+  async settings(page, step) {
+    await step("change quiet mode from the conversation list", async () => {
+      await openApp(page, "#/talk");
+      const toggle = page.getByTestId("dnd-toggle");
+      for (const active of [true, false]) {
+        await toggle.click();
+        await page.locator('[data-testid="dnd-toggle"][aria-pressed="' + active + '"]').waitFor();
+        check(!await page.getByRole("dialog").count(), "the toggle opened a dialog");
+      }
+      return "on, then off";
+    });
+    await step("save the two daily times and inspect model choices and usage", async () => {
+      await page.getByTestId("nav-settings").getByRole("link").click();
+      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
+      await times.first().fill("22:15");
+      await times.last().fill("07:10");
+      await hours.locator('button[type="submit"]').click();
+      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
+      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
+      await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
+      check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
+      await page.getByTestId("usage-total").waitFor();
+      await page.getByTestId("settings-connections").waitFor();
+      return "hours saved, model choices, totals and connections visible";
     });
   },
 
@@ -866,11 +1261,43 @@ const drivers = {
     });
     await step("a row opens the node's own page", async () => {
       await rows().first().getByRole("link").click();
-      await page.getByTestId("setting-page").waitFor();
+      const frame = page.getByTestId("detail-frame");
+      await frame.getByTestId("setting-page").waitFor();
+      check(await page.getByTestId("screen-nodes").isVisible(), "the detail replaced the node list");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
+      await frame.waitFor({ state: "detached" });
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
+    });
+    const tool = page.getByTestId("machine-tool").filter({ hasText: "글결" });
+    const captureLogin = (state) => page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `login-${state}-${page.viewportSize().width}.png`) });
+    await step("only the checked tool shows signed in", async () => {
+      await rows().filter({ has: page.getByText("연결됨", { exact: true }) }).getByRole("link").click();
+      await tool.getByText(/로그인 여부 미확인/).waitFor();
+      await page.getByTestId("machine-tool").filter({ hasText: "탐색" }).getByText(/로그인됨/).waitFor();
+      await captureLogin("results");
+      return (await page.getByTestId("machine-tool").allInnerTexts()).join(" | ");
+    });
+    const requestLogin = async () => {
+      await tool.getByRole("button", { name: "글결 로그인", exact: true }).click();
+      await tool.getByText(/로그인 요청됨/).waitFor();
+      await tool.getByRole("button", { name: "글결 로그인 취소" }).waitFor();
+      return text(tool);
+    };
+    await step("request a tool sign-in", requestLogin);
+    await step("cancellation ends the request without restarting it", async () => {
+      await tool.getByRole("button", { name: "글결 로그인 취소" }).click();
+      await tool.getByText(/로그인 취소됨/).waitFor();
+      await captureLogin("cancelled");
+      return text(tool);
+    });
+    await step("retry only on a new click", async () => {
+      const pending = await requestLogin();
+      await captureLogin("retry");
+      await page.goBack();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      return pending;
     });
     await step("a name a node already has is refused in words, and the sheet stays on the name", async () => {
       const taken = (await rows().first().locator(".title").innerText()).trim();
@@ -900,9 +1327,59 @@ const drivers = {
       check(joined === true, "the record does not hold the node as joined");
       return command + "; " + measured;
     });
+    await step("a node's page renames it and moves to the new address, and a new token waits for the node's name before it shows the new command", async () => {
+      await page.getByTestId("node-close").click();
+      await rows().filter({ hasText: "새 노드" }).getByRole("link").click();
+      await page.getByTestId("node-rename").click();
+      const sheet = page.getByTestId("node-action-sheet");
+      await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-save").click();
+      await page.waitForURL((url) => url.hash === "#/settings/device/" + encodeURIComponent("다른 노드"), { timeout: 3_000 });
+      await page.getByTestId("node-renew").click();
+      check((await page.getByTestId("node-confirm-text").innerText()) === "다른 노드 · 토큰 교체", "the confirmation does not name the node");
+      check(await page.getByTestId("node-confirm").isDisabled(), "the button is on before the name is typed");
+      await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-confirm").click();
+      await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the new token");
+      const command = (await page.getByTestId("node-command").innerText()).trim();
+      check(COMMAND.test(command), "the command reads " + command);
+      return "renamed to 다른 노드; " + command;
+    });
+    await step("removal waits for the node's name and goes back to the list without the node", async () => {
+      await page.getByTestId("node-close").click();
+      await page.getByTestId("node-remove").click();
+      check((await page.getByTestId("node-confirm-text").innerText()) === "다른 노드 · 노드 제거", "the confirmation does not name the node");
+      await page.getByTestId("node-action-sheet").getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-confirm").click();
+      await page.waitForURL((url) => url.hash === "#/nodes", { timeout: 3_000 });
+      await waitCheck(rows().filter({ hasText: "다른 노드" }).waitFor({ state: "detached", timeout: 3_000 }), "the removed node is still listed");
+      return "removed";
+    });
   },
 
   async talk(page, step) {
+    await step("open a goal conversation, then switch to the keeper's ordinary conversation", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const phone = page.viewportSize().width <= 900;
+      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
+      const list = page.getByTestId("goal-list");
+      await list.getByLabel("Pesk 목표만 보기").click();
+      const row = list.locator('[data-goal="G1"] a'), before = page.url();
+      await row.focus();
+      await page.keyboard.down("Space");
+      await list.getByTestId("goal-solo").getByText("릴리스 노트 정리", { exact: true }).waitFor();
+      await page.keyboard.up("Space");
+      await list.getByTestId("goal-solo").waitFor({ state: "detached" });
+      check(page.url() === before, "releasing the goal preview navigated away");
+      await row.click();
+      const thread = page.getByTestId("goal-thread");
+      await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
+      check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
+      await thread.locator("textarea").fill("Release draft");
+      await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
+      check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
+      return new URL(page.url()).hash;
+    });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
       const goal = page.getByTestId("screen-goal");
@@ -921,6 +1398,25 @@ const drivers = {
       await page.getByTestId("screen-goal").getByTestId("item-chat").click();
       await page.getByTestId("agent-talk").waitFor();
       return new URL(page.url()).hash;
+    });
+    await step("a to-do another agent prepared: its face on the row, its record on the open row and the detail, nothing on a plain to-do (lina#60)", async () => {
+      await openApp(page, "#/todos", "&todos=prepared");
+      const scene = await page.evaluate(() => window.__linaScene), name = (id) => scene.agents.agents.find((a) => a.id === id).name;
+      const desk = scene.rows.find((row) => row.id === "T16"), run = scene.rows.find((row) => row.id === "T17").todo.prepared.results.run;
+      const row = page.locator('[data-testid=todo-row][data-id="T16"]');
+      check(await row.getByTestId("todo-assigned").getAttribute("aria-label") === `${name(desk.todo.assignedAgent)} 맡음`, "the row has no assigned face");
+      check(await page.locator('[data-testid=todo-row][data-id="T3"]').locator("[data-testid=todo-assigned], [data-testid=prepared]").count() === 0, "a plain to-do draws more");
+      await row.locator(".row-button").click();
+      const open = row.getByTestId("todo-open").getByTestId("prepared");
+      check((await open.innerText()).includes("남은 일 · 계약금 결제"), "the open row has no needs line");
+      check(await open.getByRole("link", { name: "quote.pdf" }).getAttribute("href") === "#/desk/inbox/quote.pdf", "the Desk link is wrong");
+      await openApp(page, "#/items/T17", "&todos=prepared");
+      const box = page.getByTestId("item-prepared");
+      await box.getByRole("link", { name: "contract.pdf" }).click();
+      check(new URL(page.url()).hash === `#/runs/${run}/contract.pdf`, "the run's file opened " + new URL(page.url()).hash);
+      await openApp(page, "#/items/T3", "&todos=prepared");
+      check(await page.getByTestId("item-prepared").count() === 0, "a plain to-do has a 준비 box");
+      return "T16 desk quote.pdf; T17 run " + run + "/contract.pdf; T3 none";
     });
   },
 
@@ -951,7 +1447,7 @@ const drivers = {
       await step("the split view shows the sidebar, the 할 일 list and a goal's panel side by side", async () => {
         await openApp(page, "#/todos");
         await firstGoal().click();
-        await page.getByTestId("todo-panel").waitFor();
+        await page.getByTestId("detail-frame").getByTestId("todo-panel").waitFor();
         check(await page.getByRole("navigation", { name: "메뉴" }).isVisible(), "no sidebar");
         check((await page.getByTestId("screen-todos").isVisible()) && (await page.getByTestId("todo-panel").isVisible()), "the list and the panel do not show together");
         return new URL(page.url()).hash;
@@ -979,7 +1475,9 @@ const drivers = {
       check(back === "대화", "back reads " + back);
       await firstGoal().click();
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="));
-      await page.getByTestId("screen-goal").getByRole("link").first().click();
+      const goal = page.getByTestId("detail-frame").getByTestId("screen-goal");
+      await goal.getByRole("link").first().click();
+      await page.getByTestId("screen-item").waitFor();
       await page.getByTestId("detail-frame").waitFor();
       // The detail is the one frame, a sheet over the list (lina-app#142): the list keeps its title and its back.
       const frame = await page.getByTestId("detail-frame").getAttribute("data-frame");
@@ -1003,7 +1501,8 @@ const drivers = {
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="), null, { timeout: 2000 }).catch(() => {});
       const hash = new URL(page.url()).hash;
       check(hash.startsWith("#/todos?detail="), "a tap at y " + y + " landed on " + JSON.stringify(hit) + " and left " + hash);
-      check((await page.getByTestId("detail-frame").count()) === 0, "the sheet is still drawn after the tap");
+      await frame.getByTestId("screen-goal").waitFor();
+      check((await page.getByTestId("screen-item").count()) === 0, "the item is still drawn after the tap");
       return "tap at y " + y + " (strip " + top + "-" + sheet.y + ") on " + JSON.stringify(hit) + " closed the sheet";
     });
     await step("the browser back button restores the screen and its scroll", async () => {
@@ -1079,7 +1578,7 @@ const drivers = {
         })();
         results.push(["installed, from the middle", await tryIt(app, "#/todos", { x: 120, y: 400 }, { x: 320, y: 410 }), "#/todos"]);
         results.push(["installed, mostly vertical", await tryIt(app, "#/todos", { x: 6, y: 300 }, { x: 60, y: 600 }), "#/todos"]);
-        results.push(["installed, short", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
+        results.push(["installed, short and slow", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
         results.push(["installed, on the first screen", await tryIt(app, "#/", { x: 6, y: 400 }, { x: 200, y: 400 }), "#/"]);
         results.push(["browser tab, edge to the right", await tryIt(tab, "#/todos", { x: 6, y: 400 }, { x: 200, y: 410 }), "#/todos"]);
         const wrong = results.filter(([, got, want]) => got !== want);
@@ -1117,6 +1616,42 @@ const drivers = {
     });
   },
 
+  "notebook": async (page, step) => {
+    const side = page.getByTestId("side-panel");
+    const open = async () => {
+      await page.getByTestId("talk-panel").click();
+      await side.getByRole("button", { name: "실험 노트" }).click();
+      await side.getByRole("list", { name: "실험 노트" }).waitFor();
+      await settled(page);
+      if (await side.getAttribute("data-height") === "half") {
+        await finishAnimations(side);
+        await dragBy(page, page.getByTestId("side-grab"), 0, -300);
+        await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
+        await finishAnimations(side);
+      }
+    };
+    await step("read all three verdicts", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await open();
+      for (const label of ["유지", "버림", "진행 중"]) await side.getByText(label, { exact: true }).waitFor();
+      await page.screenshot({ path: path.join(evidenceRoot, "notebook", "ideas-" + page.viewportSize().width + ".png") });
+    });
+    await step("prepare a reopen request in the same chat", async () => {
+      await side.getByText("주간 묶음 발송").click();
+      await side.getByRole("button", { name: "다시 열기" }).click();
+      await side.waitFor({ state: "detached" });
+      const field = page.getByRole("textbox", { name: "메시지", exact: true });
+      check(/다시 열어 줘.*000000000002/.test(await field.inputValue()), "missing entry reference");
+    });
+    await step("read the prediction and both tries", async () => {
+      await open();
+      await side.getByText("이미지 크기 줄이기").click();
+      await side.getByText("첫 화면 2초 이내").waitFor();
+      const tries = await side.getByRole("listitem").allTextContents();
+      check(tries.length === 2 && tries[0].includes("첫 화면 3초") && tries[1].includes("새 압축 방식 지원") && tries[1].includes("첫 화면 2초"), "unexpected evidence");
+      await settled(page);
+    });
+  },
   "talk-tab": async (page, step) => {
     const wide = page.viewportSize().width >= 900;
     const box = () => page.getByTestId("agent-talk");
@@ -1129,6 +1664,27 @@ const drivers = {
       else check((await box().count()) === 0, "a phone's first screen draws a chat");
       return `${new URL(page.url()).search}; ${await agentsList.getByRole("link").count()} agents; ${wide ? "chat open" : "no chat"}`;
     });
+    await step("search repeated chat text and open the oldest matching message", async () => {
+      await openApp(page, "#/talk/ag-1", "&chat=long");
+      const first = box().getByTestId("talk-mine").first();
+      const phrase = await text(first.locator(".talk-bubble"));
+      await openApp(page, "#/talk", "&chat=long");
+      await page.getByTestId("chat-search").click();
+      const palette = page.getByTestId("search-palette");
+      await palette.getByRole("textbox").fill(phrase);
+      const hits = palette.locator('[data-kind="talk"]');
+      await hits.nth(1).waitFor();
+      await hits.last().click();
+      await first.locator(".talk-bubble").waitFor();
+      await settled(page);
+      await page.waitForFunction(() => {
+        const first = document.querySelector('[data-testid="talk-mine"]');
+        if (!first?.hasAttribute("data-search-hit")) return false;
+        const { top, bottom } = first.getBoundingClientRect();
+        return top >= 0 && bottom <= document.querySelector(".agent-talk-form").getBoundingClientRect().top;
+      }, null, { timeout: 5_000 });
+      return "the first message is in view above the composer";
+    });
     await step("open an agent: the sidebar stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
       await agentsList.locator('a[href="#/talk/ag-4"]').click();
@@ -1137,12 +1693,33 @@ const drivers = {
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
       return "ag-4, no work panel, no sidebar";
     });
+    await step("preview a saved page and cancel without sending or changing the earlier draft", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const field = box().getByRole("textbox"), mine = box().getByTestId("talk-mine");
+      await mine.first().waitFor();
+      const before = await mine.count();
+      await field.fill("Earlier draft");
+      await box().getByTestId("talk-quote-open").click();
+      await box().getByTestId("talk-quote-option").first().click();
+      const origin = await text(box().getByTestId("talk-quote-origin"));
+      check(origin.includes("example.test") && (await field.inputValue()) === "", "the source and the question are not separate");
+      await field.fill("Which step comes first?");
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `talk-quote-${page.viewportSize().width}.png`) });
+      await box().getByTestId("talk-quote-cancel").click();
+      check((await field.inputValue()) === "Earlier draft" && (await mine.count()) === before, "cancel changed the draft or posted a message");
+      return origin;
+    });
     await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
       await openApp(page, "#/talk");
       const rows = page.locator("[data-testid^=nav-talk-]");
       await rows.first().waitFor();
       check((await rows.count()) === 3, "the agents listed: " + (await rows.count()));
       const row = (index) => page.getByTestId("nav-talk-" + index);
+      if (wide) {
+        const menu = page.getByRole("button", { name: "메뉴 펼치기", exact: true });
+        await menu.click();
+        check(await page.getByTestId("goal-list").isVisible(), "expanding the menu hid the goal list");
+      }
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
@@ -1206,7 +1783,7 @@ const drivers = {
       const groups = await box()
         .getByTestId("talk-group")
         .evaluateAll((all) => all.map((group) => ({ agent: group.classList.contains("is-agent"), marks: group.querySelectorAll(".mark").length, names: group.querySelectorAll("[data-testid=talk-name]").length, times: group.querySelectorAll("[data-testid=talk-time]").length })));
-      check(groups.every((group) => group.times === 1 && group.marks === (group.agent ? 1 : 0) && group.names === (group.agent ? 1 : 0)), "the groups read " + JSON.stringify(groups));
+      check(groups.every((group) => [group.times, group.marks, group.names].every((count) => count === (group.agent ? 1 : 0))), "the groups read " + JSON.stringify(groups));
       const turns = await box().locator(".agent-talk-turns").innerText();
       for (const word of ["글 입력 대기", "보내는 중", "답하는 중"]) check(!turns.includes(word), "the window reads " + word);
       const send = box().getByRole("button", { name: "보내기", exact: true });
@@ -1331,14 +1908,13 @@ const drivers = {
         }
       });
     }
-    await step("pictures: an agent with avatar: true draws its picture in the bar; a picture that fails leaves the letter circle at the same size", async () => {
-      // The synthetic scene's first agent has avatar: true; the core's route (lina#738) is served here, then made to fail.
+    await step("a private picture fills the mark and a missing one leaves the initial on the saved colour at the same size", async () => {
       // Its own context with the service worker blocked: the app's worker passes reads past page.route.
       const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
       try {
         const own = await context.newPage();
         await serveScene(own, {}, (source) => {
-          source.scene.agents.agents[0].avatar = true;
+          source.scene.agents.agents[0].color = "#f0f0f0";
         });
         let answer = "picture";
         const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#7c4dff"/></svg>';
@@ -1357,11 +1933,12 @@ const drivers = {
         const fallback = await mark.boundingBox();
         const letter = await text(mark);
         check(letter.length === 1, "the fallback circle reads " + JSON.stringify(letter));
+        check(await mark.evaluate((node) => getComputedStyle(node).backgroundColor === "rgb(240, 240, 240)" && getComputedStyle(node).color === "rgb(0, 0, 0)"), "the initial lacks contrast on the saved colour");
         check(Math.round(shown.width) === Math.round(fallback.width) && Math.round(shown.height) === Math.round(fallback.height), "the mark changed size: " + JSON.stringify([shown, fallback]));
         await own.goto("about:blank");
         await own.goto("/app/#/talk/ag-2");
         await mark.waitFor();
-        check((await mark.locator("img").count()) === 0, "an agent with no picture asked for one");
+        check((await mark.locator("img").count()) === 0, "an agent with no picture shows an image");
         return "picture " + Math.round(shown.width) + " px, fallback " + JSON.stringify(letter) + " " + Math.round(fallback.width) + " px";
       } finally {
         await context.close();
@@ -1410,13 +1987,13 @@ const drivers = {
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
           await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity).map((animation) => animation.finished.catch(() => undefined))));
           const nodes = await page.evaluate(readTextLayers);
-          const failing = failingPairs(nodes).filter((pair) => !OPEN_CONTRAST.has(`${pair.text} on ${pair.surface}`));
+          const failing = failingPairs(nodes);
           check(nodes.length > 10 && failing.length === 0, `${colorScheme} ${hash}, ${nodes.length} texts: ` + failing.map((pair) => `${pair.where} ${pair.text} on ${pair.surface} ${pair.ratio}:1 < ${pair.needs}:1`).join("; "));
           seen.push(`${colorScheme} ${hash} ${nodes.length}`);
         }
       }
       await page.emulateMedia({ colorScheme: "light" });
-      return seen.join(", ") + " texts, none under but the open pairs";
+      return seen.join(", ") + " texts, none under the minimum";
     });
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
     // lina#91: pictures and @ references. `&attached=demo` adds one earlier message of the owner with a picture and a reference.
@@ -1542,7 +2119,7 @@ const drivers = {
           title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, face: `${Math.round(face.width)}x${Math.round(face.height)}`, faceFirst: status.firstElementChild.classList.contains("mark"),
         };
       });
-      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "7px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
+      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "16px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
       check(look.padding === "13px 14px" && look.gap === 12 && look.title === "17px 600" && look.status === "14px" && look.face === "18x18" && look.faceFirst, "the row reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
@@ -1555,8 +2132,8 @@ const drivers = {
         const question = of("c-ask-1").querySelector(".item-card-mark");
         const ring = (id) => {
           const svg = of(id).querySelector(".item-card-ring");
-          const fill = svg.querySelector(".item-card-ring-fill");
-          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : style(svg.querySelector(".item-card-ring-track")).strokeWidth, colour: fill ? style(fill).stroke : null };
+          const fill = svg.querySelector(".item-card-ring-fill"), track = svg.querySelector(".item-card-ring-track");
+          return { size: `${Math.round(box(svg).width)}x${Math.round(box(svg).height)}`, part: fill ? Number(fill.getAttribute("stroke-dasharray").split(" ")[0]) : 0, stroke: fill ? style(fill).strokeWidth : track ? style(track).strokeWidth : null, colour: fill ? style(fill).stroke : null, circle: Boolean(track), dash: Boolean(svg.querySelector(".item-card-ring-dash")), name: svg.getAttribute("role") === "img" ? svg.getAttribute("aria-label") : null };
         };
         const faces = [...document.querySelectorAll("[data-testid=agent-talk] .talk-card")].map((node) => node.innerText.replace(/\s+/g, " ").trim());
         return {
@@ -1566,17 +2143,23 @@ const drivers = {
           G6: ring("G6"), G7: ring("G7"), G8: ring("G8"),
           G8status: of("G8").querySelector(".item-card-status > .one-line").innerText.trim(),
           G9: { check: of("G9").querySelector(".item-card-mark").classList.contains("is-done"), size: Math.round(box(of("G9").querySelector(".item-card-mark")).width), struck: style(of("G9").querySelector(".item-card-title")).textDecorationLine, file: of("G9").querySelector(".item-card-file")?.innerText.trim(), divider: `${style(of("G9").querySelector(".item-card-file")).borderTopWidth} ${style(of("G9").querySelector(".item-card-file")).borderTopStyle}` },
-          goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(/\s+/g, " ").trim()),
+          goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(of(id).querySelector(".item-card-spend")?.innerText ?? "", "").replace(/\s+/g, " ").trim()),
           chevrons: document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron").length,
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
       });
       check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "26x26" && marks.checkbox.border === "2px solid" && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
       check(marks.question.tag !== "BUTTON" && marks.question.size === "26x26" && marks.question.border === "2px dashed" && !marks.question.focusable, "the question's mark is " + JSON.stringify(marks.question));
-      check(marks.G6.size === "28x28" && marks.G6.part === 0 && marks.G6.stroke === "4px", "the goal before its plan has the ring " + JSON.stringify(marks.G6));
+      check(marks.G6.size === "28x28" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
+      check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "4px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
       check(marks.G9.check && marks.G9.size === 26 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.divider === "1px solid", "the done goal is " + JSON.stringify(marks.G9));
+      const spend = card("G7").getByTestId("item-card-spend");
+      check((await spend.textContent()) === "예산 50 · 사용 12 · 남음 38 · 앨범", "missing goal budget or result");
+      const result = spend.getByRole("link", { name: "앨범" });
+      check(await result.getAttribute("href") === "https://example.org/album", "wrong result address");
+      await result.click({ trial: true });
       check(marks.goalFaces.every((face) => !/\d/.test(face.replace(/\.pdf$/, ""))), "a goal's card shows a number: " + JSON.stringify(marks.goalFaces));
       check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
@@ -1666,7 +2249,7 @@ const drivers = {
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
     await step("tap a goal's title: its detail opens in the agent's sidebar, and the browser's back closes it", async () => {
-      await card("G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
+      await card("G7").getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
       await page.waitForFunction(() => location.hash === "#/talk/ag-1/items/G7");
       await page.getByTestId("side-panel").getByTestId("side-title").filter({ hasText: "목표" }).waitFor();
       await page.goBack();
@@ -1678,10 +2261,66 @@ const drivers = {
       await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
       await page.waitForFunction(() => /^#\/talk\/ag-1\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
       const opened = await page.evaluate(() => location.hash);
-      await page.getByTestId("side-panel").getByTestId("screen-file").getByText("이사 체크리스트.pdf").first().waitFor();
+      const file = page.getByTestId("side-panel").getByTestId("screen-file");
+      await file.getByText("이사 체크리스트.pdf").first().waitFor();
+      await file.locator("canvas").waitFor();
+      await page.screenshot({ path: path.join(evidenceRoot, "item-card", `pdf-${page.viewportSize().width}.png`) });
       await page.goBack();
       await card("G9").waitFor();
       return decodeURIComponent(opened);
+    });
+    const results = page.getByTestId("item-results"), panel = page.getByTestId("side-panel"), width = page.viewportSize().width;
+    const capture = (view) => page.screenshot({ path: path.join(evidenceRoot, "item-card", `${view}-${width}.png`) });
+    await step("open the goal's work record and read the pull request row and the missing image", async () => {
+      await card("G9").getByRole("button", { name: "이사 체크리스트", exact: true }).click();
+      const pull = results.getByTestId("result-pull");
+      check((await pull.innerText()).replace(/\s+/g, " ").trim() === "PR lina/k-204", "the pull request row does not read PR and its branch");
+      check(await pull.locator("a").count() === 0 && !(await results.innerText()).includes("/forge/pulls"), "the core's pull request path is shown or linked");
+      // A row reads its file once it scrolls into view; at 390 the sheet shows the first rows only, so scroll as a person would.
+      const gone = results.getByRole("listitem").filter({ hasText: "이삿짐 사진.png" });
+      await gone.scrollIntoViewIfNeeded();
+      await gone.getByText("찾을 수 없음").waitFor();
+      check(await gone.locator("a").count() === 0, "the missing image is still a link");
+      const thumbnail = results.getByRole("link", { name: "짐 배치도.png" });
+      await thumbnail.scrollIntoViewIfNeeded();
+      const image = thumbnail.locator("img");
+      await image.evaluate((img) => img.decode());
+      const dimensions = await image.evaluate((img) => [img.width, img.naturalWidth]);
+      check(dimensions[0] < dimensions[1] && dimensions[1] === 1600, "the thumbnail lost the original size");
+      await capture("results");
+      return JSON.stringify(dimensions);
+    });
+    await step("open the full image, move to the next image and return directly to the list", async () => {
+      await results.getByRole("link", { name: "짐 배치도.png" }).click();
+      const image = panel.getByRole("img", { name: "짐 배치도.png" });
+      await image.evaluate((img) => img.decode());
+      const dimensions = await image.evaluate((img) => [img.width, img.naturalWidth, img.parentElement.clientWidth]);
+      check(dimensions[0] > 84 && dimensions[0] <= dimensions[2] && dimensions[1] === 1600, "wrong image size");
+      if (width === 390) {
+        const session = await page.context().newCDPSession(page);
+        const box = await image.boundingBox();
+        const swipe = (type, dx) => session.send("Input.dispatchTouchEvent", { type, touchPoints: dx ? [{ x: box.x + dx, y: box.y + box.height / 2 }] : [] });
+        try { await swipe("touchStart", 240); await swipe("touchMove", 100); await swipe("touchEnd", 0); } finally { await session.detach(); }
+      } else await panel.getByRole("button", { name: "다음 그림" }).click();
+      await panel.getByRole("img", { name: "이사 경로.png" }).evaluate((img) => img.decode());
+      await capture("image");
+      await panel.getByTestId("side-back").click();
+      await results.waitFor();
+      return JSON.stringify(dimensions);
+    });
+    await step("read the markdown document and handle an expired preview", async () => {
+      await results.getByRole("link", { name: "이사 메모.md" }).click();
+      await panel.getByText("전입 신고", { exact: true }).waitFor();
+      await capture("markdown");
+      await panel.getByTestId("side-back").click();
+      await page.context().route("**/app/unavailable-for-preview.md", (route) => route.fulfill({ status: 410 }));
+      const expired = page.waitForResponse((response) => response.url().endsWith("/app/unavailable-for-preview.md") && response.status() === 410);
+      await results.getByRole("link", { name: "견적 비교.md" }).click();
+      await expired;
+      await panel.getByText(/읽기 실패|찾을 수 없음/).waitFor();
+      await capture("expired");
+      await panel.getByTestId("side-close").click();
+      return "markdown table rendered, preview returned 410";
     });
     await step("read and tap the report row: document mark, conclusion, the agent's action; it opens the report", async () => {
       const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");
@@ -1698,7 +2337,10 @@ const drivers = {
       const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
       check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
       check(one.folded && two.folded && two.text.endsWith(" · 바다"), `the cards read ${one.text} and ${two.text}`);
-      return `${one.text} / ${two.text}; c-ask-3 still open`;
+      const options = card("c-ask-3").getByRole("group").getByRole("button");
+      check(await options.count() === 2 && await options.first().isEnabled() && await options.last().isEnabled(), "the question without a recommendation lost its options");
+      check(await page.getByRole("button", { name: "나머지는 추천대로" }).count() === 0, "the bulk button remains after the answers");
+      return `${one.text} / ${two.text}. Both options on c-ask-3 stay enabled. No bulk button remains.`;
     });
   },
 
@@ -1926,6 +2568,52 @@ const drivers = {
     });
   },
 
+  async search(page, step) {
+    const wide = page.viewportSize().width >= 900, palette = page.getByTestId("search-palette");
+    const find = async (query, expected) => {
+      await openApp(page, "");
+      const field = page.getByTestId("chat-search");
+      await field.waitFor({ state: "visible" });
+      if (wide) await page.keyboard.press("Meta+k"); else await field.click();
+      const input = palette.getByRole("textbox", { name: "검색" });
+      await input.waitFor({ state: "visible" });
+      check(await input.evaluate((el) => document.activeElement === el), "the search field has no focus");
+      await input.fill(query);
+      for (const [kind, title] of expected) {
+        const heading = palette.locator('[data-testid=work-group][data-kind="' + kind + '"]');
+        await heading.waitFor({ state: "visible" });
+        check((await heading.innerText()).trim(), "empty " + kind + " heading");
+        await row(kind, title).waitFor({ state: "visible" });
+      }
+      return palette.getByTestId("search-row").allInnerTexts();
+    };
+    const row = (kind, title) => palette.locator('[data-testid=search-row][data-kind="' + kind + '"]').filter({ hasText: title });
+    const backup = [["goal", "백업 주기 점검"], ["task", "백업: 지난 기록 살펴보기"], ["task", "백업: 복구 연습 준비하기"], ["result", "지난 한 달 기록을 살펴봄"], ["file", "백업 기록 요약"]];
+    for (const [query, kind, title, id] of [["백업", "task", "백업: 지난 기록 살펴보기", "k-105"], ["검색", "goal", "검색 속도 개선", "G5"], ["검색", "card", "자주 쓰는 검색어 열 개 확인 필요", "T12"], ["문구 확인", "todo", "공지 문구 확인", "T3"]]) {
+      await step("search for " + query + " and open the " + kind, async () => {
+        await find(query, [[kind, title]]);
+        await row(kind, title).click();
+        await palette.waitFor({ state: "detached" });
+        await page.waitForFunction((item) => location.hash.includes(item), id);
+        await page.getByTestId(kind === "goal" ? "screen-goal" : "screen-item").filter({ hasText: title }).waitFor({ state: "visible" });
+        return hashOf(page);
+      });
+    }
+    await step("check the groups for 백업", async () => (await find("백업", backup)).join(" / "));
+    await step("open the file 백업 기록 요약 and go back", async () => {
+      await find("기록 요", [["file", "백업 기록 요약"]]);
+      const before = await hashOf(page);
+      await row("file", "백업 기록 요약").click();
+      await palette.waitFor({ state: "detached" });
+      await page.waitForFunction((hash) => location.hash !== hash, before);
+      const opened = await hashOf(page);
+      await page.goBack();
+      await page.waitForFunction((hash) => location.hash === hash, before);
+      await page.getByTestId("chat-search").waitFor({ state: "visible" });
+      return opened + " -> " + before;
+    });
+  },
+
   async install(page, step) {
     await step("open the app", async () => {
       await openApp(page, "#/");
@@ -1952,6 +2640,28 @@ const drivers = {
       await page.reload();
       await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active), null, { timeout: 15_000 });
       return "service worker active";
+    });
+  },
+  async "notifications-push"(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    for (const [form, hash] of [["the core's address", "#/talk/ag-1?card=G7"], ["the card alone", "#/talk?card=G7"]]) {
+      await step(`open ${form} ${hash}`, async () => {
+        await openApp(page, hash, "&cards=demo");
+        await waitHash(page, "#/talk/ag-1?card=G7", `${hash} did not open ag-1's chat at G7: ${hashOf(page)}`);
+        const card = page.locator('.agent-talk [data-testid=item-card][data-item="G7"]');
+        await waitCheck(card.and(page.locator(".is-marked")).waitFor({ timeout: 5_000 }), "the card G7 is not marked");
+        const field = page.locator(".agent-talk-form textarea");
+        check(await field.isEditable(), "the write field is not editable");
+        if (wide) await waitCheck(page.waitForFunction(() => document.activeElement?.matches(".agent-talk-form textarea"), null, { timeout: 3_000 }), "the write field has no focus");
+        return `${hashOf(page)}, card marked, field ${wide ? "focused" : "editable"}`;
+      });
+    }
+    await step("open the first row of what waits", async () => {
+      await openApp(page, "#/todos?at=first");
+      await waitHash(page, "#/todos", `the list kept ${hashOf(page)}`);
+      const focused = await page.evaluate(() => document.activeElement === document.querySelector("[data-testid=screen-todos] .todo-row .row-button"));
+      check(focused, "the first row has no focus");
+      return "#/todos, first row focused";
     });
   },
 };

@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use lina_core::artifacts;
-use lina_core::goals::node_tools::Tool;
+use lina_core::goals::node_tools::{SHELL, Tool};
 use lina_core::goals::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
@@ -19,6 +19,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::process::{ChildStdout, Command};
 use uuid::Uuid;
 
+use crate::answers::Answers;
 use crate::disk;
 use crate::drive::Group;
 use crate::fetch;
@@ -73,6 +74,19 @@ impl Dir {
         Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
     }
 
+    pub fn entries(&self) -> io::Result<at::Dir> {
+        Ok(at::Dir::read_from(&self.0)?)
+    }
+
+    pub fn open_child(&self, name: &str) -> io::Result<Self> {
+        Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
+    }
+
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
+    }
+
     pub fn read(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         match at::openat(&self.0, name.as_ref(), flags, Mode::empty()) {
@@ -103,12 +117,28 @@ impl Dir {
         at::renameat(&self.0, &tmp, &self.0, name.as_ref()).map_err(Into::into)
     }
 
+    pub fn symlink(&self, from: &Path, name: &OsStr) -> io::Result<()> {
+        Ok(at::symlinkat(from, &self.0, name)?)
+    }
+
     pub fn link(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<()> {
         match at::linkat(CWD, from, &self.0, name.as_ref(), AtFlags::empty()) {
             Ok(()) | Err(Errno::EXIST) => Ok(()),
             Err(Errno::XDEV) => self.write(name, &fs::read(from)?),
             Err(e) => Err(e.into()),
         }
+    }
+
+    pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        let stat = at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if at::FileType::from_raw_mode(stat.st_mode) != at::FileType::RegularFile {
+            return Err(io::Error::other("expected a regular workspace file"));
+        }
+        at::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
+    }
+
+    pub fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
+        at::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
     }
 
     pub fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
@@ -136,12 +166,22 @@ impl Dir {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
+    #[error("worker restoration failed")]
+    Restore(lina_core::goals::resume::Failure),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("git {0} failed")]
     Git(String),
     #[error("the tool {0:?} is not on this machine")]
     Missing(String),
+    #[error("the branch {0} is not on origin; the person pushes it before handing it back")]
+    NotPushed(String),
+    #[error(
+        "the branch {branch} is not on origin at {at}, the commit the person handed it back at"
+    )]
+    NotHanded { branch: String, at: String },
+    #[error("the core did not give the branch back: the run's claim answers nothing any more")]
+    NotGiven,
 }
 
 pub struct Folder {
@@ -156,12 +196,14 @@ pub struct Checkout {
     branch: String,
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
     repo: String,
+    excludes: Vec<u8>,
 }
 
 pub struct Prepared {
     pub continued: bool,
     pub checkout: Option<Checkout>,
     pub brief: String,
+    pub answers_path: PathBuf,
 }
 
 pub fn note(mut log: &File, line: impl Display) {
@@ -236,6 +278,15 @@ async fn read_git(dir: &Path, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+async fn ahead_of_origin(dir: &Path, rev: &str) -> Option<bool> {
+    read_git(
+        dir,
+        &["rev-list", "--count", rev, "--not", "--remotes=origin"],
+    )
+    .await
+    .map(|count| count != "0")
 }
 
 async fn origin_tips(dir: &Path, log: &File) -> io::Result<String> {
@@ -445,7 +496,7 @@ impl Folder {
         ]
     }
 
-    pub async fn prepare(&self, given: &Given, tool: &Tool, disk: u64) -> Result<Prepared, SetUp> {
+    pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -455,10 +506,31 @@ impl Folder {
             Some(repo) => {
                 let checkout = Checkout {
                     work: self.work.clone(),
-                    branch: format!("lina/{}", given.task),
+                    excludes: Vec::new(),
+                    branch: given
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| format!("lina/{}", given.task)),
                     repo: repo.clone(),
                 };
-                if continued && !checkout.follows(&self.log).await? {
+                if continued && given.branch_at.is_some() {
+                    note(
+                        &self.log,
+                        "the run of a hand-back starts from a new clone of the person's branch",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                } else if continued && !checkout.on_branch().await {
+                    note(
+                        &self.log,
+                        "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
+                    );
+                    fs::remove_dir_all(&self.work)?;
+                    continued = false;
+                } else if continued
+                    && given.pinned.is_none()
+                    && !checkout.follows(&self.log).await?
+                {
                     note(
                         &self.log,
                         "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
@@ -469,39 +541,99 @@ impl Folder {
                 if !continued {
                     let partial = self.root.join("work.partial");
                     let _ = disk::present(fs::remove_dir_all(&partial))?;
-                    checkout
-                        .make(&partial, given.base.as_deref(), &self.log)
-                        .await?;
+                    checkout.make(&partial, given, &self.log).await?;
                     fs::rename(&partial, &self.work)?;
+                }
+                if let Some(pin) = &given.pinned {
+                    let base = pin
+                        .checkout
+                        .as_deref()
+                        .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
+                    let head = self.revision().await?;
+                    if head != given.workspace_head.as_deref().unwrap_or(base) {
+                        return Err(SetUp::Git("different checkout".into()));
+                    }
+                    if head != base {
+                        git(
+                            &self.work,
+                            &self.log,
+                            "merge-base",
+                            &["--is-ancestor", base, &head],
+                        )
+                        .await?;
+                    }
                 }
                 exclude(&self.work, "/large/")?;
                 Some(checkout)
             }
         };
-        let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
-        write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
-        let mut brief = given.brief.clone();
-        if let Some(skills) = &given.skills {
-            brief.push_str(&skills::render(
-                &self.work,
-                tool,
-                skills,
-                checkout.is_some(),
-            )?);
+        Ok((continued, checkout))
+    }
+    pub async fn revision(&self) -> Result<String, SetUp> {
+        read_git(&self.work, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .ok_or_else(|| SetUp::Git("rev-parse HEAD".into()))
+    }
+    pub async fn prepare(
+        &self,
+        given: &Given,
+        (continued, mut checkout): (bool, Option<Checkout>),
+        tool: &Tool,
+        disk: u64,
+        in_container: bool,
+        answers: &Answers,
+    ) -> Result<Prepared, SetUp> {
+        // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
+        // again, so only a new run starts without one.
+        let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
+        if !resumed {
+            let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
         }
-        brief.push_str(&secrets::brief_note(&given.secrets));
-        brief.push_str(&fetch::brief_note(disk)?);
+        write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
+        let mut brief = given
+            .worker
+            .as_ref()
+            .map_or(&given.brief, |worker| &worker.brief)
+            .clone();
+        if tool.name != SHELL {
+            if given.worker.is_none()
+                && let Some(skills) = &given.skills
+            {
+                brief.push_str(&skills::render(
+                    &self.work,
+                    tool,
+                    skills,
+                    checkout.is_some(),
+                )?);
+            }
+            brief.push_str(&secrets::brief_note(&given.secrets));
+            brief.push_str(&fetch::brief_note(disk, in_container)?);
+            brief.push_str(&answers.brief_note());
+        }
+        if let Some(checkout) = &mut checkout {
+            checkout.excludes = Dir::open(&self.work, ".git/info")?
+                .read("exclude")?
+                .unwrap_or_default();
+        }
         fs::write(self.root.join("brief.md"), &brief)?;
         Ok(Prepared {
             continued,
             checkout,
             brief,
+            answers_path: answers.path(),
         })
     }
 }
 
 impl Checkout {
-    async fn make(&self, into: &Path, base: Option<&str>, log: &File) -> Result<(), SetUp> {
+    async fn on_branch(&self) -> bool {
+        read_git(&self.work, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .await
+            .as_deref()
+            == Some(self.branch.as_str())
+    }
+
+    async fn make(&self, into: &Path, given: &Given, log: &File) -> Result<(), SetUp> {
         fs::create_dir(into)?;
         git(
             into,
@@ -512,10 +644,25 @@ impl Checkout {
         .await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let has_pushed = read_git(into, &["rev-parse", "--verify", "--quiet", &pushed]).await;
-        let start = if has_pushed.is_some() {
+        if let Some(at) = &given.branch_at
+            && has_pushed.as_ref() != Some(at)
+        {
+            return Err(SetUp::NotHanded {
+                branch: self.branch.clone(),
+                at: at.clone(),
+            });
+        }
+        let start = if let Some(commit) = given.pinned.as_ref().and_then(|p| p.checkout.as_ref()) {
+            given.workspace_head.as_ref().unwrap_or(commit).clone()
+        } else if has_pushed.is_some() {
             format!("origin/{}", self.branch)
+        } else if given.branch_pushed {
+            return Err(SetUp::NotPushed(self.branch.clone()));
         } else {
-            base.map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
+            given
+                .base
+                .as_deref()
+                .map_or_else(|| "HEAD".to_owned(), |b| format!("origin/{b}"))
         };
         git(into, log, "checkout", &["-b", &self.branch, &start]).await?;
         let info = into.join(".git/info");
@@ -524,7 +671,7 @@ impl Checkout {
             .create(true)
             .append(true)
             .open(info.join("exclude"))?
-            .write_all(b"RESULT.md\nout/\n")?;
+            .write_all(b"RESULT.md\nPROGRESS.md\nout/\n")?;
         Ok(())
     }
 
@@ -548,27 +695,35 @@ impl Checkout {
         Ok(true)
     }
 
-    pub async fn push(&self, log: &File, secrets: &[Handed]) -> Option<Leak> {
+    /// Pushes the branch when it is ahead of origin, as the one commit `may` lets through (lina#600).
+    pub async fn push(
+        &self,
+        log: &File,
+        secrets: &[Handed],
+        may: impl AsyncFnOnce(&str) -> bool,
+    ) -> Option<Leak> {
         let seal = sealed(&self.work, &self.repo, log)
             .await
             .map_err(|e| note(log, e))
             .ok()?;
         let local = format!("refs/heads/{}", self.branch);
-        let ahead = read_git(
-            seal.dir(),
-            &["rev-list", "--count", &local, "--not", "--remotes=origin"],
-        )
-        .await;
-        if ahead.is_none_or(|c| c == "0") {
+        if ahead_of_origin(seal.dir(), &local).await != Some(true) {
             return None;
         }
-        let (pushed, tags) = if secrets.is_empty() {
-            (self.branch.clone(), None)
+        let (commit, tags) = if secrets.is_empty() {
+            let tip = format!("{local}^{{commit}}");
+            let Some(commit) =
+                read_git(seal.dir(), &["rev-parse", "--verify", "--quiet", &tip]).await
+            else {
+                note(log, "the push was not made: git rev-parse failed");
+                return None;
+            };
+            (commit, None)
         } else {
             match check_secrets(seal.dir(), &local, secrets, log).await {
                 Ok((_, Some(leak))) => return Some(leak),
                 // Push only the scanned commit and skip tags, which are not scanned.
-                Ok((commit, None)) => (format!("{commit}:{local}"), Some("--no-follow-tags")),
+                Ok((commit, None)) => (commit, Some("--no-follow-tags")),
                 Err(e) => {
                     note(
                         log,
@@ -578,6 +733,10 @@ impl Checkout {
                 }
             }
         };
+        if !may(commit.as_str()).await {
+            return None;
+        }
+        let pushed = format!("{commit}:{local}");
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
         if let Err(e) = git(seal.dir(), log, "push", &args).await {
             note(log, e);
@@ -587,6 +746,41 @@ impl Checkout {
             note(log, e);
         }
         None
+    }
+
+    pub async fn clean_at_push(&self, log: &File) -> Result<bool, SetUp> {
+        let seal = sealed(&self.work, &self.repo, log).await?;
+        let git_dir = seal.git_dir();
+        let Some(head) = seal::sha(&git_dir, "HEAD") else {
+            return Ok(false);
+        };
+        if seal::sha(&git_dir, &format!("refs/heads/{}", self.branch)).as_ref() != Some(&head) {
+            return Ok(false);
+        }
+        let on_origin = match seal::sha(&git_dir, &format!("refs/remotes/origin/{}", self.branch)) {
+            Some(pushed) => pushed == head,
+            None => ahead_of_origin(seal.dir(), "HEAD").await == Some(false),
+        };
+        if !on_origin {
+            return Ok(false);
+        }
+        fs::write(git_dir.join("info/exclude"), &self.excludes)?;
+        let out = wait_git_output(
+            command(seal.dir())
+                .arg("--work-tree")
+                .arg(fs::canonicalize(&self.work)?)
+                .args([
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=none",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn(),
+        )
+        .await?;
+        Ok(out.status.success() && out.stdout.is_empty())
     }
 
     pub fn pushed(&self) -> Option<String> {

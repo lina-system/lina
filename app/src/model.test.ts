@@ -5,7 +5,8 @@ import { Store } from "./data/store";
 import { storedCopy } from "./data/stored";
 import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel, cardTitle, goalCards, goalState, itemChoices, itemContext, restatesReason, stopReasonText, storedTitle, unseenAgents, wholeTitle } from "./model";
-import { cardOf, resultFile } from "./model/card";
+import { cardOf, resultFile, runLink } from "./model/card";
+import { approvalOf } from "./fixtures/approvals";
 import { deskNodes } from "./model/desk";
 import { foldReason, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./model/fold";
 import { buildRecordLists, readingOf, runningAgents, todoList, type AgentGoals } from "./model/items";
@@ -268,6 +269,12 @@ describe("todos, cards, goals, and agents", () => {
   const lapsed = makeTodo({ id: "lapsed", title: "어느 색으로 할까요?", todo: { options: ["빨강", "초록"] } });
   const answeredTodo = makeTodo({ id: "answered", title: lapsed.title, state: "done", on_person: false, todo: { options: ["빨강", "초록"], answer: "빨강", answered_by: "person" } });
   const bare = makeTodo({ id: "bare", title: "서류 확인" });
+  type M = AgentTalkHistory["messages"][number];
+  const q = (state: string, answer: string | null = null) => ({ options: ["빨강", "초록"], recommend: null, state, answer, answered_by: answer ? "person" : null, answered_at: null });
+  const parts = (messages: readonly unknown[], items: readonly Item[]) => {
+    const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id));
+    return threadOf([...lines], 300).flatMap((p) => (p.kind === "card" ? [`card:${p.line.ref.id}`] : p.kind === "asked" ? [`asked:${p.asked.answer ?? p.asked.state}`] : p.kind === "group" ? p.lines.map((l) => l.text) : []));
+  };
 
   test("agent-opened vs person to-dos: marks, groups, and inline lapsed card placement", () => {
     const rows = [own, agents, lapsed, bare];
@@ -283,12 +290,6 @@ describe("todos, cards, goals, and agents", () => {
       later: [["own", "todo"]],
     });
 
-    type M = AgentTalkHistory["messages"][number];
-    const q = (state: string, answer: string | null = null) => ({ options: ["빨강", "초록"], recommend: null, state, answer, answered_by: answer ? "person" : null, answered_at: null });
-    const parts = (messages: readonly unknown[], items: readonly Item[]) => {
-      const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id));
-      return threadOf([...lines], 300).flatMap((p) => (p.kind === "card" ? [`card:${p.line.ref.id}`] : p.kind === "asked" ? [`asked:${p.asked.answer ?? p.asked.state}`] : p.kind === "group" ? p.lines.map((l) => l.text) : []));
-    };
     const m1 = [
       { role: "user", content: "색 정해줘", timestamp: 100, id: "u1", state: "complete" },
       { role: "clarify", content: lapsed.title, timestamp: 101, id: "q1", question: q("unanswered") },
@@ -306,6 +307,32 @@ describe("todos, cards, goals, and agents", () => {
     const second = { ...lapsed, id: "lapsed-2" };
     expect(parts([ask(1, "unanswered"), card(2, lapsed.id), { role: "assistant", content: "하나", timestamp: 102, id: "a1" }, ask(4, "unanswered"), { role: "assistant", content: "둘", timestamp: 104, id: "a2" }, card(6, second.id)], [lapsed, second])).toEqual([`card:${lapsed.id}`, "하나", `card:${second.id}`, "둘"]);
     expect(parts([ask(1, "unanswered"), card(2, lapsed.id), { role: "assistant", content: "하나", timestamp: 102, id: "a1" }, ask(4, "unanswered")], [lapsed])).toEqual([`card:${lapsed.id}`, "하나", "asked:unanswered"]);
+  });
+
+  // The history lists an approval's card before the call's entry (lina#312), an approval kept before that the other way
+  // round, and a question's entry before its card.
+  test("a to-do's card and the entry of the call that asked it draw as one, in each order the history lists them (lina#551)", () => {
+    const approval = makeTodo({ id: "ap", title: "find -delete", todo: { options: ["approve", "reject"], judgement: true, approval: approvalOf("find-delete") } });
+    const ended = (open: TodoItem, answer: string) => makeTodo({ ...open, state: "done", on_person: false, todo: { ...open.todo, answer, answered_by: "person" } });
+    const card = (n: number, id: string) => ({ role: "assistant", content: "", timestamp: 100 + n, id: `m_c${n}`, ref: { kind: "item", id } });
+    const entry = (n: number, role: string, of: TodoItem, answer: string | null) => ({ role, content: of.title, timestamp: 100 + n, id: `call_${n}`, question: q(answer === null ? "unanswered" : "answered", answer), ...(of.todo.approval ? { target: of.todo.approval.target, words: of.todo.approval.words } : {}) });
+    const once = (role: string, open: TodoItem, answer: string, listed: (asked: unknown) => unknown[]) => {
+      expect(parts(listed(entry(2, role, open, null)), [open])).toEqual([`card:${open.id}`]);
+      expect(parts(listed(entry(2, role, open, answer)), [ended(open, answer)])).toEqual([`asked:${answer}`]);
+    };
+    once("approval", approval, "approve", (asked) => [card(1, approval.id), asked]);
+    once("approval", approval, "approve", (asked) => [asked, card(1, approval.id)]);
+    once("clarify", lapsed, "빨강", (asked) => [asked, card(1, lapsed.id)]);
+    // Two approvals under one rule's name: each card takes the entry that follows it, so the settled one stays settled.
+    const again = makeTodo({ ...approval, id: "ap-2" });
+    const twice = [card(1, approval.id), entry(2, "approval", approval, "reject"), { role: "assistant", content: "하지 않았어요.", timestamp: 103, id: "a1" }, card(4, again.id), entry(5, "approval", again, null)] as M[];
+    expect(parts(twice, [ended(approval, "reject"), again])).toEqual(["asked:reject", "하지 않았어요.", `card:${again.id}`]);
+    // The history is read after the answer and the item list before it: the approval's own entry settles its card.
+    expect(parts([card(1, approval.id), entry(2, "approval", approval, "approve")], [approval])).toEqual(["asked:approve"]);
+    // A to-do no call asked, open or done, keeps its card when a question of the same words is answered after it.
+    for (const told of [makeTodo({ id: "told", title: lapsed.title }), makeTodo({ id: "told", title: lapsed.title, state: "done", on_person: false, todo: { answer: "", answered_by: "person" } })]) {
+      expect(parts([card(1, told.id), entry(2, "clarify", lapsed, "빨강"), card(3, answeredTodo.id)], [told, answeredTodo])).toEqual([`card:${told.id}`, "asked:빨강"]);
+    }
   });
 
   test("goal-ask codes map to app labels everywhere", () => {
@@ -415,7 +442,7 @@ describe("todos, cards, goals, and agents", () => {
       expect(itemContext(m3.items, d1).startsWith(stored)).toBe(true);
     }
 
-    expect(cardOf(makeGoal({ state: "stuck", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요." }), ctx([])).status).toBe("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾고 있어요.");
+    expect(cardOf(makeGoal({ state: "stuck", line: "은행 파일이 안 열려 다른 내보내기를 찾는 중" }), ctx([])).status).toBe("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾는 중");
     expect(cardOf(makeGoal({ state: "stuck" }), ctx([])).status).toBe("문제 생김");
     expect(cardOf(makeGoal({ state: "stuck", detail: ["decide what is next"] }), ctx([])).status).toBe("문제 생김");
     expect(readingOf(makeGoal({ state: "waiting", goal: { waits: [{ kind: "todo", todo: "두 시간 확인" }] } }))).toEqual({ state: "waiting", reason: "decision" });
@@ -444,6 +471,22 @@ describe("todos, cards, goals, and agents", () => {
     expect(resultFile(g1, [g1, doneNoArt])).toBeNull();
     const doneArt = rf([makeRun({ run: "r1", attempt: 1, state: "rejected", artifacts: ["RESULT.md"], at: NOW + 1 }), makeRun({ run: "r2", attempt: 2, state: "proven", artifacts: ["notes.md"], at: NOW + 2 })]);
     expect(resultFile(doneArt, [doneArt])).toEqual({ run: "r2", name: "notes.md" });
+    const context = { rows: [doneArt], names: new Map<string, string>(), today: "", ticked: false };
+    expect(cardOf({ ...doneArt, state: "done" }, context).file).toEqual({ run: "r2", name: "notes.md" });
+    expect(cardOf({ ...doneArt, state: "running" }, context).file).toBeNull();
+    expect(cardOf(makeTodo({ task_id: doneArt.id, state: "done" }), context).file).toEqual({ run: "r2", name: "notes.md" });
+  });
+
+  test("a run's pull request is another site by its host or the core's own by its branch, and nothing else", () => {
+    const branch = { repository: null, name: "lina/k-1", head: null, open_command: null };
+    const pull = "/forge/pulls/0b9c1f4e-8f3a-4c2e-9d1b-7a6e5f4d3c2b";
+    expect(runLink({ pull_request: pull, branch })).toEqual({ kind: "pull", branch: "lina/k-1" });
+    expect(runLink({ pull_request: pull, branch: null })).toEqual({ kind: "pull", branch: null });
+    expect(runLink({ pull_request: "https://example.test/pull/7", branch })).toEqual({ kind: "site", href: "https://example.test/pull/7", site: "example.test" });
+    expect(runLink({ pull_request: "http://example.test/p", branch: null })?.kind).toBe("site");
+    for (const address of [null, "", "javascript:alert(1)", Object.assign(new URL("https://example.test/p"), { username: "u" }).href, "/forge/pulls/0B9C1F4E-8F3A-4C2E-9D1B-7A6E5F4D3C2B", "/forge/pulls/x", "/goals/items"]) {
+      expect(runLink({ pull_request: address, branch })).toBeNull();
+    }
   });
 
   test("a stored title names the card, a stopped child stops the goal, and a retry keeps the goal's start", () => {
@@ -475,5 +518,33 @@ describe("todos, cards, goals, and agents", () => {
     expect(goalState(folded, waiting)).toEqual({ state: "waiting", reason: null, stateSince: waiting.since });
     const retried = buildModel({ items: [goal, own], agents: [], failed: [] }, NOW);
     expect(goalState(retried, goal)).toEqual({ state: "in_progress", reason: null, stateSince: goalSince });
+  });
+});
+
+describe("what a run and a goal's count say", () => {
+  test("a checked run reads 검증 중 and a delivered run that nothing checked reads 검증 안 됨, in the reading and the history", () => {
+    const task = (state: Run["state"], fields: Partial<Omit<TaskItem, "task">> = {}) => makeTask({ ...fields, task: { runs: [makeRun({ state: "rejected" }), makeRun({ attempt: 2, state })] } });
+    expect(readingOf(task("checking"))).toEqual({ state: "in_progress", reason: "verifying" });
+    expect(readingOf(task("unverified"))).toEqual({ state: "in_progress", reason: "unchecked" });
+    // With no active run the record reads the task waiting; an open to-do on it, a stop and a retry keep their own reading.
+    expect(readingOf(task("unverified", { state: "waiting" }))).toEqual({ state: "waiting", reason: "unchecked" });
+    expect(readingOf(task("unverified", { state: "waiting", detail: ["보낼까요?"] })).reason).not.toBe("unchecked");
+    expect(readingOf(task("unverified", { state: "stopped" }))).toEqual({ state: "stopped", reason: null });
+    expect(readingOf(task("queued"))).toEqual({ state: "planned", reason: "queued" });
+    expect(stateLabel("in_progress", "verifying")).toBe("검증 중");
+    expect(stateLabel("in_progress", "unchecked")).toBe("검증 안 됨");
+    const runs = (state: Run["state"]) => story(task(state), []).history.filter((l) => l.kind === "run").map((l) => l.text);
+    expect(runs("checking").at(-1)).toBe("검증 중");
+    expect(runs("unverified").at(-1)).toBe("검증 안 됨");
+  });
+
+  test("a goal with no count shows no part, and a counted 0 shows an empty ring", () => {
+    const ring = (tasks_verified: number | null, tasks_planned: number | null) => cardOf(makeGoal({ goal: { tasks_verified, tasks_planned } }), ctx([])).mark;
+    expect(ring(null, null)).toEqual({ kind: "ring", part: null });
+    expect(ring(0, 3)).toEqual({ kind: "ring", part: 0 });
+    expect(ring(3, 3)).toEqual({ kind: "ring", part: 1 });
+    // Read aloud: no count is 진행률 미상, a counted 0 is 0%, and a share never rounds to 0% or 100% unless it is one.
+    expect(W.progressUnknown).toBe("진행률 미상");
+    expect([0, 1 / 3, 1 / 300, 299 / 300, 1].map(W.progressPercent)).toEqual(["0%", "33%", "1%", "99%", "100%"]);
   });
 });

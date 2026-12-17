@@ -7,11 +7,48 @@ import { SEEN_KEY } from "./data/seen";
 import { nowSeconds } from "./data/source";
 import { Store } from "./data/store";
 import { APP_FIRST_LINE, SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
+import { approvalOf } from "./fixtures/approvals";
 import { generateScene, SYNTHETIC_SEED } from "./fixtures/synthetic";
 import { navigate } from "./router";
 import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLine } from "./screens/talk";
-import { FAKE_TIMERS, openApp, openGate, setWide, typeText } from "./test/helpers";
-import { W } from "./words";
+import { FAKE_TIMERS, makeTodo, openApp, openGate, setWide, typeText } from "./test/helpers";
+import { SEP, W } from "./words";
+
+test("choosing the same waiting question again returns to its card without adding history", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
+  const chat = within(view.getByTestId("agent-talk"));
+  const card = await waitFor(() => {
+    const item = chat.getAllByTestId("item-card").find((el) => el.dataset.item === "l-ask");
+    if (!item) throw new Error("Waiting question has not appeared");
+    return item;
+  });
+  const scroll = vi.fn();
+  Object.defineProperty(card, "scrollIntoView", { value: scroll });
+  const historyLength = window.history.length;
+  const waiting = within(chat.getByTestId("talk-waiting"));
+  for (const count of [1, 2]) {
+    fireEvent.click(waiting.getByRole("button", { expanded: false }));
+    fireEvent.click(waiting.getByRole("button", { name: "오래된 스냅숏은 얼마나 남길까요?" }));
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(count));
+    expect(window.history.length).toBe(historyLength);
+  }
+});
+
+test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
+  const chat = within(view.getByTestId("agent-talk"));
+  const summary = chat.getByTestId("talk-waiting");
+  fireEvent.click(within(summary).getByRole("button"));
+  expect(within(summary).getAllByRole("button").length).toBeGreaterThan(1);
+  const field = chat.getByRole("textbox", { name: W.talkField });
+  if (!(field instanceof HTMLTextAreaElement)) throw new Error("Expected a multiline composer");
+  typeText(field, "draft");
+  fireEvent.click(chat.getByTestId("choose-goal"));
+  fireEvent.click(within(chat.getByTestId("goal-options")).getAllByRole("button")[0]);
+  expect(chat.getByTestId("talk-target").textContent).toContain(W.sendTo);
+  expect(chat.getByRole("textbox")).toBe(field);
+  expect(field.value).toBe("draft");
+});
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -151,6 +188,34 @@ function scrollBox(el: HTMLElement, height: number, view: number) {
 }
 
 describe("talk chat window, scroll, markdown and pointing bubbles", () => {
+  test("phone chat follows a taller control area only while reading the latest message", async () => {
+    const observers = new Map<Element, Set<() => void>>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe(el: Element) {
+        if (!observers.has(el)) observers.set(el, new Set());
+        observers.get(el)!.add(this.resize);
+      }
+      disconnect() { for (const callbacks of observers.values()) callbacks.delete(this.resize); }
+    });
+    const view = await openApp("#/talk/ag-1/me", { wide: false });
+    const chat = view.getByTestId("agent-talk"), pane = chat.closest<HTMLElement>(".phone-main")!;
+    const box = scrollBox(pane, 2000, 400);
+    await within(chat).findByTestId("talk-reply");
+    const grow = () => {
+      box.grow(49);
+      for (const resize of observers.get(chat) ?? []) resize();
+    };
+    box.to(1600);
+    grow();
+    expect(box.top).toBe(1649);
+    box.to(300);
+    grow();
+    expect(box.top).toBe(300);
+    fireEvent.click(await within(chat).findByTestId("talk-jump"));
+    expect(box.top).toBe(1698);
+  });
+
   test("groups bubbles under dates, renders markdown for agent only, and keeps pointing bubbles plain", async () => {
     const at = new Date();
     at.setHours(23, 59, 30, 0);
@@ -164,8 +229,9 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     expect(groups[0].querySelector(".mark")).toBeNull();
     expect(groups[1].querySelectorAll(".mark")).toHaveLength(1);
     expect(groups[1].querySelector("[data-testid=talk-name]")?.textContent).toBe(v1.getByTestId("agent-talk-name").textContent);
-    expect(groups.map((g) => g.querySelectorAll("[data-testid=talk-time]").length)).toEqual([1, 1]);
-    expect(groups[1].querySelector("[data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
+    // The owner's message shows no time; the reply's time sits in its name row.
+    expect(groups.map((g) => g.querySelectorAll("[data-testid=talk-time]").length)).toEqual([0, 1]);
+    expect(groups[1].querySelector(".talk-by > [data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
     vi.useRealTimers();
     v1.unmount();
 
@@ -197,6 +263,167 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
       expect(v3.container.querySelectorAll("[data-testid=item-card][data-item=G6]")).toHaveLength(1);
       v3.unmount();
     }
+  });
+
+  test("a scroll to the first message shows the jump button even when the browser coalesces the initial scroll", async () => {
+    const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
+    const chat = view.getByTestId("agent-talk");
+    await within(chat).findByTestId("talk-dock");
+    const pane = chat.querySelector<HTMLElement>(".agent-talk-turns")!;
+    const box = scrollBox(pane, 2200, 800);
+    pane.scrollTop = 1400;
+    box.to(0);
+    const jump = await within(chat).findByTestId("talk-jump");
+    expect(box.top).toBe(0);
+    fireEvent.click(jump);
+    expect(box.top).toBe(1400);
+  });
+
+  test("returning during a send restores the older message when history follows the local turn", async () => {
+    const send = openGate(), history = openGate();
+    let returning = false;
+    class Delayed extends SyntheticSource {
+      override async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal) {
+        await send.promise;
+        return super.agentTalk(agent, body, signal);
+      }
+      override async agentTalkHistory(agent: string) {
+        if (returning && agent === "ag-1") await history.promise;
+        return super.agentTalkHistory(agent);
+      }
+    }
+    const view = await openApp("#/talk/ag-1", { source: new Delayed({ talk: "busy" }) });
+    const chat = () => view.getByTestId("agent-talk");
+    const pane = () => chat().querySelector<HTMLElement>(".agent-talk-turns")!;
+    const original = (await within(chat()).findByTestId("talk-mine")).textContent!;
+    const box = scrollBox(pane(), 2000, 500);
+    const field = within(chat()).getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    typeText(field, "추가로 확인해 주세요");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await within(chat()).findByText("추가로 확인해 주세요");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("ol.talk > li") || !this.textContent?.includes(original)) return new DOMRect();
+      return new DOMRect(0, (returning ? 320 : 180) - pane().scrollTop, 300, 80);
+    });
+    box.to(200);
+    const offset = () => within(chat()).getByText(original).closest("li")!.getBoundingClientRect().top;
+    const before = offset();
+    await within(chat()).findByTestId("talk-jump");
+    await act(async () => navigate("#/talk/ag-2"));
+    returning = true;
+    await act(async () => navigate("#/talk/ag-1"));
+    await within(chat()).findByText("추가로 확인해 주세요");
+    expect(within(chat()).queryByText(original)).toBeNull();
+    scrollBox(pane(), 2200, 500);
+    history.open();
+    await within(chat()).findByText(original);
+    expect(offset()).toBe(before);
+    await within(chat()).findByTestId("talk-jump");
+    view.unmount();
+    send.open();
+  });
+
+  async function returnToLocalReply(confirmed: boolean) {
+    const history = openGate(), finish = openGate(), source = new SyntheticSource();
+    const saved: AgentTalkHistory["messages"] = [];
+    const reply = "진행 상황을 정리하고 있어요. ".repeat(80).trim();
+    vi.spyOn(source, "agentTalk").mockImplementation(async (agent, body) => ({
+      ok: true,
+      events: (async function* () {
+        const timestamp = nowSeconds();
+        for (const frame of syntheticAgentTalkFrames(agent, talkText(body), timestamp)) {
+          if (frame.event === "talk.started" && frame.data.message_id) saved.push({ role: "user", id: frame.data.message_id, content: talkText(body), timestamp });
+          if (frame.event === "assistant.delta") continue;
+          if (frame.event === "assistant.completed") {
+            yield { ...frame, data: { ...frame.data, content: reply } };
+            await finish.promise;
+            saved.push({ role: "assistant", id: frame.data.message_id, content: `${reply} 완료`, timestamp });
+          } else yield frame;
+        }
+      })(),
+    }));
+    const view = await openApp("#/talk/ag-1", { source, wide: false });
+    const chat = () => within(view.getByTestId("agent-talk"));
+    const original = (await chat().findByTestId("talk-mine")).textContent!;
+    const pane = () => view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!;
+    const historyHeight = 1000, replyTop = 200, replyHeight = 1800;
+    const box = scrollBox(pane(), historyHeight + replyTop + replyHeight, 500);
+    const field = chat().getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    typeText(field, "진행 상황을 알려 주세요");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await chat().findByText(reply, {}, { timeout: 8000 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("ol.talk > li")) return new DOMRect();
+      const top = pane().scrollTop;
+      if (this.textContent?.includes(original)) return new DOMRect(0, -top, 300, historyHeight);
+      if (this.textContent?.includes(reply)) {
+        const above = chat().queryByText(original) ? historyHeight : 0;
+        return new DOMRect(0, above + replyTop - top, 300, replyHeight);
+      }
+      return new DOMRect();
+    });
+    const offset = () => chat().getByText(reply, { exact: false }).closest("li")!.getBoundingClientRect().top;
+    box.to(historyHeight + replyTop + 400);
+    await chat().findByTestId("talk-jump");
+    const before = offset();
+    await act(async () => navigate("#/talk/ag-2"));
+    if (confirmed) await act(async () => finish.open());
+    const read = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const result = await read(agent);
+      if (agent === "ag-1") {
+        await history.promise;
+        if (confirmed && result.kind === "data") result.data.messages.push(...saved);
+      }
+      return result;
+    });
+    const local = scrollBox(pane(), replyTop + replyHeight, 500);
+    await act(async () => navigate("#/talk/ag-1"));
+    await chat().findByText(reply);
+    expect(chat().queryByText(original)).toBeNull();
+    const loadHistory = async () => {
+      local.grow(historyHeight);
+      history.open();
+      await chat().findByText(original);
+      if (confirmed) await chat().findByText(`${reply} 완료`);
+    };
+    return { chat, pane, local, replyTop, before, offset, loadHistory, finish, source };
+  }
+
+  test.each([
+    { extra: 0, confirmed: false },
+    { extra: 120, confirmed: false },
+    { extra: 0, confirmed: true },
+  ])("phone preserves the reply after $extra px of scrolling, confirmed while away: $confirmed", async ({ extra, confirmed }) => {
+    const { chat, local, replyTop, before, offset, loadHistory, finish } = await returnToLocalReply(confirmed);
+    if (extra) local.to(replyTop - before + extra);
+    const expected = extra ? offset() : before;
+    await loadHistory();
+    expect(offset()).toBe(expected);
+    await chat().findByTestId("talk-jump");
+    finish.open();
+  });
+
+  test("sending a follow-up before history arrives keeps the phone at the new message", async () => {
+    const { chat, pane, local, loadHistory, finish, source } = await returnToLocalReply(false);
+    vi.mocked(source.agentTalk).mockImplementationOnce(async (agent, body) => ({
+      ok: true,
+      events: (async function* () {
+        await finish.promise;
+        yield* syntheticAgentTalkFrames(agent, talkText(body), nowSeconds());
+      })(),
+    }));
+    const field = chat().getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    const followUp = "남은 단계도 알려 주세요";
+    typeText(field, followUp);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await chat().findByText(followUp);
+    expect.soft(local.top).toBe(pane().scrollHeight - pane().clientHeight);
+    await loadHistory();
+    expect(chat().getAllByText(followUp)).toHaveLength(1);
+    expect(local.top).toBe(pane().scrollHeight - pane().clientHeight);
+    expect(chat().queryByTestId("talk-jump")).toBeNull();
+    finish.open();
   });
 
   test("scroll-up jump button counts new replies without pulling, and bottom stays pinned as lines grow", async () => {
@@ -378,6 +605,57 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     const folded = await liveView.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요? · 바다" });
     expect(folded.classList.contains("is-folded")).toBe(true);
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
+  });
+
+  test("an approval the history lists as its card and then its entry is drawn once, under its kind label, waiting and answered (lina#551)", async () => {
+    const approval = approvalOf("find-delete"), ID = "ap-once", RULE = "find -delete", LABEL = "처리하기";
+    // As the core lists a call at the approval floor: its card, which carries the turn's kind label (lina#522), then the
+    // call's entry (crates/lina-core/tests/talk/unanswered_card.rs).
+    class Asking extends SyntheticSource {
+      override async agentTalkHistory(agent: string) {
+        const res = await super.agentTalkHistory(agent), todo = this.scene.rows.find((row) => row.id === ID);
+        if (res.kind === "data" && todo?.kind === "todo") res.data.messages = [
+          saidMsg("u-1", "user", "폴더를 정리해 주세요"),
+          { id: "card-1", role: "assistant", content: "", timestamp: AT, ref: { kind: "item", id: ID }, kind_label: LABEL },
+          { ...askedMsg("call_1", "approval", RULE, ["approve", "reject"], null, todo.todo.answer), target: approval.target, code: "find_delete", words: approval.words },
+          saidMsg("a-1", "assistant", "물어봤어요."),
+        ];
+        return res;
+      }
+    }
+    const source = new Asking({ now: Math.floor(Date.now() / 1000) });
+    source.scene.rows.push(makeTodo({ id: ID, title: RULE, agent: "ag-1", since: source.scene.now, todo: { options: ["approve", "reject"], judgement: true, approval } }));
+    // Each part of the chat that draws the approval, with what it holds: a label counts only in the part of its card or line.
+    const drawn = (chat: HTMLElement) => [...chat.querySelectorAll(".talk-card, [data-testid=talk-dock]")]
+      .map((part) => [...part.querySelectorAll(`[data-testid=kind-label], [data-testid=item-card][data-item=${ID}], [data-testid=talk-answered]`)].map((el) => (el.matches("[data-testid=item-card]") ? "card" : el.textContent)))
+      .filter((held) => held.length);
+
+    const view = await openApp("#/talk/ag-1", { source }), chat = view.getByTestId("agent-talk");
+    const card = within(await within(chat).findByTestId("talk-dock")).getByTestId("item-card");
+    expect(drawn(chat)).toEqual([[LABEL, "card"]]);
+    fireEvent.click(within(card).getByRole("button", { name: W.approvalApprove }));
+    await waitFor(() => expect(within(chat).queryByTestId("talk-dock")).toBeNull());
+    expect(drawn(chat)).toHaveLength(1);
+    view.unmount();
+
+    // A reload: another read of everything the scene now holds.
+    const reopened = await openApp("#/talk/ag-1", { source: new Asking({ scene: source.scene }) });
+    await waitFor(() => expect(drawn(reopened.getByTestId("agent-talk"))).toEqual([[LABEL, `${approval.words.text}${SEP}${W.approvalApprove}`]]));
+  });
+
+  test("the agent sidebar keeps a completed goal after 50 newer completed to-dos", async () => {
+    const source = new SyntheticSource();
+    const { rows, now } = source.scene;
+    const goal = rows.find((row) => row.kind === "goal" && row.agent === "ag-1" && row.state === "done");
+    const todo = rows.find((row) => row.kind === "todo");
+    if (!goal || !todo) throw new Error("Missing goal or to-do");
+    for (let i = 0; i < 50; i++) {
+      rows.push({ ...todo, id: `recent-${i}`, agent: goal.agent, doer: null, on_person: false, state: "done", since: now - i });
+    }
+    const view = await openApp("#/talk/ag-1/me", { source });
+    const panel = within(await view.findByTestId("side-panel"));
+    const goals = within(await panel.findByRole("list", { name: W.goals }));
+    expect(await goals.findByText(goal.title)).toBeTruthy();
   });
 
   test("chat bar head, phone back, panel button, and avatar/letter mark", async () => {

@@ -13,62 +13,121 @@ macro_rules! str_enum {
     };
 }
 
+pub mod activity;
+mod acts;
+mod answers;
 mod artifact;
+pub mod assign;
+pub(crate) mod attempts;
+pub(crate) mod branch;
+pub mod check;
+pub mod delivery;
+pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
+mod evidence;
+mod fit;
+pub(crate) mod follow_up;
 mod goal;
+mod grounds;
 pub(crate) mod guidance;
+pub mod handoff;
+pub mod kit;
 pub mod node_tools;
+mod outward;
 mod plan;
+pub mod progress;
+mod pull_request;
 mod read;
+pub mod recovery;
+pub(crate) mod requests;
+pub mod resume;
 mod run;
 pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
+pub mod runtime;
 pub(crate) mod session;
+pub mod sizing;
+pub mod spend;
+mod stall;
 mod todo;
+pub(crate) mod transfer;
 pub mod verify;
+pub mod worker;
 
-pub(crate) use goal::goal_link;
+pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
+pub(crate) use run::Admission;
 
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
 use uuid::Uuid;
 
 use crate::events;
-use crate::store::{StoreError, Transaction};
+use crate::store::{AgentId, StoreError, Transaction};
 
+pub use acts::{
+    AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
+    act_key,
+};
+pub(crate) use artifact::artifacts_committed;
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
-    artifacts_after,
+    artifacts_after, result_keepers,
 };
-pub use drive::{go_ahead, show_held};
+pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
+pub(crate) use answers::unread as run_unread;
+pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
+pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
+pub(crate) use drive::shell_script;
+pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
+pub use evidence::{TodosChecked, todos_check};
+pub(crate) use goal::uncovered;
 pub use goal::{
-    AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
-    goal_area_by_person, goal_done, goal_done_by_person, goal_folders, goal_open, goal_rename,
-    goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
+    AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
+    StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,
+    goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
+    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open,
+    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_undo_done,
+    goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
-pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
+pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub use outward::{OutwardAct, outward_begin};
+pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
+pub use pull_request::{
+    Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest, Review, Reviewer, RunCheck,
+    RunHead, code_checking, merge_ready, merge_record, pull_request, pull_request_link,
+    pull_request_record,
+};
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
+pub(crate) use read::{item_for_board, items_with_contacts};
+pub(crate) use run::{
+    Availability, claim_queued, machine_can_take, recover_with_contacts, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
+};
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
-    run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
-    run_queue, run_renew, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
+    Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
+    run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
+    run_not_handed, run_note, run_notes_hand, run_queue, run_read, run_refused, run_renew,
+    run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
     runs_running, runs_with_skills, task_needs_set,
 };
+pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
-    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same,
-    Source, goal_busy, question_answered_before, question_wait, todo_answer, todo_answered_before,
-    todo_approval, todo_ask_again, todo_asked_in, todo_close, todo_default, todo_held, todo_line,
-    todo_open, todo_release, todo_reopen, todo_revise, todo_same, todo_show, todo_wait,
-    todos_default_due, todos_due, todos_idle, went_ahead,
+    Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
+    Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
+    todo_answered_before, todo_approval, todo_ask_again, todo_asked_in, todo_assign, todo_close,
+    todo_default, todo_held, todo_line, todo_open, todo_prepare, todo_release, todo_reopen,
+    todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
+    went_ahead,
 };
+pub(crate) use todo::{approved_mcp, todo_lock_reply};
 
 macro_rules! id_types {
     ($($name:ident $(($($extra:ident),+))?),* $(,)?) => {
@@ -87,12 +146,30 @@ str_enum!(enum Kind [Clone, Copy] {
     Task => "task",
     Run => "run",
     Todo => "todo",
+    Act => "act",
 });
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', $1, $2)";
 const TOUCH: &str = "UPDATE goals.goals SET changed_at = now(), wake_tries = 0 WHERE goal_id = $1";
+
+pub(crate) async fn report_image_add(
+    tx: &Transaction<'_>,
+    report: &str,
+    agent: &AgentId,
+    position: i32,
+    media: &str,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
+    const IMAGE: &str = "INSERT INTO goals.report_images (report_id, version, position, agent_id, media, bytes) VALUES ($1, 1, $2, $3, $4, $5)";
+    exec(
+        tx,
+        IMAGE,
+        &[&report, &position, &agent.as_str(), &media, &bytes],
+    )
+    .await
+}
 
 /// Writers queue here before any row write so they never deadlock on lock order and `seq` order is commit order.
 async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {

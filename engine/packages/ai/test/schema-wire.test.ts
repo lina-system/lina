@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import type { Tool } from "@oh-my-pi/pi-ai/types";
+import { type } from "@lina-engine/schema";
+import type { Tool } from "@lina-engine/ai/types";
 import {
 	adaptSchemaForStrict,
 	normalizeEmptySchemas,
 	stripSchemaDescriptions,
 	stripToolDescriptions,
 	toolWireSchema,
-} from "@oh-my-pi/pi-ai/utils/schema";
+} from "@lina-engine/ai/utils/schema";
 
 const object = (properties: Record<string, unknown>, extra = {}) => ({ type: "object", properties, ...extra });
 const tool = (parameters: unknown): Tool => ({ name: "schema", description: "tool annotation", parameters }) as Tool;
@@ -54,6 +54,15 @@ describe("tool schema normalization", () => {
 					anyOf: [true, string],
 				},
 			),
+		);
+	});
+
+	it("keeps the property map of a field named `properties` (#22536)", () => {
+		const closed = object({}, { additionalProperties: false });
+		const schema = object({ properties: closed, $defs: object({ properties: {} }) });
+		normalizeEmptySchemas(schema);
+		expect(schema).toEqual(
+			object({ properties: object({}, { additionalProperties: false }), $defs: object({ properties: true }) }),
 		);
 	});
 

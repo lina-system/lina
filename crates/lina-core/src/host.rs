@@ -8,7 +8,7 @@
 //! `.git` or `.ssh`, the core keeps a copy and writes a decision row whose undo handle names it (crate::permissions::keep, crate::permissions::decision). When the call's result line comes,
 //! the row records how the kept paths looked then, which an undo compares with.
 //!
-//! Each host tool call, and each call of the engine's own tools that became a card, has a row of `talk.tool_calls`
+//! Each host tool call and each engine call that opened a card or used a grant has a row of `talk.tool_calls`
 //! under the model's call id: the history reads its question from it (crate::talk::history) and the record of secret
 //! uses its agent (crate::permissions::secret_use). A row never says `writes`: the engine closes a cut-off call with a line
 //! of its own, so recovery (talk.recover_turns) must add none.
@@ -22,13 +22,17 @@ use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
 use crate::permissions::ask::todo::{self, Todo, content_version};
-use crate::permissions::ask::{Question, act_key, grant};
+use crate::permissions::ask::{Question, act_key};
 use crate::permissions::decision;
 use crate::permissions::floor;
-use crate::permissions::keep::{self, Place, Unkept};
+use crate::permissions::keep::{
+    self, Place, Unkept,
+    remote::{Operation, Outcome},
+};
 use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::kinds;
 use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
@@ -53,6 +57,14 @@ const UNKEPT: &str = "This call did not run: the core could not store its record
 const STAGE: &str =
     "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
     VALUES ($1, $2, $3, $4, 'staged', $5) ON CONFLICT DO NOTHING";
+
+const STAGE_APPROVED: &str = "INSERT INTO talk.tool_calls
+        (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+    VALUES ($1, CASE WHEN EXISTS (
+        SELECT FROM talk.tool_calls WHERE conversation_id = $1 AND call_id = $2 AND turn_id <> $4
+            AND question ->> 'version' = $6 AND question ->> 'kind' = 'approval'
+        ) THEN $2 || ':' || $4::uuid::text ELSE $2 END, $3, $4, 'staged', $5)
+    RETURNING call_id";
 
 /// What the call asked the person, with the content version its to-do is keyed by (crate::permissions::ask::todo::answered). A call
 /// of the engine's own tools has no row yet and gets one that is done: it did not run. The time is the statement's,
@@ -87,14 +99,19 @@ pub struct Host<'a> {
     pub scratch: Option<PathBuf>,
     /// The agent's role, whose skills are the ones the engine's tools may read.
     pub role: String,
-    /// Decision rows whose kept copies wait for their command's result line.
+    /// Granted calls and kept copies that await the engine's result line.
     pub settling: Mutex<Vec<Settling>>,
 }
 
 pub struct Settling {
     call: String,
-    decision: i64,
-    handle: keep::Handle,
+    pending: Pending,
+}
+
+enum Pending {
+    Granted(String),
+    Kept(i64, keep::Handle),
+    Remote(i64, decision::Remote),
 }
 
 impl Host<'_> {
@@ -106,26 +123,39 @@ impl Host<'_> {
             let is_error = result.get("error").is_some();
             return (self.tools.fit(&call.tool, result.to_string()), is_error);
         }
-        let staged = self
-            .scoped(async |tx| {
-                tx.execute(
-                    STAGE,
-                    &[
-                        &self.conversation,
-                        &call.call,
-                        &self.agent.as_str(),
-                        &self.turn,
-                        &call.tool,
-                    ],
-                )
-                .await?;
-                Ok(())
-            })
-            .await;
+        let arguments = Value::Object(call.arguments.clone());
+        let question = self.tools.question(&call.tool, &arguments);
+        let staged = match &question {
+            Some(q @ Question::Approval { .. }) => {
+                self.stage_or_ask(&call.call, &call.tool, &arguments, &[], q)
+                    .await
+            }
+            _ => {
+                self.scoped(async |tx| {
+                    tx.execute(
+                        STAGE,
+                        &[
+                            &self.conversation,
+                            &call.call,
+                            &self.agent.as_str(),
+                            &self.turn,
+                            &call.tool,
+                        ],
+                    )
+                    .await?;
+                    Ok(Some(call.call.clone()))
+                })
+                .await
+            }
+        };
         let result = match staged {
-            Ok(()) => {
-                let result = self.answer(call).await;
-                self.write(DONE, &[&self.conversation, &call.call, &self.turn])
+            Ok(None) => json!({"error": CARD}),
+            Ok(Some(record)) => {
+                let result = match question {
+                    Some(q @ Question::Clarify { .. }) => self.clarify(call, &arguments, &q).await,
+                    _ => self.tools.run(&call.tool, &arguments, &record).await,
+                };
+                self.write(DONE, &[&self.conversation, &record, &self.turn])
                     .await;
                 result
             }
@@ -137,11 +167,13 @@ impl Host<'_> {
 
     pub async fn close(&self) {
         self.write(UNKNOWN, &[&self.turn]).await;
-        let rest = std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
+        let mut rest =
+            std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
+        rest.retain(|s| !matches!(s.pending, Pending::Granted(_)));
         self.settle(rest).await;
     }
 
-    /// Records, for each command whose result `line` carries, how the paths it had kept look now that it has ended.
+    /// Records the engine's result and the final state of any paths the call changed.
     pub async fn ended(&self, line: &str) {
         if self
             .settling
@@ -171,13 +203,38 @@ impl Host<'_> {
 
     async fn settle(&self, due: Vec<Settling>) {
         for s in due {
-            let kept = self.home.join(keep::FOLDER);
-            let handle = s.handle.clone();
-            let after = tokio::task::spawn_blocking(move || keep::prints(&kept, &handle))
-                .await
-                .unwrap_or_default();
+            let (decision, after) = match s.pending {
+                Pending::Granted(record) => {
+                    self.write(DONE, &[&self.conversation, &record, &self.turn])
+                        .await;
+                    continue;
+                }
+                Pending::Kept(decision, handle) => {
+                    let kept = self.home.join(keep::FOLDER);
+                    let after = tokio::task::spawn_blocking(move || keep::prints(&kept, &handle))
+                        .await
+                        .unwrap_or_default();
+                    (decision, after)
+                }
+                Pending::Remote(decision, remote) => {
+                    let Some(Outcome::Finished { after }) = self
+                        .store
+                        .copies
+                        .call(
+                            crate::nodes::MachineId(remote.ssh_node),
+                            Operation::Finish {
+                                id: remote.snapshot,
+                            },
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    (decision, after)
+                }
+            };
             if let Err(error) = self
-                .scoped(async |tx| decision::settle(tx, s.decision, &after).await)
+                .scoped(async |tx| decision::settle(tx, decision, &after).await)
                 .await
             {
                 report(&error);
@@ -271,8 +328,7 @@ impl Host<'_> {
                     .expect("settling is never poisoned")
                     .push(Settling {
                         call: call.to_owned(),
-                        decision: id,
-                        handle,
+                        pending: Pending::Kept(id, handle),
                     });
                 Ok(())
             }
@@ -286,24 +342,91 @@ impl Host<'_> {
         }
     }
 
-    /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
-    /// server's tool, by the server's trust (crate::permissions::policy::served).
+    async fn remote_copy(
+        &self,
+        call: &str,
+        text: &str,
+        host: &str,
+        paths: Vec<String>,
+    ) -> Option<()> {
+        let machine = self
+            .store
+            .shared(async |tx| crate::nodes::ssh_machine(tx, host).await)
+            .await
+            .ok()??;
+        let user = host.rsplit_once('@').map(|(user, _)| user.to_owned());
+        let keep::Caps { files, bytes } = keep::remote::caps();
+        let Outcome::Kept { id, paths } = self
+            .store
+            .copies
+            .call(
+                machine,
+                Operation::Take {
+                    user,
+                    paths,
+                    files,
+                    bytes,
+                },
+            )
+            .await?
+        else {
+            return None;
+        };
+        if paths.is_empty() {
+            return None;
+        }
+        let remote = decision::Remote {
+            ssh_node: machine.0,
+            snapshot: id,
+            after: None,
+        };
+        let rules = command::asked_codes(text);
+        let decision = self
+            .scoped(async |tx| {
+                if crate::nodes::ssh_machine(tx, host).await? != Some(machine) {
+                    return Ok(None);
+                }
+                decision::kept_on_node(
+                    tx,
+                    self.agent,
+                    self.conversation,
+                    text,
+                    &rules,
+                    &remote,
+                    &paths,
+                )
+                .await
+                .map(Some)
+            })
+            .await
+            .map_err(|e| report(&e))
+            .ok()??;
+        self.settling
+            .lock()
+            .expect("settling is never poisoned")
+            .push(Settling {
+                call: call.to_owned(),
+                pending: Pending::Remote(decision, remote),
+            });
+        Some(())
+    }
+
     pub async fn ask(&self, ask: &Ask) -> Verdict {
-        // Only a command over `ssh` needs to know the person's own machines (lina#614).
-        let over_ssh = (ask.server.is_none() && ask.tool == "bash")
+        // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
+        let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))
-            .flatten()
-            .and_then(command::ssh_host);
-        let own = match over_ssh {
-            Some(_) => self
-                .store
+            .flatten();
+        let ssh = text.and_then(command::ssh);
+        let own = if ssh.is_some() || text.and_then(command::copy_host).is_some() {
+            self.store
                 .shared(async |tx| crate::nodes::own_hosts(tx).await)
                 .await
                 .unwrap_or_else(|error| {
                     report(&error);
                     Vec::new()
-                }),
-            None => Vec::new(),
+                })
+        } else {
+            Vec::new()
         };
         let roots = Roots {
             workdir: &self.workdir,
@@ -316,9 +439,36 @@ impl Host<'_> {
             Some(server) => policy::served(ask, server, &self.servers),
             None => policy::rule(ask, &roots),
         };
-        let text = (ask.server.is_none() && ask.tool == "bash")
-            .then(|| ask.arguments.get("command").and_then(Value::as_str))
-            .flatten();
+        if let (Some(text), Some((host, inner))) = (text, ssh)
+            && matches!(
+                &rule,
+                Rule::Allow
+                    | Rule::Card(Question::Approval {
+                        code: Some("unkept"),
+                        ..
+                    })
+            )
+        {
+            let paths = command::remote_paths(inner);
+            let joined = command::own_host(host, &own);
+            if paths.is_some() || (joined && !command::scope::read_only(inner)) {
+                if joined
+                    && let Some(paths) = paths
+                    && self
+                        .remote_copy(&ask.call, text, host, paths)
+                        .await
+                        .is_some()
+                {
+                    return Verdict::Allow;
+                }
+                return self
+                    .asked(
+                        ask,
+                        &policy::unkept_card(text, "the node could not keep the affected paths"),
+                    )
+                    .await;
+            }
+        }
         let question = match rule {
             Rule::Allow => None,
             Rule::Block(reason) => return Verdict::Block { reason },
@@ -383,11 +533,20 @@ impl Host<'_> {
         let args = Value::Object(ask.arguments.clone());
         let targets = ask.targets.as_deref().unwrap_or_default();
         match self
-            .granted(&ask.call, &ask.tool, &args, targets, question)
+            .stage_or_ask(&ask.call, &ask.tool, &args, targets, question)
             .await
         {
-            Ok(true) => Verdict::Allow,
-            Ok(false) => Verdict::Block {
+            Ok(Some(record)) => {
+                self.settling
+                    .lock()
+                    .expect("settling is never poisoned")
+                    .push(Settling {
+                        call: ask.call.clone(),
+                        pending: Pending::Granted(record),
+                    });
+                Verdict::Allow
+            }
+            Ok(None) => Verdict::Block {
                 reason: CARD.to_owned(),
             },
             Err(error) => {
@@ -412,36 +571,20 @@ impl Host<'_> {
         }
     }
 
-    async fn answer(&self, call: &Call) -> Value {
-        let arguments = Value::Object(call.arguments.clone());
-        match self.tools.question(&call.tool, &arguments) {
-            None => self.tools.run(&call.tool, &arguments, &call.call).await,
-            Some(q @ Question::Clarify { .. }) => {
-                let asked = self.scoped(async |tx| {
-                    let same = Todo::new(self.conversation, &call.tool, &arguments, &q);
-                    if let Some(answer) = todo::answered_before(tx, &same).await? {
-                        return Ok(Some(answer));
-                    }
-                    self.card(tx, &call.call, &call.tool, &arguments, &q)
-                        .await?;
-                    Ok(None)
-                });
-                match asked.await {
-                    Ok(Some(answer)) => json!({"answered": answer, "note": ANSWERED_BEFORE}),
-                    Ok(None) => json!({"asked": ASKED}),
-                    Err(error) => unkept(&error),
-                }
+    async fn clarify(&self, call: &Call, arguments: &Value, question: &Question) -> Value {
+        let asked = self.scoped(async |tx| {
+            let same = Todo::new(self.conversation, &call.tool, arguments, question);
+            if let Some(answer) = todo::answered_before(tx, &same).await? {
+                return Ok(Some(answer));
             }
-            Some(q @ Question::Approval { .. }) => {
-                match self
-                    .granted(&call.call, &call.tool, &arguments, &[], &q)
-                    .await
-                {
-                    Ok(true) => self.tools.run(&call.tool, &arguments, &call.call).await,
-                    Ok(false) => json!({"error": CARD}),
-                    Err(error) => unkept(&error),
-                }
-            }
+            self.card(tx, &call.call, &call.tool, arguments, question, None)
+                .await?;
+            Ok(None)
+        });
+        match asked.await {
+            Ok(Some(answer)) => json!({"answered": answer, "note": ANSWERED_BEFORE}),
+            Ok(None) => json!({"asked": ASKED}),
+            Err(error) => unkept(&error),
         }
     }
 
@@ -465,41 +608,54 @@ impl Host<'_> {
         }
     }
 
-    /// True when stored grants let the call through: one that lasts the conversation for each rule that asks about it
-    /// on its `ssh` machine, one for this call, or, off the approval floor, one a yes to a question about this act
-    /// gave (crate::permissions::ask::Act); either of the last two is used up. Else the call's card is opened, in the
-    /// same transaction.
-    async fn granted(
+    /// A card this opens on the approval floor carries the label of the pair the turn named, when it named one.
+    /// Naming a pair never lets a call through or skips its card.
+    async fn stage_or_ask(
         &self,
         call: &str,
         name: &str,
         arguments: &Value,
         targets: &[String],
         question: &Question,
-    ) -> Result<bool, StoreError> {
-        let version = content_version(name, arguments);
-        let summary = question.asked().what;
+    ) -> Result<Option<String>, StoreError> {
+        let exact = (content_version(name, arguments), question.asked().what);
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
+        let on_floor = floor::on_floor(question, command);
         let acts: Vec<(String, String)> = match command {
-            _ if floor::on_floor(question, command) => Vec::new(),
+            _ if on_floor => Vec::new(),
             Some(text) => vec![act_key("bash", text)],
             None => std::iter::once(act_key(name, ""))
                 .chain(targets.iter().map(|t| act_key(name, t)))
                 .collect(),
         };
         self.scoped(async |tx| {
-            if grant::take(tx, self.conversation, &version, &summary).await? {
-                return Ok(true);
-            }
-            for (key, what) in &acts {
-                if grant::take(tx, self.conversation, key, what).await? {
-                    return Ok(true);
+            for (key, what) in std::iter::once(&exact).chain(&acts) {
+                if crate::talk::approval::take(tx, self.conversation, key, what, None).await? {
+                    let row = tx
+                        .query_one(
+                            STAGE_APPROVED,
+                            &[
+                                &self.conversation,
+                                &call,
+                                &self.agent.as_str(),
+                                &self.turn,
+                                &name,
+                                &key,
+                            ],
+                        )
+                        .await?;
+                    return Ok(Some(row.get(0)));
                 }
             }
-            self.card(tx, call, name, arguments, question).await?;
-            Ok(false)
+            let label = match on_floor {
+                true => kinds::named_label(tx, self.turn).await?,
+                false => None,
+            };
+            self.card(tx, call, name, arguments, question, label.as_deref())
+                .await?;
+            Ok(None)
         })
         .await
     }
@@ -512,26 +668,48 @@ impl Host<'_> {
         name: &str,
         arguments: &Value,
         question: &Question,
+        label: Option<&str>,
     ) -> Result<(), StoreError> {
-        Todo::new(self.conversation, name, arguments, question)
-            .open(tx, self.agent, self.turn)
-            .await?;
-        let mut asked = json!(question.asked());
-        asked["version"] = json!(content_version(name, arguments));
-        tx.execute(
-            QUESTION,
-            &[
-                &self.conversation,
-                &call,
-                &self.agent.as_str(),
-                &self.turn,
-                &name,
-                &Json(asked),
-            ],
+        record_card(
+            tx,
+            (self.agent, self.conversation, self.turn),
+            call,
+            name,
+            arguments,
+            question,
+            label,
         )
-        .await?;
-        Ok(())
+        .await
     }
+}
+
+pub(crate) async fn record_card(
+    tx: &Transaction<'_>,
+    (agent, conversation, turn): (&AgentId, Uuid, Uuid),
+    call: &str,
+    name: &str,
+    arguments: &Value,
+    question: &Question,
+    label: Option<&str>,
+) -> Result<(), StoreError> {
+    Todo::new(conversation, name, arguments, question)
+        .open(tx, agent, turn, label)
+        .await?;
+    let mut asked = json!(question.asked());
+    asked["version"] = json!(content_version(name, arguments));
+    tx.execute(
+        QUESTION,
+        &[
+            &conversation,
+            &call,
+            &agent.as_str(),
+            &turn,
+            &name,
+            &Json(asked),
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 fn unkept(error: &StoreError) -> Value {

@@ -1,12 +1,17 @@
 //! Goals board view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
-use std::{num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU32,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -21,12 +26,15 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
-        Reopened, RunId, TodoId,
+        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
+        NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
+        TaskNeeds, TodoId, TodosChecked, Undone, drive,
+        handoff::{self, Handed},
+        node_tools,
     },
     permissions::ask::{
         grant,
-        todo::{APPROVE, KEEP, Key, Kind, Setting},
+        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -37,6 +45,8 @@ use crate::{
 
 const FINISHED: i64 = 50;
 const NEWEST_NOTICES: i64 = 100;
+/// The person's date now, in their time zone.
+const LOCAL_DAY: &str = "SELECT to_char(now() AT TIME ZONE $1::text, 'YYYY-MM-DD')";
 
 macro_rules! report_summary {
     () => {
@@ -87,15 +97,24 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
         .route("/goals/items", get(list).post(add))
+        .route("/goals/shell-runs", post(add_shell_run))
+        .route("/goals/shell-runs/{id}", get(shell_run))
+        .route("/goals/items/check", post(check))
         .route("/goals/items/{id}", get(one))
+        .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
         .route("/goals/items/{id}/done", post(done))
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
+        .route("/goals/items/{id}/undo", post(undo))
+        .route("/goals/items/{id}/take-over", post(take_over))
+        .route("/goals/items/{id}/hand-back", post(hand_back))
+        .route("/runs/{run}/activity", get(activity))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
+        .route("/reports/{id}/images/{position}", get(report_image))
         .route("/notices", get(notices))
         .route("/notices/read", post(notices_read_through))
         .route("/notices/{id}/read", post(notice_read))
@@ -131,6 +150,7 @@ fn refused(answered: Answered) -> Refusal {
             Refusal::bad_request("judgement", "a judgement takes the person's own answer")
         }
         Answered::NotEndable => Refusal::bad_request("not_endable", "this to-do needs an answer"),
+        Answered::Refused(reason) => Refusal::conflict("answer_refused", reason),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }
@@ -151,6 +171,54 @@ async fn load_items(
         items.push(load_item(tx, ended.0, hold).await?);
     }
     Ok(items)
+}
+
+/// Completes goal items with what only the person's side knows (lina#59): each worker's model from the usage ledger,
+/// and whether a due day passed on the person's calendar.
+///
+/// A run's calls are rows of its goal's agent, so each agent's runs are read in that agent's own scope, as the usage
+/// read does (`/usage/agents`): no transaction reads one agent's rows in another's scope, and a goal item's model never
+/// comes from another agent's calls. The person's date is read in their time zone ([`drive::person_zone`], UTC when
+/// none is set), as the to-do hold rule and the usage read do, never as the database session's date.
+async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+    let mut by_agent: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+    for item in items.iter() {
+        if let Some(agent) = item.agent().filter(|_| !item.worker_runs().is_empty()) {
+            by_agent
+                .entry(agent.as_str().to_owned())
+                .or_default()
+                .extend(item.worker_runs());
+        }
+    }
+    let mut models = HashMap::new();
+    for (agent, runs) in &by_agent {
+        let agent = AgentId::new(agent.clone());
+        models.extend(
+            app.scoped(&agent, async |tx| crate::model::run_models(tx, runs).await)
+                .await?,
+        );
+    }
+    let today = if items.iter().any(Item::has_due) {
+        let zone = drive::person_zone(&app.services.store)
+            .await
+            .map_err(Refusal::store)?;
+        let day: String = app
+            .shared(async |tx| Ok(tx.query_one(LOCAL_DAY, &[&zone]).await?.get(0)))
+            .await?;
+        Some(
+            day.parse::<NaiveDate>()
+                .expect("to_char gives the date as YYYY-MM-DD"),
+        )
+    } else {
+        None
+    };
+    for item in items {
+        item.set_models(&models);
+        if let Some(today) = today {
+            item.set_today(today);
+        }
+    }
+    Ok(())
 }
 
 async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
@@ -174,25 +242,59 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .transpose()
         .map_err(|_| invalid_filter())?
         .map_or(FINISHED, |l| i64::from(l.get()));
+    let kind = query(&uri, "kind");
+    if !matches!(kind.as_deref(), None | Some("goal" | "task" | "todo")) {
+        return Err(Refusal::bad_request(
+            "invalid_filter",
+            "Use goal, task or todo for the kind of item to list.",
+        ));
+    }
     let filter = Filter {
+        kind: kind.as_deref(),
         on_person: query(&uri, "on_person").as_deref() == Some("true"),
         agent: agent.as_ref(),
         conversation,
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
         hold: app.hold,
+        desk: app.services.forge.is_some(),
     };
-    let items = app
-        .shared(async |tx| goals::items(tx, &filter).await)
+    let contacts = app.reports.lock().await.timestamps();
+    let mut items = app
+        .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
+    for_the_person(&app, &mut items).await?;
+    super::receipt::attach(&app.services.store, &mut items)
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
-        .shared(async |tx| goals::item(tx, id, app.hold).await)
+    let id_str = id.to_string();
+    let contacts = app.reports.lock().await.timestamps();
+    let mut item = app
+        .shared(async |tx| {
+            let found = goals::item_for_board(
+                tx,
+                id,
+                app.hold,
+                app.services.forge.is_some(),
+                Some(&contacts),
+            )
+            .await?;
+            if found.is_some() {
+                crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
+                crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
+            }
+            Ok(found)
+        })
         .await?
         .ok_or_else(unknown_item)?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!(item)))
 }
 
@@ -201,6 +303,20 @@ struct NewItem {
     agent: Option<String>,
     text: Option<String>,
     due: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewShellRun {
+    agent: Option<String>,
+    title: String,
+    purpose: Option<String>,
+    direction: Option<String>,
+    done_when: String,
+    script: String,
+    area: Option<String>,
+    #[serde(default)]
+    needs: Needs,
 }
 
 /// Exactly one of `option`, `text`, or `rest: as_recommended`, rejecting nulls and stray fields.
@@ -297,9 +413,153 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
+async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Res {
+    let new: NewShellRun = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_shell_run",
+            "Supply title, done_when, and script for the standalone shell run.",
+        )
+    })?;
+    let title = new.title.trim();
+    if title.is_empty() {
+        return Err(Refusal::bad_request("empty_title", "the title is empty"));
+    }
+    let goal_title = GoalTitle::parse(title)
+        .map_err(|bucket| Refusal::bad_request("invalid_title", bucket.to_string()))?;
+    let done_when = new.done_when.trim();
+    if done_when.is_empty() {
+        return Err(Refusal::bad_request(
+            "empty_done_when",
+            "done_when is empty",
+        ));
+    }
+    if new.script.trim().is_empty() {
+        return Err(Refusal::bad_request("empty_script", "script is empty"));
+    }
+    let area = match new.area.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(name)
+            if name == crate::forge::INBOX
+                || name == crate::forge::BRAIN
+                || !goals::valid_area(name) =>
+        {
+            return Err(Refusal::bad_request(
+                "invalid_area",
+                "area must be a valid non-reserved area name",
+            ));
+        }
+        Some(name) => Some(name),
+    };
+    let purpose = new
+        .purpose
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let direction = new
+        .direction
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let task_needs = TaskNeeds::standalone_shell(new.needs)
+        .map_err(|msg| Refusal::bad_request("invalid_needs", msg))?;
+    let agent = match new
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => AgentId::new(id),
+        None => {
+            app.shared(async |tx| {
+                Ok(goals::person(tx)
+                    .await?
+                    .lina_agent
+                    .map(AgentId::new)
+                    .ok_or_else(|| {
+                        Refusal::bad_request("no_agent", "name an agent, or set lina_agent")
+                    }))
+            })
+            .await??
+        }
+    };
+    let task = NewTask {
+        title: title.to_owned(),
+        purpose: purpose.to_owned(),
+        done_when: done_when.to_owned(),
+        kind: TaskKind::Other { doer: None },
+        brief: new.script,
+        skills: Vec::new(),
+        tool: Some(node_tools::SHELL.to_owned()),
+        after: Vec::new(),
+        needs: task_needs,
+        secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
+    };
+    let created = app
+        .scoped(&agent, async |tx| {
+            let Some(taker) = handoff::taker(tx, &agent).await? else {
+                return Ok(Err(Refusal::unknown_agent(&agent)));
+            };
+            let handed = Handed {
+                title: goal_title,
+                direction,
+                purpose: Some(purpose),
+                area,
+            };
+            let goal = handoff::hand(tx, &taker, handed).await?;
+            goals::plan_change(tx, goal, &[task], &[]).await?;
+            let run = goals::standalone_shell_run(tx, goal)
+                .await?
+                .expect("a newly created standalone shell run exists");
+            Ok(Ok(run))
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(created)).into_response())
+}
+
+async fn shell_run(State(app): AppState, Path(id): Path<String>) -> JsonRes<StandaloneShellRun> {
+    let id = parse_uuid(&id, unknown_item)?;
+    let run = app
+        .shared(async |tx| goals::standalone_shell_run(tx, GoalId(id)).await)
+        .await?
+        .ok_or_else(unknown_item)?;
+    Ok(Json(run))
+}
+
+async fn budget(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let goal = GoalId(parse_uuid(&id, unknown_item)?);
+    let proposal = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_budget",
+            "Supply a goal budget, a standing budget or spending limits.",
+        )
+    })?;
+    let card = app
+        .shared(async |tx| {
+            let Some(todo) = goals::spend::propose(tx, goal, proposal).await? else {
+                return Ok(Err(Refusal::conflict(
+                    "budget_unavailable",
+                    "The goal cannot accept this budget.",
+                )));
+            };
+            Ok(Ok(load_item(tx, todo.0, app.hold).await?))
+        })
+        .await??;
+    Ok(Json(card))
+}
+
 async fn answer(
     State(app): AppState,
     client: Client,
+    device: Option<Device>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> JsonRes {
@@ -335,11 +595,22 @@ async fn answer(
         },
     };
     let todo = TodoId(id);
-    if let Some(keeper) = app
-        .shared(async |tx| goals::todo_keeper(tx, todo).await)
-        .await?
-    {
-        return answer_todo(&app, todo, given, &keeper, client).await;
+    let (keeper, spend) = app
+        .shared(async |tx| {
+            let keeper = goals::todo_keeper(tx, todo).await?;
+            let spend = goals::spend::is_card(tx, todo).await?;
+            Ok((keeper, spend))
+        })
+        .await?;
+    if spend && device.is_none() {
+        return Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "not_owner_device",
+            "Only an owner device can answer a spending request.",
+        ));
+    }
+    if let Some(keeper) = keeper.filter(|_| !spend) {
+        return answer_todo(&app, todo, given, &keeper, client, device).await;
     }
     let items = app
         .shared(async |tx| {
@@ -347,7 +618,47 @@ async fn answer(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            if spend && todos.contains(&todo) {
+                goals::spend::answered(tx, todo).await?;
+            }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
+        })
+        .await??;
+    Ok(Json(json!({"items": items})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckBody {
+    items: Vec<Uuid>,
+}
+
+async fn check(State(app): AppState, body: Bytes) -> JsonRes {
+    let todos: Vec<TodoId> = serde_json::from_slice::<CheckBody>(&body)
+        .ok()
+        .filter(|b| !b.items.is_empty())
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_check",
+                "the body holds items: the ids of the to-dos to check off",
+            )
+        })?
+        .items
+        .into_iter()
+        .map(TodoId)
+        .collect();
+    let items = app
+        .shared(async |tx| {
+            Ok(match goals::todos_check(tx, &todos).await? {
+                TodosChecked::Ended(ended) => Ok(load_items(tx, &ended, app.hold).await?),
+                TodosChecked::Refused(todo) => Err(Refusal::conflict(
+                    "no_evidence",
+                    format!(
+                        "{} is not an open to-do with evidence that the person checks off; none was ended",
+                        todo.0
+                    ),
+                )),
+            })
         })
         .await??;
     Ok(Json(json!({"items": items})))
@@ -355,10 +666,16 @@ async fn answer(
 
 async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
+                    Err(Refusal::conflict(
+                        "goal_not_reopenable",
+                        "a goal is never opened again: once it is done, say what is still wanted and a new goal that follows it is opened; an open or stopped goal takes what is still wanted as it is",
+                    ))
+                }
                 Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
                     "not_reopenable",
@@ -367,12 +684,91 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
             })
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
+}
+
+/// Undoes the person's own done mark on a goal within ten minutes of it (lina#54).
+async fn undo(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let mut item = app
+        .shared(async |tx| {
+            Ok(match goals::goal_undo_done(tx, GoalId(id)).await? {
+                Undone::Open => Ok(load_item(tx, id, app.hold).await?),
+                Undone::Unknown => Err(unknown("goal")),
+                Undone::NotTheirs => Err(Refusal::conflict(
+                    "not_undoable",
+                    "the goal's last end is not the owner's done mark",
+                )),
+                Undone::WentOn => Err(Refusal::conflict(
+                    "not_undoable",
+                    "its result already went on: a goal follows it, or it was handed back to the goal it is a part of",
+                )),
+                Undone::Expired => Err(Refusal::conflict(
+                    "undo_expired",
+                    "more than 10 minutes have passed since it was marked done",
+                )),
+            })
+        })
+        .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+/// The person takes a code task's branch to work on it on their own Mac, or hands it back (lina#600).
+/// `handed` is the commit a hand-back says the person pushed their branch at; `None` takes the branch over.
+async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item> {
+    let unknown_task = || unknown("task");
+    let id = parse_uuid(id, unknown_task)?;
+    let mut item = app
+        .shared(async |tx| {
+            let moved = match handed {
+                Some(head) => goals::branch_hand_back(tx, TaskId(id), head).await?,
+                None => goals::branch_take_over(tx, TaskId(id)).await?,
+            };
+            Ok(match moved {
+                Moved::Moved => Ok(load_item(tx, id, app.hold).await?),
+                Moved::Unknown => Err(unknown_task()),
+                Moved::Refused if handed.is_some() => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the person does not hold the branch, the task is no longer planned, its goal is not open, \
+                     a run of the task is still live, or the goal's agent has no model to run with",
+                )),
+                Moved::Refused => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the task has no repository, is no longer planned, or the person holds its branch already",
+                )),
+            })
+        })
+        .await??;
+    for_the_person(app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+async fn take_over(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    branch_move(&app, &id, None).await
+}
+
+async fn hand_back(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let head = json_trimmed(Ok(body), "head")
+        .filter(|h| goals::branch::commit(h))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_head",
+                "head is the commit id the person pushed their branch at, 40 or 64 lowercase hex digits",
+            )
+        })?;
+    branch_move(&app, &id, Some(&head)).await
 }
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::goal_done_by_person(tx, GoalId(id)).await? {
                 Marked::Done => Ok(load_item(tx, id, app.hold).await?),
@@ -384,6 +780,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
             })
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -398,7 +795,7 @@ async fn title(
     let title = json_trimmed(Ok(body), "title")
         .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
     let title = Input::from_words(client, &title);
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_rename_by_person(tx, GoalId(id), title.words()).await? {
@@ -408,6 +805,7 @@ async fn title(
             )
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -433,7 +831,7 @@ async fn area(
     if !goals::valid_area(&area) {
         return Err(invalid());
     }
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_area_by_person(tx, GoalId(id), &area).await? {
@@ -445,19 +843,170 @@ async fn area(
             )
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
-async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) -> Res<StatusCode> {
-    let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
-    let run = RunId(parse_uuid(&run, not_silent)?);
-    if !app
-        .shared(async |tx| goals::run_cancel_silent(tx, run, app.hold).await)
+async fn activity(State(app): AppState, Path(run): Path<String>, uri: Uri) -> JsonRes {
+    let run = RunId(parse_uuid(&run, || unknown("run"))?);
+    let after = query(&uri, "after")
+        .map_or(Some(0), |n| n.parse::<i64>().ok().filter(|n| *n >= 0))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_cursor",
+                "The cursor must be a nonnegative integer.",
+            )
+        })?;
+    app.shared(async |tx| goals::activity::after(tx, run, after).await)
         .await?
-    {
-        return Err(not_silent());
+        .map(Json)
+        .ok_or_else(|| unknown("run"))
+}
+
+async fn cancel(
+    State(app): AppState,
+    _device: Device,
+    Path(run): Path<String>,
+    uri: Uri,
+) -> Res<StatusCode> {
+    let recover = query(&uri, "retry_silent").as_deref() == Some("true");
+    let refused: fn() -> Refusal = if recover {
+        || Refusal::conflict("not_silent", "the run is not silent")
+    } else {
+        || Refusal::conflict("not_running", "the run is not running")
+    };
+    let run = RunId(parse_uuid(&run, refused)?);
+    let cancelled = app
+        .shared(async |tx| {
+            if recover {
+                goals::run_cancel_silent(tx, run, app.hold).await
+            } else {
+                goals::run_cancel(tx, run).await
+            }
+        })
+        .await?;
+    if !cancelled {
+        return Err(refused());
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+const SAVED: &str = "The MCP registration was saved. The owner still needs to sign in.";
+const CLOSE_RESULT: &str = "UPDATE permissions.mcp_results SET pending=false WHERE registration_id=$1 AND pending RETURNING answer_id,client";
+
+// A completed or stale delivery must never be reconstructed from missing conversation history.
+async fn deliver_registration(
+    tx: &Transaction<'_>,
+    app: &App,
+    keeper: &AgentId,
+    card: Uuid,
+) -> Result<Option<chat::Turn>, StoreError> {
+    let Some(pending) = tx.query_opt(CLOSE_RESULT, &[&card]).await? else {
+        return Ok(None);
+    };
+    let answer: i64 = pending.get(0);
+    let Some(client) = Client::parse(pending.get(1)) else {
+        return Ok(None);
+    };
+    let sql="SELECT d.conversation_id, d.evidence, w.approval->'data'
+        FROM permissions.decisions d
+        JOIN permissions.mcp_registrations r ON r.registration_id=$1 AND r.agent_id=d.agent_id AND r.revoked_at IS NULL
+        JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
+        JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
+        JOIN talk.conversations c ON c.conversation_id=d.conversation_id AND c.agent_id=d.agent_id
+        WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
+          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
+          AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
+          AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
+          AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
+          AND w.approval#>>'{data,url}'=r.url AND w.approval#>'{data,oauth}'=r.oauth
+          AND (c.kind='app' OR (c.kind='goal' AND EXISTS (SELECT FROM goals.goals g WHERE g.conversation_id=c.conversation_id AND g.agent=d.agent_id)))
+          AND EXISTS (SELECT FROM talk.messages m WHERE m.session_id=d.conversation_id::text AND m.source='core'
+            AND m.native#>>'{ref,kind}'='item' AND m.native#>>'{ref,id}'=$1::uuid::text AND m.native->'asked_in'=d.evidence->'request_turn')";
+    let Some(origin) = tx
+        .query_opt(sql, &[&card, &answer, &keeper.as_str()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let evidence: Value = origin.get(1);
+    let data: Value = origin.get(2);
+    let by = &evidence["by"];
+    let (Some(login), Some(device)) = (by["principal"].as_str(), by["device"].as_str()) else {
+        return Ok(None);
+    };
+    if !app.owner.admits(login, device)
+        || evidence["version"]
+            != crate::permissions::ask::todo::content_version("mcp_connection", &data)
+    {
+        return Ok(None);
+    }
+    let Some(row) = chat::agent(tx, keeper).await? else {
+        return Ok(None);
+    };
+    let input = Input::from_words(
+        client,
+        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
+    );
+    let native = json!({"answers":card,"approval_answer_id":answer});
+    queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
+        .await
+        .map(Some)
+}
+
+pub(super) async fn recover_registrations(app: &Arc<App>) {
+    let store = &app.services.store;
+    let pending=store.shared(async |tx|Ok(tx.query("SELECT p.registration_id,d.agent_id FROM permissions.mcp_results p
+        JOIN permissions.decisions d ON d.decision_id=p.answer_id AND d.evidence->>'card'=p.registration_id::text
+        WHERE p.pending AND d.kind='approval_answer' AND d.choice='approve' ORDER BY p.answer_id",&[]).await?)).await;
+    let rows = match pending {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::store::report(&error);
+            return;
+        }
+    };
+    let mut waiting = app.waiting.lock().await;
+    for row in rows {
+        let keeper = AgentId::new(row.get::<_, String>(1));
+        match store
+            .scoped(&keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                deliver_registration(tx, app, &keeper, row.get(0)).await
+            })
+            .await
+        {
+            Ok(Some(turn)) => talk::push_quiet(app, &mut waiting, turn),
+            Ok(None) => {}
+            Err(error) => crate::store::report(&error),
+        }
+    }
+}
+
+async fn queue_answer(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<chat::Turn, StoreError> {
+    let id = Uuid::new_v4();
+    match crate::goals::session::of_conversation(tx, conversation).await? {
+        Some(goal) => crate::goals::session::admit_words(tx, &goal, row, id, input, native).await,
+        None => {
+            chat::queue(
+                tx,
+                keeper,
+                row,
+                conversation,
+                id,
+                Said::Owner(input),
+                native,
+            )
+            .await
+        }
+    }
 }
 
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
@@ -468,15 +1017,25 @@ async fn answer_todo(
     given: Given<'_>,
     keeper: &AgentId,
     client: Client,
+    device: Option<Device>,
 ) -> JsonRes {
     let Given {
         kept: answer,
         typed,
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, turns, settings) = app
+    let (items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
+            let proposal = tx.query_opt(
+                "SELECT approval->'data' FROM goals.todos
+                 WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
+                &[&todo.0, &keeper.as_str()],
+            ).await?;
+            if proposal.is_some() && device.is_none() {
+                return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
+            }
+            let mut registration = None;
             if let Answer::Text(_) = answer
                 && let Some(told) = goals::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
@@ -509,20 +1068,41 @@ async fn answer_todo(
                 {
                     continue;
                 }
+                let mut reply = json!({"answers": ended.0});
                 if let (
                     true,
                     Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
-                    Answer::Option(APPROVE),
+                    Answer::Option(choice @ (APPROVE | REJECT)),
                 ) = (ended == todo, &key, answer)
                 {
-                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    let connection = proposal.as_ref().filter(|_| choice == APPROVE).map(|p| p.get::<_, Value>(0));
+                    if let Some(data) = &connection
+                        && *content_version != crate::permissions::ask::todo::content_version("mcp_connection", data)
+                    {
+                        return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
+                    }
+                    let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
+                    let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
+                    let id = grant::record(tx, *conversation, choice, json!({
+                        "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
+                        "method": "button", "request_turn": request_turn, "forget": forget
+                    })).await?;
+                    reply["approval_answer_id"] = json!(id);
+                    if let Some(data) = connection {
+                        registration = Some((data, *conversation, Some(reply), told.answer, id));
+                        continue;
+                    }
+                    if choice == APPROVE {
+                        grant::grant(tx, keeper, *conversation, content_version, &told.what, Some(id)).await?;
+                    }
                 }
+                let native = Some(reply);
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
                     && let Some(act) = grant::act_of(tx, *conversation, content_version).await?
                     && act.approves(&told.answer)
                 {
-                    grant::grant(tx, keeper, *conversation, &act.key, &act.what).await?;
+                    grant::grant(tx, keeper, *conversation, &act.key, &act.what, None).await?;
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
@@ -548,25 +1128,67 @@ async fn answer_todo(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what
                 );
+                let words = if ended == todo && proposal.is_some() {
+                    format!("My answer to the MCP connection request: {said}.")
+                } else { words };
                 let input = Input::from_words(client, &words);
-                let native = Some(json!({"answers": ended.0}));
-                // Goal sessions start with no stored lines, so goal turns carry the goal digest.
-                let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &input, native).await?,
-                    None => chat::queue(tx, keeper, row, conversation, Uuid::new_v4(), Said::Owner(&input), native).await?,
-                };
-                turns.push(turn);
+                turns.push(queue_answer(tx, keeper, row, conversation, &input, native).await?);
             }
             let items = load_items(tx, &todos, app.hold).await?;
-            Ok(Ok((items, turns, settings)))
+            Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
+    let installed = if let Some((data, conversation, native, said, answer_id)) = registration {
+        let result = super::oauth::install(app, keeper, todo.0, answer_id, client, data).await;
+        use crate::services::mcp::Installation;
+        let saved = matches!(result, Ok(Installation::Saved));
+        let (status, result) = match result {
+            Ok(Installation::Saved) => (SAVED, Ok(())),
+            Ok(Installation::Unconfirmed) => {
+                let message = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
+                (
+                    message,
+                    Err(Refusal::conflict("connection_unconfirmed", message)),
+                )
+            }
+            Err(error) => (
+                "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying.",
+                Err(error),
+            ),
+        };
+        let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
+        let input = Input::from_words(client, &words);
+        if let Some(turn) = app
+            .scoped(keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                if saved {
+                    return deliver_registration(tx, app, keeper, todo.0).await;
+                }
+                if matches!(&result, Err(error) if error.code == "connection_unconfirmed") {
+                    tx.execute(CLOSE_RESULT, &[&todo.0]).await?;
+                }
+                let Some(row) = chat::agent(tx, keeper).await? else {
+                    return Ok(None);
+                };
+                queue_answer(tx, keeper, &row, conversation, &input, native)
+                    .await
+                    .map(Some)
+            })
+            .await?
+        {
+            turns.push(turn);
+        }
+        result
+    } else {
+        Ok(())
+    };
     for setting in settings {
         setting.set(&app.services.shells);
     }
     for turn in turns {
         talk::push_quiet(app, &mut waiting, turn);
     }
+    installed?;
     Ok(Json(json!({"items": items})))
 }
 
@@ -576,8 +1198,8 @@ async fn reports(State(app): AppState, uri: Uri) -> JsonRes {
     ))
 }
 
-async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
-    let version = query(&uri, "version")
+fn report_version(uri: &Uri) -> Result<Option<i64>, Refusal> {
+    query(uri, "version")
         .map(|t| match t.parse::<i64>() {
             Ok(v) if v >= 1 => Ok(v),
             _ => Err(Refusal::bad_request(
@@ -585,7 +1207,43 @@ async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonR
                 "version must be a whole number from 1",
             )),
         })
-        .transpose()?;
+        .transpose()
+}
+
+async fn report_image(
+    State(app): AppState,
+    Path((id, position)): Path<(String, String)>,
+    uri: Uri,
+) -> Res {
+    let missing = || Refusal::not_found("unknown_image", "no such picture in this report version");
+    let position = position.parse::<i32>().map_err(|_| missing())?;
+    let version = report_version(&uri)?;
+    let (media, bytes): (String, Vec<u8>) = app
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(
+                    "SELECT media, bytes FROM goals.report_item_images
+                 WHERE report_id = $1 AND version = coalesce($2::bigint, newest) AND position = $3",
+                    &[&id, &version, &position],
+                )
+                .await?
+                .map(|row| (row.get(0), row.get(1))))
+        })
+        .await?
+        .ok_or_else(missing)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, media),
+            (header::CACHE_CONTROL, "private, no-store".into()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
+    let version = report_version(&uri)?;
     let report: Option<Value> = app
         .shared(async |tx| {
             Ok(tx

@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex, bytes};
+use serde_json::Value;
 
 pub const SECRET: &str = "«redacted-secret»";
 
@@ -228,7 +229,7 @@ static PREFIX: LazyLock<(Regex, Vec<&'static str>)> = LazyLock::new(|| {
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let hdr = "x-api-key|x-goog-api-key|api-key|apikey|x-api-token|x-auth-token|x-access-token";
-    let hdr_pat = format!(r"(?i)((?:{hdr})\s*:\s*)\S+");
+    let hdr_pat = format!(r#"(?i)((?:{hdr})\s*:\s*"?)(?:[^\s"\\]|\\[^\srnt])+"#);
     // Groups forbid whitespace/quotes where matching across lines or closing quotes would break syntax.
     let specs: &[(&str, &str)] = &[
         (
@@ -260,7 +261,11 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Names that mean a secret whatever the value after them: `pw: 0000` is one.
-const SECRET_NAMES: &str = "APIKEY PASSWORD PASSWD PW PIN TOKEN";
+const SECRET_NAMES: &str = "APIKEY PASSWORD PASSWD PW PIN TOKEN PASSCODE";
+/// Names of a short-lived sign-in code. A booking's `confirmation code` is work text, so it is not one.
+const CODE_NAMES: &str = "OTP TOTP HOTP";
+/// A word before `CODE` that makes it a sign-in code (`verification_code`, `mfaCode`, `one-time code`).
+const CODE_OWNERS: &str = "OTP TOTP VERIFICATION VERIFY SECURITY AUTH AUTHENTICATION LOGIN SIGNIN ACCESS MFA 2FA TFA TWOFACTOR PIN ONETIME";
 /// Names that also head plain text (`Pass: 12`, `The key: simplicity`), so the value must look like a secret too.
 const HINT_NAMES: &str = "KEY SECRET PASS AUTH CREDENTIAL CREDENTIALS";
 /// A word before a hint name that says what it unlocks, which makes the whole name a secret one (`client_secret`, `db_pass`).
@@ -273,6 +278,8 @@ const PASSWORD_PARTS: &str = "PASSWORD PASSWD PASS PW";
 enum Label {
     Secret,
     Hint,
+    /// A sign-in code: masked when the value holds a digit, so `otp: enabled` and `인증번호 6자리` stay.
+    Code,
 }
 
 /// The strength of the label in `words` (upper case): all of them when `whole_name`, else the last one and the word before it.
@@ -284,6 +291,8 @@ fn label(words: &[String], whole_name: bool) -> Option<Label> {
         .any(|p| has_part(HINT_NAMES, &p[1]) && has_part(NAME_OWNERS, &p[0]));
     if has(SECRET_NAMES) || owned {
         Some(Label::Secret)
+    } else if code_name(words) {
+        Some(Label::Code)
     } else if has(HINT_NAMES) {
         Some(Label::Hint)
     } else {
@@ -291,8 +300,22 @@ fn label(words: &[String], whole_name: bool) -> Option<Label> {
     }
 }
 
+/// Whether `words` (upper case) end in a sign-in code's name.
+fn code_name(words: &[String]) -> bool {
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    let owner =
+        |n: usize| before.len() >= n && has_part(CODE_OWNERS, &before[before.len() - n..].concat());
+    has_part(CODE_NAMES, last) || (last == "CODE" && (owner(1) || owner(2)))
+}
+
 fn convicts(label: Label, value: &str) -> bool {
-    label == Label::Secret || looks_secret(value)
+    match label {
+        Label::Secret => true,
+        Label::Hint => looks_secret(value),
+        Label::Code => value.chars().count() >= 4 && value.chars().any(|c| c.is_ascii_digit()),
+    }
 }
 
 /// A value a hint label cannot vouch for must look random: a word, a country code or a count is not a secret.
@@ -351,7 +374,41 @@ fn secret_fields(text: &str) -> String {
     let out = quoted
         .iter()
         .fold(text.to_owned(), |acc, pat| mask_fields(&acc, pat, false));
-    korean_labels(&mask_fields(&form_fields(&out), colon, true))
+    code_phrases(&korean_labels(&mask_fields(
+        &form_fields(&out),
+        colon,
+        true,
+    )))
+}
+
+/// A sign-in code's name of words apart (`verification code`), which a field name cannot hold, then `:`, `=` or `is`.
+/// Its word bounds are ASCII ones: a Unicode `\b` makes a text with any letter beyond ASCII search tens of times
+/// slower (lina#1164), and the name and value are ASCII anyway.
+static CODE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)(?-u:\b)(?P<name>(?:[A-Za-z0-9]+[ \t-]){1,3}code)(?:\s*[:=：]\s*|\s+is\s+)["'“‘]?(?P<value>[A-Za-z0-9-]+)(?-u:\b)"#,
+    )
+    .unwrap()
+});
+
+fn code_phrases(text: &str) -> String {
+    CODE_PHRASE
+        .replace_all(text, |caps: &Captures| {
+            let whole = caps.get(0).unwrap();
+            let words: Vec<String> = caps["name"]
+                .split([' ', '\t', '-'])
+                .filter(|w| !w.is_empty())
+                .map(str::to_ascii_uppercase)
+                .collect();
+            let value = caps.name("value").unwrap();
+            if !(code_name(&words) && convicts(Label::Code, value.as_str())) {
+                return whole.as_str().to_owned();
+            }
+            let (start, end) = (value.start() - whole.start(), value.end() - whole.start());
+            let w = whole.as_str();
+            format!("{}{SECRET}{}", &w[..start], &w[end..])
+        })
+        .into_owned()
 }
 
 static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -359,9 +416,12 @@ static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     // 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
     let secret = r"비밀번호|비번|암호|패스워드|패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
     let hint = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
+    // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text. ASCII bound as in CODE_PHRASE.
+    let code =
+        r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|(?-u:\b)otp(?:\s?(?:번호|코드))?";
     // The value is an ASCII run so a particle after it (`hunter2야`) stays outside.
     Regex::new(&format!(
-        r#"(?i)(?:(?P<secret>{secret})|(?P<hint>{hint}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
+        r#"(?i)(?:(?P<secret>{secret})|(?P<code>{code})|(?P<hint>{hint}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
     ))
     .unwrap()
 });
@@ -375,6 +435,8 @@ fn korean_labels(text: &str) -> String {
             let val = value.as_str().trim_end_matches(['.', '!', '?']);
             let label = if caps.name("secret").is_some() {
                 Label::Secret
+            } else if caps.name("code").is_some() {
+                Label::Code
             } else {
                 Label::Hint
             };
@@ -588,7 +650,32 @@ pub fn url_credentials(text: &str) -> String {
 /// Masks text before storing or sending to a model (shared by owner input and the memory spool).
 /// Strips NUL bytes first because Postgres text columns reject them and a NUL must not split a secret.
 pub fn stored(text: &str) -> String {
-    url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
+    static INLINE_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:^|\s)(?P<name>password|passwd|pw)=(?P<value>[^\s,;&|"']+)"#).unwrap()
+    });
+    let text = url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true));
+    mask_fields(&text, &INLINE_PASSWORD, true)
+}
+
+pub(crate) fn stored_json(content: &Value) -> Value {
+    match content {
+        Value::String(text) => Value::String(stored(text)),
+        Value::Array(items) => Value::Array(items.iter().map(stored_json).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(name, value)| {
+                    let protected = match value {
+                        Value::String(text) if conceal(name, text, false) => {
+                            Value::String(SECRET.into())
+                        }
+                        _ => stored_json(value),
+                    };
+                    (stored(name), protected)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn form_decoded(text: &str) -> String {
@@ -738,6 +825,12 @@ fn closing_quote(value: &str, quote: char) -> Option<usize> {
 #[rustfmt::skip]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_results_keep_fields_and_lines_after_a_header() {
+        let result = serde_json::json!({"hits": [{"ref": "page:orchard", "text": "X-Api-Key: placeholder\nAmount=42000", "password": "sample"}], "next": 42});
+        assert_eq!(stored_json(&result), serde_json::json!({"hits": [{"ref": "page:orchard", "text": format!("X-Api-Key: {SECRET}\nAmount=42000"), "password": SECRET}], "next": 42}));
+    }
 
     #[test]
     fn stored_leaves_text_without_a_secret_as_it_is() {
@@ -935,6 +1028,54 @@ mod tests {
                 assert_eq!(file_content(input, sf), exp.replace("{S}", SECRET), "sf={sf} {input}");
             }
         }
+    }
+
+    #[test]
+    fn a_labelled_sign_in_code_is_masked_and_the_work_text_around_it_stays() {
+        let cases = [
+            ("Amount: 1,250,000 KRW, Date: 2026-12-31, OTP: 482913, Ref: INV-2026-0412", "Amount: 1,250,000 KRW, Date: 2026-12-31, OTP: {S}, Ref: INV-2026-0412"),
+            ("Order total: 89,000원 / 인증번호 482913 / 배송 12월 20일", "Order total: 89,000원 / 인증번호 {S} / 배송 12월 20일"),
+            ("Your verification code is 482913.", "Your verification code is {S}."),
+            ("one-time code: 4829AB", "one-time code: {S}"),
+            ("2FA code: 482913", "2FA code: {S}"),
+            ("인증번호는 482913입니다.", "인증번호는 {S}입니다."),
+            ("보안코드: 4821", "보안코드: {S}"),
+            ("passcode: 0000", "passcode: {S}"),
+            (r#"{"amount":1250000,"due":"2026-12-31","otp":"482913"}"#, r#"{"amount":1250000,"due":"2026-12-31","otp":"{S}"}"#),
+            (r#"{"verificationCode":"482913"}"#, r#"{"verificationCode":"{S}"}"#),
+            ("amount=5000&one_time_code=482913&date=2026-12-31", "amount=5000&one_time_code={S}&date=2026-12-31"),
+            // A Hangul letter touching the label or the value is not part of either word.
+            ("Your verification code is 482913야.", "Your verification code is {S}야."),
+            ("일회용otp 482913", "일회용otp {S}"),
+        ];
+        let kept = [
+            "Booking confirmation code: ABC123, flight KE017 on 2026-12-20.",
+            "예약 확인번호: R12345678",
+            "카드 승인번호: 30012345, 금액 1,250,000원",
+            "인증번호 6자리를 입력하세요",
+            "OTP is enabled for the team account.",
+            "otp: enabled",
+            "The security code review is on 12/20.",
+            "error code: 4041", "promo code: SAVE2026", "zip code: 06236", "code: 482913",
+            "hotpot 1234",
+        ];
+        for sf in [false, true] {
+            for (input, exp) in cases {
+                assert_eq!(file_content(input, sf), exp.replace("{S}", SECRET), "sf={sf} {input}");
+            }
+            for text in kept { assert_eq!(file_content(text, sf), text, "sf={sf} {text}"); }
+        }
+        assert_eq!(file_content("OTP_CODE=482913\n", true), format!("OTP_CODE={SECRET}\n"));
+    }
+
+    /// The engine waits a bounded time for a long output's mask and keeps nothing when it does not come (lina#1164), so
+    /// one letter beyond ASCII must not move the masking of the whole text off its fast path.
+    #[test]
+    fn a_long_text_masks_as_fast_with_a_letter_beyond_ascii() {
+        let count: String = (1..=100_000).map(|i| format!("{i}\n")).collect();
+        let fastest = |text: &str| (0..3).map(|_| { let at = std::time::Instant::now(); file_content(text, false); at.elapsed() }).min().unwrap();
+        let (ascii, hangul) = (fastest(&format!("a\n{count}")), fastest(&format!("한\n{count}")));
+        assert!(hangul < ascii * 5, "ascii {ascii:?}, hangul {hangul:?}");
     }
 
     #[test]

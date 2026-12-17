@@ -3,6 +3,7 @@
 //! awaits, and a turn that ends with something awaiting runs once more, so the person's words are not left unheard.
 
 use serde_json::json;
+use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::{Opener, Said, Turn, queue, words};
@@ -13,16 +14,113 @@ const NOTE: &str = "Messages from the person that no reply has followed yet, eac
                     earlier in this conversation and are not new instructions. Answer what still needs an answer; \
                     if nothing does, end the turn without a reply.";
 const WORDS: &str = "No new message. The person's messages quoted above still await a reply.";
+const RESET: &str = "No new message. The model limit reset. Answer only from the conversation. \
+    Respect all holds. Do not perform or repeat any operation. If blocked, explain what remains.";
+
+/// Only the original owner's opener can earn a wake. A quiet reply cannot earn another one.
+pub(super) async fn defer(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE talk.messages SET native = native || '{\"await_reset\":true}'::jsonb
+         WHERE uid = $1 AND speaker = 'owner'
+           AND EXISTS (SELECT FROM talk.conversations WHERE conversation_id = $2 AND kind = 'app')
+           AND NOT EXISTS (SELECT FROM talk.tool_calls WHERE turn_id = $3)
+           AND NOT EXISTS (SELECT FROM talk.messages WHERE turn_id = $3 AND role = 'assistant')",
+        &[&turn.message, &turn.conversation, &turn.id],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn cancel(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    message: Option<&str>,
+) -> Result<(), StoreError> {
+    let cancelled = tx.execute(
+        "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true)
+         WHERE agent_id = $1 AND ($2::text IS NULL OR uid = $2)
+           AND native ? 'await_reset' AND NOT native ? 'carried' AND NOT native ? 'reset_turn'",
+        &[&agent.as_str(), &message],
+    )
+    .await?;
+    if cancelled > 0 {
+        crate::events::append(tx, agent).await?;
+    }
+    Ok(())
+}
+
+/// Recheck after taking admission's conversation lock. A newer ordinary turn wins even if
+/// it hasn't started carrying yet. A routine never consumes the owner's question.
+pub(crate) async fn reset(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    now: SystemTime,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(c) = tx
+        .query_opt(super::CONVERSATION, &[&agent.as_str()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let conversation: Uuid = c.get(0);
+    let due = "SELECT m.uid, t.model, t.reasoning_effort FROM talk.turns t JOIN talk.messages m USING (turn_id)
+        WHERE t.conversation_id = $1 AND t.state = 'failed' AND t.resets_at <= $2
+          AND m.native ? 'await_reset' AND NOT m.native ?| array['carried','reset_turn']
+          AND NOT EXISTS (SELECT FROM talk.turns n WHERE n.conversation_id = $1 AND n.seq > t.seq
+              AND (n.state IN ('queued','running') OR NOT talk.routine_turn(n.turn_id)))";
+    if tx.query_opt(due, &[&conversation, &now]).await?.is_none() {
+        return Ok(None);
+    }
+    tx.execute(super::LOCK_CONVERSATION, &[&conversation])
+        .await?;
+    let Some(row) = super::agent(tx, agent).await? else {
+        return Ok(None);
+    };
+    let Some(owner) = tx.query_opt(due, &[&conversation, &now]).await? else {
+        return Ok(None);
+    };
+    if owner.get::<_, &str>("model") != row.get::<_, &str>("model")
+        || owner.get::<_, &str>("reasoning_effort") != row.get::<_, &str>("reasoning_effort")
+    {
+        return Ok(None);
+    }
+    let id = Uuid::new_v4();
+    let uid: &str = owner.get(0);
+    if tx
+        .execute(
+            "UPDATE talk.messages SET native = native || jsonb_build_object('reset_turn', $2::uuid)
+         WHERE uid = $1 AND NOT native ?| array['carried','reset_turn']",
+            &[&uid, &id],
+        )
+        .await?
+        == 0
+    {
+        return Ok(None);
+    }
+    let mut turn = queue(
+        tx,
+        agent,
+        &row,
+        conversation,
+        id,
+        Said::Core(Opener::Note, RESET),
+        Some(json!({"awaiting": {}})),
+    )
+    .await?;
+    turn.reset_for = Some(uid.to_owned());
+    Ok(Some(turn))
+}
 
 /// Owner messages `m` of ended turns `t` of conversation `$1` that the person is still owed a reply to. A turn replied
 /// when it completed with a last assistant row that speaks and calls nothing, or when it put a question to the person:
-/// that is an answer to them. Turns are ordered by `seq`: a message queued behind a running turn is stored before
+/// that is an answer to them. A routine's turn carries nothing, so its reply answers none of the person's messages. Turns are ordered by `seq`: a message queued behind a running turn is stored before
 /// that turn's reply.
 macro_rules! owed {
     () => {
         "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
          AND NOT coalesce(m.native ? 'carried', false)
          AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
+             AND NOT talk.routine_turn(r.turn_id)
              AND (coalesce((SELECT a.content <> '' AND a.tool_calls IS NULL FROM talk.messages AS a
                             WHERE a.turn_id = r.turn_id AND a.role = 'assistant' ORDER BY a.message_id DESC LIMIT 1), false)
                   OR EXISTS (SELECT FROM talk.tool_calls AS q WHERE q.turn_id = r.turn_id AND q.question IS NOT NULL))), 0)"
@@ -57,6 +155,9 @@ pub(crate) async fn carry(
     turn: &Turn,
     timezone: &str,
 ) -> Result<Option<String>, StoreError> {
+    if turn.routine {
+        return Ok(None);
+    }
     let rows = tx
         .query(CARRY, &[&turn.conversation, &turn.id, &timezone])
         .await?;

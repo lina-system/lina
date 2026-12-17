@@ -3,18 +3,21 @@ import { useState } from "preact/hooks";
 import type { Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
 import type { Card } from "../model/card";
-import { reopenable, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
+import { assignedOther, reopenable, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
-import { useActions } from "../ui/actions";
-import { CardMark, useCards } from "../ui/card";
+import { CHECK_TOGETHER, useActions } from "../ui/actions";
+import { ItemActions } from "../ui/canon/item-actions";
+import { CardMark, ItemCard, useCards } from "../ui/card";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
+import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
 import { useOpen } from "../ui/side-nav";
-import { ROUND9_WORD, STATE_WORD, W } from "../words";
+import { DETAIL_WORD, ROUND9_WORD, SEP, STATE_WORD, W, WORK_GROUP } from "../words";
 import { GoalScreen } from "./details";
 import { AgentTalk, TalkHead } from "./talk";
+import "./todo-list.css";
 
 export const openChat = (agent: string, card?: string) => openTodoPanel(card ? { kind: "chat", agent, card } : { kind: "chat", agent });
 
@@ -24,6 +27,17 @@ export function closePanel(): void {
 }
 
 const GROUP_WORD: Readonly<Record<TodoGroup["id"], string>> = { today: W.dueToday, week: W.dueWeek, later: W.todoLater };
+
+function groupByGoal(rows: readonly TodoRow[]) {
+  const groups = new Map<string | undefined, TodoRow[]>();
+  for (const row of rows) {
+    const key = row.goal?.id;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return Array.from(groups, ([id, rows]) => ({ id: id ? `goal-${id}` : "unlinked", title: rows[0].goal?.title ?? W.noGoal, rows }));
+}
 
 function TodoItemRow({ testid, id, mark, title, expanded, onClick, trail, error, children }: { testid: string; id: string; mark: ComponentChildren; title: string; expanded?: boolean; onClick: () => void; trail?: ComponentChildren; error?: string; children?: ComponentChildren }) {
   return (
@@ -36,22 +50,41 @@ function TodoItemRow({ testid, id, mark, title, expanded, onClick, trail, error,
 
 export function TodoListScreen() {
   const { model, store } = useApp(), openItem = useOpen(), actions = useActions(), cardFor = useCards(), [opened, setOpened] = useState<string | null>(null);
-  const { agents, finished, groups } = model.todoList;
+  const { agents, finished, groups } = model.todoList, [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  const [byGoal, setByGoal] = useState(false);
+  const mine = groups.flatMap((group) => group.rows);
+  const sections = byGoal ? groupByGoal(mine) : groups.map((group) => ({ ...group, title: GROUP_WORD[group.id] }));
+  const withEvidence = mine.filter((row) => row.item.todo.evidence && row.item.todo.endable).map((row) => row.id), picked = withEvidence.filter((id) => !leftOut.has(id));
+  const pick = (id: string) => setLeftOut((left) => { const next = new Set(left); if (!next.delete(id)) next.add(id); return next; }), checkError = actions.error(CHECK_TOGETHER)?.line;
   if (store.version === 0 || store.unread()) return <Empty />;
   return (
-    <div class="list" data-testid="screen-todos">
+    <div class="list todos" data-testid="screen-todos">
       <ul class="rows" aria-label={W.quickAdd}><li class="row quick-add-row" data-testid="todo-quick-add"><QuickAddForm /></li></ul>
-      {groups.map((group) => (
-        <section key={group.id} class="list-section" data-testid={`todo-group-${group.id}`}>
-          <h2 class="section-head"><span>{GROUP_WORD[group.id]}</span></h2>
-          <ul class="rows" aria-label={GROUP_WORD[group.id]}>
-            {group.rows.map((row) => <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />)}
+      <div class="todo-head">
+        <h2>{WORK_GROUP.todo}</h2><span class="sub">{mine.length}</span>
+        <div class="todo-filters">
+          <button type="button" aria-pressed={!byGoal} onClick={() => setByGoal(false)}>{W.todoDate}</button>
+          <button type="button" aria-pressed={byGoal} onClick={() => setByGoal(true)}>{W.goal}</button>
+        </div>
+      </div>
+      {withEvidence.length ? (
+        <div class="row" data-testid="todo-evidence-bar">
+          <button type="button" class="text-button" disabled={!picked.length || actions.busy(CHECK_TOGETHER)} onClick={() => void actions.checkTogether(picked)} data-testid="todo-evidence-check">{W.checkEvidence(picked.length)}</button>
+          {checkError !== undefined ? <ErrorLine line={checkError} /> : null}
+        </div>
+      ) : null}
+      {sections.map((group) => (
+        <section key={group.id} class="todo-section" data-testid={`todo-group-${group.id}`}>
+          <h3 class={group.id === "today" ? "is-orange" : undefined}>{group.title}</h3>
+          <ul class="rows" aria-label={group.title}>
+            {group.rows.map((row) => <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} picked={withEvidence.includes(row.id) ? !leftOut.has(row.id) : undefined} onPick={() => pick(row.id)} />)}
           </ul>
         </section>
       ))}
+      {agents.length ? <h2>{W.agentWork}</h2> : null}
       {agents.map(({ agent, goals }) => (
-        <section key={agent.id} class="list-section" data-testid="todo-agent" data-agent={agent.id}>
-          <h2 class="section-head todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span></button></h2>
+        <section key={agent.id} class="todo-section" data-testid="todo-agent" data-agent={agent.id}>
+          <h3 class="todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span></button></h3>
           <ul class="rows" aria-label={agent.name}>
             {goals.map((g: GoalLine) => { const c = cardFor(g.item); return <TodoItemRow key={g.id} testid="goal-row" id={g.id} mark={<CardMark card={c} />} title={g.title} onClick={() => openItem({ kind: "item", id: g.item.id })} trail={<span class="sub one-line goal-status">{c.status}</span>} />; })}
           </ul>
@@ -63,16 +96,27 @@ export function TodoListScreen() {
   );
 }
 
-function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void }) {
-  const { model } = useApp(), actions = useActions(), name = agentName(model, row.keeper), question = row.kind === "question";
+function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void; picked?: boolean; onPick: () => void }) {
+  const { model } = useApp(), actions = useActions(), openItem = useOpen(), name = agentName(model, row.keeper), question = row.kind === "question", evidence = row.item.todo.evidence;
+  const assigned = assignedOther(row.item), assignedName = agentName(model, assigned);
+  const decision = card.mark.kind === "question";
+  const talk = () => openChat(row.keeper, row.id);
+  const mark = decision ? (
+    <button type="button" class="todo-decision" aria-label={DETAIL_WORD.openDecision} aria-expanded={open} onClick={onToggle}>
+      <CardMark card={card} />
+      <span aria-hidden="true">{card.approval ? W.approvalAsked : W.ask}</span>
+    </button>
+  ) : <CardMark card={card} />;
   return (
-    <TodoItemRow testid="todo-row" id={row.id} mark={<CardMark card={card} />} title={row.title} expanded={question ? undefined : open} onClick={question ? () => openChat(row.keeper, row.id) : onToggle} error={actions.cardError(row.id)}
-      trail={<>{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}<AgentMark id={row.keeper} /></>}>
-      {open && !question ? (
+    <TodoItemRow testid="todo-row" id={row.id} mark={mark} title={row.title} expanded={question ? undefined : open} onClick={question ? talk : onToggle} error={open && decision ? undefined : actions.cardError(row.id)}
+      trail={<>{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
+      {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
+      {open ? (
         <div class="decision-panel" data-testid="todo-open">
-          {row.note ? <p class="box-text">{row.note}</p> : null}
+          {!card.approval && row.note ? <p class="box-text">{row.note}</p> : null}
+          {decision ? <ItemCard id={row.id} selected /> : <PreparedLines item={row.item} class="prepared" />}
           <span class="sub">{W.kept(name)}</span>
-          <div><button type="button" class="text-button" onClick={() => openChat(row.keeper, row.id)} data-testid="todo-talk">{ROUND9_WORD.talkWith(name)}</button></div>
+          <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
         </div>
       ) : null}
     </TodoItemRow>

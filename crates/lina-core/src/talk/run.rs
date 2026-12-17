@@ -18,24 +18,27 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::repeats::{self, Repeats};
-use super::{Kind, Turn, compact, end_frames, send, steer, subagent};
+use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
-use crate::model::{self, Call, Part, Purpose};
+use crate::model::{self, Call, Part, Purpose, cache};
 use crate::permissions::redact;
 use crate::permissions::{keep, policy};
 use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
-use crate::talk::failure::{Cause, Failure};
+use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::kinds::{self, Pair};
 use crate::talk::running::Running;
-use crate::talk::split::{Piece, Splitter};
+use crate::talk::split::{Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
+use crate::voice::checks::{Language, language};
 use crate::wire::before;
+use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
     self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
     Words,
@@ -47,6 +50,7 @@ use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
 
 pub struct Engine {
+    pub(crate) engines: std::sync::Arc<Engines>,
     pub program: PathBuf,
     pub home: PathBuf,
 }
@@ -56,23 +60,31 @@ const SETUP: &str =
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
+        conversations.prompt_rules,
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM talk.messages m CROSS JOIN LATERAL
+            jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
+        WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
-const OPENING: &str = "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
+const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 /// The first call of a turn that read outside text marks it (lina#575).
 const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $3
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
-    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
+    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
-const SAID: &str = "SELECT uid, content FROM talk.messages
+const REPEATED_READ: &str = "UPDATE talk.messages SET native = jsonb_set(coalesce(native, '{}'),
+    '{repeated_sources}', coalesce(native -> 'repeated_sources', '[]') || jsonb_build_array($2::bigint))
+    WHERE message_id = $1";
+const SAID: &str = "SELECT message_id, uid, content, tool_calls IS NULL FROM talk.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
@@ -124,6 +136,8 @@ impl Length<'_> {
 
 enum Ended {
     Completed,
+    RoundLimit,
+    UnansweredLimit(Failure),
     Failed(Failure),
     Stopped,
 }
@@ -250,18 +264,27 @@ fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Opti
 
 struct Setup {
     kind: Kind,
+    // A goal starts fresh on every wake. Only this turn can reopen these lines.
+    goal_lines: Vec<String>,
+    rounds: u32,
+    final_record: bool,
     said: Words,
     model: String,
     effort: String,
+    subagent_models: BTreeMap<String, crate::settings::ModelChoice>,
     /// The folder the terminal starts in ([`folder`]).
     folder: PathBuf,
     window: i32,
     role: String,
     prompt: String,
+    prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
     timezone: String,
     talk: bool,
+    cut: Cut,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
+    reset_reply: bool,
+    digest: Option<Value>,
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -271,7 +294,7 @@ struct Stream<'a> {
     frames: &'a UnboundedSender<Frame>,
     running: &'a Running,
     turn: &'a Turn,
-    talk: bool,
+    cut: Cut,
     scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
@@ -280,11 +303,93 @@ struct Stream<'a> {
     said: HashMap<String, String>,
     /// After a stop, the lines read since; a stopped stream sends no more of an answer.
     late: Option<Vec<String>>,
+    label: Label,
+}
+
+/// Whether and where the turn's reply carries the label of its pair (lina#522): at most one reply of a turn does, and
+/// only where the agent commits. A goal card and an approval-floor card carry their own, and after a goal opened no later
+/// reply of the turn carries one.
+enum Label {
+    Pending {
+        /// The pair the turn named last, and whether a reading came with it.
+        named: Option<(Pair, bool)>,
+        /// A call that does more than look something up started.
+        worked: bool,
+    },
+    Carded,
+    Given {
+        uid: String,
+        phrase: String,
+    },
+}
+
+impl Label {
+    fn owed(&self, said: Language) -> Option<String> {
+        match self {
+            Self::Pending {
+                named: Some((pair, reading)),
+                worked,
+            } if *reading || *worked => Some(pair.label(said)),
+            _ => None,
+        }
+    }
+
+    /// The reply row the label went above, stored so the history can show it again.
+    async fn store(&self, tx: &Transaction<'_>) -> Result<(), StoreError> {
+        match self {
+            Self::Given { uid, phrase } => kinds::label(tx, uid, phrase).await,
+            _ => Ok(()),
+        }
+    }
+
+    fn calling(&mut self, call: &Call) {
+        let Self::Pending { named, .. } = self else {
+            return;
+        };
+        if call.name == "kind" {
+            let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+            if let Some(pair) = args["how"]
+                .as_str()
+                .and_then(|how| Pair::of(how, args["what"].as_str()))
+            {
+                let reading = args["reading"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty());
+                *named = Some((pair, reading));
+            }
+        }
+    }
+
+    /// The card of a goal that opened carries the label. A refused `goal_open` opened none, and a reply already
+    /// labelled keeps its label.
+    fn ended(&mut self, tool: &str, failed: bool) {
+        if matches!(self, Self::Pending { .. }) && tool == "goal_open" && !failed {
+            *self = Self::Carded;
+        }
+    }
+
+    fn started(&mut self, call: &ToolCall) {
+        // A lookup reads and starts nothing, so a plain answer that took one stays unlabelled.
+        let lookup = matches!(
+            call.step,
+            Step::ReadingAFile | Step::ReadingAPage | Step::SearchingTheWeb | Step::AskingThePerson
+        ) || matches!(
+            call.tool_name.as_str(),
+            "calculate" | "kind" | "goal_open" | "search" | "open" | "skills_list" | "work_list"
+        );
+        if let Self::Pending { worked, .. } = self
+            && !lookup
+        {
+            *worked = true;
+        }
+    }
 }
 
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
 /// blocks or turns into a card never runs, so the stream does not show it as started until the core allows it.
 enum Shown {
+    Draft,
+    InterruptedDraft,
     /// Seen on a line of the answer, the verdict not in.
     Held(ToolCall),
     /// Shown as started, and not ended.
@@ -293,6 +398,11 @@ enum Shown {
     Allowed,
     /// Blocked or carded: shows nothing, started or ended.
     Refused,
+}
+
+enum DraftEnd {
+    Discarded,
+    Steered,
 }
 
 struct Answering {
@@ -316,7 +426,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
             )
         }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
-        None => (tools.preview(&call.name, &args), tools.step(&call.name)),
+        None => (
+            tools.preview(&call.name, &args),
+            tools.step(&call.name, &args),
+        ),
     };
     ToolCall {
         call_id: call.id.clone(),
@@ -332,13 +445,17 @@ impl<'a> Stream<'a> {
             frames,
             running,
             turn,
-            talk: false,
+            cut: Cut::default(),
             scope: None,
             answer: None,
             started: HashSet::new(),
             calls: HashMap::new(),
             said: HashMap::new(),
             late: None,
+            label: Label::Pending {
+                named: None,
+                worked: false,
+            },
         }
     }
 
@@ -380,7 +497,7 @@ impl<'a> Stream<'a> {
                 self.finish_answer(earlier, false);
                 Answering {
                     id: answer,
-                    splitter: Splitter::new(self.talk),
+                    splitter: Splitter::new(self.cut),
                     bubbles: 0,
                 }
             }
@@ -390,11 +507,71 @@ impl<'a> Stream<'a> {
         self.answer = Some(open);
     }
 
+    fn report_card(&mut self, card: frame::ReportCard, tools: &Tools) {
+        if self.late.is_some() || !tools.hosts("report") {
+            return;
+        }
+        if card
+            .previous_call
+            .as_ref()
+            .is_some_and(|id| matches!(self.calls.get(id), Some(Shown::InterruptedDraft)))
+        {
+            self.calls.insert(card.call, Shown::InterruptedDraft);
+            return;
+        }
+        if matches!(
+            self.calls.entry(card.call.clone()).or_insert(Shown::Draft),
+            Shown::Draft
+        ) {
+            send(self.frames, Frame::ReportCard(card));
+        }
+    }
+
+    fn end_drafts(&mut self, end: DraftEnd) {
+        self.calls.retain(|id, state| {
+            match state {
+                Shown::Draft => {}
+                Shown::InterruptedDraft => return matches!(end, DraftEnd::Steered),
+                _ => return true,
+            }
+            send(
+                self.frames,
+                Frame::ToolEnded {
+                    call: ToolCall {
+                        call_id: id.clone(),
+                        tool_name: "report".into(),
+                        preview: String::new(),
+                        step: Step::Report,
+                    },
+                    failed: true,
+                    found: None,
+                },
+            );
+            match end {
+                DraftEnd::Discarded => false,
+                DraftEnd::Steered => {
+                    *state = Shown::InterruptedDraft;
+                    true
+                }
+            }
+        });
+    }
+
+    fn interrupted_report(&self, call: &frame::Call, course: Course) -> bool {
+        !call.subagent
+            && call.tool == "report"
+            && (course != Course::Running
+                || matches!(
+                    self.calls.get(&call.call),
+                    Some(Shown::InterruptedDraft | Shown::Refused)
+                ))
+    }
+
     fn line(&mut self, line: &str, tools: &Tools) {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
         }
-        let rows = lines::derive(line, Some(self.talk));
+        let rows = lines::derive(line, Some(self.cut));
         let (mut calls, mut answer) = (Vec::new(), false);
         for row in &rows {
             match row {
@@ -415,6 +592,7 @@ impl<'a> Stream<'a> {
                     ..
                 } => match self.calls.remove(call_id) {
                     Some(Shown::Open(call)) => {
+                        self.label.ended(&call.tool_name, *failed);
                         send(
                             self.frames,
                             Frame::ToolEnded {
@@ -446,19 +624,22 @@ impl<'a> Stream<'a> {
         let answer = self.answer.take();
         self.finish_answer(answer, !calls.is_empty());
         for call in calls {
+            self.label.calling(call);
             let call = tool_call(tools, call);
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
-                Some(Shown::Refused) => Shown::Refused,
+                Some(Shown::InterruptedDraft | Shown::Refused) => Shown::Refused,
                 Some(Shown::Allowed) => self.start(call),
                 _ if tools.hosts(&call.tool_name) => self.start(call),
                 _ => Shown::Held(call),
             };
             self.calls.insert(id, state);
         }
+        self.end_drafts(DraftEnd::Discarded);
     }
 
-    fn start(&self, call: ToolCall) -> Shown {
+    fn start(&mut self, call: ToolCall) -> Shown {
+        self.label.started(&call);
         send(self.frames, Frame::ToolStarted(call.clone()));
         Shown::Open(call)
     }
@@ -476,6 +657,9 @@ impl<'a> Stream<'a> {
     }
 
     fn send(&mut self, answer: &str, bubbles: &mut usize, pieces: Vec<Piece>) {
+        if self.turn.routine {
+            return;
+        }
         let answer = &lines::named(self.scope, answer);
         for piece in pieces {
             let frame = match piece {
@@ -487,7 +671,15 @@ impl<'a> Stream<'a> {
                         self.running
                             .start(self.turn.conversation, answer, id.clone());
                     }
-                    msg_started(id)
+                    let said = language(super::words(&self.turn.content));
+                    let label = self.label.owed(said).filter(|_| self.scope.is_none());
+                    if let Some(phrase) = &label {
+                        self.label = Label::Given {
+                            uid: id.clone(),
+                            phrase: phrase.clone(),
+                        };
+                    }
+                    msg_started(id, label)
                 }
                 Piece::Text(delta) => {
                     let message_id = lines::uid(
@@ -512,6 +704,7 @@ pub async fn run(
     turn: Turn,
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
+    finished: impl FnOnce(),
 ) {
     let mut stop = pin!(stop);
     let started = tokio::select! {
@@ -520,19 +713,33 @@ pub async fn run(
         started = async {
             send(&frames, Frame::RunStarted { content: turn.content.clone() });
             start(services, engine, &turn, &frames).await
-        } => Some(started),
+        } => match started.transpose() {
+            Some(start) => Some(start),
+            None => return finished(),
+        },
     };
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
+    if !matches!(started, Some(Ok(_))) {
+        // Setup may have committed its carry marks, but no request went out with its notes.
+        let uncarried = turn
+            .scoped(&services.store, async |tx| {
+                super::figures::uncarry(tx, &turn).await
+            })
+            .await;
+        if let Err(error) = uncarried {
+            crate::store::report(&error);
+        }
+    }
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
         Some(Ok((setup, tools, servers, handle, mut reports, base))) => {
-            if setup.awaiting {
+            if (setup.awaiting && !setup.reset_reply) || turn.routine {
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
-            stream.talk = setup.talk;
+            stream.cut = setup.cut;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
             let scratch = (setup.kind == Kind::App).then(|| {
                 let f = secrets::scratch(&services.home, turn.conversation);
@@ -577,14 +784,14 @@ pub async fn run(
                 };
                 said = Some((c.base, iter::once(opening).chain(c.steered).collect()));
             }
-            if matches!(ended, Ended::Failed(_)) {
+            if matches!(ended, Ended::Failed(_) | Ended::UnansweredLimit(_)) {
                 stderr = c.handle.stderr();
             }
             let stopped = matches!(ended, Ended::Stopped);
             if stopped {
                 let rows = Rows {
                     turn: turn.id,
-                    blank: c.setup.talk,
+                    cut: c.stream.cut.stopped(),
                     fresh: c.setup.kind == Kind::Goal,
                 };
                 kept = Some((rows, c.setup.model.clone()));
@@ -613,6 +820,9 @@ pub async fn run(
             ended
         }
     };
+    // Retire the stop target before publishing any terminal frames.
+    finished();
+    stream.end_drafts(DraftEnd::Discarded);
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
             if let Shown::Open(call) = call {
@@ -627,9 +837,21 @@ pub async fn run(
             }
         }
     }
+    let follow_up = matches!(ended, Ended::UnansweredLimit(_));
     match ended {
-        Ended::Completed => completed(services, &turn, &frames, &stream.started, usage).await,
-        Ended::Failed(failure) => {
+        Ended::Completed | Ended::RoundLimit => {
+            completed(
+                services,
+                &turn,
+                &frames,
+                &stream.started,
+                &stream.label,
+                usage,
+                matches!(ended, Ended::RoundLimit),
+            )
+            .await
+        }
+        Ended::Failed(failure) | Ended::UnansweredLimit(failure) => {
             carry(services, &turn, said, false).await;
             let tail = if stderr.is_empty() {
                 String::new()
@@ -642,7 +864,7 @@ pub async fn run(
                 failure.cause.name(),
                 failure.text
             );
-            super::fail(&services.store, &turn, &failure).await;
+            super::fail(&services.store, &turn, &failure, follow_up).await;
             end_frames(&frames, Frame::Error(failure));
         }
         Ended::Stopped => {
@@ -655,6 +877,12 @@ pub async fn run(
                 {
                     eprintln!("lina-core: a stopped answer the store held past a stop is not kept");
                 }
+            }
+            if let Err(error) = turn
+                .scoped(&services.store, async |tx| stream.label.store(tx).await)
+                .await
+            {
+                crate::store::report(&error);
             }
             carry(services, &turn, said, true).await;
             let last = interrupt(services, &turn).await;
@@ -670,50 +898,105 @@ async fn start(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<
-    (
+    Option<(
         Setup,
         Tools,
         BTreeMap<String, Access>,
         Handle,
         UnboundedReceiver<Report>,
         usize,
-    ),
+    )>,
     Failure,
 > {
-    let mut setup = turn
-        .scoped(&services.store, async |tx| setup(tx, services, turn).await)
+    let Some(mut setup) = turn
+        .scoped(&services.store, async |tx| {
+            if !super::begin(tx, turn).await? {
+                return Ok(None);
+            }
+            // No client owns the quiet reply's stream. Publish its running state with the opener.
+            if turn.reset_for.is_some() {
+                events::append(tx, &turn.agent).await?;
+            }
+            setup(tx, services, turn).await.map(Some)
+        })
         .await
-        .map_err(Failure::store)?;
+        .map_err(Failure::store)?
+    else {
+        return Ok(None);
+    };
     let mut base = 0;
-    if setup.kind == Kind::App {
-        if let Some(prompt) = compact::compact(services, turn)
+    if super::transfer_show::review(turn) {
+        setup.prompt.clear();
+        setup.prompt_rules.clear();
+        setup.mcp.clear();
+        setup.notes.clear();
+        setup.subagent_models.clear();
+    } else if setup.kind == Kind::App {
+        if let Some((prompt, rules)) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
         {
             setup.prompt = prompt;
+            setup.prompt_rules = rules;
         }
+        cold::trim(services, turn, &setup.model)
+            .await
+            .map_err(Failure::store)?;
         let session = turn.session();
         base = turn
             .scoped(&services.store, async |tx| lines::count(tx, &session).await)
             .await
             .map_err(Failure::store)?;
     }
-    let tools = Tools::host(&Needs {
-        agent: &turn.agent,
-        conversation: turn.conversation,
-        frames,
-        kind: setup.kind,
-        role: &setup.role,
-        services,
-        turn,
-    });
+    record_prompt_reads(services, turn, &setup).await?;
+    let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
+        Tools::new(services.home.clone(), services.tool_limit)
+    } else {
+        Tools::host(&Needs {
+            agent: &turn.agent,
+            conversation: turn.conversation,
+            frames,
+            kind: setup.kind,
+            role: &setup.role,
+            services,
+            turn,
+        })
+    };
     let granted = match setup.kind {
-        Kind::App => servers::read(&services.home, &setup.mcp),
+        Kind::App if setup.reset_reply => Granted::default(),
+        Kind::App => {
+            servers::read_for_agent(
+                &services.home,
+                turn.agent.as_str(),
+                &setup.mcp,
+                services.mcp_oauth.as_deref(),
+            )
+            .await
+        }
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
-    let (handle, reports) = launch(services, engine, turn, &setup, &tools, base).await?;
-    Ok((setup, tools, granted.access, handle, reports, base))
+    let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
+    Ok(Some((setup, tools, granted.access, handle, reports, base)))
+}
+
+async fn record_prompt_reads(
+    services: &Services,
+    turn: &Turn,
+    setup: &Setup,
+) -> Result<(), Failure> {
+    if setup.final_record {
+        return Ok(());
+    }
+    let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
+    let rules = &setup.prompt_rules;
+    turn.scoped(&services.store, async |tx| {
+        crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
+        crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), rules)
+            .await
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 async fn launch(
@@ -722,27 +1005,46 @@ async fn launch(
     turn: &Turn,
     setup: &Setup,
     tools: &Tools,
-    base: usize,
 ) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
     let effort: Effort = setup
         .effort
         .parse()
         .map_err(|e: UnknownEffort| fail(Cause::Store, format!("the turn's stored effort: {e}")))?;
     let window = u64::try_from(setup.window).unwrap_or(0);
+    let mut models = vec![services.model.engine_model(&setup.model, window, true)];
+    for choice in setup.subagent_models.values() {
+        if !models.iter().any(|m| m.id == choice.model) {
+            models.push(services.model.engine_model(&choice.model, window, true));
+        }
+    }
     let open = Open {
-        system_prompt: setup.prompt.clone(),
-        tools: tools.engine_tools(),
-        models: vec![services.model.engine_model(&setup.model, window, true)],
+        system_prompt: crate::permissions::redact::stored(&setup.prompt),
+        tools: tools.engine_tools(setup.kind),
+        models,
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        round_limit: match setup.kind {
+            Kind::App if setup.reset_reply => std::num::NonZeroU32::new(1),
+            Kind::App => None,
+            Kind::Goal if setup.final_record => std::num::NonZeroU32::new(3),
+            Kind::Goal => std::num::NonZeroU32::new(crate::goals::ROUND_LIMIT.get() - setup.rounds),
+        },
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
-        ended_lines: base,
-        subagents: subagent::LIMITS,
+        write: None,
+        subagents: frame::Subagents {
+            models: setup.subagent_models.clone(),
+            ..subagent::LIMITS
+        },
         agents: Vec::new(),
+        edit: Default::default(),
+        compaction: false,
+        worker_activity: false,
+        worker_commands: false,
+        request_ids: false,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -761,12 +1063,67 @@ async fn launch(
     let session = turn.session();
     let rows = Rows {
         turn: turn.id,
-        blank: setup.talk,
+        cut: setup.cut,
         fresh: setup.kind == Kind::Goal,
     };
+    let priority = if setup.talk {
+        Priority::Person
+    } else {
+        Priority::Background
+    };
+    launch.place = Some(engine.engines.acquire(priority).await);
+    if super::transfer_show::review(turn) {
+        let Some(view) = turn
+            .scoped(&services.store, async |tx| {
+                crate::goals::transfer::display(tx, turn.id).await
+            })
+            .await
+            .map_err(Failure::store)?
+        else {
+            return Err(fail(Cause::Store, "The handoff needs a current review."));
+        };
+        let mut open = open;
+        open.system_prompt = format!(
+            "Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n{view}"
+        );
+        open.tools.clear();
+        open.mcp_servers.clear();
+        open.subagents.models.clear();
+        return kept::start_fresh(
+            &services.store,
+            session,
+            Rows {
+                fresh: true,
+                ..rows
+            },
+            open,
+            launch,
+            Vec::new(),
+        )
+        .map_err(|e| fail(Cause::Unreachable, e.to_string()));
+    }
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
-        Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
+        Kind::Goal => {
+            let mut open = open;
+            if let Some(items) = turn
+                .scoped(&services.store, async |tx| {
+                    crate::goals::transfer::current(tx, turn.conversation).await
+                })
+                .await
+                .map_err(Failure::store)?
+            {
+                open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
+            }
+            kept::start_fresh(
+                &services.store,
+                session,
+                rows,
+                open,
+                launch,
+                setup.goal_lines.clone(),
+            )
+        }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
 }
@@ -802,7 +1159,6 @@ async fn setup(
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
-    super::begin(tx, turn).await?;
     let kind = super::kind(tx, turn).await?;
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,
@@ -822,10 +1178,16 @@ async fn setup(
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
     match kind {
-        Kind::App => skills::note(tx, &services.home, turn, &role).await?,
+        Kind::App => {
+            skills::note(tx, &services.home, turn, &role).await?;
+            kinds::note(tx, turn).await?;
+        }
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
+    if kind == Kind::Goal {
+        super::attempts::note(tx, turn, &timezone).await?;
+    }
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
@@ -845,21 +1207,47 @@ async fn setup(
         notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
+    let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    if !final_record {
+        notes.extend(super::figures::carry_unlinked(tx, turn).await?);
+    }
+    let (prompt, prompt_rules) = if final_record {
+        (
+            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned(),
+            Vec::new(),
+        )
+    } else {
+        (
+            row.get(5),
+            serde_json::from_value(row.get::<_, Value>(12)).unwrap_or_default(),
+        )
+    };
+    let talk = kind == Kind::App && row.get::<_, bool>(9);
+    // Expanded references and attachments belong in the prompt, not the language sample.
+    let typed: Option<String> = row.get(13);
     Ok(Setup {
         kind,
+        goal_lines: Vec::new(),
+        rounds: 0,
+        final_record,
         said: Words {
             text: texts.join("\n\n"),
             images: images.concat(),
         },
         model,
         effort,
+        subagent_models: crate::settings::subagent_models(tx).await?,
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
-        prompt: row.get(5),
+        prompt,
+        prompt_rules,
         timezone,
-        talk: kind == Kind::App && row.get::<_, bool>(9),
+        talk,
+        cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
+        reset_reply: turn.reset_for.is_some(),
+        digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
@@ -932,6 +1320,7 @@ impl<'a> Conversing<'a, '_> {
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
                     Ok(said) if said > 0 => {
+                        self.stream.end_drafts(DraftEnd::Steered);
                         pending += said;
                         let refused = matches!(length, Length::Refused { .. });
                         if refused { length = Length::Idle; }
@@ -978,8 +1367,12 @@ impl<'a> Conversing<'a, '_> {
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
-                        let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
+                        let gate = if call.subagent && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
+                            Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
+                                let text = "Skipped because the person interrupted the report.".to_owned();
+                                self.deliver(Answer::Result { id: call.id, text, is_error: true, note: None }, &mut length);
+                            }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
                                 Answer::Result { id: call.id, text, is_error, note }
@@ -1000,7 +1393,7 @@ impl<'a> Conversing<'a, '_> {
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
-                        let gate = if ask.search { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let verdict = match refused {
@@ -1018,6 +1411,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
+                    Some(Report::Event(Event::ReportCard(card))) => self.stream.report_card(card, &host.tools),
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
                         self.stream.piece(answer, &text);
@@ -1026,6 +1420,7 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.line(&line, &host.tools);
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
+                        if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                     }
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
                     // not its retry state, its stored usage, or how long it has grown.
@@ -1033,12 +1428,15 @@ impl<'a> Conversing<'a, '_> {
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
+                        if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
-                        *self.usage = self.record(&usage).await;
+                        self.setup.rounds += 1;
+                        let object = self.record(&usage).await;
+                        *self.usage = object;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
                         if course == Course::Running
                             && matches!(length, Length::Idle)
-                            && self.setup.kind == Kind::App
+                            && !self.setup.final_record
                             && !usage.failed
                             && prompt_tokens(&usage) * 4 >= window * 3
                         {
@@ -1046,10 +1444,17 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
+                        self.stream.end_drafts(DraftEnd::Discarded);
                         pending = pending.saturating_sub(says);
                         if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
                         if retries.stripped && matches!(outcome, Outcome::Completed) {
                             self.services.model.refuse(&self.setup.model);
+                        }
+                        if self.setup.reset_reply && pending == 0 {
+                            if course == Course::Running && matches!(outcome, Outcome::RoundLimit) {
+                                return Ended::Failed(fail(Cause::EndedEarly, "the reset reply needed another request"));
+                            }
+                            return settled(course, outcome, retries.heard);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
                             self.retry(true);
@@ -1057,28 +1462,49 @@ impl<'a> Conversing<'a, '_> {
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
                         } else if course != Course::Running || pending == 0 {
-                            if course == Course::Running && self.setup.kind == Kind::App
+                            if course == Course::Running && !self.setup.final_record
                                 && matches!(&outcome, Outcome::Failed(f) if too_long(f))
                             {
-                                length = Length::Refused { cover: self.cover(), outcome };
+                                if self.setup.kind == Kind::Goal {
+                                    let end = settled(course, outcome, retries.heard);
+                                    match self.reopen(&host.tools, retries.stripped, &mut stop, Some(end)).await {
+                                        Ok(n) => pending = n,
+                                        Err(ended) => return ended,
+                                    }
+                                } else {
+                                    length = Length::Refused { cover: self.cover(), outcome };
+                                }
                             } else {
                                 return settled(course, outcome, retries.heard);
                             }
                         }
                     }
-                    Some(Report::Event(Event::Rewrite { lines, .. })) => {
+                    Some(Report::Event(Event::Rewrite { from, lines, size })) => {
                         for line in &lines { self.keep_reads(host, line).await; }
+                        if self.setup.kind == Kind::Goal {
+                            let kept = &mut self.setup.goal_lines;
+                            if from > kept.len() as u64 { return Ended::Failed(ended_early(&End::Size)); }
+                            kept.truncate(from as usize);
+                            kept.extend(lines);
+                            if kept.iter().map(|l| l.len() as u64 + 1).sum::<u64>() != size {
+                                return Ended::Failed(ended_early(&End::Size));
+                            }
+                        }
                     }
                     // The call already failed, so only the end of the turn can follow from its count.
                     Some(Report::Event(Event::Unasked(call))) => {
                         if self.repeats.call(&call.tool, &call.arguments) == repeats::Step::End && course == Course::Running {
                             self.repeated = Some(repeats::failure(&call.tool));
-                            // The engine goes on to its next model request until it reads the stop (see `shut`).
+                            // The session goes on to its next model request until it reads the stop (see `shut`).
                             self.handle.hold();
                             self.stop_turn(&mut length, &mut course);
                         }
+                        // A subagent's next request waits for this, so the hold above reaches it first (lina#844).
+                        if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
+                    // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
+                    Some(Report::Event(Event::Subagent(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
@@ -1120,6 +1546,18 @@ impl<'a> Conversing<'a, '_> {
     /// Counts a call the engine made and says what it may do. The turn ends at the second refusal of a call, but only
     /// when it still runs: a person's stop already ends it.
     fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
+        if self.setup.reset_reply {
+            return Gate::Shut {
+                reason: "Answer from the conversation only. No actions are authorized.".into(),
+                ends: false,
+            };
+        }
+        if self.setup.final_record {
+            return Gate::Shut {
+                reason: "Only the final record is allowed. Write it in your answer.".into(),
+                ends: false,
+            };
+        }
         match self.repeats.call(tool, &Value::Object(args.clone())) {
             repeats::Step::Run => Gate::Open(None),
             repeats::Step::Warn => Gate::Open(Some(repeats::note(tool))),
@@ -1155,7 +1593,10 @@ impl<'a> Conversing<'a, '_> {
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
-        if matches!(length, Length::Long) {
+        if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
+            self.handle.hold();
+            *length = Length::Holding;
+        } else if matches!(length, Length::Long) {
             *length = Length::Covering {
                 cover: self.cover(),
                 kept: Vec::new(),
@@ -1175,7 +1616,11 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         on_unchanged: Option<Ended>,
     ) -> Result<u32, Ended> {
-        let shortened = tokio::select! { biased; () = stop => None, s = self.shorten() => Some(s) };
+        if self.setup.kind == Kind::Goal && self.setup.rounds >= crate::goals::ROUND_LIMIT.get() {
+            return Err(on_unchanged.unwrap_or(Ended::RoundLimit));
+        }
+        let shortened =
+            tokio::select! { biased; () = &mut *stop => None, s = self.shorten() => Some(s) };
         let Some(res) = shortened else {
             self.handle.stop_to_sent();
             return Err(Ended::Stopped);
@@ -1183,7 +1628,11 @@ impl<'a> Conversing<'a, '_> {
         match res {
             Err(f) => Err(Ended::Failed(f)),
             Ok(false) if on_unchanged.is_some() => Err(on_unchanged.expect("checked")),
-            Ok(_) => self.resume(tools, stripped).await.map_err(Ended::Failed),
+            Ok(_) => tokio::select! {
+                biased;
+                () = stop => Err(Ended::Stopped),
+                result = self.resume(tools, stripped) => result.map_err(Ended::Failed),
+            },
         }
     }
 
@@ -1224,6 +1673,11 @@ impl<'a> Conversing<'a, '_> {
                 return Err(ended_early(&end));
             }
         }
+        if self.setup.kind == Kind::Goal {
+            return cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
+                .await
+                .map_err(Failure::store);
+        }
         let Some(placed) = compact::place_running(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?
@@ -1231,13 +1685,14 @@ impl<'a> Conversing<'a, '_> {
             return Ok(false);
         };
         self.setup.prompt = placed.prompt;
+        self.setup.prompt_rules = placed.rules;
         self.base = placed.base;
         Ok(true)
     }
 
     /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
     fn retry(&self, without_images: bool) {
-        if self.setup.awaiting {
+        if self.setup.awaiting || self.turn.routine {
             self.handle.may_end_empty();
         }
         if without_images {
@@ -1248,18 +1703,16 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
-        let mut heard = compact::heard(self.services, self.turn, self.base)
-            .await
-            .map_err(Failure::store)?;
-        (self.handle, self.reports) = launch(
-            self.services,
-            self.engine,
-            self.turn,
-            &self.setup,
-            tools,
-            self.base,
-        )
-        .await?;
+        let mut heard = if self.setup.kind == Kind::Goal {
+            compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
+        } else {
+            compact::heard(self.services, self.turn, self.base)
+                .await
+                .map_err(Failure::store)?
+        };
+        record_prompt_reads(self.services, self.turn, &self.setup).await?;
+        (self.handle, self.reports) =
+            launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
         self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {
@@ -1272,6 +1725,9 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn steers(&mut self) -> Result<u32, Failure> {
+        if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
+            return Ok(0);
+        }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
         for words in &stored {
             self.handle.say(words.clone(), When::Now, None);
@@ -1311,7 +1767,11 @@ impl<'a> Conversing<'a, '_> {
                             tx.execute(OUTSIDE, &[&turn.id, tool, &call_id]).await?;
                         }
                         let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
-                        sources::keep(tx, turn, row.get(0), &orig).await
+                        let message = row.get(0);
+                        if let Some(source) = sources::keep(tx, turn, message, &orig).await? {
+                            tx.execute(REPEATED_READ, &[&message, &source]).await?;
+                        }
+                        Ok(())
                     })
                     .await;
                 if let Err(error) = res {
@@ -1321,9 +1781,12 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    async fn record(&self, usage: &Usage) -> Option<Value> {
+    async fn record(&mut self, usage: &Usage) -> Option<Value> {
         // Zero-token failed calls store no usage so they do not trip the next turn's compaction trigger.
-        let object = (prompt_tokens(usage) + usage.output > 0).then(|| gateway(usage));
+        let object = (prompt_tokens(usage) + usage.output > 0)
+            .then(|| model::usage_object(usage))
+            .flatten();
+        let evidence = cache::evidence(usage.cache.as_deref());
         let course = model::Course {
             started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
             duration: Duration::from_millis(usage.duration_ms),
@@ -1334,13 +1797,27 @@ impl<'a> Conversing<'a, '_> {
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
+            _ if usage.subagent => Purpose::Subagent { agent, turn },
             Kind::App => Purpose::Turn { agent, turn },
-            Kind::Goal => Purpose::GoalTurn { agent, turn },
+            Kind::Goal => Purpose::GoalTurn {
+                agent,
+                turn,
+                digest: self.setup.digest.as_ref(),
+            },
         };
         let res = self
             .turn
             .scoped(&self.services.store, async |tx| {
-                model::record(tx, purpose, &usage.model, &course).await
+                let choice = usage
+                    .reasoning_effort
+                    .as_deref()
+                    .zip(usage.selection.as_deref())
+                    .filter(|_| usage.subagent);
+                let row = model::CacheRow {
+                    conversation: self.turn.conversation,
+                    evidence: &evidence,
+                };
+                model::record(tx, purpose, &usage.model, &course, choice, Some(row)).await
             })
             .await;
         if let Err(error) = res {
@@ -1377,20 +1854,6 @@ fn prompt_tokens(usage: &Usage) -> u64 {
     usage.input + usage.cache_read + usage.cache_write
 }
 
-pub(crate) fn gateway(usage: &Usage) -> Value {
-    let prompt = prompt_tokens(usage);
-    let mut object = json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": usage.output,
-        "total_tokens": prompt + usage.output,
-        "prompt_tokens_details": {"cached_tokens": usage.cache_read},
-    });
-    if let Some(cost) = usage.cost {
-        object["cost"] = json!(cost);
-    }
-    object
-}
-
 fn too_long(failed: &frame::Failed) -> bool {
     let msg = failed.message.to_lowercase();
     matches!(failed.status, Some(400 | 413))
@@ -1412,35 +1875,47 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping(_), _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
+        (Course::Running, Outcome::RoundLimit) => Ended::RoundLimit,
         (Course::Running, Outcome::Failed(f)) => {
             let cause = match f.status {
                 Some(400..=499) => Cause::Refused,
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             };
-            Ended::Failed(fail(cause, f.message))
+            // With a status the message is the provider's own; without one it is the engine's word on the connection.
+            let text = match f.status {
+                Some(status) => failure::answered(status, cause, too_long(&f), &f.message),
+                None => f.message,
+            };
+            Ended::Failed(fail(cause, text))
         }
         (
             Course::Running,
             Outcome::RateLimited {
                 message,
                 retry_after,
-                ..
+                model_call,
             },
-        ) => Ended::Failed(fail(
-            Cause::Limit {
+        ) => {
+            let cause = Cause::Limit {
                 resets: retry_after.map(|w| SystemTime::now() + w),
-            },
-            message,
-        )),
+            };
+            let failure = fail(cause, failure::answered(429, cause, false, &message));
+            if model_call && !heard && retry_after.is_some() {
+                Ended::UnansweredLimit(failure)
+            } else {
+                Ended::Failed(failure)
+            }
+        }
     }
 }
 
-fn msg_started(id: String) -> Frame {
+fn msg_started(id: String, label: Option<String>) -> Frame {
     Frame::MessageStarted {
         id,
         pointer: None,
         call_id: None,
+        label,
     }
 }
 
@@ -1449,19 +1924,30 @@ async fn completed(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     started: &HashSet<String>,
+    label: &Label,
     usage: Option<Value>,
+    rounds_spent: bool,
 ) {
     let committed = turn
         .scoped(&services.store, async |tx| {
             if super::complete(tx, turn, &usage).await? {
+                if rounds_spent {
+                    session::rounds_spent(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
+                if !rounds_spent && super::transfer_show::review(turn) {
+                    crate::goals::transfer::finish(tx, &turn.agent, turn.id).await?;
+                }
             }
-            let said: Vec<(String, String)> = tx
-                .query(SAID, &[&turn.id])
-                .await?
+            label.store(tx).await?;
+            let rows = tx.query(SAID, &[&turn.id]).await?;
+            let final_answers: Vec<(i64, String)> = rows
                 .iter()
-                .map(|r| (r.get(0), r.get(1)))
+                .filter(|r| r.get::<_, bool>(3))
+                .map(|r| (r.get(0), r.get(2)))
                 .collect();
+            super::figures::check_turn(tx, turn, &final_answers).await?;
+            let said: Vec<(String, String)> = rows.iter().map(|r| (r.get(1), r.get(2))).collect();
             Ok((said, super::last(tx, turn).await?))
         })
         .await;
@@ -1469,14 +1955,14 @@ async fn completed(
         Ok(c) => c,
         Err(error) => {
             let failure = Failure::store(error);
-            super::fail(&services.store, turn, &failure).await;
+            super::fail(&services.store, turn, &failure, false).await;
             end_frames(frames, Frame::Error(failure));
             return;
         }
     };
     for (uid, content) in said {
         if !started.contains(&uid) {
-            send(frames, msg_started(uid.clone()));
+            send(frames, msg_started(uid.clone(), None));
             send(
                 frames,
                 Frame::AssistantDelta {
@@ -1645,6 +2131,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;

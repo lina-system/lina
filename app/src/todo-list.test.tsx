@@ -16,7 +16,7 @@ import { story } from "./model/story";
 import { dayLabel } from "./time";
 import { openApp, setWide, typeText } from "./test/helpers";
 import { Actions } from "./ui/actions";
-import { READING_WORD, SEP, STATE_WORD, W } from "./words";
+import { DETAIL_WORD, READING_WORD, SEP, STATE_WORD, VIEW_WORD, W, WORK_GROUP } from "./words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -77,6 +77,40 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(within(list).getAllByTestId("todo-agent").map((s) => [s.getAttribute("data-agent"), [...s.querySelectorAll("[data-testid=goal-row]")].map((r) => r.getAttribute("data-id"))])).toEqual([
       ["ag-1", ["G1"]], ["ag-2", ["G2", "G5", "G12"]], ["ag-3", ["G3", "G10", "G11", "G6"]],
     ]);
+  });
+
+  test("grouping by goal keeps the same rows and lets a person answer without leaving the list", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const answer = vi.spyOn(source, "answer");
+    const view = await openApp("#/todos", { source });
+    const list = within(view.getByTestId("screen-todos"));
+    const ids = () => list.getAllByTestId("todo-row").map((row) => row.dataset.id).sort();
+    const before = ids();
+    expect(list.getByRole("heading", { name: WORK_GROUP.todo, level: 2 })).toBeTruthy();
+    fireEvent.click(list.getByRole("button", { name: W.goal }));
+    expect(ids()).toEqual(before);
+    const goal = source.scene.rows.find((item) => item.id === "G1")!;
+    const group = within(list.getByRole("list", { name: goal.title }));
+    const row = within(group.getAllByTestId("todo-row").find((item) => item.dataset.id === "T2")!);
+    fireEvent.click(row.getByRole("button", { name: DETAIL_WORD.openDecision }));
+    const card = within(row.getByTestId("item-card"));
+    const option = todoOf(source, "T2").todo.options[1];
+    fireEvent.click(card.getByRole("button", { name: option }));
+    await waitFor(() => expect(answer).toHaveBeenCalledWith("T2", { option }));
+    await waitFor(() => expect(ids()).not.toContain("T2"));
+    expect(window.location.hash).toBe("#/todos");
+  });
+
+  test("the original action opens the same to-do in the detail panel", async () => {
+    const view = await openApp("#/todos", { source: new SyntheticSource({ todoList: true }) });
+    const row = view.getAllByTestId("todo-row").find((item) => item.dataset.id === "T9")!;
+    fireEvent.click(row.querySelector(".row-button")!);
+    const actions = within(within(row).getByTestId("todo-open"));
+    expect(actions.getByTestId("todo-talk")).toBeTruthy();
+    expect(actions.queryByRole("button", { name: W.share })).toBeNull();
+    fireEvent.click(actions.getByRole("button", { name: VIEW_WORD.originals }));
+    await waitFor(() => expect(window.location.hash).toBe("#/todos?detail=T9"));
+    await waitFor(() => expect(within(view.getByTestId("todo-panel")).getByTestId("screen-item")).toBeTruthy());
   });
 
   test("panel detail shows task reports, finished item cards survive pagination & kept-copy reload, and question row opens chat card", async () => {
@@ -276,7 +310,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     const mkEnded = (by: TodoItem["todo"]["answered_by"]): TodoItem => ({
       id: "t", kind: "todo", title: "우표 사기", state: "done", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
       goal_id: null, task_id: null, conversation_id: null, due: null,
-      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, went_ahead: false, endable: true, material: "", options: [], reason: "", recommend: "" },
+      todo: { answer: "", answered_by: by, answer_source: by === "agent" ? "this_turn" : null, note: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, material: "", options: [], reason: "", recommend: "" },
     });
     expect([reopenable(mkEnded("person")), reopenable(mkEnded("agent")), reopenable(mkEnded("core"))]).toEqual([true, false, false]);
     expect(story(mkEnded("person"), []).history.map((l) => l.text)).toEqual(["우표 사기", W.done]);
@@ -322,6 +356,29 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     expect(vDone.queryAllByTestId("finished-row").some((e) => e.dataset.id === "T3")).toBe(false);
   });
 
+  test("an open approval counts down to its request deadline and stops accepting approval", async () => {
+    const now = nowSeconds();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+    const source = new SyntheticSource({ now, layout: true });
+    const row = todoOf(source, "l-waiting");
+    const approval = approvalOf("history-request");
+    row.todo.approval = { ...approval, data: { ...approval.data, valid_until: now + 30 } };
+    const v = await openApp(`#/talk/${row.agent}`, { source });
+    const card = await waitFor(() => {
+      const button = within(v.getByTestId("agent-talk")).getByRole("button", { name: "승인" });
+      expect(button.closest(".item-card")?.textContent).toContain("30초 남음");
+      return button;
+    });
+    const text = card.closest(".item-card")?.textContent;
+    expect(text).toContain("page:design, page:notes");
+    expect(text).toContain("페이지와 전체 Git 이력");
+    expect(text).toContain("실행 전 원요청, 대상, 삭제 권한 재확인");
+    expect(card.hasAttribute("disabled")).toBe(false);
+    clock.mockReturnValue((now + 30) * 1000);
+    await waitFor(() => expect(card.hasAttribute("disabled")).toBe(true), { timeout: 5000 });
+    expect(card.closest(".item-card")?.textContent).toContain("승인 기한 만료");
+  }, 8000);
+
   test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
     const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
     const DEL = approvalOf("secret-delete");
@@ -333,7 +390,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       ["recursive+service", approvalOf("ssh-delete-restart"), "폴더째 삭제", "ssh build-host 'rm -rf ~/work/tmp/x && systemctl restart web'", /^[^·]+$/],
     ];
     for (const [title, approval, label, line, status] of cases) {
-      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
+      const row: TodoItem = { id: `ap-${title}`, kind: "todo", title, state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval } };
       const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
       src.scene.rows.push(row);
       vi.spyOn(src, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: row.id } }] }, at: 1 });
@@ -356,7 +413,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       v.unmount();
     }
 
-    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, went_ahead: false, endable: false, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
+    const secRow: TodoItem = { id: "ap-val", kind: "todo", title: "secret_delete", state: "not_started", detail: [], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null, todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "", approval: { ...DEL, data: { ...DEL.data, value: "pw-7Hq2-never-drawn", password: "pw-7Hq2-never-drawn" } } } };
     const srcV = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     srcV.scene.rows.push(secRow);
     vi.spyOn(srcV, "agentTalkHistory").mockResolvedValue({ kind: "data", data: { agent: "ag-1", session_id: "s", messages: [{ id: "m1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: secRow.id } }] }, at: 1 });
@@ -450,9 +507,11 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     const g1 = secSrc.scene.rows.find((r): r is GoalItem => r.id === "G1" && r.kind === "goal")!;
     g1.goal.decisions = [
       { sentence: "스테이징 키를 새로 만든다", data: null, origin: "person", tier: 1 },
-      { sentence: null, data: { action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
-      { sentence: null, data: { action: "change", title: "Staging DB", fields: ["password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
-      { sentence: null, data: { action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "vault_write", action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "vault_write", action: "change", title: "Staging DB", fields: ["password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "vault_write", action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "secret_grounds", n: 1, item: "portal", verdict: "held" }, origin: "agent", tier: null },
+      { sentence: null, data: { kind: "node_quiet", task: "T1", quiet_seconds: 90 }, origin: "default", tier: null },
     ];
     const vSec = await openApp("#/items/G1", { source: secSrc });
     const boxSec = await waitFor(() => vSec.getByTestId("item-decided"));
@@ -462,5 +521,35 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       "비밀 정보 변경 · Staging DB · password · Team Ops",
       "비밀 정보 보관 · Old DB · Team Ops · 복원 가능",
     ]);
+  });
+});
+
+describe("to-dos with evidence are checked together", () => {
+  test("each shows its evidence line, and one button checks the picked ones as the person's", async () => {
+    const src = new SyntheticSource({ todoList: true });
+    const first = await openApp("#/todos", { source: src });
+    const shown = (await waitFor(() => first.getAllByTestId("todo-row"))).map((e) => e.dataset.id!);
+    first.unmount();
+    const [a, b, c] = shown.map((id) => todoOf(src, id)).filter((e) => e.todo.endable);
+    a.todo.evidence = { kind: "approval_mail", line: "11월 경비 보고가 결재됨" };
+    b.todo.evidence = { kind: "sent_mail", line: "서명한 계약서를 보냄" };
+    c.todo.evidence = { kind: "approval_notice", line: "휴가 신청이 승인됨" };
+    const again = new SyntheticSource({ scene: src.scene });
+    const checkSpy = vi.spyOn(again, "check"), answerSpy = vi.spyOn(again, "answer");
+    const v = await openApp("#/todos", { source: again });
+    const row = (id: string) => waitFor(() => v.getAllByTestId("todo-row").find((e) => e.dataset.id === id)!);
+    expect(within(await row(a.id)).getByTestId("todo-evidence").textContent).toBe(`결재 메일${SEP}11월 경비 보고가 결재됨`);
+    expect(v.getAllByTestId("todo-evidence").length).toBe(3);
+    expect(v.getByTestId("todo-evidence-check").textContent).toBe("근거 있는 3건 확인");
+    fireEvent.click(within(await row(c.id)).getByRole("checkbox"));
+    await waitFor(() => expect(v.getByTestId("todo-evidence-check").textContent).toBe("근거 있는 2건 확인"));
+    fireEvent.click(v.getByTestId("todo-evidence-check"));
+    await waitFor(() => expect(checkSpy).toHaveBeenCalledTimes(1));
+    expect([...checkSpy.mock.calls[0][0]].sort()).toEqual([a.id, b.id].sort());
+    await waitFor(() => expect(v.queryAllByTestId("todo-row").some((e) => e.dataset.id === a.id || e.dataset.id === b.id)).toBe(false));
+    expect([a, b].map((e) => [e.state, e.todo.answered_by, e.todo.answer])).toEqual([["done", "person", ""], ["done", "person", ""]]);
+    expect([c.state === "done", answerSpy.mock.calls.length]).toEqual([false, 0]);
+    const whole = await again.check([c.id, "none"]);
+    expect([whole.ok, !whole.ok && whole.code, c.state === "done"]).toEqual([false, "no_evidence", false]);
   });
 });

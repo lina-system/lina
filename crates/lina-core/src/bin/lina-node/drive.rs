@@ -2,6 +2,11 @@
 //! Landlock/Seatbelt confinement when unconfined), pushes the branch, tracks usage-limit resets,
 //! and builds the end report. Secrets never leave the machine before being scanned or masked.
 
+#[path = "engine.rs"]
+mod engine;
+#[path = "resume.rs"]
+mod resume;
+
 use std::env;
 use std::fmt::Display;
 use std::fs::{self, File};
@@ -9,12 +14,13 @@ use std::future;
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::goals::node_tools::{Brief, Mode, Tool};
-use lina_core::goals::run_result::RunResult;
+use lina_core::goals::node_tools::{Brief, ENGINE, Mode, SHELL, Tool};
+use lina_core::goals::recovery::{Cause as Failure, classify};
+use lina_core::goals::run_result::{Outcome, RunResult};
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -24,13 +30,23 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
+use uuid::Uuid;
 
-use crate::PAUSE;
-use crate::folder::{Checkout, Folder, LOG, SECRETS, SetUp, note};
+use crate::answers::{self, Answers};
+use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
+use crate::fetch::FetchServer;
+use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
+use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
+use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
+use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
 };
 use crate::secrets::{self, Search};
+use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
+use crate::upkeep::AssignedGpu;
+use crate::{PAUSE, check};
 
 const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
@@ -81,31 +97,93 @@ pub fn held_command(
     tool: &Tool,
     mode: Mode,
     folders: &[&Path],
+    allowed: Option<&Path>,
+    outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
-        _ => return Ok(Command::new(binary)),
+        _ if tool.name == SHELL => &[],
+        _ => {
+            return if outbound_ports.is_empty() {
+                Ok(Command::new(binary))
+            } else {
+                outbound_command(binary, outbound_ports)
+            };
+        }
     };
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let writable = folders
+    let home = if state.is_empty() {
+        None
+    } else {
+        Some(
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::other("HOME is not set"))?,
+        )
+    };
+    let mut writable = folders
         .iter()
         .map(|f| f.to_path_buf())
         .chain([env::temp_dir(), PathBuf::from("/tmp")])
-        .chain(state.iter().map(|f| home.join(f)))
+        .chain(
+            state
+                .iter()
+                .filter_map(|f| home.as_ref().map(|h| h.join(f))),
+        )
         .map(|d| {
             // Confinement rules require existing canonical paths.
             fs::create_dir_all(&d)?;
             fs::canonicalize(d)
         })
         .collect::<io::Result<Vec<_>>>()?;
-    confinement_command(binary, &writable)
+    writable.extend(allowed.map(allowed_target).transpose()?);
+    confinement_command(binary, &writable, outbound_ports)
+}
+
+/// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
+/// there or that a link leads elsewhere is not the one the card named.
+fn allowed_target(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "the allowed path {} is not on this machine: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if real != path {
+        return Err(io::Error::other(format!(
+            "the allowed path {} leads to {} through a link; the run is not let write there",
+            path.display(),
+            real.display()
+        )));
+    }
+    Ok(real)
 }
 
 #[cfg(target_os = "linux")]
-fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command> {
+    let ruleset = lina_core::wire::landlock::outbound_only(outbound_ports)?;
+    let mut cmd = Command::new(binary);
+    // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
+    unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
+    Ok(cmd)
+}
+
+#[cfg(target_os = "linux")]
+fn confinement_command(
+    binary: &Path,
+    writable: &[PathBuf],
+    outbound_ports: &[u16],
+) -> io::Result<Command> {
     let folders: Vec<&Path> = writable.iter().map(PathBuf::as_path).collect();
+    if !outbound_ports.is_empty() {
+        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&folders, outbound_ports)?;
+        let mut cmd = Command::new(binary);
+        // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
+        unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
+        return Ok(cmd);
+    }
     let ruleset = lina_core::wire::landlock::ruleset(&folders)?.ok_or_else(|| {
         io::Error::other("this machine has no Landlock to hold a run without its sandbox")
     })?;
@@ -116,7 +194,40 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
 }
 
 #[cfg(target_os = "macos")]
-fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command> {
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "whole-device outbound gate requires /usr/bin/sandbox-exec",
+        ));
+    }
+    let mut profile = String::from(
+        "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n",
+    );
+    for &port in outbound_ports {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+        ));
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p").arg(profile).arg("--").arg(binary);
+    Ok(cmd)
+}
+
+#[cfg(target_os = "macos")]
+fn confinement_command(
+    binary: &Path,
+    writable: &[PathBuf],
+    outbound_ports: &[u16],
+) -> io::Result<Command> {
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "whole-device outbound gate requires /usr/bin/sandbox-exec",
+        ));
+    }
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = writable
         .iter()
@@ -126,18 +237,24 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
         kept.push(format!("(require-not (literal {}))", quoted(dev)));
     }
     kept.push(r##"(require-not (regex #"^/dev/ttys[0-9]+$"))"##.to_owned());
-    let profile = format!(
+    let mut profile = format!(
         "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
         kept.join(" ")
     );
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-p").arg(profile).arg(binary);
+    if !outbound_ports.is_empty() {
+        profile
+            .push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
+        for &port in outbound_ports {
+            profile.push_str(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+            ));
+        }
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p").arg(profile).arg("--").arg(binary);
     Ok(cmd)
 }
 
-static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|exceeded your current quota|quota exceeded").unwrap()
-});
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)reset\w*[^0-9\n]{0,40}(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?").unwrap()
 });
@@ -158,12 +275,27 @@ fn parse_reset_at(found: &Captures) -> Option<i64> {
     Some(date.and_time(time).and_utc().timestamp() - off * 60)
 }
 
-fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
-    if !LIMIT.is_match(text) {
-        return None;
+fn failure(text: &str, now: SystemTime) -> (Cause, Option<i64>) {
+    match classify(None, text) {
+        Failure::Limit => (Cause::Exit, Some(reset_limit(text, now))),
+        failure => (reported(failure), None),
     }
+}
+
+/// The cause the end report names for a failure. A usage limit is reported as its reset time, not as a cause.
+fn reported(failure: Failure) -> Cause {
+    match failure {
+        Failure::Authentication => Cause::Authentication,
+        Failure::Permission => Cause::Permission,
+        Failure::MissingBinary => Cause::MissingBinary,
+        Failure::Stalled => Cause::Timeout,
+        Failure::Limit | Failure::Lost | Failure::Other => Cause::Exit,
+    }
+}
+
+fn reset_limit(text: &str, now: SystemTime) -> i64 {
     if let Some(at) = AT.captures(text).and_then(|c| parse_reset_at(&c)) {
-        return Some(at);
+        return at;
     }
     let now_s = now
         .duration_since(UNIX_EPOCH)
@@ -176,7 +308,7 @@ fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
         };
         c[1].parse::<i64>().ok()?.checked_mul(unit)
     });
-    Some(now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS)))
+    now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS))
 }
 
 fn stream_event(line: &[u8]) -> Option<Value> {
@@ -190,12 +322,17 @@ async fn say_note(inp: &mut ChildStdin, words: &str) -> io::Result<()> {
     inp.write_all(format!("{msg}\n").as_bytes()).await
 }
 
+/// Writes the brief, then each note, into the tool's input until its result. The answer a note hands is in the
+/// answers file before the note is written, and counts as read once the note is written, and only then: a note whose
+/// answer the file could not take is not handed, and the answer stays unread.
 async fn hand_notes(
     mut input: ChildStdin,
     brief: String,
-    mut notes: mpsc::UnboundedReceiver<String>,
+    mut notes: mpsc::UnboundedReceiver<Noted>,
     mut result: oneshot::Receiver<()>,
     log: File,
+    read: Arc<Mutex<Vec<Uuid>>>,
+    mut answers: Answers,
 ) {
     if say_note(&mut input, &brief).await.is_err() {
         return;
@@ -205,8 +342,18 @@ async fn hand_notes(
             // Check result first so no note is written after a result event already arrived.
             biased;
             _ = &mut result => break,
-            Some(words) = notes.recv() => {
-                if say_note(&mut input, &words).await.is_err() { return; }
+            Some(noted) = notes.recv() => {
+                if let Some(answer) = noted.answered
+                    && let Err(error) = answers.take(answer)
+                {
+                    let why = format!("the answers file did not take a note's answer: {error}");
+                    note(&log, format_args!("{why}; the note was not handed"));
+                    continue;
+                }
+                if say_note(&mut input, &noted.words).await.is_err() { return; }
+                if let Some(answer) = noted.answer {
+                    read.lock().unwrap_or_else(PoisonError::into_inner).push(answer);
+                }
                 note(&log, "a note reached the tool");
             }
         }
@@ -256,33 +403,54 @@ fn copy_output(
     let _ = log.write_all(&mask.end());
 }
 
+enum Running {
+    External(Box<Process>),
+    Engine(Box<engine::Session>),
+}
+
+impl Running {
+    fn container_info(&self) -> Option<(PathBuf, String)> {
+        match self {
+            Self::External(p) => p
+                .slot
+                .as_ref()
+                .map(|s| (s.runtime().binary.clone(), s.name().to_owned())),
+            Self::Engine(s) => s.container_info(),
+        }
+    }
+}
+
 struct Process {
     child: Child,
     group: Option<Pid>,
     log_from: u64,
-    secrets: Option<PathBuf>,
     copy: Option<JoinHandle<()>>,
     events: bool,
-}
-
-fn remove_secrets(dir: &Path, log: &File) {
-    if let Err(e) = secrets::remove(dir) {
-        note(log, format_args!("could not remove the run's secrets: {e}"));
-    }
+    /// The receipts of the answer notes in the tool's input.
+    read: Arc<Mutex<Vec<Uuid>>>,
+    slot: Option<SlotContainer>,
+    mac_slot: Option<MacAccountSlot>,
+    build_cache: Option<PreparedBuildCache>,
 }
 
 impl Process {
-    async fn stop(&mut self, log: &File) {
+    async fn stop(&mut self) {
+        if let Some(slot) = &self.slot {
+            slot.remove_async().await;
+        }
+        if let Some(mac_slot) = &self.mac_slot {
+            mac_slot.remove_async().await;
+        }
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
         let _ = self.child.wait().await;
-        if let Some(dir) = self.secrets.take() {
-            remove_secrets(&dir, log);
-        }
         if let Some(copy) = self.copy.take() {
             // A descendant that left the process group may keep the pipe open forever.
             let _ = time::timeout(GRACE, copy).await;
+        }
+        if let Some(cache) = self.build_cache.take() {
+            cache.cleanup();
         }
     }
 }
@@ -294,12 +462,54 @@ enum Ending {
     Leak(Leak),
 }
 
-async fn pushes(
-    checkout: Option<&Checkout>,
-    log: &File,
-    every: Duration,
-    secrets: &[Handed],
-) -> Leak {
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
+/// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
+/// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+    let before = checkout.pushed();
+    let may = async |commit: &str| match gate
+        .core
+        .may_push(gate.held, before.as_deref(), Some(commit))
+        .await
+    {
+        Ok(true) => true,
+        Ok(false) => {
+            note(
+                log,
+                "the push was not made: the run does not hold its branch any more",
+            );
+            false
+        }
+        Err(e) => {
+            note(log, format_args!("the push was not made: {e}"));
+            false
+        }
+    };
+    let leak = checkout.push(log, gate.secrets, may).await;
+    let after = checkout.pushed();
+    if after != before
+        && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
+    {
+        note(
+            log,
+            format_args!("the core was not told the commit pushed: {e}"),
+        );
+    }
+    leak
+}
+
+/// What a run's pushes need: the core that lets each one through, the claim it asks with, and the secrets every pushed
+/// commit is scanned for.
+#[derive(Clone, Copy)]
+struct Gate<'a> {
+    core: &'a Core,
+    held: Held,
+    secrets: &'a [Handed],
+}
+
+async fn pushes(gate: Gate<'_>, checkout: Option<&Checkout>, log: &File, every: Duration) -> Leak {
     let Some(checkout) = checkout else {
         return future::pending().await;
     };
@@ -307,7 +517,7 @@ async fn pushes(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = checkout.push(log, secrets).await {
+        if let Some(leak) = push(gate, checkout, log).await {
             return leak;
         }
     }
@@ -365,7 +575,7 @@ where
     }
 }
 
-async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) {
+async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
     let Some(large) = retry_note(
         &folder.log,
         name,
@@ -374,24 +584,25 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
     )
     .await
     else {
-        return;
+        return false;
     };
     if matches!(large, Large::Stored) {
-        return;
+        return true;
     }
     let Ok(bytes) = tokio::fs::read(path)
         .await
         .inspect_err(|e| note(&folder.log, format_args!("could not upload {name}: {e}")))
     else {
-        return;
+        return false;
     };
-    let _ = retry_note(
+    retry_note(
         &folder.log,
         name,
         || core.upload(held, name, bytes.clone()),
         CallError::away,
     )
-    .await;
+    .await
+    .is_some()
 }
 
 async fn upload_artifacts(
@@ -400,6 +611,7 @@ async fn upload_artifacts(
     folder: &Folder,
     text: &str,
     secrets: &[Handed],
+    uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
     let (work_c, res_c) = (
@@ -428,14 +640,18 @@ async fn upload_artifacts(
             continue;
         }
         if secrets.is_empty() {
-            send(core, held, folder, name, &path).await;
+            if send(core, held, folder, name, &path).await {
+                uploaded.push(name.clone());
+            }
             continue;
         }
         // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
         let copy = folder.root.join("upload");
         let found = secrets::snapshot(&path, &copy, secrets).await;
-        if let Ok(None) = found {
-            send(core, held, folder, name, &copy).await;
+        if let Ok(None) = found
+            && send(core, held, folder, name, &copy).await
+        {
+            uploaded.push(name.clone());
         }
         let _ = fs::remove_file(&copy);
         match found {
@@ -457,7 +673,12 @@ fn last_line(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io::Result<String> {
+fn appended(
+    folder: &Folder,
+    from: u64,
+    events: bool,
+    secrets: &[Handed],
+) -> io::Result<(String, Option<String>)> {
     let mut log = File::open(folder.root.join(LOG))?;
     let tail_start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
     // JSON escaping in secrets::mask expands up to 6x (`\u00xx`); overlap covers boundary splits.
@@ -484,38 +705,59 @@ fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io:
         out
     };
     let text = String::from_utf8_lossy(&masked);
-    if events {
-        Ok(text
-            .lines()
-            .skip(usize::from(tail_start > from))
-            .filter(|l| stream_event(l.as_bytes()).is_none())
-            .collect::<Vec<_>>()
-            .join("\n"))
-    } else {
-        Ok(text.into_owned())
+    if !events {
+        let line = last_line(&text);
+        return Ok((text.into_owned(), line));
     }
+    let mut visible = Vec::new();
+    let mut diagnostic = String::new();
+    for line in text.lines().skip(usize::from(tail_start > from)) {
+        let Some(event) = stream_event(line.as_bytes()) else {
+            visible.push(line);
+            continue;
+        };
+        if event["type"] != "error" && event["is_error"] != true && event["error"].is_null() {
+            continue;
+        }
+        for value in ["error", "errors", "message", "result"]
+            .into_iter()
+            .filter_map(|field| event.get(field))
+        {
+            match value {
+                Value::String(message) => diagnostic.push_str(message),
+                other => diagnostic.push_str(&other.to_string()),
+            }
+            diagnostic.push('\n');
+        }
+    }
+    let text = visible.join("\n");
+    diagnostic.push_str(&text);
+    Ok((diagnostic, last_line(&text)))
 }
 
-fn failed(cause: Cause) -> Report {
+pub(super) fn failed(cause: Cause) -> Report {
     Report {
+        resume_error: None,
+        checkpoint: None,
         cause,
         exit_code: None,
         result: None,
         head: None,
+        incomplete_checkout: false,
         limit_until: None,
         leak: None,
         line: None,
+        read: Vec::new(),
     }
 }
 
 fn spawn_piped(
     mut command: Command,
-    secrets_dir: &Path,
     secrets: &[Handed],
     log: &File,
     result: Option<oneshot::Sender<()>>,
 ) -> io::Result<(Child, JoinHandle<()>)> {
-    secrets::hand(secrets_dir, secrets, &mut command)?;
+    secrets::hand(secrets, &mut command);
     let ((output, input), log) = (io::pipe()?, log.try_clone()?);
     command.stdout(input.try_clone()?).stderr(input);
     let child = command.spawn()?;
@@ -528,17 +770,275 @@ fn spawn_piped(
     ))
 }
 
-async fn start(
-    folder: &Folder,
-    given: &Given,
-    tool: Option<(&'static Tool, PathBuf, Mode)>,
+/// The run of a hand-back found the person's branch on origin at the commit they handed it back at; it starts its tool
+/// only once the core recorded that, which gives the branch back to runs (lina#600). An answer that does not come is
+/// asked for again: asking again after the core recorded it changes nothing, and until then the branch is the person's.
+async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), SetUp> {
+    loop {
+        match core.may_push(held, Some(at), None).await {
+            Ok(true) => {
+                note(
+                    log,
+                    format_args!("the person's branch is on origin at {at}; runs hold it again"),
+                );
+                return Ok(());
+            }
+            Ok(false) => return Err(SetUp::NotGiven),
+            Err(e) => {
+                note(
+                    log,
+                    format_args!(
+                        "the core did not answer that the branch was found; asked again: {e}"
+                    ),
+                );
+                time::sleep(ASK_AGAIN).await;
+            }
+        }
+    }
+}
+
+struct RunDirs<'a> {
+    wall: Instant,
     disk: u64,
-    led: &OnceLock<Pid>,
-    noted: mpsc::UnboundedReceiver<String>,
-) -> Result<(Process, Option<Checkout>), SetUp> {
+    node_root: &'a Path,
+    folder: &'a Folder,
+    temp: &'a RunTemp,
+    ledger: &'a LedgerServer,
+    fetch: Option<&'a FetchServer>,
+    outbound: &'a OutboundGate,
+    owner: &'a Owner,
+    container: Option<&'a ContainerConfig>,
+    mac_account: Option<&'a MacAccountConfig>,
+    build_cache: Option<&'a BuildCacheConfig>,
+}
+
+async fn engine_probe_slot(
+    cfg: &ContainerConfig,
+    node_root: &Path,
+    owner: &Owner,
+    program: &Path,
+    home: &Path,
+) -> io::Result<SlotContainer> {
+    let (binary, mount) = slot::container_binary(program);
+    let home = slot::absolute_mount_path(home);
+    let mut mounts = vec![SlotMount {
+        source: home.clone(),
+        target: home.clone(),
+        readonly: false,
+    }];
+    mounts.extend(mount);
+    let path = home.to_string_lossy().into_owned();
+    let spec = SlotSpec {
+        name: slot::container_name(Uuid::new_v4()),
+        image: cfg.image.clone(),
+        memory_mib: cfg.memory_mib,
+        cpus: cfg.cpus,
+        workdir: home.clone(),
+        mounts,
+        env: vec![
+            ("HOME".into(), path.clone()),
+            ("LINA_ENGINE_HOME".into(), path),
+            (
+                "LINA_ENGINE_NATIVES_DIR".into(),
+                home.join("natives").to_string_lossy().into_owned(),
+            ),
+        ],
+        secret_env: vec![],
+        gpu: None,
+        user: Some(slot::current_uid_gid()),
+        command: vec![binary, "lina".into()],
+    };
+    let (root, cfg, owner) = (node_root.to_owned(), cfg.clone(), owner.clone());
+    tokio::task::spawn_blocking(move || SlotContainer::create(&root, &cfg, &owner, &spec))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)
+}
+
+async fn observe_engine(
+    program: &Path,
+    home: &Path,
+    slot: Option<&SlotContainer>,
+) -> io::Result<(String, u32)> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut command = if let Some(slot) = slot {
+        slot.start_command()
+    } else {
+        let mut command = Command::new(program);
+        lina_core::wire::pump::isolate(&mut command, home);
+        command.current_dir(home).arg("lina");
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut line = String::new();
+    let stdout = child.stdout.take().expect("piped stdout");
+    time::timeout(
+        Duration::from_secs(20),
+        BufReader::new(stdout.take(4096)).read_line(&mut line),
+    )
+    .await
+    .map_err(io::Error::other)??;
+    child.kill().await?;
+    let frame: Value = serde_json::from_str(&line)?;
+    let bad = || io::Error::other("worker did not advertise its build and protocol");
+    if frame["type"] != "hello" {
+        return Err(bad());
+    }
+    Ok((
+        frame["build"].as_str().ok_or_else(bad)?.to_owned(),
+        frame["version"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(bad)?,
+    ))
+}
+
+async fn pin_image(cfg: &mut ContainerConfig, pinned: Option<&str>) -> io::Result<()> {
+    let image = pinned.unwrap_or(&cfg.image);
+    let output = Command::new(cfg.resolve_runtime().map_err(io::Error::other)?.binary)
+        .args(["image", "inspect", "--format", "{{.Id}}", image])
+        .output()
+        .await?;
+    if !output.status.success() {
+        return Err(io::Error::other("pinned image unavailable"));
+    }
+    cfg.image = String::from_utf8(output.stdout)
+        .map_err(io::Error::other)?
+        .trim()
+        .to_owned();
+    if pinned.is_some_and(|id| id != cfg.image) {
+        return Err(io::Error::other("pinned image changed"));
+    }
+    Ok(())
+}
+
+async fn observed(
+    given: &Given,
+    folder: &Folder,
+    tool: &Tool,
+    program: &Path,
+    temp: &Path,
+    container: Option<(&mut ContainerConfig, &Path, &Owner)>,
+) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
+    use lina_core::goals::runtime::{Runtime, setup};
+    let mut probe = None;
+    let image = if let Some((cfg, root, owner)) = container {
+        pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
+        if tool.name == ENGINE {
+            probe = Some(engine_probe_slot(cfg, root, owner, program, temp).await?);
+        }
+        Some(cfg.image.clone())
+    } else {
+        None
+    };
+    let (engine, protocol) = if tool.name == ENGINE {
+        let hello = observe_engine(program, temp, probe.as_ref()).await;
+        if let Some(slot) = probe {
+            slot.remove_async().await;
+        }
+        let (build, protocol) = hello?;
+        (Some(build), Some(protocol))
+    } else {
+        (None, None)
+    };
+    let checkout = if given.repo.is_some() {
+        Some(
+            match given.pinned.as_ref().and_then(|pin| pin.checkout.as_ref()) {
+                Some(start) => start.clone(),
+                None => folder.revision().await?,
+            },
+        )
+    } else {
+        None
+    };
+    let setup = setup(
+        Some(tool.name),
+        given.repo.as_deref(),
+        given.base.as_deref(),
+        given.branch.as_deref(),
+        given.kit.as_deref(),
+    );
+    if given.setup.as_ref() != Some(&setup) {
+        return Err(io::Error::other("runtime setup mismatch").into());
+    }
+    Ok(Runtime {
+        node: lina_core::VERSION.to_owned(),
+        engine,
+        protocol,
+        kit: given.kit.clone(),
+        checkout,
+        setup,
+        image,
+    })
+}
+
+async fn start(
+    core: &Core,
+    workspace: (bool, Option<Checkout>),
+    dirs: RunDirs<'_>,
+    given: &mut Given,
+    tool: Option<(&'static Tool, PathBuf, Mode)>,
+    ties: Ties<'_>,
+    port: Option<&preview::Port>,
+) -> Result<(Running, Option<Checkout>), SetUp> {
+    let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given, tool, disk).await?;
+    let answer_file = Answers::write(&run_temp.root, std::mem::take(&mut given.answers))?;
+    let mut prepared = folder
+        .prepare(
+            given,
+            workspace,
+            tool,
+            dirs.disk,
+            dirs.container.is_some(),
+            &answer_file,
+        )
+        .await?;
+    if let Some(at) = given.branch_at.as_deref() {
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        handed(core, held, at, &folder.log).await?;
+    }
+    if tool.name == ENGINE {
+        let mut before = std::collections::BTreeSet::new();
+        let account_tmp = dirs
+            .mac_account
+            .filter(|_| dirs.container.is_none())
+            .map(|_| dirs.temp.tmp.as_path());
+        let baseline = resume::prepare(
+            core,
+            folder,
+            given,
+            prepared.continued,
+            account_tmp,
+            dirs.disk,
+            &mut before,
+        )
+        .await;
+        if given.engine.as_ref().is_some_and(|e| e.resume)
+            && let Err(reason) = baseline
+        {
+            return Err(SetUp::Restore(reason));
+        }
+        if given.engine.as_ref().is_some_and(|e| e.resume) {
+            prepared.continued = true;
+        }
+        let mut session =
+            engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
+        session.updates.before = baseline.ok().map(|()| before);
+        if let Some(group) = session.group() {
+            let _ = ties.led.set(group);
+        }
+        return Ok((Running::Engine(Box::new(session)), prepared.checkout));
+    }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
         _ if events => Stdio::piped(),
@@ -546,22 +1046,313 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
-    let mut command = held_command(&binary, tool, mode, &[&folder.work, &tasks, &files])?;
-    command
-        .args(tool.args(mode, &prepared.brief, prepared.continued))
-        .args(tool.notes.unwrap_or_default())
-        .current_dir(&folder.work)
-        .process_group(0)
-        .stdin(stdin);
-    if let Some(gpu) = given.gpu {
-        // Index is nvidia-smi's PCI bus order, which can differ from CUDA's default order.
-        command
-            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    let build_cache = if tool.name == SHELL
+        && let Some(cfg) = dirs.build_cache
+    {
+        Some(PreparedBuildCache::prepare(cfg, &run_temp.tmp)?)
+    } else {
+        None
+    };
+    let allowed = given.write.as_deref().map(Path::new);
+    if let Some(path) = allowed
+        && mode == Mode::Confined
+        && tool.name != SHELL
+        && dirs.container.is_none()
+    {
+        note(
+            &folder.log,
+            format_args!(
+                "{} is allowed to this run; the tool's own sandbox decides whether it can write there",
+                path.display()
+            ),
+        );
     }
+    let (mut command, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
+        let task_root = slot::absolute_mount_path(&folder.root);
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed.map(allowed_target).transpose()?;
+        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        fs::create_dir_all(&run_home)?;
+        let (cmd_bin, bin_mount) = slot::container_binary(&binary);
+        let mut mounts = vec![
+            SlotMount {
+                source: task_root.clone(),
+                target: task_root,
+                readonly: false,
+            },
+            SlotMount {
+                source: run_tmp.clone(),
+                target: run_tmp.clone(),
+                readonly: false,
+            },
+            SlotMount {
+                source: run_home.clone(),
+                target: run_home.clone(),
+                readonly: false,
+            },
+        ];
+        fs::create_dir_all(&files)?;
+        let files = slot::absolute_mount_path(&files);
+        mounts.push(SlotMount {
+            source: files.clone(),
+            target: files,
+            readonly: true,
+        });
+        if let Some(fetch_server) = dirs.fetch {
+            mounts.push(fetch_server.container_mount());
+        }
+        if let Some(sock_mount) = dirs.outbound.container_socket_mount() {
+            mounts.push(sock_mount);
+        }
+        mounts.push(dirs.outbound.container_ca_mount());
+        if let Some(allowed_real) = allowed_real {
+            let allowed_real = slot::absolute_mount_path(&allowed_real);
+            mounts.push(SlotMount {
+                source: allowed_real.clone(),
+                target: allowed_real,
+                readonly: false,
+            });
+        }
+        if let Some(m) = bin_mount {
+            mounts.push(m);
+        }
+        if let Some(m) = slot::node_binary_mount() {
+            mounts.push(m);
+        }
+        mounts.push(answers::mount(&run_temp.root));
+        if let Some(cache) = &build_cache {
+            mounts.push(cache.container_mount());
+        }
+        let mut container_env = vec![
+            ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+            ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ];
+        if let Some(cache) = &build_cache {
+            container_env.extend(cache.env_vars());
+            if let Some(path) = cache.container_path() {
+                container_env.push(("PATH".to_owned(), path));
+            }
+        }
+        let container_gpu = ties.gpu.and_then(AssignedGpu::container_slot_gpu);
+        container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
+        for (k, v) in preview::variables(port, given.run) {
+            container_env.push((k.to_owned(), v));
+        }
+        for (k, v) in dirs.outbound.container_env() {
+            container_env.push((k.to_owned(), v));
+        }
+        if let Some(fetch_server) = dirs.fetch {
+            container_env.push(fetch_server.container_socket_env());
+        }
+        let mut secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        if let Some(fetch_server) = dirs.fetch {
+            secret_env.push(fetch_server.container_token_env());
+        }
+        let mut argv = vec![cmd_bin];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let command = outbound::bridge_command(argv);
+        let spec = SlotSpec {
+            name: slot::container_name(given.run),
+            image: container_cfg.image.clone(),
+            memory_mib: container_cfg.memory_mib,
+            cpus: container_cfg.cpus,
+            workdir: task_work,
+            mounts,
+            env: container_env,
+            secret_env,
+            gpu: container_gpu,
+            user: Some(slot::current_uid_gid()),
+            command,
+        };
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = container_cfg.clone();
+        let owner = dirs.owner.clone();
+        let slot = tokio::task::spawn_blocking(move || {
+            SlotContainer::create(&node_root, &cfg, &owner, &spec)
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+        let mut command = slot.start_command();
+        command.process_group(0).stdin(stdin);
+        (command, Some(slot), None)
+    } else if let Some(mac_cfg) = dirs.mac_account {
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = mac_cfg.clone();
+        let owner = dirs.owner.clone();
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed
+            .map(allowed_target)
+            .transpose()?
+            .map(|p| slot::absolute_mount_path(&p));
+        let work_for_grant = task_work.clone();
+        let tmp_for_grant = run_tmp.clone();
+        let allowed_for_grant = allowed_real.clone();
+        let answers_for_grant = answers::dir(&run_temp.root);
+        let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
+        let build_cache_for_grant = build_cache
+            .as_ref()
+            .map(|cache| cache.shared_root().to_path_buf());
+        let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
+            let slot =
+                MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
+            let mut grant_paths: Vec<&Path> =
+                vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+            if let Some(ref extra) = allowed_for_grant {
+                grant_paths.push(extra.as_path());
+            }
+            slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+            slot.grant_read(&answers_for_grant)
+                .map_err(io::Error::other)?;
+            slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
+            if let Some(ref cache_root) = build_cache_for_grant {
+                slot.grant_read_persistent(cache_root)
+                    .map_err(io::Error::other)?;
+            }
+            Ok(slot)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let run_home = mac_slot.home().to_path_buf();
+        let mut safe_dirs: Vec<&Path> = vec![folder.work.as_path(), task_work.as_path()];
+        if let Some(ref extra) = allowed_real {
+            safe_dirs.push(extra.as_path());
+        }
+        let mut account_env =
+            mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+        if let Some(cache) = &build_cache {
+            account_env.extend(cache.env_vars());
+            if let Some(path) = cache.merged_path(env::var_os("PATH").as_deref(), false) {
+                account_env.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+            }
+        }
+        for (k, v) in dirs.outbound.host_env() {
+            account_env.push((k.to_owned(), v));
+        }
+        let secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        let mut argv = vec![
+            slot::absolute_mount_path(&binary)
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS account slot outbound gate has no loopback port",
+            )
+        })?;
+        if matches!(
+            mac_slot.backend(),
+            crate::mac_slot::AccountBackend::NativeMacos
+        ) && !Path::new("/usr/bin/sandbox-exec").is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS account slot outbound gate requires /usr/bin/sandbox-exec",
+            )
+            .into());
+        }
+        let spec = AccountSpec {
+            workdir: task_work,
+            env: account_env,
+            secret_env,
+            command: argv,
+            outbound_port: Some(outbound_port),
+        };
+        let mut command = mac_slot.start_command(&spec);
+        command.process_group(0).stdin(stdin);
+        (command, None, Some(mac_slot))
+    } else {
+        let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "whole-device outbound gate has no loopback port",
+            )
+        })?;
+        let writable_folders: Vec<&Path> = if tool.name == SHELL {
+            vec![&folder.work, &run_temp.tmp]
+        } else {
+            vec![&folder.work, &tasks, &files, &run_temp.tmp]
+        };
+        let mut command = held_command(
+            &binary,
+            tool,
+            mode,
+            &writable_folders,
+            allowed,
+            &[outbound_port, dirs.ledger.port()],
+        )?;
+        let oci_shims = run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
+        let base_path = if oci_shims {
+            let mut paths = vec![run_temp.bin.clone()];
+            paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+            env::join_paths(paths).ok()
+        } else {
+            None
+        };
+        if let Some(cache) = &build_cache {
+            let effective_base = base_path.or_else(|| env::var_os("PATH"));
+            if let Some(joined) = cache.merged_path(effective_base.as_deref(), true) {
+                command.env("PATH", joined);
+            }
+            command.envs(cache.env_vars());
+        } else if let Some(joined) = base_path {
+            command.env("PATH", joined);
+        }
+        command
+            .args(tool.args(mode, &prepared.brief, prepared.continued))
+            .args(tool.notes.unwrap_or_default())
+            .current_dir(&folder.work)
+            .env("TMPDIR", &run_temp.tmp)
+            .env("TEMP", &run_temp.tmp)
+            .env("TMP", &run_temp.tmp)
+            .process_group(0)
+            .stdin(stdin);
+        if let Some(gpu) = ties.gpu {
+            command.envs(gpu.env_vars());
+        }
+        command.envs(preview::variables(port, given.run));
+        command.envs(dirs.outbound.host_env());
+        (command, None, None)
+    };
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
-    let (mut child, secrets, copy) = if given.secrets.is_empty() && !events {
+    let (mut child, copy) = if given.secrets.is_empty() && !events {
         let out = folder.log.try_clone()?;
         (
             command
@@ -569,59 +1360,47 @@ async fn start(
                 .stderr(folder.log.try_clone()?)
                 .spawn()?,
             None,
-            None,
         )
     } else {
-        let dir = folder.root.join(SECRETS);
-        match spawn_piped(
+        let (child, copy) = spawn_piped(
             command,
-            &dir,
             &given.secrets,
             &folder.log,
             events.then_some(result),
-        ) {
-            Ok((child, copy)) => (child, Some(dir), Some(copy)),
-            Err(e) => {
-                remove_secrets(&dir, &folder.log);
-                return Err(e.into());
-            }
-        }
+        )?;
+        (child, Some(copy))
     };
+    let read = Arc::default();
     if let Some(input) = child.stdin.take() {
         tokio::spawn(hand_notes(
             input,
             prepared.brief,
-            noted,
+            ties.notes,
             resulted,
             writer_log,
+            Arc::clone(&read),
+            answer_file,
         ));
     }
     let group = child_group(&child);
     // No await since spawn, so a stop cannot interrupt between spawn and recording the group.
     if let Some(g) = group {
-        let _ = led.set(g);
+        let _ = ties.led.set(g);
     }
     Ok((
-        Process {
+        Running::External(Box::new(Process {
             child,
             group,
             log_from,
-            secrets,
             copy,
             events,
-        },
+            read,
+            slot,
+            mac_slot,
+            build_cache,
+        })),
         prepared.checkout,
     ))
-}
-
-async fn read_tail_and_last(
-    folder: &Folder,
-    tool: &Process,
-    secrets: &[Handed],
-) -> (Option<String>, Option<String>) {
-    let added = appended(folder, tool.log_from, tool.events, secrets).ok();
-    let line = added.as_deref().and_then(last_line);
-    (added, line)
 }
 
 async fn ended(
@@ -630,26 +1409,27 @@ async fn ended(
     ending: Ending,
     secrets: &[Handed],
 ) -> Option<Report> {
-    tool.stop(&folder.log).await;
+    tool.stop().await;
     let mut report = failed(Cause::Exit);
+    report.read = std::mem::take(&mut *tool.read.lock().unwrap_or_else(PoisonError::into_inner));
+    let output = || appended(folder, tool.log_from, tool.events, secrets).unwrap_or_default();
     match ending {
         Ending::Stop => return None,
         Ending::Leak(leak) => report.leak = Some(leak),
         Ending::Exit(code) => {
-            let (added, line) = read_tail_and_last(folder, &tool, secrets).await;
-            report.limit_until = (code != Some(0))
-                .then(|| {
-                    added
-                        .as_deref()
-                        .and_then(|t| reset_limit(t, SystemTime::now()))
-                })
-                .flatten();
+            let (text, line) = output();
             report.line = line;
+            if code != Some(0) {
+                (report.cause, report.limit_until) = failure(&text, SystemTime::now());
+                if report.cause != Cause::Exit {
+                    report.line = None;
+                }
+            }
             report.exit_code = code;
         }
         Ending::Wall => {
             // Read before the note below so `line` belongs to the tool rather than the node.
-            (_, report.line) = read_tail_and_last(folder, &tool, secrets).await;
+            (_, report.line) = output();
             note(&folder.log, "the tool reached the wall time; stopping it");
             report.cause = Cause::Timeout;
         }
@@ -658,27 +1438,77 @@ async fn ended(
 }
 
 async fn watch(
+    gate: Gate<'_>,
     folder: &Folder,
-    mut tool: Process,
+    tool: Running,
     checkout: Option<Checkout>,
-    secrets: &[Handed],
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
-) -> Option<Report> {
-    let before = checkout.as_ref().and_then(Checkout::pushed);
-    let ending = tokio::select! {
-        status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
-        () = time::sleep_until(wall) => Ending::Wall,
-        _ = &mut *stop => Ending::Stop,
-        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
+) -> Option<(Report, Option<engine::Updates>)> {
+    let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
+    let interrupt = async {
+        tokio::select! {
+            biased;
+            _ = &mut *stop => Ending::Stop,
+            () = time::sleep_until(wall) => Ending::Wall,
+            leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
+        }
     };
-    let mut report = ended(folder, tool, ending, secrets).await?;
+    let (mut report, updates) = match tool {
+        Running::External(mut process) => {
+            let ending = tokio::select! {
+                ending = interrupt => ending,
+                status = process.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
+            };
+            (ended(folder, *process, ending, secrets).await?, None)
+        }
+        Running::Engine(mut session) => {
+            let result = tokio::select! {
+                biased;
+                ending = interrupt => {
+                    session.stop().await;
+                    match ending {
+                        Ending::Wall => failed(Cause::Timeout),
+                        Ending::Leak(leak) => Report { leak: Some(leak), ..failed(Cause::Exit) },
+                        Ending::Stop => return None,
+                        Ending::Exit(_) => unreachable!(),
+                    }
+                }
+                outcome = session.run(gate) => match outcome {
+                    Ok(report) => {
+                        if report.leak.is_some() { session.stop().await; }
+                        report
+                    }
+                    Err(error) => {
+                        session.stop().await;
+                        note(&folder.log, format_args!("the worker ended: {error}"));
+                        if matches!(error, engine::Failure::Stale) { return None; }
+                        if let Err(error) = session.flush(gate).await { note(&folder.log, format_args!("the worker's usage was not recorded: {error}")); }
+                        return Some((failed(Cause::Exit), None));
+                    }
+                },
+            };
+            // The usage of a request the stop broke off is recorded before the run ends.
+            if let Err(error) = session.flush(gate).await {
+                note(
+                    &folder.log,
+                    format_args!("the worker's usage was not recorded: {error}"),
+                );
+                if matches!(error, engine::Failure::Stale) {
+                    session.remove_slot().await;
+                    return None;
+                }
+            }
+            session.remove_slot().await;
+            (result, Some(session.updates))
+        }
+    };
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = checkout.push(&folder.log, secrets) => report.leak = leak,
+                leak = push(gate, checkout, &folder.log) => report.leak = leak,
                 () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
@@ -693,36 +1523,290 @@ async fn watch(
     }
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
+    } else if let Some(checkout) = checkout
+        && report.cause == Cause::Exit
+        && report.exit_code == Some(0)
+        && report.limit_until.is_none()
+        && (before.is_some()
+            || report.head.is_some()
+            || report
+                .result
+                .as_deref()
+                .and_then(RunResult::parse)
+                .is_some_and(|r| r.result == Outcome::Blocked))
+    {
+        let clean = tokio::select! {
+            _ = &mut *stop => return None,
+            result = time::timeout(PUSH_LIMIT, checkout.clean_at_push(&folder.log)) => result,
+        };
+        if !matches!(clean, Ok(Ok(true))) {
+            report.cause = Cause::Stopped;
+            report.incomplete_checkout = true;
+        }
     }
-    Some(report)
+    Some((report, updates))
 }
 
 pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
-    pub notes: mpsc::UnboundedReceiver<String>,
+    pub reported: &'a mpsc::UnboundedSender<Uuid>,
+    pub notes: mpsc::UnboundedReceiver<Noted>,
+    pub gpu: Option<AssignedGpu>,
+    pub container: Option<&'a ContainerConfig>,
+    pub mac_account: Option<&'a MacAccountConfig>,
+    pub build_cache: Option<&'a BuildCacheConfig>,
 }
 
 pub async fn drive(
     core: &Core,
     folder: &Path,
-    given: Given,
+    mut given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
-) -> Option<Report> {
+) -> Option<crate::outbox::Pending> {
+    let mut pinned_container = ties.container.cloned();
+    let mac_account = ties.mac_account;
+    let build_cache = ties.build_cache;
+    let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
         .await
         .map_err(io::Error::other)
         .and_then(|r| r);
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
     let folder = match opened {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-node: run {}: {error}", given.run);
-            return Some(failed(Cause::Exit));
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
+    let owner = match Owner::for_run(given.run, given.goal, limits.wall)
+        .map(|o| o.with_node(node_id_for_folder(&node_root)))
+    {
+        Ok(owner) => owner,
+        Err(error) => {
+            let line = error.to_string();
+            note(&folder.log, &line);
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
+        }
+    };
+    let node_root_for_temp = node_root.clone();
+    let owner_for_temp = owner.clone();
+    let run_temp = match tokio::task::spawn_blocking(move || {
+        prepare_run_temp(&node_root_for_temp, &owner_for_temp)
+    })
+    .await
+    {
+        Ok(Ok(temp)) => temp,
+        Ok(Err(error)) => {
+            let line = error.to_string();
+            note(&folder.log, &line);
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
+        }
+        Err(error) => {
+            let line = format!("could not prepare run temp folder: {error}");
+            note(&folder.log, &line);
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
+        }
+    };
+    let preparation = async {
+        let (kind, binary, _) = tool
+            .as_ref()
+            .ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
+        let workspace = folder.checkout(&given).await?;
+        let runtime = observed(
+            &given,
+            &folder,
+            kind,
+            binary,
+            &run_temp.tmp,
+            pinned_container
+                .as_mut()
+                .map(|cfg| (cfg, node_root.as_path(), &owner)),
+        )
+        .await?;
+        loop {
+            match core.accept(held, &runtime).await {
+                Ok(Some(mut delivery))
+                    if delivery.run == held.run
+                        && delivery.claim == held.claim
+                        && delivery.task == given.task =>
+                {
+                    let kit = delivery
+                        .worker
+                        .as_ref()
+                        .map(|w| &w.kit)
+                        .or(delivery.skills.as_ref())
+                        .map(|s| &s.version);
+                    if kit != runtime.kit.as_ref() {
+                        return Err(SetUp::NotGiven);
+                    }
+                    delivery.pinned = Some(runtime);
+                    return Ok((workspace, delivery));
+                }
+                Err(e) if e.away() => time::sleep(ASK_AGAIN).await,
+                _ => return Err(SetUp::NotGiven),
+            }
+        }
+    };
+    let (workspace, delivery) = tokio::select! {
+        biased;
+        _=&mut *stop=>return None,
+        result=time::timeout(limits.wall,preparation)=>match result {
+            Ok(Ok(prepared))=>prepared,
+            failure => {
+                let reason = match &failure {
+                    Ok(Err(SetUp::NotHanded { .. })) => Release::NotHanded,
+                    Ok(Err(SetUp::Git(_) | SetUp::NotPushed(_))) if given.pinned.is_none() => Release::CheckoutFailed,
+                    _ => Release::Unavailable,
+                };
+                match failure {
+                    Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
+                    _ => note(&folder.log, "runtime preparation timed out"),
+                }
+                if let Err(e) = core.release(held, reason).await { note(&folder.log, e); }
+                return None;
+            }
+        }
+    };
+    given = delivery;
+    let durable = given.supports_end_report;
+    let prepare = async |stop: &mut oneshot::Receiver<()>, checks, report: Report| {
+        tokio::select! {
+            biased;
+            _ = stop => None,
+            saved = crate::outbox::Pending::prepare(&node_root, task, held, &report, checks, durable) => Some(saved),
+        }
+    };
+    let container = pinned_container.as_ref();
+    let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
+        Ok(server) => server,
+        Err(error) => {
+            let line = format!("could not start run ledger server: {error}");
+            note(&folder.log, &line);
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
+        }
+    };
+    let fetch_server = if container.is_some() {
+        match FetchServer::start(node_root.clone(), limits.disk).await {
+            Ok(server) => Some(server),
+            Err(error) => {
+                let line = format!("could not start run fetch server: {error}");
+                note(&folder.log, &line);
+                return prepare(
+                    stop,
+                    false,
+                    Report {
+                        line: Some(line),
+                        ..failed(Cause::Exit)
+                    },
+                )
+                .await;
+            }
+        }
+    } else {
+        None
+    };
+    let sends = match lina_core::nodes::outbound::Sends::new(core.base_url(), &given.outbound) {
+        Ok(sends) => sends,
+        Err(error) => {
+            let line = format!("invalid outbound destination list: {error}");
+            note(&folder.log, &line);
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
+        }
+    };
+    let outbound_gate = match OutboundGate::start(
+        Held {
+            run: given.run,
+            claim: given.claim,
+        },
+        sends,
+        core.clone(),
+        run_temp.root.join("outbound-ca.pem"),
+        node_root.join(AUDIT_LOG_FILE),
+        container.is_some(),
+    )
+    .await
+    {
+        Ok(gate) => gate,
+        Err(error) => {
+            let line = format!("could not start run outbound gate: {error}");
+            note(&folder.log, &line);
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
+        }
+    };
+    // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
+    if let Some(asked) = given.secrets.iter().find(|h| h.file) {
+        let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
+        note(&folder.log, &line);
+        return prepare(
+            stop,
+            false,
+            Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            },
+        )
+        .await;
+    }
+    // The port is given back when this drive returns, after the tool's group is gone and the report is made.
+    let brief = given
+        .worker
+        .as_mut()
+        .map_or(&mut given.brief, |worker| &mut worker.brief);
+    let allow_preview = given.preview && given.tool.as_deref() != Some(SHELL);
+    let port = preview::grant(allow_preview, brief, || {
+        if container.is_some() {
+            Ok(preview::Port::container())
+        } else {
+            preview::Port::reserve()
+                .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+        }
+    });
+    let led = ties.led;
+    let reported = ties.reported;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -730,39 +1814,119 @@ pub async fn drive(
         _ = &mut *stop => return None,
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
-            return Some(failed(Cause::Timeout));
+            return prepare(stop, false, failed(Cause::Timeout)).await;
         }
-        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(
+            core,
+            workspace,
+            RunDirs {
+                wall,
+                disk: limits.disk,
+                node_root: &node_root,
+                folder: &folder,
+                temp: &run_temp,
+                ledger: &ledger_server,
+                fetch: fetch_server.as_ref(),
+                outbound: &outbound_gate,
+                owner: &owner,
+                container,
+                mac_account,
+                build_cache,
+            },
+            &mut given,
+            tool,
+            ties,
+            port.as_ref(),
+        ) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                return Some(failed(Cause::Exit));
+                if let SetUp::Restore(error)=e {return prepare(stop,false,Report{resume_error:Some(error),..failed(Cause::Exit)}).await}
+                return prepare(stop, false, failed(Cause::Exit)).await;
             }
         },
     };
-    let mut report = watch(
-        &folder,
-        started.0,
-        started.1,
-        &given.secrets,
-        limits,
-        wall,
-        stop,
-    )
-    .await?;
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
+    let gate = Gate {
+        core,
+        held,
+        secrets: &given.secrets,
+    };
+    let preview_target = port.as_ref().map(|port| {
+        if let Some((runtime, name)) = started.0.container_info() {
+            preview::Target::Container {
+                port: port.number(),
+                runtime,
+                container: name,
+            }
+        } else {
+            preview::Target::Host {
+                port: port.number(),
+            }
+        }
+    });
+    // The preview is carried only while the tool is watched: it ends with the tool's group.
+    let (mut report, updates) = {
+        let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
+        tokio::pin!(watching);
+        match preview_target {
+            Some(target) => tokio::select! {
+                report = &mut watching => report,
+                () = preview::carry(core, held, target, led, &given.secrets) => watching.await,
+            },
+            None => watching.await,
+        }
+    }?;
+    let mut files = Vec::new();
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
         let leak = tokio::select! {
-            leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
+            leak = upload_artifacts(core, held, &folder, text, &given.secrets, &mut files) => leak,
             _ = &mut *stop => return None,
         };
         if leak.is_some() {
             (report.result, report.leak) = (None, leak);
+        }
+    }
+    if let Some(mut updates) = updates
+        && report.leak.is_none()
+    {
+        if report.limit_until.is_some() {
+            let account_tmp = mac_account
+                .filter(|_| container.is_none())
+                .map(|_| run_temp.tmp.as_path());
+            let snapshot = match &updates.before {
+                Some(before) => resume::snapshot(&folder, &given, account_tmp, before).await,
+                None => Err(lina_core::goals::resume::Failure::Snapshot),
+            };
+            match snapshot {
+                Ok(save) => report.checkpoint = Some(save),
+                Err(error) => {
+                    use lina_core::goals::resume::Failure;
+                    report.resume_error = Some(match error {
+                        Failure::LargeFileMismatch => error,
+                        _ => Failure::Snapshot,
+                    });
+                }
+            }
+        }
+        let result = tokio::select! {
+            _ = &mut *stop => return None,
+            sent = updates.finish(gate, given.branch, &report, files) => sent,
+        };
+        if let Err(error) = result {
+            note(
+                &folder.log,
+                format_args!("the run's activity could not be recorded: {error}"),
+            );
+            return match error {
+                engine::Failure::Stale => None,
+                _ => prepare(stop, false, failed(Cause::Exit)).await,
+            };
         }
     }
     if let Some(leak) = &report.leak {
@@ -774,7 +1938,69 @@ pub async fn drive(
             ),
         );
     }
-    Some(report)
+    if report.cause != Cause::Exit
+        || report.exit_code != Some(0)
+        || report.limit_until.is_some()
+        || report.result.is_none()
+        || report.leak.is_some()
+    {
+        return prepare(stop, false, report).await;
+    }
+    let pending = prepare(stop, true, report).await?;
+    let mut last_attempt = false;
+    loop {
+        match pending.deliver(core).await {
+            Ok(request) => {
+                // Poll drops the old claim on entry to checking. Only the check deadline applies now.
+                if let Some(request) = request
+                    && let Err(e) =
+                        check::finish(core, held.run, &folder, request, pending.file.as_deref())
+                            .await
+                {
+                    note(&folder.log, e);
+                }
+                let _ = reported.send(held.run);
+                return None;
+            }
+            Err(error) => note(&folder.log, error),
+        }
+        if last_attempt {
+            if let Some(file) = pending.file {
+                crate::outbox::retry(&node_root, core, file);
+            }
+            return None;
+        }
+        // A lost end response can race a stop for the released claim. Ask once for the pending request.
+        tokio::select! {
+            _ = &mut *stop => last_attempt = true,
+            () = time::sleep(PAUSE) => {}
+        }
+    }
+}
+
+fn mac_account_env(
+    run_home: &Path,
+    run_tmp: &Path,
+    gpu: Option<u32>,
+    port: Option<&preview::Port>,
+    run: Uuid,
+    safe_dirs: &[&Path],
+) -> Vec<(String, String)> {
+    let mut account_env = vec![
+        ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+        ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+    ];
+    if let Some(gpu) = gpu {
+        account_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+        account_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+    }
+    for (k, v) in preview::variables(port, run) {
+        account_env.push((k.to_owned(), v));
+    }
+    append_git_safe_directories(&mut account_env, safe_dirs);
+    account_env
 }
 
 #[cfg(test)]
@@ -784,6 +2010,188 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TempDir, handed};
+
+    #[tokio::test]
+    async fn runtime652_observes_the_engine_in_the_pinned_image() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("runtime652_probe");
+        let root = temp.path();
+        let runtime = root.join("oci");
+        fs::write(&runtime, r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+  *--help*) echo '  --label list   Set metadata labels';;
+  'image inspect '*stable) echo sha256:retained;;
+  'image inspect '*sha256:retained) echo sha256:retained;;
+  'create '*"sha256:retained lina-engine-test-652 lina") touch created; echo slot;;
+  'start -a -i '*) test -f created; echo '{"type":"hello","build":"image-engine","version":1}'; read -r line;;
+  'rm '*) rm -f created;;
+  *) exit 1;;
+esac
+"#).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(runtime),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == ENGINE)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given =
+            serde_json::from_value(json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}))
+                .unwrap();
+        given.setup = Some(lina_core::goals::runtime::setup(
+            Some(ENGINE),
+            None,
+            None,
+            None,
+            None,
+        ));
+        let folder = Folder::open(root, task).unwrap();
+        let binary = Path::new("/usr/local/bin/lina-engine-test-652");
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let seen = observed(
+            &given,
+            &folder,
+            tool,
+            binary,
+            &home,
+            Some((&mut cfg, root, &owner)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen.engine.as_deref(), Some("image-engine"));
+        assert_eq!(seen.protocol, Some(1));
+        assert_eq!(seen.image.as_deref(), Some("sha256:retained"));
+        assert!(!root.join("created").exists());
+        given.pinned = Some(seen.clone());
+        cfg.image = "new-tag".into();
+        let resumed = observed(
+            &given,
+            &folder,
+            tool,
+            binary,
+            &home,
+            Some((&mut cfg, root, &owner)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed, seen);
+        assert!(!root.join("created").exists());
+    }
+
+    #[tokio::test]
+    async fn runtime652_tag_and_branch_move_but_a_fresh_workspace_sees_the_pins() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("runtime652");
+        let root = temp.path();
+        let runtime = root.join("oci");
+        let a = format!("sha256:{}", "a".repeat(64));
+        let b = format!("sha256:{}", "b".repeat(64));
+        fs::write(
+            &runtime,
+            r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$1" in
+image) test "$2" = inspect; if test "$5" = stable; then cat tag; else test -f "$5"; echo "$5"; fi;;
+run) cat "$2";;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = || ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(runtime.clone()),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let mut cfg = config();
+        let repo = root.join("origin");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", out.stderr);
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-b", "main"]);
+        let update = |id: &str, data: &str| {
+            fs::write(root.join("tag"), id).unwrap();
+            fs::write(root.join(id), data).unwrap();
+            fs::write(repo.join("input"), data).unwrap();
+            git(&["add", "input"]);
+            git(&["commit", "-m", data]);
+        };
+        update(&a, "before");
+        pin_image(&mut cfg, None).await.unwrap();
+        assert_eq!(cfg.image, a);
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"repo":repo,"base":"main"}),
+        )
+        .unwrap();
+        let first = Folder::open(root, task).unwrap();
+        first.checkout(&given).await.unwrap();
+        let commit = first.revision().await.unwrap();
+        assert_eq!(commit, git(&["rev-parse", "HEAD"]));
+        given.pinned = Some(lina_core::goals::runtime::Runtime {
+            node: lina_core::VERSION.into(),
+            engine: None,
+            kit: None,
+            protocol: None,
+            setup: "s".into(),
+            checkout: Some(commit.clone()),
+            image: Some(cfg.image.clone()),
+        });
+        update(&b, "after");
+        let empty = TempDir::new("runtime652_empty");
+        let resumed = Folder::open(empty.path(), task).unwrap();
+        resumed.checkout(&given).await.unwrap();
+        assert_eq!(resumed.revision().await.unwrap(), commit);
+        assert_eq!(
+            fs::read_to_string(resumed.work.join("input")).unwrap(),
+            "before"
+        );
+        given.workspace_head = Some(git(&["rev-parse", "HEAD"]));
+        assert!(resumed.checkout(&given).await.is_err());
+        let mut next = config();
+        pin_image(&mut next, None).await.unwrap();
+        assert_eq!(next.image, b);
+        let mut old = config();
+        pin_image(&mut old, Some(&cfg.image)).await.unwrap();
+        assert_eq!(
+            Command::new(&runtime)
+                .args(["run", &old.image])
+                .output()
+                .await
+                .unwrap()
+                .stdout,
+            b"before"
+        );
+        fs::remove_file(root.join(&a)).unwrap();
+        assert!(pin_image(&mut config(), Some(&a)).await.is_err());
+        eprintln!("TAG652 moved=true old_bytes=true original_commit=true missing_refused=true");
+    }
 
     #[test]
     fn run_result_straddle_and_tail_masking() {
@@ -811,12 +2219,49 @@ mod tests {
         base.extend_from_slice(secret);
         base.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
         fs::write(folder.root.join(LOG), &base).unwrap();
-        let line = last_line(&appended(&folder, 0, false, &secrets).unwrap()).map(|l| secrets::masked(&secrets, &l)).unwrap();
+        let line = appended(&folder, 0, false, &secrets).unwrap().1.map(|l| secrets::masked(&secrets, &l)).unwrap();
         assert!(!line.contains("secret-straddle-value") && line.contains("[secret API_KEY]"));
         base.extend_from_slice(b"\n{\"type\":\"assistant\",\"text\":\"ok\"}\nfinal line\n");
         fs::write(folder.root.join(LOG), base).unwrap();
-        let added = appended(&folder, 0, true, &secrets).unwrap();
+        let (added, line) = appended(&folder, 0, true, &secrets).unwrap();
         assert!(!added.contains("secret-straddle-value") && added == "final line");
+        assert_eq!(line.as_deref(), Some("final line"));
+    }
+
+    #[tokio::test]
+    async fn event_errors_take_precedence_over_quota_without_becoming_display_lines() {
+        let temp = TempDir::new("event_errors");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let refusal = r#"{"type":"result","is_error":true,"result":"authentication failed"}"#;
+        let nested = r#"{"type":"error","error":{"message":"authentication failed"}}"#;
+        let assistant = r#"{"type":"assistant","text":"authentication failed 429"}"#;
+        let unknown = r#"{"type":"error","error":"unclassified"}"#;
+        for (event, plain, cause, line) in [
+            (refusal, "", Cause::Authentication, None),
+            (refusal, "429 Too Many Requests", Cause::Authentication, None),
+            (nested, "429 Too Many Requests", Cause::Authentication, None),
+            (assistant, "last visible line", Cause::Exit, Some("last visible line")),
+            (unknown, "last visible line", Cause::Exit, Some("last visible line")),
+        ] {
+            fs::write(folder.root.join(LOG), format!("{plain}\n{event}\n")).unwrap();
+            let tool = Process {
+                child: Command::new("false").spawn().unwrap(),
+                group: None,
+                log_from: 0,
+                copy: None,
+                events: true,
+                read: Arc::default(),
+                slot: None,
+                mac_slot: None,
+                build_cache: None,
+            };
+            let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
+            assert_eq!(
+                (report.cause, report.limit_until, report.line.as_deref()),
+                (cause, None, line),
+                "{event} {plain}"
+            );
+        }
     }
 
     #[test]
@@ -835,7 +2280,1019 @@ mod tests {
             ("commit a429b1c", None),
             ("retry in 5 minutes", None),
         ] {
-            assert_eq!(reset_limit(text, now), expected, "{text}");
+            assert_eq!(failure(text, now).1, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn mac_account_env_configures_scoped_git_safe_directories() {
+        let temp = TempDir::new("drive_mac_git_safe");
+        let run_home = temp.path().join("home");
+        let run_tmp = temp.path().join("tmp");
+        let work = temp.path().join("work");
+        let allowed = temp.path().join("allowed");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&allowed).unwrap();
+        let abs_work = slot::absolute_mount_path(&work);
+        let abs_allowed = slot::absolute_mount_path(&allowed);
+        let abs_tmp = slot::absolute_mount_path(&run_tmp);
+
+        let env = mac_account_env(
+            &run_home,
+            &abs_tmp,
+            None,
+            None,
+            Uuid::new_v4(),
+            &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
+        );
+        let count: usize = env
+            .iter()
+            .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+            .expect("GIT_CONFIG_COUNT present")
+            .1
+            .parse()
+            .unwrap();
+        let mut safe_values = Vec::new();
+        for idx in 0..count {
+            let key = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_KEY_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            let val = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_VALUE_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            assert_eq!(key, "safe.directory");
+            assert_ne!(val, "*", "wildcard safe.directory is forbidden");
+            safe_values.push(val.to_owned());
+        }
+        assert!(safe_values.contains(&abs_work.to_string_lossy().into_owned()));
+        assert!(safe_values.contains(&abs_allowed.to_string_lossy().into_owned()));
+        assert!(!safe_values.contains(&abs_tmp.to_string_lossy().into_owned()));
+    }
+
+    #[tokio::test]
+    async fn shell_runs_capture_exit_codes_output_and_isolate_concurrent_workspaces() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell_tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        let temp = TempDir::new("drive_shell");
+
+        let run_shell = |script: &str| {
+            let node_root = temp.path().to_path_buf();
+            let script = script.to_owned();
+            async move {
+                let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
+                fs::create_dir_all(&folder.work).unwrap();
+                let run_tmp = node_root.join(format!("tmp-{}", Uuid::new_v4()));
+                fs::create_dir_all(&run_tmp).unwrap();
+                let brief_path = folder.root.join("brief.md");
+                fs::write(&brief_path, &script).unwrap();
+                let log_from = folder.log.metadata().unwrap().len();
+                let mut cmd = held_command(
+                    Path::new("/bin/sh"),
+                    shell_tool,
+                    Mode::Confined,
+                    &[&folder.work, &run_tmp],
+                    None,
+                    &[],
+                )
+                .unwrap();
+                cmd.args(shell_tool.args(Mode::Confined, &script, false))
+                    .current_dir(&folder.work)
+                    .env("TMPDIR", &run_tmp)
+                    .env("TEMP", &run_tmp)
+                    .env("TMP", &run_tmp)
+                    .process_group(0)
+                    .stdin(Stdio::from(File::open(&brief_path).unwrap()));
+                let (mut child, copy) = spawn_piped(cmd, &[], &folder.log, None).unwrap();
+                let group = child_group(&child);
+                let code = child.wait().await.ok().and_then(|s| s.code());
+                let process = Process {
+                    child,
+                    group,
+                    log_from,
+                    copy: Some(copy),
+                    events: false,
+                    read: Arc::default(),
+                    slot: None,
+                    mac_slot: None,
+                    build_cache: None,
+                };
+                let mut report = ended(&folder, process, Ending::Exit(code), &[])
+                    .await
+                    .unwrap();
+                report.result = match run_result(&folder, &[]) {
+                    Ok(result) => result,
+                    Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+                };
+                (folder, report)
+            }
+        };
+
+        let (ok_folder, ok_report) =
+            run_shell("printf 'out-line\\n'; printf 'err-line\\n' >&2; printf 'done\\n' > RESULT.md\n").await;
+        assert_eq!(ok_report.cause, Cause::Exit);
+        assert_eq!(ok_report.exit_code, Some(0));
+        assert_eq!(ok_report.result.as_deref(), Some("done\n"));
+        let ok_log = fs::read_to_string(ok_folder.root.join(LOG)).unwrap();
+        assert!(ok_log.contains("out-line"), "{ok_log}");
+        assert!(ok_log.contains("err-line"), "{ok_log}");
+
+        let (fail_folder, fail_report) = run_shell("printf 'shell boom\\n' >&2; exit 7\n").await;
+        assert_eq!(fail_report.cause, Cause::Exit);
+        assert_eq!(fail_report.exit_code, Some(7));
+        assert_eq!(fail_report.line.as_deref(), Some("shell boom"));
+        let fail_log = fs::read_to_string(fail_folder.root.join(LOG)).unwrap();
+        assert!(fail_log.contains("shell boom"), "{fail_log}");
+
+        let ((folder_a, report_a), (folder_b, report_b)) = tokio::join!(
+            run_shell("printf 'slot-a\\n' > marker.txt; sleep 0.05; cat marker.txt > RESULT.md\n"),
+            run_shell("printf 'slot-b\\n' > marker.txt; sleep 0.05; cat marker.txt > RESULT.md\n"),
+        );
+        assert_ne!(folder_a.work, folder_b.work);
+        assert_eq!(report_a.exit_code, Some(0));
+        assert_eq!(report_b.exit_code, Some(0));
+        assert_eq!(report_a.result.as_deref(), Some("slot-a\n"));
+        assert_eq!(report_b.result.as_deref(), Some("slot-b\n"));
+        assert_eq!(fs::read_to_string(folder_a.work.join("marker.txt")).unwrap(), "slot-a\n");
+        assert_eq!(fs::read_to_string(folder_b.work.join("marker.txt")).unwrap(), "slot-b\n");
+    }
+
+    #[tokio::test]
+    async fn shell_build_cache_enforces_readonly_shared_cache_and_cleans_up() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+        struct PathGuard(PathBuf);
+        impl Drop for PathGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = PathBuf::from(format!("/var/tmp/lina-node-cache-test-{}-{}", std::process::id(), Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let _guard = PathGuard(base.clone());
+
+        let shared = base.join("shared-cache");
+        crate::test_support::write(&shared.join("cargo/registry/cache/index.crates.io-1/demo-0.1.0.crate"), b"crate-data");
+        crate::test_support::write(&shared.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs"), b"pub fn demo() {}");
+        let shared_index_file = shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo");
+        crate::test_support::write(&shared_index_file, b"old-index");
+        crate::test_support::write(&shared.join("cargo/git/db/repo-1/HEAD"), b"ref: refs/heads/main");
+        crate::test_support::write(&shared.join("cargo/git/db/repo-1/objects/info/packs"), b"");
+        crate::test_support::write(&shared.join("cargo/git/checkouts/repo-1/rev-1/Cargo.toml"), b"[package]\n");
+        crate::test_support::write(&shared.join("bun/install/cache/pkg@1.0.0@@@1/package.json"), b"{\"name\":\"pkg\"}");
+        crate::test_support::write(&shared.join("rustup/settings.toml"), b"version = \"12\"\n");
+        let fake_cargo = shared.join("cargo/bin/fake-cargo");
+        let fake_bun = shared.join("bun/bin/fake-bun");
+        crate::test_support::write(&fake_cargo, b"#!/bin/sh\necho fake-cargo-ok\n");
+        crate::test_support::write(&fake_bun, b"#!/bin/sh\necho fake-bun-ok\n");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&shared_index_file, fs::Permissions::from_mode(0o444)).unwrap();
+            fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let node_root = base.join("node");
+        let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        let owner = Owner::for_run(Uuid::new_v4(), Some(Uuid::new_v4()), Duration::from_secs(600)).unwrap();
+        let run_temp = prepare_run_temp(&node_root, &owner).unwrap();
+        let cache_cfg = BuildCacheConfig::new(shared.clone());
+        let prepared_cache = PreparedBuildCache::prepare(&cache_cfg, &run_temp.tmp).unwrap();
+        let cache_run_root = prepared_cache.run_root().to_path_buf();
+        let shared_canonical = prepared_cache.shared_root().to_path_buf();
+
+        let shell_tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        let script = format!(
+            "set -eu\n\
+             [ -n \"$CARGO_HOME\" ] && [ -n \"$CARGO_TARGET_DIR\" ] && [ -n \"$BUN_INSTALL_CACHE_DIR\" ] && [ -n \"$RUSTUP_HOME\" ]\n\
+             [ \"$(fake-cargo)\" = \"fake-cargo-ok\" ]\n\
+             [ \"$(fake-bun)\" = \"fake-bun-ok\" ]\n\
+             grep -q 'pub fn demo' \"$CARGO_HOME/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs\"\n\
+             grep -q 'pkg' \"$BUN_INSTALL_CACHE_DIR/pkg@1.0.0@@@1/package.json\"\n\
+             printf 'lock' > \"$CARGO_HOME/.package-cache\"\n\
+             printf 'obj' > \"$CARGO_TARGET_DIR/out.o\"\n\
+             printf 'new' > \"$BUN_INSTALL_CACHE_DIR/new-pkg\"\n\
+             grep -q 'refs/heads/main' \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             grep -q 'old-index' \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/de/mo/demo\"\n\
+             printf 'updated-index' > \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/de/mo/demo\"\n\
+             mkdir -p \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/ne/w_\"\n\
+             printf 'new-index' > \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/ne/w_/new_crate\"\n\
+             mkdir -p \"$CARGO_HOME/git/db/repo-1/objects/pack\" \"$CARGO_HOME/git/db/repo-1/refs/heads\"\n\
+             printf 'pack-bytes' > \"$CARGO_HOME/git/db/repo-1/objects/pack/pack-new.pack\"\n\
+             printf '0123456789abcdef\\n' > \"$CARGO_HOME/git/db/repo-1/refs/heads/fetched\"\n\
+             printf 'ref: refs/heads/fetched' > \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             mkdir -p \"$CARGO_HOME/git/checkouts/repo-1/rev-2\"\n\
+             printf '[package]\\n' > \"$CARGO_HOME/git/checkouts/repo-1/rev-2/Cargo.toml\"\n\
+             if printf 'bad' > '{shared}/cargo/poison' 2>/dev/null; then exit 21; fi\n\
+             if printf 'bad' > '{shared}/cargo/git/db/repo-1/poison' 2>/dev/null; then exit 23; fi\n\
+             if printf 'bad' > '{shared}/cargo/registry/index/index.crates.io-1/poison' 2>/dev/null; then exit 24; fi\n\
+             if printf 'bad' >> \"$CARGO_HOME/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs\" 2>/dev/null; then exit 22; fi\n\
+             printf 'ok\\n' > RESULT.md\n",
+            shared = shared_canonical.display(),
+        );
+        let brief_path = folder.root.join("brief.md");
+        fs::write(&brief_path, &script).unwrap();
+        let log_from = folder.log.metadata().unwrap().len();
+
+        let mut cmd = held_command(
+            Path::new("/bin/sh"),
+            shell_tool,
+            Mode::Confined,
+            &[&folder.work, &run_temp.tmp],
+            None,
+            &[],
+        )
+        .unwrap();
+        if let Some(joined) = prepared_cache.merged_path(env::var_os("PATH").as_deref(), false) {
+            cmd.env("PATH", joined);
+        }
+        cmd.envs(prepared_cache.env_vars())
+            .args(shell_tool.args(Mode::Confined, &script, false))
+            .current_dir(&folder.work)
+            .env("TMPDIR", &run_temp.tmp)
+            .env("TEMP", &run_temp.tmp)
+            .env("TMP", &run_temp.tmp)
+            .process_group(0)
+            .stdin(Stdio::from(File::open(&brief_path).unwrap()));
+
+        let (mut child, copy) = spawn_piped(cmd, &[], &folder.log, None).unwrap();
+        let group = child_group(&child);
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        let process = Process {
+            child,
+            group,
+            log_from,
+            copy: Some(copy),
+            events: false,
+            read: Arc::default(),
+            slot: None,
+            mac_slot: None,
+            build_cache: Some(prepared_cache),
+        };
+        let mut report = ended(&folder, process, Ending::Exit(code), &[]).await.unwrap();
+        report.result = match run_result(&folder, &[]) {
+            Ok(result) => result,
+            Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+        };
+
+        let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert_eq!(report.exit_code, Some(0), "log: {log}");
+        assert_eq!(report.result.as_deref(), Some("ok\n"));
+        assert!(!cache_run_root.exists(), "per-run cache directory must be removed on exit");
+        assert!(!shared_canonical.join("cargo/poison").exists());
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs")).unwrap(),
+            "pub fn demo() {}"
+        );
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo")).unwrap(),
+            "old-index"
+        );
+        assert!(!shared_canonical.join("cargo/registry/index/index.crates.io-1/.cache/ne/w_/new_crate").exists());
+        assert!(!shared_canonical.join("cargo/registry/index/index.crates.io-1/poison").exists());
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/git/db/repo-1/HEAD")).unwrap(),
+            "ref: refs/heads/main"
+        );
+        assert!(!shared_canonical.join("cargo/git/db/repo-1/refs/heads/fetched").exists());
+        assert!(!shared_canonical.join("cargo/git/db/repo-1/poison").exists());
+        assert!(!shared_canonical.join("cargo/git/checkouts/repo-1/rev-2").exists());
+
+        let sweep = slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep.errors.is_empty(), "{:?}", sweep.errors);
+        assert!(!run_temp.root.exists(), "whole-device sweep must remove runs/<run_id>");
+    }
+
+    fn cache_test_supported(required: bool, missing_sandbox: Option<&str>) -> bool {
+        if let Some(missing) = missing_sandbox {
+            assert!(!required, "LINA_REQUIRE_BUN requires {missing} for confined cache tests");
+            writeln!(io::stderr(), "Cache test skipped: {missing} unavailable").unwrap();
+            return false;
+        }
+        true
+    }
+
+    #[test]
+    #[should_panic(expected = "LINA_REQUIRE_BUN requires Landlock")]
+    fn required_cache_test_rejects_missing_sandbox() {
+        cache_test_supported(true, Some("Landlock"));
+    }
+
+    #[tokio::test]
+    async fn shell_build_cache_reuses_real_cargo_and_bun_offline_and_concurrently() {
+        use std::collections::BTreeMap;
+        use axum::Router;
+        use axum::http::{StatusCode, Uri, header};
+        use axum::response::IntoResponse;
+        use base64::Engine as _;
+        use sha2::{Digest as _, Sha256, Sha512};
+
+        let required = env::var_os("LINA_REQUIRE_BUN").is_some();
+        let missing_sandbox = match env::consts::OS {
+            "linux" if !lina_core::wire::landlock::available() => Some("Landlock"),
+            "macos" if !Path::new("/usr/bin/sandbox-exec").is_file() => Some("sandbox-exec"),
+            "linux" | "macos" => None,
+            _ => Some("a supported platform"),
+        };
+        if !cache_test_supported(required, missing_sandbox) {
+            return;
+        }
+
+        struct PathGuard(PathBuf);
+        impl Drop for PathGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum CacheEntry {
+            Dir,
+            File(Vec<u8>),
+            Symlink(PathBuf),
+        }
+
+        fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, CacheEntry> {
+            fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, CacheEntry>) {
+                let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                    let meta = fs::symlink_metadata(&path).unwrap();
+                    if meta.file_type().is_symlink() {
+                        out.insert(rel, CacheEntry::Symlink(fs::read_link(&path).unwrap()));
+                    } else if meta.is_dir() {
+                        out.insert(rel, CacheEntry::Dir);
+                        walk(base, &path, out);
+                    } else {
+                        out.insert(rel, CacheEntry::File(fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        fn hex_lower(bytes: &[u8]) -> String {
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+            }
+            out
+        }
+
+        fn sha1_hex(data: &[u8]) -> String {
+            let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+            let bit_len = (data.len() as u64) * 8;
+            let mut msg = data.to_vec();
+            msg.push(0x80);
+            while msg.len() % 64 != 56 {
+                msg.push(0);
+            }
+            msg.extend_from_slice(&bit_len.to_be_bytes());
+            for chunk in msg.as_chunks::<64>().0 {
+                let mut w = [0u32; 80];
+                for i in 0..16 {
+                    w[i] = u32::from_be_bytes(chunk[i * 4..(i + 1) * 4].try_into().unwrap());
+                }
+                for i in 16..80 {
+                    w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+                }
+                let [mut a, mut b, mut c, mut d, mut e] = h;
+                for (i, &wi) in w.iter().enumerate() {
+                    let (f, k) = match i {
+                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                        _ => (b ^ c ^ d, 0xCA62C1D6u32),
+                    };
+                    let temp = a
+                        .rotate_left(5)
+                        .wrapping_add(f)
+                        .wrapping_add(e)
+                        .wrapping_add(k)
+                        .wrapping_add(wi);
+                    e = d;
+                    d = c;
+                    c = b.rotate_left(30);
+                    b = a;
+                    a = temp;
+                }
+                h[0] = h[0].wrapping_add(a);
+                h[1] = h[1].wrapping_add(b);
+                h[2] = h[2].wrapping_add(c);
+                h[3] = h[3].wrapping_add(d);
+                h[4] = h[4].wrapping_add(e);
+            }
+            let mut digest = [0u8; 20];
+            for (i, word) in h.iter().enumerate() {
+                digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+            }
+            hex_lower(&digest)
+        }
+
+        fn tar_gz(parent: &Path, entry: &str, dest: &Path) -> Vec<u8> {
+            let status = std::process::Command::new("tar")
+                .env("COPYFILE_DISABLE", "1")
+                .args(["-czf"])
+                .arg(dest)
+                .arg("-C")
+                .arg(parent)
+                .arg(entry)
+                .status()
+                .expect("run tar");
+            assert!(status.success(), "tar failed with {status}");
+            fs::read(dest).unwrap()
+        }
+
+        fn copy_template(src: &Path, dst: &Path) {
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                if name == "target" || name == "node_modules" {
+                    continue;
+                }
+                let src_path = entry.path();
+                let dst_path = dst.join(name);
+                if src_path.is_dir() {
+                    fs::create_dir_all(&dst_path).unwrap();
+                    copy_template(&src_path, &dst_path);
+                } else {
+                    fs::copy(&src_path, &dst_path).unwrap();
+                }
+            }
+        }
+
+        fn resolve_bun_binary() -> Option<PathBuf> {
+            if let Ok(out) = std::process::Command::new("bun").arg("--version").output()
+                && out.status.success()
+            {
+                return Some(PathBuf::from("bun"));
+            }
+            if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+                let candidate = home.join(".bun/bin/bun");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            None
+        }
+
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+
+        let cargo_bin = env::var_os("CARGO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("cargo"));
+        let cargo_ver = std::process::Command::new(&cargo_bin)
+            .arg("--version")
+            .output()
+            .expect("run cargo --version");
+        assert!(cargo_ver.status.success(), "cargo --version failed");
+        let bun_bin = resolve_bun_binary();
+        if required {
+            assert!(bun_bin.is_some(), "LINA_REQUIRE_BUN set but `bun` was not found");
+        }
+        if let Some(ref bun) = bun_bin {
+            let bun_ver = std::process::Command::new(bun)
+                .arg("--version")
+                .output()
+                .expect("run bun --version");
+            assert!(bun_ver.status.success(), "bun --version failed");
+        }
+
+        let base = PathBuf::from(format!(
+            "/var/tmp/lina-node-real-cache-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let guard = PathGuard(base.clone());
+
+        // Build pinned Cargo crate archive.
+        let stage = base.join("stage");
+        let crate_dir = stage.join("cargo/tiny-dep-0.1.0");
+        crate::test_support::write(
+            &crate_dir.join("Cargo.toml"),
+            b"[package]\nname = \"tiny-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        crate::test_support::write(
+            &crate_dir.join("src/lib.rs"),
+            b"pub fn answer() -> u32 {\n    42\n}\n",
+        );
+        let crate_bytes = tar_gz(
+            &stage.join("cargo"),
+            "tiny-dep-0.1.0",
+            &stage.join("tiny-dep-0.1.0.crate"),
+        );
+        let crate_sha256 = hex_lower(&Sha256::digest(&crate_bytes));
+
+        // Build pinned unscoped and scoped Bun package tarballs.
+        let unscoped_dir = stage.join("bun-unscoped/package");
+        crate::test_support::write(
+            &unscoped_dir.join("package.json"),
+            b"{\"name\":\"tiny-bun-pkg\",\"version\":\"1.0.0\",\"main\":\"index.js\"}\n",
+        );
+        crate::test_support::write(
+            &unscoped_dir.join("index.js"),
+            b"module.exports = { value: 42 };\n",
+        );
+        let unscoped_tgz = tar_gz(
+            &stage.join("bun-unscoped"),
+            "package",
+            &stage.join("tiny-bun-pkg-1.0.0.tgz"),
+        );
+        let unscoped_sha1 = sha1_hex(&unscoped_tgz);
+        let unscoped_sri = format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD.encode(Sha512::digest(&unscoped_tgz))
+        );
+
+        let scoped_dir = stage.join("bun-scoped/package");
+        crate::test_support::write(
+            &scoped_dir.join("package.json"),
+            b"{\"name\":\"@tiny/scoped-pkg\",\"version\":\"1.0.0\",\"main\":\"index.js\"}\n",
+        );
+        crate::test_support::write(
+            &scoped_dir.join("index.js"),
+            b"module.exports = { label: \"scoped\" };\n",
+        );
+        let scoped_tgz = tar_gz(
+            &stage.join("bun-scoped"),
+            "package",
+            &stage.join("scoped-pkg-1.0.0.tgz"),
+        );
+        let scoped_sha1 = sha1_hex(&scoped_tgz);
+        let scoped_sri = format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD.encode(Sha512::digest(&scoped_tgz))
+        );
+
+        // Start ephemeral local HTTP registries used ONLY during seeding.
+        let cargo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cargo_port = cargo_listener.local_addr().unwrap().port();
+        let (cargo_shutdown_tx, cargo_shutdown_rx) = oneshot::channel::<()>();
+        let cargo_config_json = format!(
+            "{{\"dl\":\"http://127.0.0.1:{cargo_port}/crates/{{crate}}/{{version}}/download\"}}"
+        );
+        let cargo_index_line = format!(
+            "{{\"name\":\"tiny-dep\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\"{crate_sha256}\",\"features\":{{}},\"yanked\":false}}\n"
+        );
+        let cargo_app = Router::new().fallback({
+            let crate_bytes = Arc::new(crate_bytes);
+            move |uri: Uri| {
+                let cargo_config_json = cargo_config_json.clone();
+                let cargo_index_line = cargo_index_line.clone();
+                let crate_bytes = Arc::clone(&crate_bytes);
+                async move {
+                    match uri.path() {
+                        "/config.json" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            cargo_config_json.into_bytes(),
+                        )
+                            .into_response(),
+                        "/ti/ny/tiny-dep" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "text/plain")],
+                            cargo_index_line.into_bytes(),
+                        )
+                            .into_response(),
+                        "/crates/tiny-dep/0.1.0/download" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*crate_bytes).clone(),
+                        )
+                            .into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }
+        });
+        let cargo_server = tokio::spawn(async move {
+            let _ = axum::serve(cargo_listener, cargo_app)
+                .with_graceful_shutdown(async {
+                    let _ = cargo_shutdown_rx.await;
+                })
+                .await;
+        });
+
+        let bun_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bun_port = bun_listener.local_addr().unwrap().port();
+        let (bun_shutdown_tx, bun_shutdown_rx) = oneshot::channel::<()>();
+        let unscoped_meta = json!({
+            "name": "tiny-bun-pkg",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "tiny-bun-pkg",
+                    "version": "1.0.0",
+                    "main": "index.js",
+                    "dist": {
+                        "tarball": format!("http://127.0.0.1:{bun_port}/tiny-bun-pkg/-/tiny-bun-pkg-1.0.0.tgz"),
+                        "shasum": unscoped_sha1,
+                        "integrity": unscoped_sri,
+                    }
+                }
+            }
+        })
+        .to_string();
+        let scoped_meta = json!({
+            "name": "@tiny/scoped-pkg",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "@tiny/scoped-pkg",
+                    "version": "1.0.0",
+                    "main": "index.js",
+                    "dist": {
+                        "tarball": format!("http://127.0.0.1:{bun_port}/@tiny/scoped-pkg/-/scoped-pkg-1.0.0.tgz"),
+                        "shasum": scoped_sha1,
+                        "integrity": scoped_sri,
+                    }
+                }
+            }
+        })
+        .to_string();
+        let bun_app = Router::new().fallback({
+            let unscoped_tgz = Arc::new(unscoped_tgz);
+            let scoped_tgz = Arc::new(scoped_tgz);
+            move |uri: Uri| {
+                let unscoped_meta = unscoped_meta.clone();
+                let scoped_meta = scoped_meta.clone();
+                let unscoped_tgz = Arc::clone(&unscoped_tgz);
+                let scoped_tgz = Arc::clone(&scoped_tgz);
+                async move {
+                    match uri.path() {
+                        "/tiny-bun-pkg" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            unscoped_meta.into_bytes(),
+                        )
+                            .into_response(),
+                        "/tiny-bun-pkg/-/tiny-bun-pkg-1.0.0.tgz" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*unscoped_tgz).clone(),
+                        )
+                            .into_response(),
+                        "/@tiny%2fscoped-pkg" | "/@tiny%2Fscoped-pkg" | "/@tiny/scoped-pkg" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            scoped_meta.into_bytes(),
+                        )
+                            .into_response(),
+                        "/@tiny/scoped-pkg/-/scoped-pkg-1.0.0.tgz" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*scoped_tgz).clone(),
+                        )
+                            .into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }
+        });
+        let bun_server = tokio::spawn(async move {
+            let _ = axum::serve(bun_listener, bun_app)
+                .with_graceful_shutdown(async {
+                    let _ = bun_shutdown_rx.await;
+                })
+                .await;
+        });
+
+        // Seed shared build cache using real Cargo and Bun against the local registries.
+        let shared = base.join("shared-cache");
+        let shared_cargo = shared.join("cargo");
+        let shared_bun = shared.join("bun/install/cache");
+        fs::create_dir_all(&shared_cargo).unwrap();
+        fs::create_dir_all(&shared_bun).unwrap();
+
+        let seed_work = base.join("seed-work");
+        crate::test_support::write(
+            &seed_work.join("Cargo.toml"),
+            b"[package]\nname = \"cache-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntiny-dep = { version = \"=0.1.0\", registry = \"local-seed\" }\n",
+        );
+        crate::test_support::write(
+            &seed_work.join(".cargo/config.toml"),
+            format!("[registries.local-seed]\nindex = \"sparse+http://127.0.0.1:{cargo_port}/\"\n")
+                .as_bytes(),
+        );
+        crate::test_support::write(
+            &seed_work.join("src/lib.rs"),
+            b"pub fn probe() -> u32 {\n    tiny_dep::answer()\n}\n",
+        );
+        crate::test_support::write(
+            &seed_work.join("package.json"),
+            b"{\"name\":\"cache-probe-js\",\"version\":\"1.0.0\",\"private\":true,\"dependencies\":{\"tiny-bun-pkg\":\"1.0.0\",\"@tiny/scoped-pkg\":\"1.0.0\"}}\n",
+        );
+        crate::test_support::write(
+            &seed_work.join("bunfig.toml"),
+            format!("[install]\nregistry = \"http://127.0.0.1:{bun_port}\"\n").as_bytes(),
+        );
+        crate::test_support::write(
+            &seed_work.join("check.js"),
+            b"const u = require(\"tiny-bun-pkg\");\nconst s = require(\"@tiny/scoped-pkg\");\nif (u.value !== 42 || s.label !== \"scoped\") { process.exit(1); }\nconsole.log(\"bun-probe-ok\");\n",
+        );
+
+        let seed_target = base.join("seed-target");
+        let seed_cargo_out = Command::new(&cargo_bin)
+            .arg("check")
+            .current_dir(&seed_work)
+            .env("CARGO_HOME", &shared_cargo)
+            .env("CARGO_TARGET_DIR", &seed_target)
+            .output()
+            .await
+            .expect("seed cargo check");
+        assert!(
+            seed_cargo_out.status.success(),
+            "seed cargo check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&seed_cargo_out.stdout),
+            String::from_utf8_lossy(&seed_cargo_out.stderr),
+        );
+        assert!(seed_work.join("Cargo.lock").is_file());
+
+        let seed_home = base.join("seed-home");
+        fs::create_dir_all(&seed_home).unwrap();
+        if let Some(ref bun) = bun_bin {
+            let seed_bun_out = Command::new(bun)
+                .arg("install")
+                .current_dir(&seed_work)
+                .env("BUN_INSTALL_CACHE_DIR", &shared_bun)
+                .env("HOME", &seed_home)
+                .output()
+                .await
+                .expect("seed bun install");
+            assert!(
+                seed_bun_out.status.success(),
+                "seed bun install failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&seed_bun_out.stdout),
+                String::from_utf8_lossy(&seed_bun_out.stderr),
+            );
+            assert!(
+                seed_work.join("bun.lock").is_file() || seed_work.join("bun.lockb").is_file(),
+                "bun install did not create a lockfile"
+            );
+        }
+
+        // Shut down both local registries so any download attempt fails deterministically.
+        let _ = cargo_shutdown_tx.send(());
+        let _ = bun_shutdown_tx.send(());
+        cargo_server.await.unwrap();
+        bun_server.await.unwrap();
+
+        let shared_canonical = fs::canonicalize(&shared).unwrap();
+        let before_snapshot = snapshot_tree(&shared_canonical);
+        assert!(
+            before_snapshot.len() > 4,
+            "seeded shared cache must contain package entries"
+        );
+
+        let node_root = base.join("node");
+        let shell_tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+
+        let fresh = || Folder::open(&node_root, Uuid::new_v4()).unwrap();
+        let run_confined_shell = |folder: Folder, cache_cfg: BuildCacheConfig, script: String| {
+            let node_root = node_root.clone();
+            let template = seed_work.clone();
+            async move {
+                fs::create_dir_all(&folder.work).unwrap();
+                copy_template(&template, &folder.work);
+                let owner =
+                    Owner::for_run(Uuid::new_v4(), Some(Uuid::new_v4()), Duration::from_secs(600))
+                        .unwrap();
+                let run_temp = prepare_run_temp(&node_root, &owner).unwrap();
+                let prepared_cache = PreparedBuildCache::prepare(&cache_cfg, &run_temp.tmp).unwrap();
+                let cache_run_root = prepared_cache.run_root().to_path_buf();
+                let brief_path = folder.root.join("brief.md");
+                fs::write(&brief_path, &script).unwrap();
+                let log_from = folder.log.metadata().unwrap().len();
+
+                let mut cmd = held_command(
+                    Path::new("/bin/sh"),
+                    shell_tool,
+                    Mode::Confined,
+                    &[&folder.work, &run_temp.tmp],
+                    None,
+                    &[],
+                )
+                .unwrap();
+                if let Some(joined) = prepared_cache.merged_path(env::var_os("PATH").as_deref(), true)
+                {
+                    cmd.env("PATH", joined);
+                }
+                cmd.envs(prepared_cache.env_vars())
+                    .args(shell_tool.args(Mode::Confined, &script, false))
+                    .current_dir(&folder.work)
+                    .env("TMPDIR", &run_temp.tmp)
+                    .env("TEMP", &run_temp.tmp)
+                    .env("TMP", &run_temp.tmp)
+                    .process_group(0)
+                    .stdin(Stdio::from(File::open(&brief_path).unwrap()));
+
+                let (mut child, copy) = spawn_piped(cmd, &[], &folder.log, None).unwrap();
+                let group = child_group(&child);
+                let code = child.wait().await.ok().and_then(|s| s.code());
+                let process = Process {
+                    child,
+                    group,
+                    log_from,
+                    copy: Some(copy),
+                    events: false,
+                    read: Arc::default(),
+                    slot: None,
+                    mac_slot: None,
+                    build_cache: Some(prepared_cache),
+                };
+                let mut report = ended(&folder, process, Ending::Exit(code), &[])
+                    .await
+                    .unwrap();
+                report.result = match run_result(&folder, &[]) {
+                    Ok(result) => result,
+                    Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+                };
+                let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+                assert!(
+                    !cache_run_root.exists(),
+                    "per-run cache directory {} must be removed on exit",
+                    cache_run_root.display()
+                );
+                (folder.work, run_temp.root, report, log)
+            }
+        };
+
+        // 1. Empty-cache control: both Cargo and Bun must fail offline without seeded entries.
+        let empty_cache = base.join("empty-cache");
+        fs::create_dir_all(empty_cache.join("cargo")).unwrap();
+        fs::create_dir_all(empty_cache.join("bun/install/cache")).unwrap();
+        let empty_cfg = BuildCacheConfig::new(empty_cache);
+
+        let (_, empty_cargo_run, empty_cargo_report, empty_cargo_log) = run_confined_shell(
+            fresh(), empty_cfg.clone(),
+            "set -eu\ncargo check --offline --locked\n".to_owned(),
+        )
+        .await;
+        assert_eq!(
+            empty_cargo_report.exit_code,
+            Some(101),
+            "empty cache must fail offline cargo check; log:\n{empty_cargo_log}"
+        );
+
+        let has_bun = bun_bin.is_some();
+        let empty_bun_run = if has_bun {
+            let (_, run_dir, empty_bun_report, empty_bun_log) = run_confined_shell(
+                fresh(), empty_cfg,
+                "set -eu\nbun install --offline --frozen-lockfile\n".to_owned(),
+            )
+            .await;
+            assert_eq!(
+                empty_bun_report.exit_code,
+                Some(1),
+                "empty cache must fail offline bun install; log:\n{empty_bun_log}"
+            );
+            Some(run_dir)
+        } else {
+            None
+        };
+
+        let sweep_empty =
+            slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep_empty.errors.is_empty(), "{:?}", sweep_empty.errors);
+        assert!(!empty_cargo_run.exists());
+        if let Some(run_dir) = empty_bun_run {
+            assert!(!run_dir.exists());
+        }
+
+        // 2. Warm cache: 2 fresh working directories succeed offline with real Cargo (and Bun when installed).
+        let warm_cfg = BuildCacheConfig::new(shared.clone());
+        let warm_script = |tag: &str, peer: Option<&Folder>| {
+            let rendezvous = |tool: &str| peer.map_or_else(String::new, |other| {
+                format!(
+                    ": > {tool}.ready\n\
+                     tries=300\n\
+                     while [ ! -f '{}/{tool}.ready' ]; do\n\
+                         tries=$((tries - 1))\n\
+                         [ $tries -gt 0 ] || exit 124\n\
+                         sleep 0.05\n\
+                     done\n",
+                    other.work.display()
+                )
+            });
+            let cargo = rendezvous("cargo");
+            if has_bun {
+                let bun = rendezvous("bun");
+                format!(
+                    "set -eu\n\
+                     {cargo}cargo check --offline --locked\n\
+                     {bun}bun install --offline --frozen-lockfile\n\
+                     bun check.js\n\
+                     printf '{tag}\\n' > RESULT.md\n"
+                )
+            } else {
+                format!(
+                    "set -eu\n\
+                     {cargo}cargo check --offline --locked\n\
+                     printf '{tag}\\n' > RESULT.md\n"
+                )
+            }
+        };
+
+        let (work_1, run_1, report_1, log_1) =
+            run_confined_shell(fresh(), warm_cfg.clone(), warm_script("warm-1", None)).await;
+        assert_eq!(report_1.exit_code, Some(0), "warm run 1 failed:\n{log_1}");
+        assert_eq!(report_1.result.as_deref(), Some("warm-1\n"));
+        if has_bun {
+            assert!(log_1.contains("bun-probe-ok"), "warm run 1 log:\n{log_1}");
+        }
+
+        let (work_2, run_2, report_2, log_2) =
+            run_confined_shell(fresh(), warm_cfg.clone(), warm_script("warm-2", None)).await;
+        assert_ne!(work_1, work_2);
+        assert_eq!(report_2.exit_code, Some(0), "warm run 2 failed:\n{log_2}");
+        assert_eq!(report_2.result.as_deref(), Some("warm-2\n"));
+        if has_bun {
+            assert!(log_2.contains("bun-probe-ok"), "warm run 2 log:\n{log_2}");
+        }
+
+        let sweep_seq =
+            slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep_seq.errors.is_empty(), "{:?}", sweep_seq.errors);
+        assert!(!run_1.exists(), "sweep must remove warm run 1 temp tree");
+        assert!(!run_2.exists(), "sweep must remove warm run 2 temp tree");
+
+        // 3. Two concurrent overlapping real runs on the same node finish within the deadline.
+        let ((work_a, run_a, report_a, log_a), (work_b, run_b, report_b, log_b)) =
+            tokio::time::timeout(Duration::from_secs(90), async {
+                let (a, b) = (fresh(), fresh());
+                let script_a = warm_script("concurrent-a", Some(&b));
+                let script_b = warm_script("concurrent-b", Some(&a));
+                tokio::join!(
+                    run_confined_shell(a, warm_cfg.clone(), script_a),
+                    run_confined_shell(b, warm_cfg.clone(), script_b),
+                )
+            })
+            .await
+            .expect("concurrent real Cargo and Bun runs timed out");
+
+        assert_ne!(work_a, work_b);
+        assert_eq!(report_a.exit_code, Some(0), "concurrent run A failed:\n{log_a}");
+        assert_eq!(report_b.exit_code, Some(0), "concurrent run B failed:\n{log_b}");
+        assert_eq!(report_a.result.as_deref(), Some("concurrent-a\n"));
+        assert_eq!(report_b.result.as_deref(), Some("concurrent-b\n"));
+        if has_bun {
+            assert!(log_a.contains("bun-probe-ok"), "concurrent run A log:\n{log_a}");
+            assert!(log_b.contains("bun-probe-ok"), "concurrent run B log:\n{log_b}");
+        }
+
+        let sweep_conc =
+            slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep_conc.errors.is_empty(), "{:?}", sweep_conc.errors);
+        assert!(!run_a.exists(), "sweep must remove concurrent run A temp tree");
+        assert!(!run_b.exists(), "sweep must remove concurrent run B temp tree");
+        let runs_dir = node_root.join("runs");
+        if runs_dir.exists() {
+            assert_eq!(
+                fs::read_dir(&runs_dir).unwrap().count(),
+                0,
+                "runs/ must have zero leftover directories after sweep"
+            );
+        }
+
+        // 4. Shared cache tree must be byte-for-byte identical before and after all runs.
+        let after_snapshot = snapshot_tree(&shared_canonical);
+        assert_eq!(
+            after_snapshot, before_snapshot,
+            "shared build cache files must remain completely immutable"
+        );
+        drop(guard);
+        assert!(!base.try_exists().unwrap());
+        let tools = if has_bun { "Cargo + Bun" } else { "Cargo only" };
+        // Keep the coverage visible even when the test harness captures successful output.
+        writeln!(io::stderr(),
+            "{tools}: offline empty cache failed, two fresh warm runs passed, \
+             two jobs rendezvoused before each tool and passed within 90s, \
+             shared cache unchanged, temporary trees removed"
+        ).unwrap();
     }
 }

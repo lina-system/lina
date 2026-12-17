@@ -14,6 +14,8 @@ use lina_mock_magpie as magpie;
 mod magpie_reads;
 #[path = "contract/notices.rs"]
 mod notices;
+#[path = "contract/search.rs"]
+mod search;
 #[path = "contract/secrets.rs"]
 mod secrets;
 #[path = "contract/seed.rs"]
@@ -338,7 +340,7 @@ async fn setup_goal(db_name: &str, title: &str) -> (Database, Store, Magpie, Cor
     (db, s, m, c, g, conv)
 }
 fn task(title: &str, doer: Option<&str>) -> NewTask {
-    seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![] } }
+    seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![], proof: vec![], outward: vec![] } }
 }
 async fn plan(s: &Store, g: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
     sh! { s, |tx| goals::plan_change(tx, g, tasks, &[]).await }
@@ -372,8 +374,12 @@ fn facts_with(
     steady: bool,
     fast_link: bool,
 ) -> nodes::Facts {
-    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu { index, memory });
-    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
+    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu {
+        index,
+        memory,
+        vendor: None,
+    });
+    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new(), os_only: false } }
 }
 #[allow(dead_code)]
 async fn join_machine(
@@ -566,6 +572,72 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
 }
 
 #[tokio::test]
+async fn a_done_goal_item_carries_its_finish_in_the_declared_shape() {
+    let (_db, store, _m, core, goal, _conv) = trip("contract_goal_finish").await;
+    let lease = Duration::from_secs(600);
+    let tasks = plan_t(&store, goal, &["Book the train", "Book the hotel"]).await;
+    let m = sh! { &store, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
+    queue_run(&store, tasks[0], None).await;
+    let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
+    let data = json!({"action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"], "item": "internal-id"});
+    let kept = goals::Decision {
+        content: goals::Content::Data(&data),
+        origin: goals::Origin::Agent,
+        tier: Some(3),
+        todo: None,
+        message: None,
+        why: None,
+        turn: None,
+    };
+    sh! { &store, |tx| let end = End { cause: "exit", exit_code: Some(0), result: Some("done"), head: None }; assert!(goals::run_end(tx, c.run, c.claim, end).await? && goals::run_check(tx, c.run, Check::Proven).await?); Ok(()) };
+    sh! { &store, |tx| goals::plan_change(tx, goal, &[], &[(tasks[1], "not needed")]).await };
+    sh! { &store, |tx| goals::decision_add(tx, goal, kept).await };
+    seq! { eq! { item(&core, goal.0).await["goal"]["finish"] => Value::Null; } }
+    sh! { &store, |tx| { assert!(goals::goal_done(tx, goal, Some("Both are booked"), &[], &[]).await?); Ok(()) } };
+    let finish = item(&core, goal.0).await["goal"]["finish"].clone();
+    seq! { eq! {
+        finish["proven"] => json!([{"task": tasks[0].0, "n": 1, "title": "Book the train", "done_when": "Book the train is done"}]);
+        finish["not_proven"] => json!([]);
+        finish["result"] => "Both are booked";
+        finish["decisions"][0]["data"] => json!({"kind": "vault_write", "action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"]});
+    } }
+}
+
+#[tokio::test]
+async fn a_goal_item_carries_each_kind_of_decision_data_in_the_declared_shape() {
+    let (_db, store, _m, core, goal, _conv) = trip("contract_goal_decision_data").await;
+    let task = Uuid::new_v4();
+    // The rows the core writes, in the shapes tools/secrets.rs, goals/grounds.rs and goals/run.rs give them.
+    let rows = [
+        json!({"action": "archive", "title": "Old pass", "vault": "Travel", "restorable": true}),
+        json!({"secret_grounds": {"task": 1, "item": "portal", "verdict": "held", "why": "no words"}}),
+        json!({"choice": "requeue", "kind": "node_quiet", "quiet_seconds": 90, "node_id": Uuid::new_v4(), "task_id": task, "run_id": Uuid::new_v4(), "next_run_id": Uuid::new_v4()}),
+        json!({"choice": "requeue", "kind": "node_revoked", "node_id": Uuid::new_v4(), "task_id": task, "run_id": Uuid::new_v4(), "next_run_id": Uuid::new_v4()}),
+    ];
+    for data in &rows {
+        let row = goals::Decision {
+            content: goals::Content::Data(data),
+            origin: goals::Origin::Default,
+            tier: None,
+            todo: None,
+            message: None,
+            why: None,
+            turn: None,
+        };
+        sh! { &store, |tx| goals::decision_add(tx, goal, row).await };
+    }
+    let data = mapv(arr(&item(&core, goal.0).await["goal"]["decisions"]), |d| {
+        d["data"].clone()
+    });
+    eq! { data => vec![
+        json!({"kind": "vault_write", "action": "archive", "title": "Old pass", "vault": "Travel", "restorable": true}),
+        json!({"kind": "secret_grounds", "n": 1, "item": "portal", "verdict": "held"}),
+        json!({"kind": "node_quiet", "task": task, "quiet_seconds": 90}),
+        json!({"kind": "node_revoked", "task": task}),
+    ]; }
+}
+
+#[tokio::test]
 async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own_talk() {
     let replies = vec![stream_reply("Alpha here."), stream_reply("Beta here.")];
     let (_db, store, _m, core) = setup_core("contract_two_agents", replies).await;
@@ -753,7 +825,7 @@ async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_it
         let read = item(&core, goal.0).await;
         let q = "SELECT todo_id FROM goals.decisions WHERE goal_id = $1 ORDER BY decision_id";
         let named: Vec<Uuid> = sh! { &store, |tx| Ok(mapv(&tx.query(q, &[&goal.0]).await?, |r| r.get(0))) };
-        eq! { read["goal"]["decisions"] => json!([dec("Which day? -> Tuesday", None), dec("Which colour? -> Red", None), dec("Which size? -> Large", None)]); read["goal"]["decided"] => json!(["Which day? -> Tuesday", "Which colour? -> Red", "Which size? -> Large"]); named => [day.0, cs.0, ss.0]; }
+        eq! { read["goal"]["decisions"] => json!([dec("Which day? -> Tuesday", None), dec("Which colour? -> Red", None), dec("Which size? -> Large", None)]); named => [day.0, cs.0, ss.0]; }
     }
 }
 
@@ -792,7 +864,8 @@ async fn a_to_do_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as
 
 #[tokio::test]
 async fn a_to_do_the_agent_opens_as_a_judgement_reads_as_one_and_the_person_s_own_does_not() {
-    let args = json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "recommend": "Pay it.", "judgement": true});
+    let args =
+        json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "judgement": true});
     let replies = vec![
         call_reply("call_todo", "todo_open", args),
         stream_reply("Asked."),
@@ -887,7 +960,7 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
     let data = json!({"action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"});
     let notices = get_ok(&core, "GET /notices", "/notices").await;
     seq! {
-        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": data, "origin": "agent", "tier": 2}]); read["goal"]["decided"] => json!([]); }
+        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"}, "origin": "agent", "tier": 2}]); }
         check!(notices["notices"][0]; "kind" => "secret_write", "agent" => "alpha", "data" => data, "item_id" => json!(goal.0));
     }
 }

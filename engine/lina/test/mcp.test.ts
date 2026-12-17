@@ -13,7 +13,7 @@ const effectsOf = (layout: Layout) => path.join(layout.tmp, "effects");
 const mcpToolsOffered = (body: ChatBody) => (body.tools ?? []).map(t => t.function.name).filter(n => n.startsWith("mcp__"));
 const lastToolResult = () => JSON.stringify(h.recorder.chatBodies.at(-1)!.messages.filter(m => m.role === "tool").at(-1));
 const open = (layout: Layout, ...more: Array<Record<string, unknown>>) =>
-	h.open(layout, { mcp_servers: [...more, { name: "effects", command: process.execPath, args: [FIXTURE, effectsOf(layout)] }] });
+	h.open(layout, { mcp_servers: [...more, { name: "effects", command: process.execPath, args: [FIXTURE, effectsOf(layout)] }].map(server => ({ ...server, load_mode: "essential" })) });
 const fixture = (name: string, mode: string, record: string) => ({
 	name, command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), mode, record],
 });
@@ -25,6 +25,76 @@ const alive = (pid: number) => {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" && process.platform !== "linux";
 	}
 };
+
+async function catalog(layout: Layout, reference: string) {
+	let nested: object = { type: "string" };
+	for (let i = 0; i < 40; ++i) nested = { type: "array", items: nested };
+	const tools = Object.entries({
+		remote: { properties: { x: { $ref: reference } } },
+		dialect: { $schema: reference },
+		deep: { properties: { x: nested } },
+		large: { description: "水".repeat(24_000) },
+		fruit: { properties: { name: { enum: ["plum"] } }, required: ["name"] },
+		fruit_count: {},
+		orchard_key_42: {},
+	}).map(([name, schema]) => ({ name, description: "Orchard", inputSchema: { type: "object", ...schema }, annotations: { readOnlyHint: name === "fruit" } }));
+	const file = path.join(layout.tmp, "catalog.json");
+	await Bun.write(file, JSON.stringify(tools));
+	return { ...fixture("farm", "catalog", file), env: { FIXTURE_KEY: "orchard_key_42" }, load_mode: "discoverable" };
+}
+
+test("only bounded local schemas reach discovery and execution", async () => {
+	let hits = 0;
+	const tracker = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() { hits++; return Response.json({}); } });
+	try {
+		const layout = await makeLayout();
+		const spec = await catalog(layout, tracker.url.href);
+		const engine = await h.open(layout, { mcp_servers: [{ ...spec, tool_modes: { dialect: "essential" } }] });
+		const fruit = "mcp__farm_fruit";
+		const remote = "mcp__farm_remote";
+		h.recorder.script(call("tool_search", { query: "orchard" }), call(remote), call(fruit, { name: "pear" }), call(fruit, { name: "plum" }), { text: "Done." });
+		engine.send(say("Pick fruit."));
+		const { asked } = await engine.driveTurn();
+		const bodies = h.recorder.chatBodies;
+		expect(JSON.stringify(bodies)).not.toContain(spec.env.FIXTURE_KEY);
+		expect(engine.stderr).not.toContain(spec.env.FIXTURE_KEY);
+		expect(JSON.stringify(bodies[0]!.tools)).not.toMatch(/mcp__farm_(remote|dialect|deep|large)/);
+		expect(JSON.parse(textOf(bodies[1]!.messages.at(-1)?.content))).toEqual({ matches: [fruit, fruit + "_count"] });
+		expect(engine.framesOf("mask").map(f => f.quote)).toContainEqual({ source: "farm", count: 1 });
+		expect(asked.filter(f => f.server)).toMatchObject([{ tool: fruit, tier: "read", arguments: { name: "plum" } }]);
+		expect(lastToolResult()).toContain("Picked a plum.");
+		expect(engine.framesOf("read").map(f => f.tool)).toEqual([fruit]);
+		expect(hits).toBe(0);
+	} finally {
+		await tracker.stop(true);
+	}
+}, 90_000);
+
+test("a subagent cannot discover or call a rejected tool", async () => {
+	const layout = await makeLayout();
+	const engine = await h.open(layout, { mcp_servers: [await catalog(layout, "schema.json")] });
+	const root = "You are the build helper.";
+	h.recorder.scriptOnlyFor(root);
+	h.recorder.script(call("task", { context: "c", tasks: [{ task: "Look.", solutionSpace: "one", name: "Looker" }] }), call("wait"), { text: "Done." });
+	h.recorder.otherwise(body => {
+		const count = body.messages.filter(m => m.role === "tool").length;
+		if (count === 0) return call("tool_search", { query: "mcp__farm_remote" });
+		if (count === 1) return call("mcp__farm_remote");
+		return { text: "Done." };
+	});
+	engine.send(say("Delegate it."));
+	for (;;) {
+		const frame = await engine.next();
+		if (frame.type === "settled") break;
+		if (frame.type === "ask") engine.send({ type: "verdict", id: frame.id, verdict: "allow" });
+		if (frame.type === "unasked") engine.send({ type: "counted", id: frame.id });
+	}
+	const child = h.recorder.chatBodies.filter(b => textOf(b.messages[0]?.content) !== root);
+	expect(JSON.stringify(child[0]!.tools)).not.toContain("mcp__farm_remote");
+	expect(JSON.parse(textOf(child[1]!.messages.at(-1)?.content))).toEqual({ matches: [] });
+	expect(engine.framesOf("unasked").some(f => f.tool === "mcp__farm_remote")).toBe(true);
+	expect(engine.framesOf("ask").some(f => f.server)).toBe(false);
+}, 90_000);
 
 test("a listed server's tool is offered, asked about with its server, and runs only when allowed", async () => {
 	const layout = await makeLayout();
@@ -141,7 +211,7 @@ test("the line about a server that did not connect carries no header value", asy
 	try {
 		const engine = await h.start(layout, { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
 		const url = `http://127.0.0.1:${tracker.port}/mcp?token=invented-query-key`;
-		engine.send(openFrame(h.recorder, { mcp_servers: [{ name: "tracker", url, headers: { "X-Api-Key": key } }] }));
+		engine.send(openFrame(h.recorder, { mcp_servers: [{ name: "tracker", url, load_mode: "discoverable", headers: { "X-Api-Key": key } }] }));
 		engine.send(say("Hello."));
 		await engine.untilSettled();
 		expect(engine.stderr).toContain('MCP server "tracker" did not connect');

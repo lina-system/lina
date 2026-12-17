@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { FINAL_LIMIT, finalItems, noticesBefore, type RouteName, type Routes } from "../api/client";
+import { agentFinalOf, FINAL_LIMIT, finalItems, noticesBefore, type RouteName, type Routes } from "../api/client";
 import { WORK_ONLY } from "../mode";
 import type { ModelInput } from "../model";
 import { nowSeconds, type Source, type WriteResult } from "./source";
@@ -10,11 +10,12 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
 export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
+const agentList = ([name, id]: Want[number]) => name === "automations" || (name === "items" && id !== undefined && agentFinalOf(id) !== null);
 const sameRoute = (a: Want[number], b: Want[number]) => a[0] === b[0] && a[1] === b[1];
 const hasRoute = (list: Want, target: Want[number]) => list.some((r) => sameRoute(r, target));
 const allowed = (routes: Want) => (WORK_ONLY ? routes.filter(([name]) => !AGENT_OPS_ROUTES.has(name)) : routes);
@@ -45,6 +46,7 @@ export class Store {
   private keptAt: { readonly cursor: string; readonly version: number } | null = null;
   private refused = false;
   private readonly talks = new Map<string, number>();
+  private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
@@ -75,7 +77,7 @@ export class Store {
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
     for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
-      if (name === "settings" || name === "settingsHistory") continue;
+      if (name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
       if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
@@ -115,6 +117,12 @@ export class Store {
   talkChanges = (agent: string) => (this.talks.get(agent) ?? 0) + this.talkResyncs;
   talkWindowChanges = (agent: string) => this.talkChanges(agent) + this.talkTails;
   reportChanges = (id: string) => (this.reportEvents.get(id) ?? 0) + this.reportResyncs;
+  watchRun(run: string, read: () => void): () => void {
+    const listener = (ids?: ReadonlySet<string>) => { if (!ids || ids.has(run)) read(); };
+    this.runListeners.add(listener);
+    return () => this.runListeners.delete(listener);
+  }
+  runsChanged(ids?: ReadonlySet<string>): void { for (const listener of this.runListeners) listener(ids); }
   talkTailed(): void { this.talkTails += 1; this.notify(); }
   reportsChanged(ids?: readonly string[]): void { if (!ids) this.reportResyncs += 1; else for (const id of ids) this.reportEvents.set(id, (this.reportEvents.get(id) ?? 0) + 1); this.notify(); }
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
@@ -136,7 +144,11 @@ export class Store {
   invalidate(routes: Want): Promise<void> {
     return this.queue(async () => {
       const keys = new Map<string, readonly [RouteName, string?]>();
-      for (const [name, id] of allowed(routes)) { const key = this.key(name, id); if (id === undefined || this.entries.has(key)) keys.set(key, [name, id]); }
+      for (const route of allowed(routes)) {
+        if (agentList(route) && !hasRoute(this.wanted, route)) continue;
+        const [name, id] = route, key = this.key(name, id);
+        if (id === undefined || this.entries.has(key)) keys.set(key, route);
+      }
       await this.fetchRoutes([...keys.values()]);
     });
   }
@@ -167,6 +179,8 @@ export class Store {
   }
 
   private slowDue(): Want { const now = nowSeconds(); if (this.slowReadAt !== null && now - this.slowReadAt < SLOW_REFRESH_S - 1) return []; this.slowReadAt = now; return SLOW_ROUTES; }
+  /** The ids of the routes of this name that a screen shows now. */
+  wantedIds = (name: RouteName) => this.wanted.flatMap(([n, id]) => (n === name && id !== undefined ? [id] : []));
   readIds = (name: RouteName) => [...this.entries.keys()].filter((k) => k.startsWith(`${name}:`)).map((k) => k.slice(name.length + 1));
   refresh = () => this.queue(() => this.readAll());
 
@@ -212,7 +226,14 @@ export class Store {
     void this.fetchRoutes(missing, false, keepAfter);
   }
   ensure(routes: Want): void { if (WORK_ONLY) return; this.ensured = distinct([...this.ensured, ...routes]); this.loadMissing(distinct(routes), true); }
-  want(routes: Want): void { this.wanted = distinct(allowed(routes)); this.loadMissing(this.wanted, false); }
+  want(routes: Want): void {
+    const previous = this.wanted;
+    this.wanted = distinct(allowed(routes));
+    const entering = this.wanted.filter((route) =>
+      (agentList(route) || (route[0] === "agentUsage" && this.entries.has("agentUsage"))) && !hasRoute(previous, route));
+    this.loadMissing(this.wanted.filter((route) => !agentList(route)), false);
+    if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
+  }
   input = () => this.shown;
   listed = () => [...(this.get("items")?.items ?? []), ...(this.final()?.items ?? [])];
   item = (id: string) => this.get("item", id) ?? this.shown.items?.find((e) => e.id === id);

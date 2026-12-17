@@ -46,6 +46,11 @@ export function applyFinalizeResult(output: AssistantMessage, result: FinalizeRe
 	output.errorId = result.id;
 	output.errorMessage = result.message;
 	if (result.modelScoped) output.errorModelScoped = true;
+	if (result.code !== undefined) output.errorCode = result.code;
+	if (result.gateway !== undefined) {
+		output.gatewayStatus = result.gateway.status;
+		output.gatewayCode = result.gateway.code;
+	}
 }
 
 /**

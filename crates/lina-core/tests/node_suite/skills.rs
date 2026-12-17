@@ -144,7 +144,10 @@ async fn a_run_finds_the_skills_its_task_names_in_its_tool_s_folder() {
     assert_eq!(files_in(&runner_home), Vec::<PathBuf>::new());
     let _runner = c.start_saves_prompt(&token);
 
-    assert_eq!(c.reaches(run, "checking").await.0, "exit");
+    assert_eq!(
+        c.reaches(run, "rejected").await.0,
+        "exit: no branch head was pushed"
+    );
     let tf = c.folder.join("tasks").join(task.0.to_string());
     let work = tf.join("work");
     let rendered = work.join(".claude/skills");
@@ -193,20 +196,10 @@ async fn every_tool_is_given_the_same_version_of_a_skill() {
     c.queue(SkillCtx::other(), &["alpha"]).await;
     c.queue(SkillCtx::other(), &["alpha"]).await;
     let (first, second) = (c.join("first").await, c.join("second").await);
-    let client = reqwest::Client::new();
     let poll = async |token: &str, tool: &str| -> Value {
-        let url = format!("{}/api/lina/node/poll", lina_node::base(&c.core));
-        let body = json!({"room": 1, "tools": [tool], "claims": [], "facts": facts()});
-        let mut ans: Value = client
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let mut ans = ScriptedRunner::of(&c.core, token)
+            .poll_and_start(json!({"room":1,"tools":[tool],"claims":[],"facts":facts()}))
+            .await;
         assert_eq!(ans["run"]["tool"], tool, "{ans}");
         ans["run"]["skills"].take()
     };
@@ -392,4 +385,320 @@ async fn a_run_that_names_skills_waits_while_the_skills_folder_cannot_be_read() 
     assert_eq!(poll_os(&m, "linux", true).await, Value::Null);
     assert_ne!(poll_os(&m, "macos", true).await, Value::Null);
     c.reaches(run, "running").await;
+}
+
+async fn poll_worker(holder: &ScriptedRunner) -> Value {
+    holder
+        .poll_and_start(json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":facts()}))
+        .await
+}
+
+#[tokio::test]
+async fn worker_opens_only_retained_passages_with_their_text_and_grade() {
+    let c = SkillCtx::new("worker_spans", None).await;
+    let (owner, connection) = tokio_postgres::connect(&c._db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner.batch_execute("SET lina.agent_id = 'alpha';
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'app', 'Sample');
+        INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+            VALUES ('00000000-0000-0000-0000-0000000000d1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'complete', 'test', 'medium');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('first', 'agent', 'alpha', 'user', 'owner', 'agent', 'Count: apples.', 'x', now()),
+            ('second', 'agent', 'alpha', 'user', 'owner', 'agent', 'Count: plums.', 'y', now());
+        INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+            SELECT 'alpha', '00000000-0000-0000-0000-0000000000d1', message_id, 'file', uid,
+                encode(sha256(convert_to(content, 'UTF8')), 'hex'), octet_length(content), content
+            FROM talk.messages WHERE uid IN ('first', 'second')").await.unwrap();
+    let spans = owner
+        .query(
+            "SELECT memory.add_span(source_id, 7, length(body) - 1)
+             FROM memory.sources WHERE origin IN ('first', 'second') ORDER BY origin",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (_, run) = c.queue(SkillCtx::other(), &[]).await;
+    let holder = c.scripted(&c.join("holder").await);
+    let given = &poll_worker(&holder).await["run"];
+    assert_eq!(given["run"], json!(run.0));
+    let open = async |id: i64| {
+        holder.client
+            .post(format!("{}/runs/{}/read", holder.base, run.0))
+            .bearer_auth(&holder.token)
+            .json(&json!({"claim":given["claim"],"name":"lina_open","args":{"ref":format!("span:{id}")}}))
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    };
+    let first = spans[0].get(0);
+    let opened = open(first).await;
+    assert_eq!(opened["text"], "apples");
+    assert_eq!(opened["grade"], "external");
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'first'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let denied = open(first).await;
+    assert_eq!(denied["error"], format!("span:{first} is not readable."));
+    assert!(!denied.to_string().contains("apples"));
+    let retained = open(spans[1].get(0)).await;
+    assert_eq!(retained["text"], "plums");
+    assert_eq!(retained["grade"], "external");
+}
+
+#[tokio::test]
+async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
+    let c = SkillCtx::new("worker_reads", None).await;
+    c._db
+        .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let (owner, connection) = tokio_postgres::connect(&c._db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner.batch_execute("INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('alpha:fruit', 'agent', 'alpha', 'user', 'owner', 'agent', 'orchardproof pears', 'x', now()),
+        ('beta:fruit', 'agent', 'beta', 'user', 'owner', 'agent', 'orchardproof peaches', 'y', now()),
+        ('alpha:source', 'agent', 'alpha', 'user', 'outside', 'agent', 'orchardproof apples', 'z', now()),
+        ('beta:source', 'agent', 'beta', 'user', 'outside', 'agent', 'orchardproof plums', 'w', now())").await.unwrap();
+    for name in [
+        "follow-playbook",
+        "tdd",
+        "principle-prove-it-works",
+        "extra-library-skill",
+        "arena",
+        "recall",
+    ] {
+        c.skill(
+            &format!("{name}/SKILL.md"),
+            &format!("---\nname: {name}\n---\nRead this.\n"),
+        );
+    }
+    let (goal, _, run) = queue_one(
+        &c.store,
+        "orchardproof",
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: "sample.git".into(),
+                base: Some("stable".into()),
+            },
+            purpose: "Count fruit",
+            done_when: "Counts match",
+            brief: "Keep labels",
+            ..Default::default()
+        },
+    )
+    .await;
+    let holder = ScriptedRunner::of(&c.core, c.join("holder").await);
+    let peer = ScriptedRunner::of(&c.core, c.join("peer").await);
+    let response = poll_worker(&holder).await;
+    let given = &response["run"];
+    assert_eq!(given["run"], json!(run.0));
+    let worker = &given["worker"];
+    let brief = worker["brief"].as_str().expect("worker brief");
+    let mut rest = brief;
+    for part in [
+        "code",
+        "Count fruit",
+        "Counts match",
+        "Proof",
+        "Outward",
+        "sample.git",
+        "stable",
+        "Keep labels",
+    ] {
+        rest = rest
+            .split_once(part)
+            .unwrap_or_else(|| panic!("missing {part}"))
+            .1;
+    }
+    assert!(!brief.contains("follow-playbook"));
+    assert!(
+        worker["system_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("did not run")
+    );
+    let kit = &worker["kit"];
+    assert!(!kit["version"].as_str().unwrap().is_empty());
+    let names: Vec<_> = kit["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"follow-playbook") && names.contains(&"extra-library-skill"));
+    assert!(!names.contains(&"arena") && !names.contains(&"recall"));
+    assert_eq!(given["brief"], worker["brief"]);
+    let prompt = worker["system_prompt"].as_str().unwrap();
+    assert!(prompt.contains("Read this.") && prompt.contains("LINA's rules for a code run"));
+    assert_eq!(worker["agents"][0]["name"], "code");
+    assert!(worker["agents"][0].get("route").is_none());
+    let tools: Vec<_> = worker["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["lina_recall", "lina_open", "lina_act"]);
+    assert!(
+        worker["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["load_mode"] == "essential")
+    );
+    let read = |node: &ScriptedRunner, name: &str, args: Value| {
+        node.client
+            .post(format!("{}/runs/{}/read", node.base, run.0))
+            .bearer_auth(&node.token)
+            .json(&json!({"claim":given["claim"],"name":name,"args":args}))
+            .send()
+    };
+    let query = json!({"query":"orchardproof"});
+    let hits = read(&holder, "lina_recall", query.clone())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let references: Vec<_> = hits["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["ref"].as_str().unwrap())
+        .collect();
+    assert!(references.contains(&"msg:alpha:fruit"));
+    assert!(!references.contains(&"msg:beta:fruit"));
+    assert!(!references.contains(&"msg:alpha:source"));
+    assert!(
+        hits["external"]
+            .as_str()
+            .unwrap()
+            .contains("msg:alpha:source")
+    );
+    let response = hits.to_string();
+    for private in ["msg:beta:fruit", "msg:beta:source", "peaches", "plums"] {
+        assert!(!response.contains(private));
+    }
+    let denied = read(&holder, "lina_open", json!({"ref":"msg:beta:fruit"}))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(denied.get("error").is_some() && !denied.to_string().contains("peaches"));
+    let reference = format!("goal:{}", goal.0);
+    assert!(
+        hits["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["ref"] == reference)
+    );
+    let args = json!({"ref":reference});
+    let opened = read(&holder, "lina_open", args.clone())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(opened["text"].as_str().unwrap().contains("orchardproof"));
+    assert_eq!(
+        read(&peer, "lina_open", args.clone())
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert!(
+        read(&holder, "lina_open", json!({"ref":"file:unavailable"}))
+            .await
+            .unwrap()
+            .status()
+            .is_client_error()
+    );
+    assert!(
+        read(
+            &holder,
+            "lina_recall",
+            json!({"query":"fruit","agent":"other"})
+        )
+        .await
+        .unwrap()
+        .status()
+        .is_client_error()
+    );
+    assert!(
+        read(&holder, "plan", json!({}))
+            .await
+            .unwrap()
+            .status()
+            .is_client_error()
+    );
+    assert!(
+        holder
+            .end(
+                given["run"].as_str().unwrap(),
+                given["claim"].as_str().unwrap(),
+                "result: blocked\nstands: stopped\nnext: check"
+            )
+            .await
+            .is_success()
+    );
+    for (name, input) in [("lina_recall", query), ("lina_open", args)] {
+        assert_eq!(
+            read(&holder, name, input).await.unwrap().status(),
+            reqwest::StatusCode::CONFLICT
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejoin_preserves_task_no_wake_and_work_plan_metadata_when_skills_change() {
+    let c = SkillCtx::new("skills_rejoin_no_wake", None).await;
+    c.skill("screen/SKILL.md", "---\nname: screen\n---\n");
+    let (task, run) = c.queue(SkillCtx::other(), &["screen"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks
+             SET needs = needs || '{\"no_wake\": true, \"work_kit\": \"research\", \"work_size\": \"S\"}'::jsonb
+             WHERE task_id = $1",
+            &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    let m = c.scripted(&c.join("only").await);
+    c.skill(
+        "screen/SKILL.md",
+        "---\nname: screen\nneeds:\n  steady: true\n---\n",
+    );
+
+    assert_ne!(poll_os(&m, "linux", true).await, Value::Null);
+    c.reaches(run, "running").await;
+
+    let needs: Value = shared(&c.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT needs FROM goals.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(needs["no_wake"], json!(true), "{needs}");
+    assert_eq!(needs["work_kit"], json!("research"), "{needs}");
+    assert_eq!(needs["work_size"], json!("S"), "{needs}");
+    assert_eq!(needs["joined"]["steady"], json!(true), "{needs}");
 }

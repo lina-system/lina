@@ -8,8 +8,8 @@ import {
 	resolveLocalRoot,
 	listLocalFiles,
 	resolveLocalUrlToPath,
-} from "@oh-my-pi/pi-coding-agent/internal-urls";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/internal-urls";
+import { TempDir } from "@lina-engine/utils";
 
 describe("LocalProtocolHandler", () => {
 	let tmp: TempDir;
@@ -198,5 +198,22 @@ describe("LocalProtocolHandler", () => {
 		const files = await listLocalFiles(options);
 		expect(files.map(file => file.url)).toEqual(["local://sub/new.md", "local://mid.md", "local://old.md"]);
 		expect(files[0]?.path).toBe(path.join(root, "sub", "new.md"));
+	});
+
+	it("lists and reports missing files without mkdir when the session folder is read-only", async () => {
+		if (process.platform === "win32") return;
+		const lockedDir = tmp.join("locked-session");
+		await fs.mkdir(lockedDir, { recursive: true });
+		await fs.chmod(lockedDir, 0o500);
+		try {
+			const listing = await router.resolve("local://", context(lockedDir));
+			expect(listing.content).toContain("0 files available:");
+			expect(listing.content).toContain("(empty)");
+			await expect(router.resolve("local://missing.txt", context(lockedDir))).rejects.toThrow(
+				"Local file not found: local://missing.txt",
+			);
+		} finally {
+			await fs.chmod(lockedDir, 0o700);
+		}
 	});
 });

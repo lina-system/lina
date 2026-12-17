@@ -9,7 +9,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
-use lina_core::large_files::{POINTER_LIMIT, Sha256};
+use lina_core::goals::activity::Line;
+use lina_core::goals::check::{Request, Submission};
+use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Body, Method, RequestBuilder, Response, StatusCode, Url};
@@ -42,26 +44,78 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    pub prepare: Option<Given>,
+    #[serde(default)]
+    pub protected: lina_core::goals::runtime::ProtectedVersions,
+    pub sign_in: Option<lina_core::nodes::SignIn>,
+    pub active_sign_ins: Option<Vec<Uuid>>,
     pub run: Option<Given>,
     pub stop: Vec<Uuid>,
     pub lease: f64,
     #[serde(default)]
     pub notes: Vec<Noted>,
+    #[serde(default)]
+    pub probe: Option<Probe>,
+}
+
+/// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
+#[derive(Deserialize)]
+pub struct Probe {
+    pub probe: Uuid,
+    pub tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ProbeReport {
+    pub passed: bool,
+    /// Null exactly when the probe passed.
+    pub reason: Option<String>,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Deserialize)]
 pub struct Noted {
     pub run: Uuid,
     pub words: String,
+    /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the
+    /// end report gives it back in `read`.
+    #[serde(default)]
+    pub answer: Option<Uuid>,
+    /// The answer the note hands: it is in the run's answers file before the note reaches the tool (lina#573).
+    #[serde(default)]
+    pub answered: Option<lina_core::goals::RunAnswer>,
 }
 
 #[derive(Deserialize)]
 pub struct Given {
+    pub workspace_head: Option<String>,
+    pub setup: Option<String>,
+    pub kit: Option<String>,
+    pub pinned: Option<lina_core::goals::runtime::Runtime>,
+    #[serde(default)]
+    pub supports_end_report: bool,
+    pub checkpoint: Option<lina_core::goals::resume::Assignment>,
+    #[serde(default)]
+    pub supports_command_until: bool,
+    /// The last activity sequence number the core has for the run; the next row is one more.
+    #[serde(default)]
+    pub activity_after: i64,
+    #[serde(default)]
+    pub activity_usage: BTreeMap<String, u64>,
+    pub engine: Option<lina_core::goals::worker::Engine>,
     pub run: Uuid,
     pub claim: Uuid,
     pub task: Uuid,
+    /// The goal this run belongs to, used to label every object the run creates (lina#1035).
+    #[serde(default)]
+    pub goal: Option<Uuid>,
     pub tool: Option<String>,
+    #[serde(default)]
     pub brief: String,
+    /// The person's answers on the task, which the node writes to the run's answers file (lina#573).
+    #[serde(default)]
+    pub answers: Vec<lina_core::goals::RunAnswer>,
+    pub worker: Option<lina_core::goals::worker::Worker>,
     pub repo: Option<String>,
     pub base: Option<String>,
     #[serde(default)]
@@ -72,6 +126,24 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The branch the run works on, `lina/<task id>` when the core names none (lina#600).
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The branch was the person's: the run starts only from it on origin, as the person pushed it.
+    #[serde(default)]
+    pub branch_pushed: bool,
+    /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
+    #[serde(default)]
+    pub branch_at: Option<String>,
+    /// The task asked for a preview of its web result (docs/core/preview.md).
+    #[serde(default)]
+    pub preview: bool,
+    /// The one path outside its folders the person allowed this run to write (lina#403).
+    #[serde(default)]
+    pub write: Option<String>,
+    /// Destinations this run may send to besides the core (lina#619).
+    #[serde(default)]
+    pub outbound: lina_core::nodes::outbound::Outbound,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -96,25 +168,59 @@ pub struct Leak {
     pub file: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Cause {
-    Exit,
-    Timeout,
-}
+pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<lina_core::goals::resume::Save>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_error: Option<lina_core::goals::resume::Failure>,
     pub cause: Cause,
     pub exit_code: Option<i32>,
     pub result: Option<String>,
     pub head: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_checkout: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leak: Option<Leak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// The receipts of the answer notes written into the tool's input before its result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<Uuid>,
+}
+
+/// One request of the owner's client for the run's preview (docs/core/preview.md).
+#[derive(Deserialize)]
+pub struct PreviewAsk {
+    pub ask: Uuid,
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    #[serde(deserialize_with = "decode_b64")]
+    pub body: Vec<u8>,
+}
+
+#[derive(Serialize)]
+pub struct PreviewAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    #[serde(serialize_with = "encode_b64")]
+    pub body: Vec<u8>,
+}
+
+fn encode_b64<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&STANDARD.encode(bytes))
+}
+
+pub enum Next {
+    Ask(PreviewAsk),
+    Idle,
+    /// The claim no longer holds the run.
+    Stale,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +231,8 @@ pub struct Joined {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
+    #[error("end report storage unavailable")]
+    Storage(#[from] io::Error),
     #[error("the core could not be reached: {0}")]
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
@@ -133,10 +241,18 @@ pub enum CallError {
     Address(#[from] url::ParseError),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Posted {
+    /// 204: the core has the rows (a resent row it already has counts).
+    Taken,
+    /// 409 `stale_claim`: the run is no longer this node's.
+    Stale,
+}
+
 impl CallError {
     pub fn away(&self) -> bool {
         match self {
-            Self::Unreachable(_) => true,
+            Self::Unreachable(_) | Self::Storage(_) => true,
             Self::Status(status) => status.is_server_error(),
             Self::Address(_) => false,
         }
@@ -167,7 +283,6 @@ struct SignedUpload {
 }
 
 enum Asked {
-    Off,
     Recorded,
     Upload(SignedUpload),
 }
@@ -181,8 +296,12 @@ fn client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder().timeout(CALL_TIMEOUT).build()
 }
 
+fn api_url(core: &str) -> String {
+    format!("{}/api/lina", core.trim_end_matches('/'))
+}
+
 fn base_url(core: &str) -> String {
-    format!("{}/api/lina/node", core.trim_end_matches('/'))
+    format!("{}/node", api_url(core))
 }
 
 async fn check_status(req: RequestBuilder, allow_4xx: bool) -> Result<Response, CallError> {
@@ -201,19 +320,65 @@ pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
     Ok(check_status(req, false).await?.json().await?)
 }
 
+#[derive(Deserialize)]
+pub struct SendAnswer {
+    pub answer: lina_core::nodes::outbound::Answer,
+    #[allow(
+        dead_code,
+        reason = "deserialized from the core outbound-send response"
+    )]
+    pub reason: String,
+}
+
+#[derive(Clone)]
 pub struct Core {
     client: reqwest::Client,
+    api: String,
     base: String,
     token: String,
+}
+
+pub enum Release {
+    Unavailable,
+    NotHanded,
+    CheckoutFailed,
 }
 
 impl Core {
     pub fn new(core: &str, token: String) -> Result<Self, reqwest::Error> {
         Ok(Self {
             client: client()?,
+            api: api_url(core),
             base: base_url(core),
             token,
         })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    pub async fn ask_send(
+        &self,
+        held: Held,
+        host: &str,
+        size: Option<u64>,
+        timeout: Duration,
+    ) -> Result<SendAnswer, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/sends", self.base, held.run))?;
+        let resp = self
+            .req(Method::POST, url)
+            .timeout(timeout)
+            .header("x-lina-claim", held.claim.to_string())
+            .json(&json!({"host": host, "size": size}))
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(resp.json().await?)
+        } else {
+            Err(CallError::Status(status))
+        }
     }
 
     fn req(&self, method: Method, url: Url) -> RequestBuilder {
@@ -229,6 +394,24 @@ impl Core {
         Ok(url)
     }
 
+    pub async fn retention(
+        &self,
+        inventory: &lina_core::permissions::keep::remote::Inventory,
+    ) -> Result<lina_core::permissions::keep::remote::Retention, CallError> {
+        let url = Url::parse(&format!("{}/snapshots/retention", self.base))?;
+        let req = self.req(Method::POST, url).json(inventory);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn snapshot(
+        &self,
+        reply: &Option<lina_core::nodes::copies::Reply>,
+    ) -> Result<Option<lina_core::nodes::copies::Request>, CallError> {
+        let url = Url::parse(&format!("{}/snapshots/next", self.base))?;
+        let req = self.req(Method::POST, url).json(reply);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn poll(
         &self,
         facts: &Facts,
@@ -239,8 +422,8 @@ impl Core {
         claims: &[Held],
     ) -> Result<Answer, CallError> {
         let body = json!({
-            "facts": facts, "room": room, "free_gpus": free_gpus,
-            "tools": tools, "failing": failing, "claims": claims,
+            "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
@@ -250,21 +433,246 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
-    /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
-    pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
+    pub async fn release(&self, held: Held, reason: Release) -> Result<(), CallError> {
+        let body = match reason {
+            Release::Unavailable => json!({"release":held}),
+            Release::NotHanded => json!({"release":held,"not_handed":true}),
+            Release::CheckoutFailed => json!({"checkout_failed":held}),
+        };
+        let url = Url::parse(&format!("{}/poll", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(&body);
+        check_status(req, false).await?;
+        Ok(())
+    }
+    pub async fn accept(
+        &self,
+        held: Held,
+        observed: &lina_core::goals::runtime::Runtime,
+    ) -> Result<Option<Given>, CallError> {
+        let body = json!({"start":{"run":held.run,"claim":held.claim,"observed":observed}});
+        let url = Url::parse(&format!("{}/poll", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(POLL_TIMEOUT)
+            .json(&body);
+        Ok(check_status(req, false).await?.json::<Answer>().await?.run)
+    }
+
+    /// Posts activity rows, oldest first. The same rows may be posted again until the core takes them.
+    pub async fn activity(&self, held: Held, lines: &[Line]) -> Result<Posted, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "lines": lines}));
+        match req.send().await?.status() {
+            StatusCode::NO_CONTENT => Ok(Posted::Taken),
+            StatusCode::CONFLICT => Ok(Posted::Stale),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    pub async fn restored(
+        &self,
+        held: Held,
+        ack: lina_core::goals::resume::Restored,
+    ) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"lines":[],"restored":ack}));
+        check_status(req, false).await?;
+        Ok(())
+    }
+
+    pub fn model_url(&self, run: Uuid) -> String {
+        format!("{}/runs/{run}/model", self.base)
+    }
+
+    pub async fn worker_read(
+        &self,
+        held: Held,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/read", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"name":name,"args":args}));
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    /// Asks the core about an outward act of the run (`lina_act`), once: a `begin` the core took may have come back lost,
+    /// and asking again would be read as a second attempt.
+    pub async fn worker_act(&self, held: Held, args: &Value) -> Result<Value, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/act", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"args":args}));
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn usage(
+        &self,
+        held: Held,
+        request: &lina_core::wire::worker::Request,
+    ) -> Result<(), CallError> {
+        #[derive(Serialize)]
+        struct Delivery<'a> {
+            claim: Uuid,
+            #[serde(flatten)]
+            request: &'a lina_core::wire::worker::Request,
+        }
+        let url = Url::parse(&format!("{}/runs/{}/usage", self.base, held.run))?;
+        let body = Delivery {
+            claim: held.claim,
+            request,
+        };
+        let response = check_status(self.req(Method::POST, url).json(&body), false).await?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    pub fn end_body(held: Held, report: &Report, checks: bool) -> Vec<u8> {
         #[derive(Serialize)]
         struct End<'a> {
             claim: Uuid,
+            checks: bool,
             #[serde(flatten)]
             report: &'a Report,
         }
-        let url = Url::parse(&format!("{}/runs/{}/end", self.base, held.run))?;
-        let req = self.req(Method::POST, url).json(&End {
+        let end = End {
             claim: held.claim,
+            checks,
             report,
-        });
-        check_status(req, true).await?;
+        };
+        let bytes = serde_json::to_vec(&end).expect("serializable worker end report");
+        if report.checkpoint.is_some() && bytes.len() > lina_core::goals::resume::REPORT_LIMIT {
+            return serde_json::to_vec(&json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot})).unwrap();
+        }
+        bytes
+    }
+
+    pub async fn send_end(
+        &self,
+        held: Held,
+        body: &[u8],
+        checks: bool,
+        durable: bool,
+    ) -> Result<Option<Request>, CallError> {
+        use lina_core::goals::delivery::{DIGEST, OUTCOME};
+        let digest = lina_core::goals::resume::hash(body);
+        let routes: &[&str] = if durable {
+            &["end-report", "end"]
+        } else {
+            &["end"]
+        };
+        for route in routes {
+            let url = Url::parse(&format!("{}/runs/{}/{route}", self.base, held.run))?;
+            let mut req = self
+                .req(Method::POST, url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_vec());
+            if durable {
+                req = req.header("x-lina-claim", held.claim.to_string());
+            }
+            let response = check_status(req, true).await?;
+            let status = response.status();
+            if durable {
+                if status == StatusCode::CONFLICT {
+                    return if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
+                        Ok(None)
+                    } else {
+                        Err(CallError::Status(status))
+                    };
+                }
+                if response.headers().get(DIGEST).and_then(|v| v.to_str().ok())
+                    != Some(digest.as_str())
+                {
+                    return Err(CallError::Status(status));
+                }
+                match (
+                    status,
+                    response
+                        .headers()
+                        .get(OUTCOME)
+                        .and_then(|v| v.to_str().ok()),
+                ) {
+                    (StatusCode::ACCEPTED, Some("pending")) if *route == "end-report" => continue,
+                    (StatusCode::NO_CONTENT, Some("unknown" | "recorded")) => return Ok(None),
+                    (StatusCode::OK, Some("recorded")) if checks => {
+                        return Ok(Some(response.json().await?));
+                    }
+                    _ => return Err(CallError::Status(status)),
+                }
+            }
+            if status == StatusCode::UNPROCESSABLE_ENTITY {
+                return Err(CallError::Status(status));
+            }
+            if status == StatusCode::OK && checks {
+                return Ok(Some(response.json().await?));
+            }
+            return Ok(None);
+        }
+        unreachable!()
+    }
+
+    pub async fn submit_check(&self, run: Uuid, result: &Submission) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{run}/check", self.base))?;
+        check_status(self.req(Method::POST, url).json(result), false).await?;
         Ok(())
+    }
+
+    /// Delivers a probe report; 409 means the probe is no longer open (timed out or not this node's), so the
+    /// node stops instead of retrying.
+    pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
+        self.finish_request(&format!("probes/{probe}"), report)
+            .await
+    }
+
+    pub async fn device_prompt(&self, id: Uuid, code: &str) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/sign-ins/{id}/prompt", self.base))?;
+        let req = self.req(Method::POST, url).json(&json!({"code":code}));
+        check_status(req, false).await?;
+        Ok(())
+    }
+
+    pub async fn finish_request(
+        &self,
+        path: &str,
+        report: &impl Serialize,
+    ) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/{path}/end", self.base))?;
+        let status = self
+            .req(Method::POST, url)
+            .json(report)
+            .send()
+            .await?
+            .status();
+        if status.is_success() || status == StatusCode::CONFLICT {
+            Ok(())
+        } else {
+            Err(CallError::Status(status))
+        }
+    }
+
+    /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last
+    /// (lina#600).
+    pub async fn may_push(
+        &self,
+        held: Held,
+        head: Option<&str>,
+        pushing: Option<&str>,
+    ) -> Result<bool, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "head": head, "pushing": pushing}));
+        Ok(check_status(req, true).await?.status().is_success())
     }
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
@@ -284,16 +692,50 @@ impl Core {
         Ok(())
     }
 
-    pub async fn large_file_url(&self, sha256: Sha256) -> Result<Option<String>, CallError> {
-        let url = Url::parse(&format!("{}/large-files/{sha256}", self.base))?;
-        let resp = self.req(Method::GET, url).send().await?;
+    /// Offers the run's preview and waits for the next request of the owner's client.
+    pub async fn preview_next(&self, held: Held) -> Result<Next, CallError> {
+        let url = self.run_url(held, "preview", "next")?;
+        let resp = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .send()
+            .await?;
         match resp.status() {
-            StatusCode::OK => Ok(resp.json::<Value>().await?["url"]
-                .as_str()
-                .map(str::to_owned)),
-            StatusCode::SERVICE_UNAVAILABLE => Ok(None),
+            StatusCode::OK => Ok(Next::Ask(resp.json().await?)),
+            StatusCode::NO_CONTENT => Ok(Next::Idle),
+            StatusCode::CONFLICT => Ok(Next::Stale),
             status => Err(CallError::Status(status)),
         }
+    }
+
+    /// Sends what the run's server answered; a `404` means the owner's client no longer waits, which ends it too.
+    pub async fn preview_answer(
+        &self,
+        held: Held,
+        ask: Uuid,
+        answer: &PreviewAnswer,
+    ) -> Result<(), CallError> {
+        let url = self.run_url(held, "preview", &format!("answers/{ask}"))?;
+        let timeout = CALL_TIMEOUT + Duration::from_secs(answer.body.len() as u64 / SLOWEST_UPLOAD);
+        let req = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .timeout(timeout)
+            .json(answer);
+        check_status(req, true).await?;
+        Ok(())
+    }
+
+    pub async fn large_file_url(&self, sha256: Sha256) -> Result<Url, CallError> {
+        let url = Url::parse(&format!("{}/large-files/{sha256}", self.base))?;
+        let answer: Value = check_status(self.req(Method::GET, url), false)
+            .await?
+            .json()
+            .await?;
+        Ok(transfer_address(
+            &self.api,
+            answer["url"].as_str().unwrap_or_default(),
+        )?)
     }
 
     async fn ask_large(&self, held: Held, name: &str, ask: &Value) -> Result<Asked, CallError> {
@@ -303,7 +745,6 @@ impl Core {
             .header("x-lina-claim", held.claim.to_string());
         let resp = req.json(ask).send().await?;
         match resp.status() {
-            StatusCode::SERVICE_UNAVAILABLE => Ok(Asked::Off),
             StatusCode::NO_CONTENT => Ok(Asked::Recorded),
             StatusCode::ACCEPTED => Ok(Asked::Upload(resp.json().await?)),
             status => Err(CallError::Status(status)),
@@ -322,14 +763,13 @@ impl Core {
         let (sha256, size) = hash_file(path).await?;
         let ask = json!({"sha256": sha256.to_string(), "size": size});
         let upload = match self.ask_large(held, name, &ask).await? {
-            Asked::Off => return Ok(Large::ByCore),
             Asked::Recorded => return Ok(Large::Stored),
             Asked::Upload(upload) => upload,
         };
-        put_large(&upload, path, size).await?;
+        let to = transfer_address(&self.api, &upload.url).map_err(CallError::from)?;
+        put_large(to, &upload.headers, path, size).await?;
         match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => Ok(Large::Stored),
-            Asked::Off => Err(CallError::Status(StatusCode::SERVICE_UNAVAILABLE).into()),
             Asked::Upload(_) => Err(CallError::Status(StatusCode::ACCEPTED).into()),
         }
     }
@@ -348,7 +788,12 @@ async fn hash_file(path: &Path) -> io::Result<(Sha256, u64)> {
     }
 }
 
-async fn put_large(upload: &SignedUpload, path: &Path, size: u64) -> Result<(), LargeError> {
+async fn put_large(
+    to: Url,
+    headers: &BTreeMap<String, String>,
+    path: &Path,
+    size: u64,
+) -> Result<(), LargeError> {
     let file = File::open(path).await?;
     let chunks = stream::try_unfold(file, |mut file| async move {
         let mut chunk = vec![0; CHUNK];
@@ -357,10 +802,10 @@ async fn put_large(upload: &SignedUpload, path: &Path, size: u64) -> Result<(), 
         Ok::<_, io::Error>((read > 0).then_some((chunk, file)))
     });
     let mut req = reqwest::Client::new()
-        .put(upload.url.as_str())
+        .put(to)
         .header(CONTENT_LENGTH, size)
         .body(Body::wrap_stream(chunks));
-    for (k, v) in &upload.headers {
+    for (k, v) in headers {
         req = req.header(k, v);
     }
     let resp = req.send().await.map_err(unreachable)?;

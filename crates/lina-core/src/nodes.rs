@@ -1,9 +1,18 @@
 //! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
 //! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, and the node list. It owns
-//! `public.nodes` and `public.node_asks`, and reaches a domain only through that domain's code. Which node a run goes
-//! to is goals' dispatch (`goals::run_claim`).
+//! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
+//! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
-use std::time::Duration;
+pub mod copies;
+pub mod outbound;
+mod probe;
+
+pub use probe::{
+    GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
+    probe_end, probe_give, probe_outcome,
+};
+
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,35 +28,35 @@ use crate::talk::{Notice, notice_add};
 const ASKED_OF: &str =
     "SELECT m.node_id, jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
     FROM public.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
-const ASK: &str =
-    "INSERT INTO public.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
+const ASK: &str = "INSERT INTO public.node_asks (ask_id, node_id, action, target, dispatched_at)
+    VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN statement_timestamp() END)
     ON CONFLICT (node_id, action, target) WHERE ended_at IS NULL DO NOTHING";
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
 const END: &str = "UPDATE public.node_asks a SET state = $4, ended_at = now()
     FROM public.nodes m
-    WHERE m.node_id = a.node_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
+    WHERE m.node_id = a.node_id AND m.name = $1 AND m.removed_at IS NULL
+      AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
       AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
     RETURNING a.node_id";
-/// A name that never joined takes the new code in place of the old one, so pressing the button again after a code
-/// ran out leaves nothing to clean up. A joined or removed node keeps its name and its row.
 const INVITE: &str =
     "INSERT INTO public.nodes (node_id, name, keeper, join_code_sha256, join_until)
     VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))
-    ON CONFLICT (name) DO UPDATE SET keeper = EXCLUDED.keeper,
+    ON CONFLICT (name) WHERE removed_at IS NULL DO UPDATE SET keeper = EXCLUDED.keeper,
         join_code_sha256 = EXCLUDED.join_code_sha256, join_until = EXCLUDED.join_until
-    WHERE public.nodes.token_sha256 IS NULL AND public.nodes.removed_at IS NULL
+    WHERE public.nodes.token_sha256 IS NULL
     RETURNING node_id";
 const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM public.nodes
-    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL)";
 const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
-    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
     RETURNING node_id";
-const SEEN: &str = "UPDATE public.nodes SET seen_at = now(),
-        tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
-    WHERE node_id = $1";
-const FACTS: &str =
-    "UPDATE public.nodes SET facts = $2 WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
+const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() ELSE m.seen_at END, tools = report.tools
+    FROM (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') AS tools
+          FROM unnest($2::text[]) AS tool) AS report
+    WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
+const FACTS: &str = "UPDATE public.nodes SET facts = $2
+    WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.node_id, m.failing AS was, m.tools AS working, (
@@ -66,9 +75,13 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
-    WHERE node_id = $1 AND removed_at IS NULL";
-const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
+    SET token_sha256 = NULL, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+        join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
+        removed_at = CASE WHEN $2 IS NULL THEN now() END
+    WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
+const JOINED: &str = "SELECT node_id FROM public.nodes
+    WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
+const OWN: &str = "SELECT name, coalesce(facts->>'hostname', ''), node_id FROM public.nodes
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
@@ -96,16 +109,39 @@ pub struct Facts {
     /// say it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hostname: String,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub os_only: bool,
 }
 
 fn one_slot() -> u32 {
     1
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Apple,
+}
+
+impl GpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GpuVendor::Nvidia => "nvidia",
+            GpuVendor::Amd => "amd",
+            GpuVendor::Apple => "apple",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Gpu {
     pub index: u32,
     pub memory: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<GpuVendor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -152,6 +188,7 @@ impl Os {
 pub enum Ask<'a> {
     Restart { service: &'a str },
     SignIn { tool: &'a str },
+    CodexDevice(Uuid),
 }
 
 impl<'a> Ask<'a> {
@@ -159,6 +196,7 @@ impl<'a> Ask<'a> {
         match self {
             Ask::Restart { service } => ("restart", service),
             Ask::SignIn { tool } => ("sign-in", tool),
+            Ask::CodexDevice(_) => ("sign-in", "codex"),
         }
     }
 }
@@ -212,8 +250,7 @@ pub fn invite_code() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Opens an invite for `name`, replacing the code of an invite that was never used. `None` when a node of that name
-/// has already joined (or was removed), whose row the invite must not touch.
+/// Replaces a pending code, returns `None` for a joined node, and gives a reused name a new node ID.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
@@ -264,6 +301,12 @@ pub async fn machine_join(
     Ok(Some(MachineId(id)))
 }
 
+/// The node of this name, when it has joined and was not removed.
+pub async fn joined(tx: &Transaction<'_>, name: &str) -> Result<Option<MachineId>, StoreError> {
+    let row = tx.query_opt(JOINED, &[&name.trim()]).await?;
+    Ok(row.map(|r| MachineId(r.get(0))))
+}
+
 /// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
 /// hostname it reported.
 pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
@@ -275,15 +318,103 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
         .collect())
 }
 
+pub(crate) async fn ssh_machine(
+    tx: &Transaction<'_>,
+    host: &str,
+) -> Result<Option<MachineId>, StoreError> {
+    let mut ids = tx.query(OWN, &[]).await?.into_iter().filter_map(|row| {
+        let names = [row.get(0), row.get(1)];
+        crate::permissions::policy::command::own_host(host, &names).then(|| MachineId(row.get(2)))
+    });
+    let first = ids.next();
+    Ok(first.filter(|_| ids.next().is_none()))
+}
+
+pub(crate) async fn lock_snapshot_registration(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<(), StoreError> {
+    tx.query_one(
+        "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
+        &[&machine.0],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn try_lock_snapshot_cleanup(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT keeper FROM public.nodes WHERE node_id=$1 AND removed_at IS NULL
+        FOR UPDATE SKIP LOCKED";
+    Ok(tx
+        .query_opt(sql, &[&machine.0])
+        .await?
+        .map(|row| row.get(0)))
+}
+
+pub(crate) async fn last_polls(
+    tx: &Transaction<'_>,
+    contacts: Option<&Contacts>,
+) -> Result<PollTimes, StoreError> {
+    let mut times = PollTimes {
+        ids: vec![],
+        seen: vec![],
+        reported: vec![],
+        revoked: vec![],
+    };
+    let sql = "SELECT node_id, seen_at, token_sha256 IS NOT NULL AND removed_at IS NULL FROM public.nodes";
+    for row in tx.query(sql, &[]).await? {
+        let id = row.get(0);
+        if let Some(all) = contacts
+            && !row.get::<_, bool>(2)
+        {
+            if all.contains_key(&id) {
+                times.revoked.push(MachineId(id));
+            }
+            continue;
+        }
+        let stored: Option<SystemTime> = row.get(1);
+        let report = contacts.and_then(|all| all.get(&id));
+        times.ids.push(id);
+        times.seen.push(match report {
+            Some((at, true)) => Some(*at),
+            _ => stored,
+        });
+        times.reported.push(contacts.is_none() || report.is_some());
+    }
+    Ok(times)
+}
+
+pub(crate) type Contacts = std::collections::HashMap<Uuid, (SystemTime, bool)>;
+
+pub(crate) struct PollTimes {
+    pub ids: Vec<Uuid>,
+    pub seen: Vec<Option<SystemTime>>,
+    pub reported: Vec<bool>,
+    pub revoked: Vec<MachineId>,
+}
+
 pub async fn machine_seen(
     tx: &Transaction<'_>,
     machine: MachineId,
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
+    machine_report(tx, machine, tools, facts, true).await
+}
+
+pub(crate) async fn machine_report(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    facts: &Facts,
+    legacy: bool,
+) -> Result<(), StoreError> {
     lock(tx).await?;
-    tx.execute(SEEN, &[&machine.0, &tools]).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
+    tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
     if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 {
         event(tx, machine.0).await?;
     }
@@ -310,13 +441,141 @@ pub async fn machine_tools(
     Ok(())
 }
 
-pub async fn machine_remove(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
-    lock(tx).await?;
-    if tx.execute(REMOVE, &[&machine.0]).await? == 0 {
-        return Ok(false);
+#[derive(Serialize)]
+pub struct NodeInvite<'a> {
+    pub name: &'a str,
+    pub code: String,
+    pub expires_in: u64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum NodeChange<'a> {
+    Removed {
+        recovered_runs: usize,
+    },
+    Renewed {
+        recovered_runs: usize,
+        invite: NodeInvite<'a>,
+    },
+}
+
+#[derive(Serialize)]
+pub struct NodeDetails {
+    name: String,
+    keeper: String,
+    os_only: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    #[error("no node has this name")]
+    NotFound,
+    #[error("name must be 1 to 64 characters")]
+    InvalidName,
+    #[error("no agent has this keeper ID")]
+    InvalidKeeper,
+    #[error("a node already has this name")]
+    NameExists,
+    #[error("supply a name, keeper, or os_only")]
+    Empty,
+}
+
+pub async fn machine_update(
+    tx: &Transaction<'_>,
+    name: &str,
+    new_name: Option<&str>,
+    new_keeper: Option<&AgentId>,
+    os_only: Option<bool>,
+) -> Result<Result<NodeDetails, UpdateError>, StoreError> {
+    let new_name = new_name.map(str::trim);
+    if new_name.is_none() && new_keeper.is_none() && os_only.is_none() {
+        return Ok(Err(UpdateError::Empty));
     }
-    event(tx, machine.0).await?;
-    Ok(true)
+    if new_name.is_some_and(|s| s.is_empty() || s.chars().count() > 64 || s.contains('\0')) {
+        return Ok(Err(UpdateError::InvalidName));
+    }
+    lock(tx).await?;
+    let active = "SELECT node_id FROM public.nodes WHERE name = $1 AND removed_at IS NULL";
+    let Some(row) = tx.query_opt(active, &[&name]).await? else {
+        return Ok(Err(UpdateError::NotFound));
+    };
+    let id: Uuid = row.get(0);
+    if let Some(keeper) = new_keeper
+        && (keeper.as_str().is_empty()
+            || keeper.as_str().contains('\0')
+            || !crate::store::within(tx, keeper, async || {
+                crate::world::agent::known_in_scope(tx, keeper).await
+            })
+            .await?)
+    {
+        return Ok(Err(UpdateError::InvalidKeeper));
+    }
+    if let Some(next) = new_name
+        && next != name
+        && tx.query_opt(active, &[&next]).await?.is_some()
+    {
+        return Ok(Err(UpdateError::NameExists));
+    }
+    let sql = "UPDATE public.nodes
+        SET name = coalesce($2, name),
+            keeper = coalesce($3, keeper),
+            os_only = coalesce($4, os_only)
+        WHERE node_id = $1 RETURNING name, keeper, os_only";
+    let updated = tx
+        .query_one(
+            sql,
+            &[&id, &new_name, &new_keeper.map(AgentId::as_str), &os_only],
+        )
+        .await?;
+    event(tx, id).await?;
+    Ok(Ok(NodeDetails {
+        name: updated.get(0),
+        keeper: updated.get(1),
+        os_only: updated.get(2),
+    }))
+}
+
+pub async fn machine_remove<'a>(
+    tx: &Transaction<'_>,
+    name: &'a str,
+    renew: bool,
+) -> Result<Option<NodeChange<'a>>, StoreError> {
+    Ok(remove_with_id(tx, name, renew)
+        .await?
+        .map(|(_, change)| change))
+}
+
+pub(crate) async fn remove_with_id<'a>(
+    tx: &Transaction<'_>,
+    name: &'a str,
+    renew: bool,
+) -> Result<Option<(MachineId, NodeChange<'a>)>, StoreError> {
+    lock(tx).await?;
+    let code = renew.then(invite_code);
+    let Some(row) = tx
+        .query_opt(REMOVE, &[&name, &code, &INVITE_LIFE.as_secs_f64()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let id = row.get(0);
+    let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
+    event(tx, id).await?;
+    Ok(Some((
+        MachineId(id),
+        match code {
+            Some(code) => NodeChange::Renewed {
+                recovered_runs,
+                invite: NodeInvite {
+                    name,
+                    code,
+                    expires_in: INVITE_LIFE.as_secs(),
+                },
+            },
+            None => NodeChange::Removed { recovered_runs },
+        },
+    )))
 }
 
 pub async fn machine_by_token(
@@ -328,6 +587,15 @@ pub async fn machine_by_token(
         .await?
         .map(|r| r.get(0))
         .map(MachineId))
+}
+
+pub(crate) async fn poll_authorized(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    token: &str,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    Ok(machine_by_token(tx, token).await? == Some(machine))
 }
 
 pub async fn machine_ask(
@@ -348,11 +616,21 @@ pub async fn machine_ask(
         .any(|(node, _)| *node == machine);
     match ask {
         Ask::Restart { .. } if running => return Ok(Asked::RunActive),
-        Ask::SignIn { .. } if !reported => return Ok(Asked::NoTool),
+        Ask::SignIn { .. } | Ask::CodexDevice(_) if !reported => return Ok(Asked::NoTool),
+        Ask::SignIn { .. } | Ask::CodexDevice(_) => {
+            expire_sign_ins(tx, Some(MachineId(machine))).await?
+        }
         _ => {}
     }
+    let (id, skip_browser_dispatch) = match ask {
+        Ask::CodexDevice(id) => (id, true),
+        _ => (Uuid::new_v4(), false),
+    };
     if !(tx
-        .execute(ASK, &[&Uuid::new_v4(), &machine, &action, &target])
+        .execute(
+            ASK,
+            &[&id, &machine, &action, &target, &skip_browser_dispatch],
+        )
         .await?
         > 0)
     {
@@ -360,6 +638,157 @@ pub async fn machine_ask(
     }
     event(tx, machine).await?;
     Ok(Asked::Started)
+}
+
+#[derive(Serialize, serde::Deserialize)]
+pub struct SignIn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device: bool,
+    pub ask: Uuid,
+    pub tool: String,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInReport {
+    pub outcome: SignInOutcome,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInOutcome {
+    SignedIn,
+    CodexVerified,
+    ClaudeVerified,
+    SignedOut,
+    Unverified,
+    CheckFailed,
+    Cancelled,
+    Failed,
+}
+
+pub(crate) async fn expire_sign_ins(
+    tx: &Transaction<'_>,
+    machine: Option<MachineId>,
+) -> Result<(), StoreError> {
+    if machine.is_none() {
+        if tx.query_opt(
+            "SELECT 1 FROM public.node_asks WHERE action = 'sign-in' AND ended_at IS NULL
+             AND coalesce(dispatched_at, asked_at) <= statement_timestamp() - interval '10 minutes' LIMIT 1",
+            &[],
+        ).await?.is_none() {
+            return Ok(());
+        }
+        lock(tx).await?;
+    }
+    for row in tx
+        .query(
+            "UPDATE public.node_asks SET state = 'expired', ended_at = statement_timestamp()
+             WHERE ($1::uuid IS NULL OR node_id = $1) AND action = 'sign-in' AND ended_at IS NULL
+             AND coalesce(dispatched_at, asked_at) <= statement_timestamp() - interval '10 minutes'
+             RETURNING node_id",
+            &[&machine.map(|id| id.0)],
+        )
+        .await?
+    {
+        event(tx, row.get(0)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn cancel_sign_in(
+    tx: &Transaction<'_>,
+    name: &str,
+    ask: Uuid,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let changed = tx
+        .query_opt(
+            "UPDATE public.node_asks a SET state = 'cancelled', ended_at = statement_timestamp()
+         FROM public.nodes m WHERE a.node_id = m.node_id AND m.name = $1 AND m.removed_at IS NULL
+         AND a.ask_id = $2 AND a.action = 'sign-in' AND a.ended_at IS NULL
+         AND coalesce(a.dispatched_at, a.asked_at) > statement_timestamp() - interval '10 minutes'
+         RETURNING a.node_id",
+            &[&name, &ask],
+        )
+        .await?;
+    let Some(row) = changed else { return Ok(false) };
+    event(tx, row.get(0)).await?;
+    Ok(true)
+}
+
+pub(crate) async fn active_sign_ins(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<Vec<Uuid>, StoreError> {
+    Ok(tx
+        .query(
+            "SELECT ask_id FROM public.node_asks WHERE node_id = $1 AND action = 'sign-in'
+                 AND ended_at IS NULL AND dispatched_at IS NOT NULL",
+            &[&machine.0],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+pub(crate) async fn sign_in_give(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    accepts: bool,
+) -> Result<Option<SignIn>, StoreError> {
+    expire_sign_ins(tx, Some(machine)).await?;
+    if !accepts {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_opt(
+            "UPDATE public.node_asks SET dispatched_at = statement_timestamp()
+        WHERE ask_id = (SELECT ask_id FROM public.node_asks WHERE node_id = $1
+        AND action = 'sign-in' AND ended_at IS NULL AND dispatched_at IS NULL
+        AND asked_at > statement_timestamp() - interval '10 minutes'
+        ORDER BY asked_at, ask_id LIMIT 1) AND dispatched_at IS NULL RETURNING ask_id, target",
+            &[&machine.0],
+        )
+        .await?
+        .map(|row| SignIn {
+            device: false,
+            ask: row.get(0),
+            tool: row.get(1),
+        }))
+}
+
+pub(crate) async fn sign_in_end(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    ask: Uuid,
+    outcome: SignInOutcome,
+) -> Result<bool, StoreError> {
+    let (state, tool) = match outcome {
+        SignInOutcome::CodexVerified => ("verified", Some("codex")),
+        SignInOutcome::ClaudeVerified => ("verified", Some("claude")),
+        SignInOutcome::SignedIn | SignInOutcome::Unverified => ("unverified", None),
+        SignInOutcome::SignedOut => ("signed_out", None),
+        SignInOutcome::CheckFailed => ("check_failed", None),
+        SignInOutcome::Cancelled => ("cancelled", None),
+        SignInOutcome::Failed => ("failed", None),
+    };
+    if tx
+        .execute(
+            "UPDATE public.node_asks SET state = $3, ended_at = statement_timestamp()
+        WHERE node_id = $1 AND ask_id = $2 AND action = 'sign-in' AND ended_at IS NULL
+        AND dispatched_at > statement_timestamp() - interval '10 minutes'
+        AND ($4::text IS NULL OR target = $4)",
+            &[&machine.0, &ask, &state, &tool],
+        )
+        .await?
+        == 0
+    {
+        return Ok(false);
+    }
+    event(tx, machine.0).await?;
+    Ok(true)
 }
 
 pub async fn machine_ask_end(
@@ -383,7 +812,7 @@ pub async fn machine_ask_end(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_code;
+    use super::*;
 
     #[test]
     fn code_validators_reject_malformed_codes() {
@@ -399,6 +828,85 @@ mod tests {
         ] {
             assert_eq!(valid_code(code), ok, "{code:?}");
         }
+    }
+
+    #[test]
+    fn gpu_without_vendor_deserializes_for_older_nodes() {
+        let legacy: Gpu = serde_json::from_value(json!({"index": 0, "memory": 24564})).unwrap();
+        assert_eq!(
+            legacy,
+            Gpu {
+                index: 0,
+                memory: 24564,
+                vendor: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            json!({"index": 0, "memory": 24564})
+        );
+
+        let facts: Facts = serde_json::from_value(json!({
+            "os": "linux",
+            "arch": "x86_64",
+            "cpus": 16,
+            "memory": 65536,
+            "gpus": [{"index": 0, "memory": 24564}],
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        }))
+        .unwrap();
+        assert_eq!(facts.gpus, vec![legacy]);
+    }
+
+    #[test]
+    fn gpu_vendor_round_trips_for_nvidia_amd_and_apple() {
+        for (vendor, text) in [
+            (GpuVendor::Nvidia, "nvidia"),
+            (GpuVendor::Amd, "amd"),
+            (GpuVendor::Apple, "apple"),
+        ] {
+            let gpu = Gpu {
+                index: 1,
+                memory: 16384,
+                vendor: Some(vendor),
+            };
+            let raw = serde_json::to_value(gpu).unwrap();
+            assert_eq!(raw, json!({"index": 1, "memory": 16384, "vendor": text}));
+            assert_eq!(serde_json::from_value::<Gpu>(raw).unwrap(), gpu);
+            assert_eq!(vendor.as_str(), text);
+        }
+    }
+
+    #[test]
+    fn facts_os_only_defaults_false_and_round_trips_when_true() {
+        let base = json!({
+            "os": "macos",
+            "arch": "aarch64",
+            "cpus": 12,
+            "memory": 32768,
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        });
+        let legacy: Facts = serde_json::from_value(base.clone()).unwrap();
+        assert!(!legacy.os_only);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("os_only")
+                .is_none()
+        );
+
+        let mut restricted = base;
+        restricted["os_only"] = json!(true);
+        let parsed: Facts = serde_json::from_value(restricted).unwrap();
+        assert!(parsed.os_only);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["os_only"],
+            json!(true)
+        );
     }
 }
 
@@ -441,29 +949,51 @@ pub struct Machine {
     #[serde(rename = "userSetup")]
     pub user_setup: Vec<String>,
     pub gpus: Value,
+    /// When the node last passed a probe, cleared by a failed or timed-out one.
+    #[serde(rename = "provenAt")]
+    pub proven_at: Option<i64>,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
+    #[serde(rename = "osOnly")]
+    pub os_only: bool,
 }
+
+macro_rules! contact_time {
+    ($contacts:literal) => {
+        concat!("CASE WHEN ", $contacts, "::jsonb IS NULL THEN floor(extract(epoch FROM m.seen_at))::bigint
+            WHEN m.token_sha256 IS NOT NULL AND ", $contacts, " ? m.node_id::text THEN (", $contacts, "->>m.node_id::text)::bigint
+            WHEN m.seen_at >= to_timestamp((", $contacts, "->>'recorded_since')::double precision) THEN floor(extract(epoch FROM m.seen_at))::bigint END")
+    };
+}
+pub(crate) use contact_time;
 
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
 /// name the node and the GPU of each running run (`goals::runs_running`).
-const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
-        floor(extract(epoch FROM m.seen_at))::bigint,
+const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL, ", contact_time!("$3"), ",
         coalesce((m.facts->>'slots')::int, 0),
         (SELECT count(*) FROM unnest($1::uuid[]) AS r(node) WHERE r.node = m.node_id),
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
-            SELECT coalesce(json_agg(json_build_object(
+            SELECT coalesce(json_agg(jsonb_build_object(
                 'name', k,
-                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
+                'state', CASE WHEN m.tools ? k AND NOT m.failing ? k THEN 'passing' ELSE 'failing' END,
                 'failure', CASE WHEN m.failing ? k THEN json_build_object(
                     'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
                     'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
-                'signIn', (SELECT a.state FROM public.node_asks a
-                           WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                             AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1),
-                'signingIn', EXISTS (SELECT 1 FROM public.node_asks a
-                                     WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                                       AND a.ended_at IS NULL))
+                'signIn', CASE last_result.state WHEN 'verified' THEN 'signed_in'
+                    WHEN 'signed_in' THEN 'unverified' ELSE last_result.state END,
+                'signingIn', pending.ask_id IS NOT NULL)
+                || jsonb_strip_nulls(jsonb_build_object('signInRequest', pending.ask_id,
+                    'signInChecked', CASE WHEN last_result.state = 'verified' THEN true END,
+                    'missing', CASE WHEN NOT (m.tools ? k OR m.failing ? k) THEN true END))
                 ORDER BY k), '[]')
-            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
+            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)
+                UNION SELECT target FROM public.node_asks WHERE node_id = m.node_id
+                    AND action = 'sign-in' AND state = 'failed') AS named(k)
+            LEFT JOIN public.node_asks pending ON pending.node_id = m.node_id AND pending.action = 'sign-in'
+                AND pending.target = k AND pending.ended_at IS NULL
+            LEFT JOIN LATERAL (SELECT a.state FROM public.node_asks a
+                WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
+                AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1) AS last_result ON true
+            WHERE m.tools ? k OR m.failing ? k OR last_result.state = 'failed')
         ELSE '[]' END,
         m.facts->>'os', m.facts->>'arch', (m.facts->>'cpus')::int, (m.facts->>'memory')::bigint,
         (m.facts->>'steady')::boolean, (m.facts->>'fast_link')::boolean,
@@ -471,19 +1001,47 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
         ARRAY(SELECT jsonb_array_elements_text(
             CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
-        (SELECT coalesce(json_agg(json_build_object(
-                'index', g->'index', 'memory', g->'memory',
+        (SELECT coalesce(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'index', g->'index', 'memory', g->'memory', 'vendor', g->'vendor',
                 'busy', EXISTS (SELECT 1 FROM unnest($1::uuid[], $2::bigint[]) AS r(node, gpu)
-                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint))
+                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint)))
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
-    FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
+                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g),
+        -- A probe past its deadline has failed even when nobody waited for it to end.
+        CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
+                          WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
+            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END,
+        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false))
+    FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name");
+
+const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
+
+/// The names of nodes, a removed one's too, so that a run's record still says where it went.
+pub async fn names(
+    tx: &Transaction<'_>,
+    nodes: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(NAMES, &[&nodes])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
+    machines_with_contacts(tx, None).await
+}
+
+pub(crate) async fn machines_with_contacts(
+    tx: &Transaction<'_>,
+    contacts: Option<&Value>,
+) -> Result<Vec<Machine>, StoreError> {
+    expire_sign_ins(tx, None).await?;
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =
         goals::runs_running(tx).await?.into_iter().unzip();
-    let rows = tx.query(MACHINES, &[&nodes, &gpus]).await?;
+    let rows = tx.query(MACHINES, &[&nodes, &gpus, &contacts]).await?;
     Ok(rows
         .iter()
         .map(|r| Machine {
@@ -503,6 +1061,22 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
             unconfined: r.get(13),
             user_setup: r.get(14),
             gpus: r.get(15),
+            proven_at: r.get(16),
+            os_only: r.get(17),
         })
         .collect())
+}
+
+/// SQL predicate: whether `node_id_expr` refers to an active (joined, not removed) node
+/// satisfying `predicate` on the `pinned` table alias.
+pub(crate) fn active_node_exists_sql(node_id_expr: &str, predicate: &str) -> String {
+    format!(
+        "EXISTS (
+            SELECT 1 FROM public.nodes pinned
+            WHERE pinned.node_id = {node_id_expr}
+              AND pinned.removed_at IS NULL
+              AND pinned.token_sha256 IS NOT NULL
+              AND {predicate}
+        )"
+    )
 }

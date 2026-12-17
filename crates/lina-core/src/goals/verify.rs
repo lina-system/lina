@@ -1,102 +1,364 @@
-//! Run verification (lina#1146): non-code runs are checked by RESULT.md and uploaded artifacts.
 //! Checking runs stay `checking` until verified so a crash leaves work for the next pass.
 
+pub(crate) mod code;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use tokio_postgres::types::Json;
+
+use crate::artifacts;
+use crate::forge::Git;
+use crate::goals::check::record::{self, Evidence};
+use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
+use crate::goals::kit::{Verdict, operations, research};
 use crate::goals::run_result::{Outcome, RunResult};
-use crate::goals::{self, Check, RunId, TaskKind};
+use crate::goals::run_skills::Folder;
+use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
 use crate::store::{Store, StoreError};
 
-const RUN: &str = "SELECT t.kind, r.result, ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), r.cause, r.exit_code
+const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
+        r.head, coalesce(r.head ~ $2, false) AS pushed,
+        floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
+        (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
 const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' ORDER BY state_at";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     Proven,
+    /// Proven, with the check and the evidence it read.
+    ProvenOn(String),
     Rejected(String),
     Unverified(String),
 }
 
-/// Verifies an ended run from its cause, result text, and uploaded artifact names; returns None for
-/// code tasks (forge-checked) unless blocked for approval, which only the goal session can ask the person.
-pub fn check(
-    kind: &TaskKind,
-    ended: &str,
-    exit_code: Option<i32>,
-    text: Option<&str>,
-    uploaded: &[String],
-) -> Option<Found> {
-    let run_result = text.and_then(RunResult::parse);
-    if let Some(rr) = run_result.as_ref().filter(|r| r.result == Outcome::Blocked) {
-        let msg = if rr.needs.is_empty() {
-            format!("{ended}: the run says it is blocked")
-        } else {
-            format!("{ended}: the run says it is blocked, needs {}", rr.needs)
-        };
-        return Some(Found::Unverified(msg));
+impl Found {
+    pub fn as_check(&self) -> Check<'_> {
+        match self {
+            Found::Proven => Check::Proven,
+            Found::ProvenOn(cause) => Check::ProvenOn(cause),
+            Found::Rejected(cause) => Check::Rejected(cause),
+            Found::Unverified(cause) => Check::Unverified(cause),
+        }
     }
-    if matches!(kind, TaskKind::Code { .. }) {
-        return None;
-    }
-    let Some(rr) = run_result else {
-        return Some(Found::Unverified(format!(
+}
+
+fn blocked(cause: &str, needs: &str) -> Found {
+    Found::Unverified(if needs.is_empty() {
+        format!("{cause}: the run says it is blocked")
+    } else {
+        format!("{cause}: the run says it is blocked, needs {needs}")
+    })
+}
+
+fn worker_failure(cause: &str) -> Option<Found> {
+    matches!(
+        cause,
+        "authentication" | "permission denied" | "executable not found"
+    )
+    .then(|| Found::Unverified(cause.to_owned()))
+}
+
+fn reported(ended: &str, report: Option<RunResult>) -> Result<RunResult, Found> {
+    let Some(rr) = report else {
+        return Err(Found::Unverified(format!(
             "{ended}: RESULT.md is missing or does not parse"
         )));
     };
+    if rr.result == Outcome::Blocked {
+        return Err(blocked(ended, &rr.needs));
+    }
+    Ok(rr)
+}
+
+fn check(
+    ended: &str,
+    exit_code: Option<i32>,
+    report: Option<RunResult>,
+    done_when: &str,
+    uploaded: &HashMap<String, i64>,
+    evidence: &Evidence,
+) -> Found {
+    let rr = match reported(ended, report) {
+        Ok(rr) => rr,
+        Err(found) => return found,
+    };
     if ended != "exit" && !ended.starts_with("exit ") {
-        return Some(Found::Unverified(format!(
-            "{ended}: the run did not exit cleanly"
-        )));
+        return Found::Unverified(format!("{ended}: the run did not exit cleanly"));
     }
-    if exit_code != Some(0) {
-        let msg = match exit_code {
-            Some(c) => format!("{ended}: the run exited with code {c}"),
-            None => format!("{ended}: the run has no exit code"),
-        };
-        return Some(Found::Unverified(msg));
+    match exit_code {
+        Some(0) => {}
+        Some(c) => return Found::Unverified(format!("{ended}: the run exited with code {c}")),
+        None => return Found::Unverified(format!("{ended}: the run has no exit code")),
     }
-    Some(
-        match rr.artifacts.iter().find(|name| !uploaded.contains(name)) {
-            Some(name) => Found::Rejected(format!("{ended}: {name} was not uploaded")),
-            None => Found::Proven,
+    if let Some(name) = rr
+        .artifacts
+        .iter()
+        .find(|name| !uploaded.contains_key(*name))
+    {
+        return Found::Rejected(format!("{ended}: {name} was not uploaded"));
+    }
+    let condition = check::parse_condition(done_when).ok().flatten();
+    if rr.artifacts.is_empty() && matches!(condition, None | Some(Condition::NonemptyFiles(_))) {
+        return Found::Unverified(format!("{ended}: RESULT.md names no files"));
+    }
+    let Some(condition) = condition else {
+        return Found::Unverified(format!(
+            "{ended}: done_when needs review by the goal session"
+        ));
+    };
+    let observation = match (evidence, &condition) {
+        (Evidence::Ready(reading), _) => Observation::Node(reading),
+        (_, Condition::NonemptyFiles(_)) => Observation::Uploads {
+            named: &rr.artifacts,
+            bytes: uploaded,
         },
-    )
+        (_, Condition::Command { .. }) => {
+            Observation::Unavailable("no command result from the node")
+        }
+        (_, Condition::File { .. }) => {
+            Observation::Unavailable("no file observation from the node")
+        }
+        (_, Condition::Url { .. }) => Observation::Unavailable("no GET response from the node"),
+        (_, Condition::ForgeChecks(_)) => Observation::Unavailable("no Forge checks for this run"),
+    };
+    match check::evaluate(&condition, &observation) {
+        check::Outcome::Passed => Found::Proven,
+        check::Outcome::Failed(why) => Found::Rejected(format!("{ended}: {why}")),
+        check::Outcome::Unavailable(why) => Found::Unverified(format!("{ended}: {why}")),
+    }
 }
 
-pub async fn one(store: &Store, run: RunId) -> Result<(), StoreError> {
-    store
-        .shared(async |tx| {
-            let Some(r) = tx.query_opt(RUN, &[&run.0]).await? else {
-                return Ok(());
-            };
-            let kind = if r.get::<_, &str>(0) == "code" {
-                TaskKind::Code {
-                    repo: String::new(),
-                    base: None,
-                }
-            } else {
-                TaskKind::Other { doer: None }
-            };
-            let (text, uploaded, ended, exit_code): (
-                Option<String>,
-                Vec<String>,
-                String,
-                Option<i32>,
-            ) = (r.get(1), r.get(2), r.get(3), r.get(4));
-            if let Some(found) = check(&kind, &ended, exit_code, text.as_deref(), &uploaded) {
-                let check = match &found {
-                    Found::Proven => Check::Proven,
-                    Found::Rejected(c) => Check::Rejected(c),
-                    Found::Unverified(c) => Check::Unverified(c),
-                };
-                goals::run_check(tx, run, check).await?;
+pub(super) fn with_branch_check(found: Found, spec: &str, evidence: &Evidence) -> Found {
+    if let Found::Unverified(cause) = &found
+        && let Evidence::Ready(reading) = evidence
+        && let Ok(Some(condition)) = check::parse_condition(spec)
+    {
+        return match check::evaluate(&condition, &Observation::Node(reading)) {
+            check::Outcome::Failed(why) => Found::Rejected(why),
+            check::Outcome::Unavailable(why) => Found::Unverified(format!("{cause}. {why}")),
+            check::Outcome::Passed => found,
+        };
+    }
+    found
+}
+
+/// A kit whose proof the core reruns on the uploads of a run every other check proves.
+#[derive(Clone, Copy)]
+enum Rerun {
+    /// #539: the research kit's source check.
+    Research,
+    /// #1236: the operations kit's health check.
+    Operations,
+}
+
+impl Rerun {
+    /// The kit whose check decides a `lina-engine` run of a task other than code that names `skills`: the kit the
+    /// worker's assembly gives that run (`goals::worker::kit`), which refuses a task naming two kits' entry skills.
+    fn of(skills: &[String]) -> Option<Self> {
+        if research::asked(skills) {
+            Some(Self::Research)
+        } else if operations::asked(skills) {
+            Some(Self::Operations)
+        } else {
+            None
+        }
+    }
+
+    fn checker(self) -> &'static str {
+        match self {
+            Self::Research => research::checker(),
+            Self::Operations => operations::checker(),
+        }
+    }
+
+    async fn rerun(self, skills: &Folder, uploaded: BTreeMap<String, Vec<u8>>) -> Verdict {
+        match self {
+            Self::Research => research::rerun(skills, uploaded, research::RERUN_LIMIT).await,
+            Self::Operations => operations::rerun(skills, uploaded, operations::RERUN_LIMIT).await,
+        }
+    }
+
+    /// What a passing check verified, read from the uploads it passed.
+    fn verified(self, uploaded: &BTreeMap<String, Vec<u8>>) -> String {
+        let file = |name: &str| uploaded.get(name).map_or(&[][..], Vec::as_slice);
+        match self {
+            Self::Research => {
+                let (sources, claims) = research::listed(file("sources.json"));
+                format!(
+                    "{} verified against {}",
+                    counted(claims, "claim"),
+                    counted(sources, "source")
+                )
             }
-            Ok(())
-        })
-        .await
+            Self::Operations => {
+                let (services, checks) = operations::listed(file("health-after.json"));
+                format!(
+                    "{} of {} healthy after the change",
+                    counted(checks, "health check"),
+                    counted(services, "service")
+                )
+            }
+        }
+    }
 }
 
-pub async fn drive(store: &Store) {
+/// A run whose kit's check decides it: its uploads as listed under the lock, and how the run ended.
+struct Rerunning {
+    kit: Rerun,
+    ended: String,
+    uploads: Vec<(String, Artifact)>,
+}
+
+impl Rerunning {
+    /// Reads the uploads and reruns the kit's check on them, outside every transaction: a rerun takes up to the kit's
+    /// `RERUN_LIMIT`.
+    async fn check(
+        self,
+        store: &Store,
+        home: &Path,
+        run: RunId,
+        forge: Option<&Git>,
+    ) -> Result<Found, StoreError> {
+        let (kit, ended) = (self.kit, self.ended);
+        let checker = kit.checker();
+        let mut uploaded = BTreeMap::new();
+        for (name, artifact) in self.uploads {
+            if artifact.large {
+                return Ok(Found::Unverified(format!(
+                    "{ended}: {checker} did not run: {name} is a large file, which it does not read"
+                )));
+            }
+            match artifacts::read_settled(store, home, forge, run, &name, &artifact).await? {
+                Ok(bytes) => uploaded.insert(name, bytes),
+                Err(unread) => {
+                    return Ok(Found::Unverified(format!(
+                        "{ended}: {checker} did not run: {name} was not read: {unread}"
+                    )));
+                }
+            };
+        }
+        let names = uploaded.keys().cloned().collect::<Vec<_>>().join(", ");
+        let verified = kit.verified(&uploaded);
+        let verdict = match Folder::read(&home.join("skills")) {
+            Ok(skills) => kit.rerun(&skills, uploaded).await,
+            Err(error) => Verdict::Broken(format!("the core's skills are not read: {error}")),
+        };
+        Ok(match verdict {
+            Verdict::Passed => {
+                Found::ProvenOn(format!("{ended}: {checker} passed: {verified} in {names}"))
+            }
+            Verdict::Failed(reasons) => {
+                Found::Rejected(format!("{ended}: {checker} failed: {}", reasons.join("; ")))
+            }
+            Verdict::Refused(problems) => Found::Rejected(format!(
+                "{ended}: {checker} refused the uploads: {}",
+                problems.join("; ")
+            )),
+            Verdict::Broken(why) => {
+                Found::Unverified(format!("{ended}: {checker} did not run: {why}"))
+            }
+        })
+    }
+}
+
+fn counted(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+pub async fn one(
+    store: &Store,
+    home: &Path,
+    run: RunId,
+    forge: Option<&Git>,
+) -> Result<(), StoreError> {
+    let rerunning = store
+        .shared(async |tx| {
+            goals::lock(tx).await?;
+            let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD]).await? else {
+                return Ok(None);
+            };
+            let spec: &str = r.get("done_when");
+            let evidence = record::read(tx, run, spec).await?;
+            if matches!(evidence, Evidence::Pending) {
+                return Ok(None);
+            }
+            let end = End {
+                cause: r.get("cause"),
+                exit_code: r.get("exit_code"),
+                result: r.get("result"),
+                head: r.get("head"),
+            };
+            let found = if r.get::<_, &str>("kind") == "code" {
+                let pushed = r.get("pushed");
+                if let Some(timeout) = code::expired(r.get("waited")) {
+                    timeout
+                } else if pushed
+                    && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
+                    && goals::area_repos(tx).await?.contains(&repo)
+                {
+                    // The Forge records the checks, pull request and decision in one transaction.
+                    return Ok(None);
+                } else {
+                    with_branch_check(code::check(end, pushed), spec, &evidence)
+                }
+            } else if let Some(failure) = worker_failure(end.cause) {
+                failure
+            } else {
+                let Json(uploaded) = r.get("uploaded");
+                check(
+                    end.cause,
+                    end.exit_code,
+                    end.result.and_then(RunResult::parse),
+                    spec,
+                    &uploaded,
+                    &evidence,
+                )
+            };
+            // Every proof the task names must be in the result, whatever kind: a passing file check alone
+            // does not close a task that also asked for a source or a picture.
+            let found = if matches!(found, Found::Proven)
+                && let Some(why) = goals::proof_missing(tx, run).await?.first()
+            {
+                Found::Unverified(format!("{}: {why}", end.cause))
+            } else {
+                found
+            };
+            if found == Found::Proven
+                && r.get::<_, &str>("kind") != "code"
+                && r.get::<_, Option<&str>>("tool") == Some(node_tools::ENGINE)
+                && let Some(kit) = Rerun::of(&r.get::<_, Vec<String>>("skills"))
+            {
+                let Json(uploaded) = r.get::<_, Json<HashMap<String, i64>>>("uploaded");
+                let mut uploads = Vec::with_capacity(uploaded.len());
+                for name in uploaded.into_keys().filter(|n| n != "RESULT.md") {
+                    if let Some(artifact) = goals::artifact(tx, run, &name).await? {
+                        uploads.push((name, artifact));
+                    }
+                }
+                return Ok(Some(Rerunning {
+                    kit,
+                    ended: end.cause.to_owned(),
+                    uploads,
+                }));
+            }
+            goals::run_check(tx, run, found.as_check()).await?;
+            Ok(None)
+        })
+        .await?;
+    if let Some(rerunning) = rerunning {
+        let found = rerunning.check(store, home, run, forge).await?;
+        // `run_check` stores the verdict only while the run is still `checking`.
+        store
+            .shared(async |tx| goals::run_check(tx, run, found.as_check()).await)
+            .await?;
+    }
+    Ok(())
+}
+
+pub async fn drive(store: &Store, home: &Path, forge: Option<&Git>) {
     for run in shared_or(store, async |tx| {
         Ok(tx
             .query(CHECKING, &[])
@@ -107,6 +369,6 @@ pub async fn drive(store: &Store) {
     })
     .await
     {
-        or_report(one(store, run).await);
+        or_report(one(store, home, run, forge).await);
     }
 }

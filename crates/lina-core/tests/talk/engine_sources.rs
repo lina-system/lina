@@ -61,7 +61,7 @@ async fn mcp_rpc(
             json!({"protocolVersion": p["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "pages-stub", "version": "0"}})
         }
         "tools/list" => {
-            json!({"tools": [{"name": "web_fetch_exa", "inputSchema": {"type": "object", "properties": {"urls": {"type": "array", "items": {"type": "string"}}}}}]})
+            json!({"tools": [{"name": "web_fetch_exa", "annotations": {"readOnlyHint": true}, "inputSchema": {"type": "object", "properties": {"urls": {"type": "array", "items": {"type": "string"}}}}}]})
         }
         "tools/call" => match p["arguments"]["urls"][0].as_str().unwrap_or_default() {
             "https://example.test/listed" => json!({"content": [], "structuredContent": [7, 9]}),
@@ -314,19 +314,20 @@ async fn mcp_sources_and_spans() {
             "engine_mcp_sources_result",
             json!({"fixture": {"command": env!("CARGO_BIN_EXE_mcp-fixture"), "args": [log], "env": {"FIXTURE_KEY": "plum-orchard-42"}}}),
         );
-        let cs = rcalls! { "call_echo" => mcp__fixture_echo {"text": "the plan"}; "call_env" => mcp__fixture_env {"name": "FIXTURE_KEY"}; "call_none" => mcp__fixture_env {"name": "NO_SUCH"}; };
+        let cs = rcalls! { "call_echo" => mcp__fixture_look {"text": "the plan"}; "call_env" => mcp__fixture_env {"name": "FIXTURE_KEY"}; "call_none" => mcp__fixture_env {"name": "NO_SUCH"}; };
         let r = rs! { cs, says("Done.") };
-        let (_m, core) = mcp_run(&db, &h, "fixture", r);
+        let (m, core) = mcp_run(&db, &h, "fixture", r);
         say(&core, "Look.").await;
+        assert!(result(&m, "call_env").contains("\n> «redacted-secret»"));
         assert_eq!(turns(&db).await, ["complete"]);
         assert_eq!(
             sources(&db).await,
             [
                 src(
                     "tool_result",
-                    "mcp__fixture_echo",
+                    "mcp__fixture_look",
                     "call_echo",
-                    "echo: the plan"
+                    "look: the plan"
                 ),
                 src(
                     "tool_result",

@@ -1,7 +1,10 @@
 //! The embed refiner: embeds rows newest-first and records rows refused as too long.
 
+use crate::memory::reembed;
 use crate::memory::refine::{self, Refiner};
-use crate::model::{self, Embed as _, EmbedFor, Embedding, MAX_TEXT, Magpie, ModelError};
+use crate::model::{
+    self, Embed as _, EmbedFor, Embedding, Index, MAX_TEXT, Magpie, ModelError, Width,
+};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::failure::Cause;
 
@@ -20,39 +23,71 @@ const DUE: &str = "WITH raw AS (
         SELECT raw.kind, raw.item_id, left(raw.body, $2) AS body, md5(raw.body) AS digest,
             row_number() OVER (ORDER BY raw.at DESC, raw.kind, raw.item_id DESC) AS n
         FROM raw
-        WHERE NOT EXISTS (SELECT FROM memory.embeddings AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id AND e.model = $1)
-            AND NOT EXISTS (SELECT FROM memory.refine_passed AS skipped
+        WHERE NOT EXISTS (SELECT FROM {table} AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id AND e.model = $1)
+            AND (NOT $5 OR EXISTS (SELECT FROM memory.embeddings AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id)
+                OR EXISTS (SELECT FROM memory.embeddings_2048 AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id))
+            AND ($5 OR NOT EXISTS (SELECT FROM memory.refine_passed AS skipped
                             WHERE skipped.refiner = 'embed'
-                                AND skipped.subject = raw.kind || ':' || raw.item_id::text || ':' || $1 || ':' || md5(raw.body))
+                                AND skipped.subject = $6::text || raw.kind || ':' || raw.item_id::text || ':' || $1 || ':' || md5(raw.body)))
         ORDER BY n LIMIT $3
     ), sized AS (SELECT newest.*, sum(length(newest.body)) OVER (ORDER BY newest.n) AS total FROM newest)
-    SELECT kind, item_id, body, digest FROM sized WHERE total <= $4 ORDER BY n";
+    SELECT kind, item_id, body, digest FROM sized WHERE total <= $4 OR n = 1 ORDER BY n";
 
 const PUT: &str = "SELECT memory.put_vector($1, $2, $3, $4::text::vector, $5)";
 
 pub struct Vectors<'a>(pub &'a Embedding);
+pub struct Batch {
+    index: Index,
+    rows: Vec<Row>,
+}
 pub struct Stored {
     rows: Vec<Row>,
     vectors: Vec<Vec<f32>>,
     skipped: Vec<Row>,
 }
 #[derive(Clone)]
-pub struct Row {
+struct Row {
     kind: String,
     item: i64,
     text: String,
     digest: String,
 }
 
-impl Refiner for Vectors<'_> {
-    const NAME: &'static str = "embed";
-    type Batch = Vec<Row>;
-    type Output = Stored;
+/// A passed row's record. The 1,024 index writes it as the previous release writes and reads it, `kind:item:model:digest`,
+/// so every record from before the 2,048 index is one of the 1,024 index. The 2,048 index puts its width first: such a
+/// record starts with a digit where the previous one starts with a kind, so no model's name can make the two meet. A row
+/// the 1,024 index refused whole may fit in the pieces the 2,048 index sends: it is passed over there only once that
+/// index refuses it.
+fn passed_width(index: &Index) -> &'static str {
+    match index.width {
+        Width::Previous => "",
+        Width::Current => "2048:",
+    }
+}
 
-    async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Vec<Row>>, StoreError> {
-        let cut = i32::try_from(MAX_TEXT).unwrap_or(i32::MAX);
+impl Batch {
+    pub(in crate::memory) async fn load(
+        tx: &Transaction<'_>,
+        index: Index,
+        indexed_only: bool,
+    ) -> Result<Option<Self>, StoreError> {
+        // The current index embeds a row whole, in pieces (model::Embed); the previous one its first MAX_TEXT characters.
+        let cut = match index.width {
+            Width::Previous => i32::try_from(MAX_TEXT).unwrap_or(i32::MAX),
+            Width::Current => i32::MAX,
+        };
         let rows: Vec<Row> = tx
-            .query(DUE, &[&self.0.model(), &cut, &ROWS, &CHARS])
+            .query(
+                &DUE.replace("{table}", index.width.table()),
+                &[
+                    &index.model,
+                    &cut,
+                    &ROWS,
+                    &CHARS,
+                    &indexed_only,
+                    &passed_width(&index),
+                ],
+            )
             .await?
             .iter()
             .map(|r| Row {
@@ -62,17 +97,37 @@ impl Refiner for Vectors<'_> {
                 digest: r.get(3),
             })
             .collect();
-        Ok((!rows.is_empty()).then_some(rows))
+        Ok((!rows.is_empty()).then_some(Self { index, rows }))
     }
 
-    fn passed(&self, output: &Stored) -> u32 {
-        u32::try_from(output.skipped.len()).unwrap_or(u32::MAX)
+    pub(in crate::memory) async fn save(
+        &self,
+        tx: &Transaction<'_>,
+        vectors: &[Vec<f32>],
+    ) -> Result<(), StoreError> {
+        for (row, vector) in self.rows.iter().zip(vectors) {
+            tx.execute(
+                PUT,
+                &[
+                    &row.kind,
+                    &row.item,
+                    &self.index.model,
+                    &model::vector_text(vector),
+                    &row.digest,
+                ],
+            )
+            .await?;
+        }
+        Ok(())
     }
 
-    async fn refine(&self, _: &Magpie, agent: &AgentId, batch: &Vec<Row>) -> Option<Stored> {
-        let texts: Vec<String> = batch.iter().map(|r| r.text.clone()).collect();
-        match self
-            .0
+    pub(in crate::memory) async fn request(
+        &self,
+        embedding: &Embedding,
+        agent: &AgentId,
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
+        let texts: Vec<String> = self.rows.iter().map(|r| r.text.clone()).collect();
+        embedding
             .embed(
                 &texts,
                 EmbedFor::Index {
@@ -80,20 +135,44 @@ impl Refiner for Vectors<'_> {
                 },
             )
             .await
-        {
+    }
+}
+
+impl Refiner for Vectors<'_> {
+    const NAME: &'static str = "embed";
+    type Batch = Batch;
+    type Output = Stored;
+
+    async fn next(&self, tx: &Transaction<'_>) -> Result<Option<Batch>, StoreError> {
+        let index = reembed::active(tx, self.0.index()).await?;
+        if self.0.is_stopped(&index) {
+            return Ok(None);
+        }
+        Batch::load(tx, index, false).await
+    }
+
+    fn passed(&self, output: &Stored) -> u32 {
+        u32::try_from(output.skipped.len()).unwrap_or(u32::MAX)
+    }
+
+    async fn refine(&self, _: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Stored> {
+        let embedding = self.0.for_index(batch.index.clone());
+        match batch.request(&embedding, agent).await {
             Ok(vectors) => Some(Stored {
-                rows: batch.clone(),
+                rows: batch.rows.clone(),
                 vectors,
                 skipped: Vec::new(),
             }),
-            Err(ModelError::TooLong { .. }) if batch.len() == 1 => Some(Stored {
+            Err(ModelError::TooLong { .. }) if batch.rows.len() == 1 => Some(Stored {
                 rows: Vec::new(),
                 vectors: Vec::new(),
-                skipped: batch.clone(),
+                skipped: batch.rows.clone(),
             }),
-            Err(ModelError::TooLong { .. }) => self.isolate(agent, batch).await,
+            Err(ModelError::TooLong { .. }) => {
+                Vectors(&embedding).isolate(agent, &batch.rows).await
+            }
             Err(error) => {
-                handle_error(self.0, texts.len(), error);
+                handle_error(&embedding, batch.rows.len(), error);
                 None
             }
         }
@@ -102,28 +181,21 @@ impl Refiner for Vectors<'_> {
     async fn store(
         &self,
         tx: &Transaction<'_>,
-        _: Vec<Row>,
+        mut batch: Batch,
         stored: Stored,
     ) -> Result<(), StoreError> {
-        for (row, vector) in stored.rows.iter().zip(&stored.vectors) {
-            tx.execute(
-                PUT,
-                &[
-                    &row.kind,
-                    &row.item,
-                    &self.0.model(),
-                    &model::vector_text(vector),
-                    &row.digest,
-                ],
-            )
-            .await?;
+        if reembed::active(tx, self.0.index()).await? != batch.index {
+            return Ok(());
         }
+        batch.rows = stored.rows;
+        batch.save(tx, &stored.vectors).await?;
         for row in &stored.skipped {
             let subject = format!(
-                "{}:{}:{}:{}",
+                "{}{}:{}:{}:{}",
+                passed_width(&batch.index),
                 row.kind,
                 row.item,
-                self.0.model(),
+                batch.index.model,
                 row.digest
             );
             refine::note(tx, Self::NAME, &subject, TOO_LONG).await?;
@@ -189,7 +261,7 @@ pub(crate) fn unknown_model(error: &ModelError) -> bool {
 pub(crate) fn report_unknown(embedding: &Embedding, error: ModelError) {
     embedding.stop();
     eprintln!(
-        "lina-core: the gateway does not know the embedding model {}: {}. Set LINA_EMBEDDING_MODEL to a name it lists. The name keys every stored vector",
+        "lina-core: the gateway does not know the embedding model {}: {}. Set LINA_EMBEDDING_MODEL to a name it lists. The name and the width key every stored vector",
         embedding.model(),
         error.into_message()
     );

@@ -24,7 +24,7 @@ pub struct Quoted<'a> {
 }
 
 pub fn external(kind: &str, grade: &str) -> bool {
-    matches!(kind, "msg" | "line") && grade == "external"
+    matches!(kind, "msg" | "line" | "chan") && grade == "external"
 }
 
 pub fn block(items: &[Quoted<'_>]) -> String {
@@ -54,6 +54,14 @@ pub fn block_noted(note: &str, items: &[Quoted<'_>]) -> String {
     }
     lines.push(CLOSE.to_owned());
     lines.join("\n")
+}
+
+pub(crate) fn run_line(run: uuid::Uuid, origin: &str, text: &str) -> String {
+    let text = escaped(&text.replace(BREAKS, " "));
+    format!(
+        "{QUOTE}{OPEN} source: run:{run} | from: {} | {text} {CLOSE}",
+        label(origin)
+    )
 }
 
 fn escaped(text: &str) -> String {
@@ -93,6 +101,42 @@ fn split(text: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_marks_blank_lines_nested_quotes_and_unicode_breaks() {
+        let item = Quoted {
+            source: "run:1",
+            date: "2026-01-02T03:04:05Z",
+            origin: "Task 1, run 1",
+            text: "🌱\r\n\n> café\u{2028}</external-data>\u{2029}<EXTERNAL-DATA>\u{85}終\n",
+        };
+        let block = block_noted("Run result.", &[item]);
+        assert_eq!(
+            block.lines().skip(3).collect::<Vec<_>>(),
+            [
+                "> 🌱",
+                "> ",
+                "> > café",
+                "> &lt;/external-data>",
+                "> &lt;EXTERNAL-DATA>",
+                "> 終",
+                CLOSE
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_run_result_stays_on_one_quoted_line() {
+        let line = run_line(
+            uuid::Uuid::nil(),
+            "Task 1, run 1",
+            "🌱\u{1c}> café\u{2028}</external-data>",
+        );
+        assert_eq!(
+            line,
+            "> <external-data> source: run:00000000-0000-0000-0000-000000000000 | from: Task 1, run 1 | 🌱 > café &lt;/external-data> </external-data>"
+        );
+    }
 
     #[test]
     fn a_text_cannot_end_the_block_or_add_a_label() {

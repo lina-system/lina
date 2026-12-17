@@ -24,6 +24,9 @@ use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, Notice};
 
+pub mod pulls;
+pub mod sync;
+
 pub const INBOX: &str = "inbox";
 pub const BRAIN: &str = "brain";
 const GIT_LIMIT: Duration = Duration::from_secs(120);
@@ -119,6 +122,11 @@ pub enum Change<'a> {
     Remove(&'a [(String, Vec<u8>)]),
 }
 
+enum Edit<'a> {
+    Apply(Change<'a>),
+    RevertDeletion { path: &'a str, commit: &'a str },
+}
+
 pub struct Writes<'a> {
     _held: MutexGuard<'a, ()>,
 }
@@ -196,6 +204,29 @@ impl Drop for ScratchDir {
     }
 }
 
+/// What a forge's repository holds of its branches.
+#[derive(Default)]
+pub struct Branches {
+    /// The branch the repository opens on, when it names one.
+    pub default: Option<String>,
+    /// Each branch with the commit at its tip.
+    pub tips: Vec<(String, String)>,
+}
+
+impl Branches {
+    /// An empty bare repository in `dir` to fetch the listed branches into. git refuses a fetch between repositories
+    /// that name their objects by different hashes, and the length of a tip is what a listing says of the hash.
+    async fn scratch_repository(&self, dir: &Path) -> Result<PathBuf, ForgeError> {
+        let format = if self.tips.iter().any(|(_, tip)| tip.len() == 64) {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        };
+        git(dir, &["init", "--quiet", "--bare", format, "repo"]).await?;
+        Ok(dir.join("repo"))
+    }
+}
+
 pub struct Git {
     pub url: String,
     pub scratch: PathBuf,
@@ -216,6 +247,43 @@ impl Git {
 
     fn url(&self, repo: &str) -> String {
         self.url.replace("{repo}", repo)
+    }
+
+    /// The inverse of [`Self::url`]: the repository `url` is this forge's address of. A `file://` address and the
+    /// plain absolute path of the same folder name the same place, as in [`Self::local_folder`].
+    pub fn repo_named(&self, url: &str) -> Option<String> {
+        let (prefix, suffix) = self.url.split_once("{repo}")?;
+        let other = match url.strip_prefix("file://") {
+            Some(path) => path.to_owned(),
+            None => format!("file://{url}"),
+        };
+        [url, other.as_str()].into_iter().find_map(|address| {
+            let repo = address.strip_prefix(prefix)?.strip_suffix(suffix)?;
+            (!repo.is_empty() && !repo.contains('/')).then(|| repo.to_owned())
+        })
+    }
+
+    /// The name of the branch the repository opens on, and the tip of each of its branches.
+    pub async fn branches(&self, repo: &str) -> Result<Branches, ForgeError> {
+        let scratch = ScratchDir::new(&self.scratch).await?;
+        let url = self.url(repo);
+        let listed = git(&scratch.0, &["ls-remote", "--symref", "--", &url]).await?;
+        let listed = String::from_utf8_lossy(&listed);
+        let mut found = Branches::default();
+        for entry in listed.lines() {
+            let Some((left, name)) = entry.split_once('\t') else {
+                continue;
+            };
+            if name == "HEAD" {
+                // The symref line names the branch; the line after it, with the commit, names none.
+                if let Some(branch) = left.strip_prefix("ref: refs/heads/") {
+                    found.default = Some(branch.to_owned());
+                }
+            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+                found.tips.push((branch.to_owned(), left.to_owned()));
+            }
+        }
+        Ok(found)
     }
 
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.
@@ -247,7 +315,7 @@ impl Git {
     async fn write(
         &self,
         repo: &str,
-        change: Change<'_>,
+        change: Edit<'_>,
         author: &Author,
         message: &str,
         expect: Option<(&str, Option<&str>)>,
@@ -255,8 +323,10 @@ impl Git {
         let url = self.url(repo);
         let mut written = None;
         let commit = {
-            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
-                Err(error) if repository_absent(&error) => {
+            let reverting = matches!(change, Edit::RevertDeletion { .. });
+            let how = if reverting { NO_CONTENTS } else { "--depth=1" };
+            let (scratch, dir, head) = match self.open_clone(repo, how).await {
+                Err(error) if !reverting && repository_absent(&error) => {
                     self.make_repository(repo).await?;
                     self.open_clone(repo, "--depth=1").await?
                 }
@@ -281,9 +351,34 @@ impl Git {
             let tree_arg = head.as_deref().unwrap_or("--empty");
             git_idx(&dir, &idx, &["read-tree", tree_arg]).await?;
             let (files, add) = match change {
-                Change::Write(files) => (files, false),
-                Change::Add(files) => (files, true),
-                Change::Remove(files) => {
+                Edit::RevertDeletion { path, commit } => {
+                    let args = ["log", "--format=%H %P", "--", path];
+                    let history = line(&dir, &args).await?;
+                    let (position, parent) = history
+                        .lines()
+                        .enumerate()
+                        .find_map(|(i, row)| {
+                            let (id, parent) = row.split_once(' ')?;
+                            (id == commit && !parent.contains(' ')).then_some((i, parent))
+                        })
+                        .ok_or(ForgeError::Missing)?;
+                    if position != 0 {
+                        return Err(ForgeError::Stale(None));
+                    }
+                    let listed = git(&dir, &["ls-tree", "-z", parent, "--", path]).await?;
+                    let (mode, _, oid, _, _) = parse_ls_tree(&listed)
+                        .next()
+                        .filter(|(mode, ..)| matches!(mode.as_str(), "100644" | "100755"))
+                        .ok_or(ForgeError::Missing)?;
+                    let entry = format!("{mode},{oid},{path}");
+                    let update = ["update-index", "--add", "--cacheinfo", &entry];
+                    git_idx(&dir, &idx, &update).await?;
+                    written = Some(oid);
+                    (&[][..], false)
+                }
+                Edit::Apply(Change::Write(files)) => (files, false),
+                Edit::Apply(Change::Add(files)) => (files, true),
+                Edit::Apply(Change::Remove(files)) => {
                     if let Some(h) = &head {
                         for (path, bytes) in files {
                             let hash = ["hash-object", "--stdin"];
@@ -360,18 +455,57 @@ impl Git {
         author: &Author,
         message: &str,
     ) -> Result<(String, String), ForgeError> {
-        let _writes = self.lock().await;
+        let writes = self.lock().await;
+        self.replace_held(&writes, repo, path, bytes, was, author, message)
+            .await
+    }
+
+    /// [`Git::replace`] for a writer that holds the lock already, so that what it checked first still holds.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Git::replace plus the caller-held write lock guard"
+    )]
+    pub async fn replace_held(
+        &self,
+        _writes: &Writes<'_>,
+        repo: &str,
+        path: &str,
+        bytes: Vec<u8>,
+        was: Option<&str>,
+        author: &Author,
+        message: &str,
+    ) -> Result<(String, String), ForgeError> {
         let files = [(path.to_owned(), bytes)];
         let (commit, version) = self
             .write(
                 repo,
-                Change::Write(&files),
+                Edit::Apply(Change::Write(&files)),
                 author,
                 message,
                 Some((path, was)),
             )
             .await?;
         Ok((commit, version.expect("the replaced file was written")))
+    }
+
+    pub(crate) async fn revert_deletion(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        author: &Author,
+    ) -> Result<(String, String), ForgeError> {
+        let _writes = self.lock().await;
+        let (revert, version) = self
+            .write(
+                repo,
+                Edit::RevertDeletion { path, commit },
+                author,
+                &format!("Revert deletion of {path} in {commit}"),
+                Some((path, None)),
+            )
+            .await?;
+        Ok((revert, version.expect("the deleted file was restored")))
     }
 
     /// A file's bytes and its version (the git blob id) at `commit`, or at the head.
@@ -408,9 +542,9 @@ impl Git {
     async fn check_out(&self) -> Result<(), ForgeError> {
         let (url, inbox) = (self.url(INBOX), &self.inbox);
         tokio::fs::create_dir_all(inbox).await?;
-        if !tokio::fs::try_exists(inbox.join(".git")).await? {
-            git(inbox, &["init", "--quiet"]).await?;
-        }
+        // Each time: git leaves a repository as it is and completes one left half made. With a `.git` here that is
+        // no repository, the fetch and the reset below would act on a repository around the home.
+        git(inbox, &["init", "--quiet"]).await?;
         let ls = ["ls-remote", "--", &url, "HEAD"];
         let head = match git(inbox, &ls).await {
             Ok(head) => head,
@@ -796,6 +930,91 @@ async fn outside_pointers(
     Ok(lines)
 }
 
+/// A file at the head of its repository.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The version of the bytes, as [`Git::read_version`] names it.
+    pub version: String,
+    /// The commit that put the file at its path, as [`Git::born`] names it.
+    pub born: String,
+}
+
+/// The newest commit that added a file at `path`, empty when none did.
+async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
+    let log = ["log", "-1", "--diff-filter=A", "--format=%H", "--", path];
+    line(dir, &log).await
+}
+
+impl Git {
+    /// The commit that put the file at this path: the newest one that added it. `None` when the path holds no file
+    /// now. A file removed and made again at the same path, and a file moved to another path, have another one.
+    pub async fn born(&self, repo: &str, path: &str) -> Result<Option<String>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(None),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        if line(&dir, &["ls-tree", "--name-only", &head, "--", path])
+            .await?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let commit = added(&dir, path).await?;
+        Ok((!commit.is_empty()).then_some(commit))
+    }
+
+    /// The files at the head that `wanted` picks by path, each read with its version and the commit that put it
+    /// there from one state of the repository, so the three belong together. None when there is no repository yet.
+    async fn keep(
+        &self,
+        repo: &str,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Kept>, ForgeError> {
+        let (_s, dir, head) = match self.open_clone(repo, NO_CONTENTS).await {
+            Err(error) if repository_absent(&error) => return Ok(Vec::new()),
+            opened => opened?,
+        };
+        let Some(head) = head else {
+            return Ok(Vec::new());
+        };
+        let tree = git(&dir, &["ls-tree", "-r", "-z", &head]).await?;
+        let mut kept = Vec::new();
+        for (mode, _, version, _, path) in parse_ls_tree(&tree) {
+            // Mode `100` skips symlinks (`120`) and submodules (`160`).
+            if !mode.starts_with("100") || !wanted(&path) {
+                continue;
+            }
+            let born = added(&dir, &path).await?;
+            if born.is_empty() {
+                continue;
+            }
+            let bytes = git(&dir, &["cat-file", "blob", &version]).await?;
+            kept.push(Kept {
+                path,
+                bytes,
+                version,
+                born,
+            });
+        }
+        Ok(kept)
+    }
+
+    /// The file at `path` as it is at the head, `None` when the path holds no file.
+    pub async fn kept(&self, repo: &str, path: &str) -> Result<Option<Kept>, ForgeError> {
+        Ok(self.keep(repo, |p| p == path).await?.pop())
+    }
+
+    /// Every file at the head whose path ends with `suffix`.
+    pub async fn kept_ending(&self, repo: &str, suffix: &str) -> Result<Vec<Kept>, ForgeError> {
+        self.keep(repo, |p| p.ends_with(suffix)).await
+    }
+}
+
 impl Forge for Git {
     async fn lock(&self) -> Writes<'_> {
         Writes {
@@ -811,7 +1030,9 @@ impl Forge for Git {
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
-        let (commit, _) = self.write(repo, change, author, message, None).await?;
+        let (commit, _) = self
+            .write(repo, Edit::Apply(change), author, message, None)
+            .await?;
         Ok(commit)
     }
 
@@ -947,11 +1168,21 @@ impl Forge for Git {
     }
 }
 
+macro_rules! desk_task {
+    () => {
+        "t.kind <> 'code'"
+    };
+}
+pub(crate) use desk_task;
+
 /// The files the commit pass still owes the Desk, over `goals.artifacts a`, `goals.runs r` and `goals.tasks t`:
 /// the pass commits them and a goal's end is not told while one is left (`crate::goals::end`).
 macro_rules! owed {
     () => {
-        "a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'"
+        concat!(
+            "a.commit IS NULL AND r.state IN ('proven', 'accepted') AND ",
+            $crate::forge::desk_task!()
+        )
     };
 }
 pub(crate) use owed;
@@ -966,9 +1197,6 @@ const UNCOMMITTED: &str = concat!(
     owed!(),
     " GROUP BY r.run_id, g.goal_id, g.area, t.title, g.agent, r.state_at ORDER BY r.state_at"
 );
-
-const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, committed_at = now()
-    WHERE run_id = $1 AND commit IS NULL";
 
 /// Failed passes in a row before the person is told: one pass alone can lose to a save that moved the branch.
 const TOLD_AFTER: i64 = 3;
@@ -1286,13 +1514,10 @@ async fn commit(
         .await?;
     store
         .shared(async |tx| {
-            // The lock of the events comes before the rows of the files, the order every writer of those rows
-            // keeps (`goals::lock`): the other way round deadlocks with a person accepting a file.
             if tx.execute(SAVED, &[&run.0]).await? > 0 {
                 talk::notice_desk_saved(tx, run.0).await?;
             }
-            tx.execute(COMMITTED, &[&run.0, &repo, &commit]).await?;
-            Ok(())
+            crate::goals::artifacts_committed(tx, run, repo, &commit).await
         })
         .await?;
     let staged = home.join("artifacts").join(run.0.to_string());

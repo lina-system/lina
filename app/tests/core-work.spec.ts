@@ -1,5 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
+import type { GoalItem } from "../src/api/client";
 import { coreEnv, coreShot, expectCounts, expectTexts, noCodes, runSql, seedSql, sendChat, settledAnimations, withToken } from "./helpers";
 
 const { token, store } = coreEnv();
@@ -94,6 +95,56 @@ test.describe("endable-follows-core", () => {
   });
 });
 
+test.describe("goal-finish", () => {
+  test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
+  const GOAL = "12500000-0000-4000-8000-000000000125";
+  test.beforeEach(async ({ page }) => { seedSql(store!, "goal-finish.sql", import.meta.url, `SELECT count(*) FROM goals.goals WHERE goal_id = '${GOAL}'`); await withToken(page, token); });
+
+  test("a done goal's card opens its report by keyboard, the report reads the stored finish before and after a reload, and Escape returns to the chat", async ({ page, request }, info) => {
+    const { title, goal: { finish, decisions } } = (await (await request.get(`/api/lina/goals/items/${GOAL}`, { headers })).json()) as GoalItem;
+    if (!finish) throw new Error("The stored goal has no finish");
+    const unshown = decisions.filter((each) => each.held_todo), told = decisions.filter((each) => !each.held_todo);
+    expect([finish.proven, finish.not_proven, finish.decisions, unshown].map((part) => part.length)).toEqual([1, 1, 3, 1]);
+    const report = page.getByTestId("screen-goal"), checked = (id: string) => report.getByTestId(id).getByRole("link");
+    const readsStored = async () => {
+      await expectTexts([
+        [report.getByTestId("item-expected").locator(".box-text"), finish.expected!], [report.getByTestId("finish-result").locator(".box-text"), finish.result!],
+        [checked("finish-proven"), finish.proven.map((each) => each.title + each.done_when)], [checked("finish-not_proven"), finish.not_proven.map((each) => each.title + each.done_when)],
+        [report.locator(".decision-text"), told.map((each) => (each.origin === "default" ? `기본값 · ${each.sentence}` : each.sentence!))],
+      ]);
+      await expectCounts([[report.getByTestId("open-decision"), 1]]);
+      await expect(report).not.toContainText(unshown[0].sentence!);
+    };
+
+    await page.goto("/app/#/talk/mock");
+    const card = page.getByTestId("item-card").filter({ hasText: title }), line = card.locator(".item-card-status .one-line");
+    await expect(line).toHaveText(finish.result!, { timeout: 30_000 });
+    expect(await line.evaluate((el) => el.clientHeight < 2 * parseFloat(getComputedStyle(el).fontSize))).toBe(true);
+    await expect(card).not.toContainText(finish.proven[0].done_when);
+
+    await card.getByRole("button", { name: title, exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await readsStored();
+    await page.reload();
+    await readsStored();
+    seen(info, "report", await report.innerText());
+    await report.getByTestId("finish-proven").scrollIntoViewIfNeeded();
+    await coreShot(page, info, `goal-finish-${info.project.name}.png`);
+
+    await report.locator(".plan-step").last().focus();
+    await page.keyboard.press("Tab");
+    await expect(checked("finish-proven")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("screen-item").locator(".detail-title")).toContainText(finish.proven[0].title);
+    await page.getByTestId("side-back").click();
+    await readsStored();
+    await page.keyboard.press("Escape");
+    await expect(page).toHaveURL(/#\/talk\/mock$/);
+    await expectCounts([[page.getByTestId("side-panel"), 0]]);
+    await expect(card).toBeVisible();
+  });
+});
+
 test.describe("goal-held", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
   const GOAL = "51100000-0000-4000-8000-000000000511";
@@ -124,7 +175,7 @@ test.describe("goal-limit", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
   test.beforeAll(() => seedSql(store!, "goal-limit.sql", import.meta.url));
 
-  test("a stopped goal's to-do reads the app's words, then the agent's sentence, and folds with the answer's label", async ({ page }, info) => {
+  test("a saved limit card shows the updated sentence and folds with the answer's label", async ({ page }, info) => {
     test.setTimeout(150_000);
     const [TITLE, WAITING, SENTENCE, CODES, width] = ["가계부 자동 정리", "가계부 자동 정리 · 한도 도달", "실행을 너무 많이 깨워서 멈췄어요.", /\b(stopped|stuck|continue|change|stop|wakes|runs)\b/i, page.viewportSize()?.width] as const;
     await withToken(page, token, "/app/#/todos");
@@ -137,6 +188,9 @@ test.describe("goal-limit", () => {
     const [card, title, tiles] = [page.getByTestId("item-card"), page.getByTestId("item-card").locator(".item-card-title"), page.getByTestId("item-card").locator(".item-card-tile")];
     await expectTexts([[title, WAITING], [tiles, ["계속하기", "그만두기"]]]);
     await shot(card, "card before", "goal-limit-card-waiting");
+    runSql(store!, `WITH changed AS (
+      UPDATE goals.todos SET line = '${SENTENCE}' WHERE todo_id = '57700000-0000-4000-8000-000000000001' RETURNING todo_id
+    ) INSERT INTO public.events (source, kind, id) SELECT 'goals', 'todo', todo_id::text FROM changed`);
     await expect(title).toHaveText(SENTENCE, { timeout: 60_000 });
     await expect(tiles).toHaveText(["계속하기", "그만두기"]);
     await shot(card, "card sentence", "goal-limit-card-sentence");
@@ -296,7 +350,7 @@ test.describe("stuck-card", () => {
   test("a stuck goal's row reads the agent's line after the stuck word, or the stuck word alone", async ({ page }, info) => {
     await withToken(page, token, "/app/#/todos");
     const status = (title: string) => page.getByTestId("goal-row").filter({ hasText: title }).locator(".goal-status");
-    await expect(status("가계부 자동 정리")).toHaveText("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", { timeout: 30_000 });
+    await expect(status("가계부 자동 정리")).toHaveText("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾는 중", { timeout: 30_000 });
     await expect(status("이름 짓기")).toHaveText("문제 생김", { timeout: 30_000 });
     await expect(page.getByTestId("screen-todos")).not.toContainText(/plan|decide what is next|person:/);
     await page.screenshot({ path: info.outputPath(`stuck-card-${info.project.name}.png`) });

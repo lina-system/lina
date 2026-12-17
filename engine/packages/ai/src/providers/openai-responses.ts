@@ -1,7 +1,7 @@
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { resolveResponsesWebSocketPreference } from "@oh-my-pi/pi-catalog/compat/responses-websocket";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { $flag, cloneJsonTree, isUnexpectedSocketCloseMessage, logger, structuredCloneJSON } from "@oh-my-pi/pi-utils";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { resolveResponsesWebSocketPreference } from "@lina-engine/catalog/compat/responses-websocket";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { $flag, cloneJsonTree, isUnexpectedSocketCloseMessage, logger, structuredCloneJSON } from "@lina-engine/utils";
 import * as AIError from "../error";
 import { getEnvApiKey } from "../env-api-key";
 import type {
@@ -1754,10 +1754,8 @@ export function buildParams(
 	let systemInstructions: string | undefined;
 	if (systemPrompts.length > 0) {
 		if (policy.messages.systemRole === "developer" || model.compat.uncachedInstructions) {
-			// Reasoning models on known OpenAI-compatible endpoints require the
-			// `developer` role, and models that never prompt-cache top-level
-			// `instructions` (GPT-6.2) need it on every host, proxies included.
-			// Send all system prompts inline in `input`.
+			// Use leading developer items for reasoning models that require them
+			// and for hosts where top-level instructions would miss the cache.
 			messages.unshift(
 				...systemPrompts.map(systemPrompt => ({ role: "developer" as const, content: systemPrompt })),
 			);

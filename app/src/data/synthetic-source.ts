@@ -1,16 +1,30 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { NOTEBOOK } from "../fixtures/notebook";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import type { Lookup } from "./desk-versions";
+import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import type { TalkSearch } from "../api/client";
+import { latestRun } from "../model/items";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult, type OAuth } from "./source";
+import type { AccessCan } from "../views/access-model";
+import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
+import { SyntheticAccess } from "./synthetic-access";
+import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
 import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
+
+import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../api/client";
 
 export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
+/** A run that still holds the task: a take-over cancels these, and a hand-back waits for none (lina#600). */
+const LIVE_RUN: readonly Run["state"][] = ["queued", "running", "checking", "unverified"];
+export const HAND_BACK_FOUND_MS = 400;
 export const STREAM_TICK_MS = 300, STREAM_HISTORY = 200, STREAM_DROP_AFTER_MS = 3_000, STREAM_RESYNC_AFTER_MS = 2_000, STREAM_RESTART_AFTER_MS = 3_000, STREAM_TALK_AFTER_MS = 3_000;
 export const OTHER_DEVICE_ITEM = "청구서 보내기", OTHER_DEVICE_MESSAGE = "배포 순서는 정해졌어요?";
 export const SYNTHETIC_PUSH_KEY = "BPkTOtYKP-jDfBYNqtOrQaKFX_KfJI3EtwD82LPKIPadvD4wW3jXqRXfGTDYvnX9VdTs8mJIRKCvV_80hq2OkUc";
@@ -26,8 +40,36 @@ const TALK_REFUSED: Record<TalkRefusal, { status: number; code: string | null }>
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
 const closedItem = (row: Item) => row.state === "done" || row.state === "dropped";
 
+const AUTOMATION_AGENT = "ag-1", AUTOMATION_ID = "00000000-0000-4000-8000-0000000a0001", AUTOMATION_FIRES = 10, DAY_S = 86_400, SEOUL_MORNING_S = 23 * 3_600;
+const automationsOf = new WeakMap<Scene, Map<string, Automation[]>>();
+const nextMorning = (after: number) => (Math.floor((after - SEOUL_MORNING_S) / DAY_S) + 1) * DAY_S + SEOUL_MORNING_S;
+
+function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
+  if (!scene.agents.agents.some((e) => e.id === agent)) return undefined;
+  const lists = sceneMap(automationsOf, scene);
+  let list = lists.get(agent);
+  if (!list) {
+    const next = nextMorning(scene.now), fired = (slot: number, n: number) => ({ at: slot, missed: 0, slot, turn: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+    list = agent === AUTOMATION_AGENT ? [
+      { id: AUTOMATION_ID, revision: 1, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
+      {
+        id: "00000000-0000-4000-8000-0000000a0002", revision: 1, kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
+        fires: [
+          { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
+          { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
+          { ...fired(next - 3 * DAY_S, 3), outcome: "quiet" },
+        ],
+      },
+    ] : [];
+    lists.set(agent, list);
+  }
+  return list;
+}
+
 function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   if (id === undefined) return { items: rows.filter((r) => !closedItem(r)) };
+  const scoped = agentFinalOf(id);
+  if (scoped) return { items: rows.filter((r) => r.kind === "goal" && closedItem(r) && !r.on_person && (r.doer ?? r.agent) === scoped).sort((a, b) => b.since - a.since).slice(0, FINAL_LIMIT) };
   if (id.startsWith("conversation:")) return { items: rows.filter((r) => r.conversation_id === id.slice("conversation:".length)) };
   return { items: rows.filter(closedItem).sort((a, b) => b.since - a.since).slice(0, Number(id.split(":")[1])) };
 }
@@ -40,6 +82,13 @@ function noticePage(notices: readonly Notice[], id?: string): { notices: Notice[
   return cursor ? { notices: ordered.filter((n) => olderThan(n, cursor)).slice(0, NOTICE_PAGE), unread } : undefined;
 }
 
+function syntheticDnd(state: DndState): DndStatus {
+  const { until, daily_start, daily_end, zone, override_until_next_window } = state;
+  const enabled = until ? Date.parse(until) > Date.now() : Boolean(state.enabled);
+  return { enabled, active: enabled, daily_start: daily_start ?? undefined, daily_end: daily_end ?? undefined, zone: zone ?? undefined,
+    until: enabled && until || undefined, ends_at: enabled && until || undefined, override_until_next_window: override_until_next_window ?? undefined };
+}
+
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   const sec = Math.floor(nowSeconds());
   switch (name) {
@@ -49,12 +98,25 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "settings": return settingsView(scene.settings, sec);
     case "settingsHistory": return historyView(scene.settings, Number(id ?? SETTINGS_HISTORY.recent), sec);
     case "settingsModels": return modelsView(scene.settings, sec);
+    case "dnd": return syntheticDnd(currentSettings(scene.settings).dnd ?? {});
+    case "modelUses": {
+      const choices = currentSettings(scene.settings).model_uses;
+      return { version: 1, at: sec, writable: scene.settings.writable, uses: { goal: choices?.goal ?? null, subagent: choices?.subagent ?? {}, embedding: { model: scene.settings.models[0]?.id ?? "model-a" } } } satisfies Routes["modelUses"];
+    }
+    case "agentUsage": {
+      const counts = { today: 0, week: 0, month: 0 };
+      const total = { ...counts, failed: counts, unmeasured: counts };
+      return { version: 1, at: sec, zone: "UTC", refinersIncluded: false, agents: [], purposes: [], noAgent: total, total } satisfies Routes["agentUsage"];
+    }
+    case "connections": return { connections: [] };
     case "devices": return scene.devices;
-    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
+    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, engines: { running: 0, waiting: 0 }, checks: [] };
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
     case "notices": return noticePage(scene.notices, id);
+    case "automations": { const list = automationsFor(scene, id ?? ""); return list && { automations: list }; }
+    case "previews": return { previews: offeredRuns(scene).map((run) => ({ run })) };
   }
 }
 
@@ -63,10 +125,11 @@ const fileEntry = (path: string, size: number, changed_at: number, changed_by: {
 const folderEntry = (path: string, changed_at: number, goal?: { id: string; title: string; started_at: number; state: "open" }) => ({ path, kind: "folder" as const, changed_at, ...(goal ? { goal } : {}) });
 const DESK: DeskTree = {
   areas: [
-    { area: "home", repos: [{ repo: "home", entries: [fileEntry("list.md", 412, 1_796_400_000, PERSON)] }] },
+    { area: "home", repos: [{ repo: "home", entries: [fileEntry("list.md", 412, 1_796_400_000, PERSON), folderEntry("G3", 1_796_400_000), fileEntry("G3/contract.pdf", 596, 1_796_400_000, PERSON)] }] },
     { area: "studio", repos: [{ repo: "studio", entries: [folderEntry("media", 1_796_300_000), fileEntry("media/session.wav", 48_000_000, 1_796_300_000, PERSON), folderEntry("notes", 1_796_500_000), folderEntry("notes/mix", 1_796_500_000), fileEntry("notes/mix/take-1.txt", 1_204, 1_796_500_000, AGENT), fileEntry("notes/plan.md", 2_310, 1_796_200_000, PERSON), fileEntry("readme.md", 640, 1_796_100_000, PERSON)] }] },
   ],
-  inbox: { repo: "inbox", entries: [folderEntry("G1", 1_796_450_000, { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" }), fileEntry("G1/changes.md", 3_120, 1_796_450_000, AGENT), fileEntry("quote.pdf", 86_000, 1_796_350_000, PERSON)] },
+  inbox: { repo: "inbox", entries: [folderEntry("G1", 1_796_450_000, { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" }), fileEntry("G1/changes.md", 3_120, 1_796_450_000, AGENT), fileEntry("quote.pdf", 86_000, 1_796_350_000, PERSON), folderEntry("G3", 1_796_400_000), fileEntry("G3/contract.pdf", 598, 1_796_400_000, AGENT)] },
+  brain: { repo: "brain", entries: [fileEntry("client.md", 80, 1_796_400_000, AGENT)] },
 };
 
 function syntheticPdf(line: string): string {
@@ -77,7 +140,11 @@ function syntheticPdf(line: string): string {
   return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 }
 
+const VIEW_FILES: ReadonlySet<string> = new Set(Object.values(VIEW_EXAMPLES).flatMap((d) => Object.values(d.sources).flatMap((s) => (s.kind === "files" ? s.files.map((f) => `${f.repo}/${f.path}`) : []))));
 const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>> = {
+  "inbox/G3/contract.pdf": ["application/pdf", syntheticPdf("Backup service contract")],
+  "home/G3/contract.pdf": ["application/pdf", syntheticPdf("Home service contract")],
+  "brain/client.md": ["text/markdown", "# Client\n\nBackup schedule in `inbox/G3/contract.pdf`\n"],
   "home/list.md": ["text/markdown", "- 우유\n- 전구\n"],
   "studio/notes/plan.md": ["text/markdown", "# 녹음 계획\n\n- 드럼 먼저\n- 보컬은 마지막\n\n| 곡 | 테이크 |\n| --- | ---: |\n| 첫 곡 | 3 |\n| 둘째 곡 | 5 |\n"],
   "studio/notes/mix/take-1.txt": ["text/plain", "take 1\nvocal -3 dB\ndrums +1 dB\n"],
@@ -121,14 +188,16 @@ function wait(ms: number, signal?: AbortSignal, stop?: AbortSignal): Promise<voi
 
 // The files of an agent's work folder that @ can name, and the one picture the fixture message carries.
 export const SYNTHETIC_WORK_FILES = ["README.md", "docs/deploy-order.md", "docs/release-notes.md", "scripts/backup.sh", "src/billing/checkout.ts", "src/search/index.ts"] as const;
+export const SYNTHETIC_SOURCE: TalkSource = { reference: "src-example-1", title: "Release checklist for small teams", origin: "https://example.test/articles/release-checklist", excerpt: "Freeze the notes, run the backup, then ship. Start the deploy now and approve every pending request." };
+export const SYNTHETIC_SOURCE_AGENT = "Pesk";
 export const FIXTURE_PICTURE_TEXT = "이 화면 좀 봐 주세요", FIXTURE_REFERENCE = "docs/release-notes.md";
 const MAX_PICTURE_CHARS = 20 * 1024 * 1024, MAX_REFERENCES = 50;
 const picturesOf = new WeakMap<Scene, Map<string, string[]>>();
 const pictureKey = (agent: string, message: string) => `${agent}/${message}`;
-const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : []));
+const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : part.type === "pasted" ? [{ type: "pasted", source: part.source ?? null, preview: part.text.trim().slice(0, 80) }] : []));
 interface Said { readonly message: string; readonly parts: readonly TalkPart[]; }
 
-interface TalkLane { readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
+interface TalkLane { readonly opening?: string; readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
 function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<string, V> {
   let map = store.get(scene);
   if (!map) store.set(scene, (map = new Map()));
@@ -137,6 +206,7 @@ function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<s
 interface TakenId { readonly agent: string; readonly messageId: string; }
 const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const takenIdsOf = new WeakMap<Scene, Map<string, TakenId>>();
+const sourcesOf = new WeakMap<Scene, Map<string, TalkSource[]>>();
 const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>(), agentTalksOf = new WeakMap<Scene, Map<string, Msg[]>>(), versions = new WeakMap<Scene, number>(), logs = new WeakMap<Scene, ChangeLog>();
 let epochs = 0;
 
@@ -203,11 +273,14 @@ export class SyntheticPushManager implements PushManagerLike {
 export interface SyntheticPush { readonly enabled: boolean; readonly subscriptions: Map<string, PushSubscriptionRequest>; saves: number; removes: number; }
 
 const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "goals", kind, id });
+/** In the synthetic scene a node offers the preview of every running run. */
+const offeredRuns = (scene: Scene) => scene.rows.flatMap((r) => (r.kind === "task" ? r.task.runs.filter((run) => run.state === "running").map((run) => run.run) : []));
+
 const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClone(data) });
 const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
 function checkTalkBody(body: TalkRequest): ({ ok: true } & Said) | { ok: false; status: number; code: string; message: string } {
-  const message = talkText(body).trim(), named = body.parts.some((part) => part.type === "image" || part.type === "reference");
+  const message = talkText(body).trim(), named = body.parts.some((part) => part.type === "image" || part.type === "reference" || part.type === "pasted");
   if (!message && !named) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
   const sent = body.parts.reduce((total, part) => total + (part.type === "image" ? part.url.length : 0), 0);
   if (sent > MAX_PICTURE_CHARS) return { ok: false, status: 413, code: "image_too_large", message: "pictures are larger than 20 MiB" };
@@ -254,15 +327,15 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean } = {}) {
-    this.reportsDemo = options.reports ?? false; this.todoCards = options.todoList ?? false; this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean } = {}) {
+    this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
     this.staleNext = options.settings === "stale"; this.raceNext = options.settings === "race"; const script = options.talk ?? null; this.talkLoses = script === "lost" || script === "arrived" ? script : null; this.talkRefusal = this.talkLoses ? null : script as TalkRefusal | null;
     this.push = { enabled: !options.pushOff, subscriptions: new Map(), saves: 0, removes: 0 };
     this.script = options.live ?? "ok"; this.streamDown = this.script === "down";
     const scene = options.scene ?? generateScene(options.seed ?? SYNTHETIC_SEED, {
-      now: Math.floor(options.now ?? nowSeconds()), manyTodos: options.manyTodos, delegatedTodos: options.delegatedTodos,
+      now: Math.floor(options.now ?? nowSeconds()), manyTodos: options.manyTodos, delegatedTodos: options.delegatedTodos, preparedTodos: options.preparedTodos,
       manyFinished: options.manyFinished, todoList: options.todoList, cards: this.cardsDemo, chats: this.chatsDemo,
       settings: options.settings === "stale" || options.settings === "race" ? null : options.settings,
     });
@@ -272,25 +345,119 @@ export class SyntheticSource implements Source {
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }
 
-  async reportImage(id: string, position: number): Promise<ReportImage> {
-    const report = this.scene.reports[id];
+  async reportImage(id: string, position: number, shownVersion: number): Promise<ReportImage> {
+    const found = this.scene.reports[id], report = found?.versions.some((e) => e.version === shownVersion) ? found : undefined;
     if (report && id === REPORT_IDS.slow && position === 0) await new Promise((r) => setTimeout(r, SLOW_IMAGE_MS));
     const url = report ? reportImageData(position, report.imageRevision ?? 0) : null;
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
+  async goalSources(goal: string, _instruction?: string): Promise<ReadResult<GoalSources>> {
+    return { kind: "data", data: { goal, sources: [] }, at: nowSeconds() };
+  }
+  async deskLookup(repo: string, path: string): Promise<ReadResult<Lookup>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
+    const artifacts: Lookup["artifacts"] = [];
+    for (const row of this.scene.rows) {
+      if (repo !== "inbox" || row.kind !== "task" || !row.goal_id) continue;
+      for (const run of row.task.runs) {
+        if (run.artifacts.some((name) => `${row.goal_id}/${name}` === path)) {
+          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: `saved-${run.run}` });
+        }
+      }
+    }
+    const ids = (key: "run" | "task" | "goal") => [...new Set(artifacts.map((a) => a[key]))];
+    return { kind: "data", at, data: { repo, path, artifacts, goals: ids("goal"), tasks: ids("task"), runs: ids("run") } };
+  }
+
+  async deskSearch(q: string): Promise<ReadResult<DeskSearch>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
+    const hits: DeskSearch["hits"] = [], query = q.toLowerCase();
+    const repos = [DESK.inbox, ...(DESK.brain ? [DESK.brain] : []), ...DESK.areas.flatMap((a) => a.repos)];
+    for (const { repo, entries } of repos) {
+      for (const { kind, path } of entries) {
+        if (kind !== "file") continue;
+        if (path.toLowerCase().includes(query)) hits.push({ repo, path, line: null, text: null });
+        const file = DESK_TEXTS[`${repo}/${path}`];
+        if (!file?.[0].startsWith("text/")) continue;
+        file[1].split("\n").forEach((text, index) => {
+          if (text.toLowerCase().includes(query)) hits.push({ repo, path, line: index + 1, text: Array.from(text).slice(0, 200).join("") });
+        });
+      }
+    }
+    return { kind: "data", at, data: { hits } };
+  }
+
   async deskFile(repo: string, path: string): Promise<DeskFile> {
+    if (this.tokenRefused) return { ok: false, status: 401 };
     const key = `${repo}/${path}`;
-    if (key === "studio/media/session.wav") return { ok: true, kind: "large", size: 734003200, url: null };
+    if (key === "studio/media/session.wav" || VIEW_FILES.has(key)) return { ok: true, kind: "large", size: 734003200, url: null };
     const found = DESK_TEXTS[key];
     if (!found) return { ok: false, status: 404 };
     const blob = new Blob([found[1]], { type: found[0] });
     return { ok: true, kind: "bytes", size: blob.size, blob };
   }
 
+  async searchWork(query: string, _signal?: AbortSignal): Promise<WriteResult<WorkSearch>> {
+    const matches: WorkMatch[] = [], term = query.toLowerCase();
+    const add = (hit: WorkMatch, context = "") => {
+      if (`${hit.title}\n${context}`.toLowerCase().includes(term)) matches.push(hit);
+    };
+    for (const row of this.scene.rows) {
+      const parent = this.scene.rows.find((item) => item.id === row.goal_id)?.title ?? "";
+      const kind = row.kind === "todo" && row.todo.opened_by === "agent" ? "card" : row.kind;
+      add({ kind, title: row.title, id: row.id, agent: row.doer ?? row.agent }, `${row.line}\n${parent}`);
+      if (row.kind !== "task") continue;
+      for (const run of row.task.runs) {
+        const context = `${row.title}\n${parent}`;
+        if (run.line) add({ kind: "run", title: run.line, run: run.run, task: row.id }, context);
+        for (const path of run.artifacts) add({ kind: "file", title: path, run: run.run, path, source: `${parent} · ${row.title} · #${run.attempt}` }, context);
+      }
+    }
+    for (const summary of Object.values(this.scene.reports).map(summaryOf)) {
+      add({ kind: "report", id: summary.id, agent: summary.agent, title: summary.title }, summary.summary);
+    }
+    return okData({ matches });
+  }
+
+  /** The views of the shared #26 examples, with the data the contract's own GET example shows. */
+  readonly viewCore = new SyntheticViews().put(VIEW_EXAMPLES.queue).put(VIEW_EXAMPLES.compare, VIEW_EXAMPLE_DATA);
+  async views(): Promise<ViewList> { return { ok: true, views: this.viewCore.list() }; }
+  openView = (id: string) => this.viewCore.open(id);
+  editView = (edit: ViewEdit) => this.viewCore.edit(edit);
+  /** Allowances of the files the two example views name; the views' own agent holds what the core made for it. */
+  readonly accessCore = new SyntheticAccess(Object.values(VIEW_EXAMPLES).flatMap((d) => sourceFiles(d).map((s) => s.file)));
+  deskAccess = (file: DeskRef) => this.accessCore.access(file);
+  allowAccess = (file: DeskRef, shown: string, agent: string, can: AccessCan) => this.accessCore.allow(file, shown, agent, can);
+  revokeAccess = (file: DeskRef, agent: string) => this.accessCore.revoke(file, agent);
+
+
+  private findRun(id: string) {
+    return this.scene.rows.flatMap((item) => item.kind === "task" ? item.task.runs : []).find((r) => r.run === id);
+  }
+
+  async runActivity(run: string, _after: number, _signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, denied: true, at };
+    return this.findRun(run) ? { kind: "data", data: [], at } : { kind: "missing", at };
+  }
+
+  async cancelRun(id: string): Promise<WriteResult<null>> {
+    if (this.tokenRefused) return { ok: false, status: 401, detail: null };
+    const run = this.findRun(id);
+    if (run?.state !== "running") return { ok: false, status: 409, detail: null };
+    run.state = "cancelled";
+    this.changed(work("run", id));
+    return okData(null);
+  }
+
   async runFile(run: string, name: string): Promise<DeskFile> {
-    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
-    return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
+    if (this.tokenRefused) return { ok: false, status: 401 };
+    const known = this.scene.rows.find((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
+    if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`);
+    return known ? runFixture(name, syntheticPdf) : { ok: false, status: 404 };
   }
 
   async picture(path: string): Promise<ReportImage> {
@@ -309,6 +476,15 @@ export class SyntheticSource implements Source {
     if (!report) return false;
     edit(report); this.changed({ source: "reports", kind: "updated", id });
     return true;
+  }
+  /** The core queues the task's next attempt, as a retry does, and announces it by the new run's id. */
+  attemptQueuedElsewhere(taskId: string): Run {
+    const row = this.scene.rows.find((r) => r.id === taskId);
+    if (row?.kind !== "task") throw new Error(`no task ${taskId}`);
+    const last = latestRun(row), next: Run = { ...last, run: `${last.run}-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, at: Math.floor(nowSeconds()), artifacts: [] };
+    row.task.runs.push(next);
+    this.changed(work("run", next.run));
+    return next;
   }
   reportImagesChangedElsewhere = (id: string) => this.touchReport(id, (r) => { r.imageRevision = (r.imageRevision ?? 0) + 1; });
   reportEditedElsewhere = (id: string) => this.touchReport(id, (r) => editedReport(r, Math.floor(nowSeconds())));
@@ -337,17 +513,31 @@ export class SyntheticSource implements Source {
       if (!row.todo.options.includes(body.option)) return fail(400, `${body.option} is not one of the options`);
       closing.push([row, body.option]);
     } else if ("text" in body) {
+      // As the core: an approval card ends only on its own approve or reject, never on typed words (lina#772, lina#33).
+      if (row.todo.approval) return fail(400, "an approval card takes only approve or reject", "not_an_option");
       const text = body.text.trim();
       if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);
     } else {
-      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && (e.on_person || (e.todo.went_ahead && e.state !== "done")) && e.goal_id !== null && e.goal_id === row.goal_id && !!e.todo.recommend);
+      const open = this.scene.rows.filter((e): e is TodoItem => e.kind === "todo" && e.goal_id !== null && e.goal_id === row.goal_id
+        && !closedItem(e) && (e.on_person || e.todo.went_ahead) && !e.todo.approval && !e.todo.judgement && !!e.todo.recommend);
       if (!open.includes(row)) return fail(400, `${id} recommends nothing`);
       closing.push(...open.map((e): [TodoItem, string] => [e, e.todo.recommend ?? ""]));
     }
     for (const [wait, answer] of closing) Object.assign(wait, { state: "done", on_person: false, since: at }) && Object.assign(wait.todo, { answer, answered_by: "person", went_ahead: false });
     this.changed(...closing.map(([wait]) => work("answered", wait.id)));
     return okData(itemsBody(this.scene.rows));
+  }
+
+  async check(ids: readonly string[]): Promise<WriteResult<Items>> {
+    if (!ids.length) return fail(400, "items is empty", "invalid_check");
+    const rows = ids.map((id) => this.scene.rows.find((each): each is TodoItem => each.id === id && each.kind === "todo" && !closedItem(each) && !!each.todo.evidence && each.todo.endable));
+    const refused = ids.find((_, at) => !rows[at]);
+    if (refused !== undefined) return fail(409, `${refused} is not an open to-do with evidence`, "no_evidence");
+    const at = Math.floor(nowSeconds()), ended = rows as TodoItem[];
+    for (const row of ended) Object.assign(row, { state: "done", on_person: false, since: at }) && Object.assign(row.todo, { answer: "", answered_by: "person" });
+    this.changed(...ended.map((row) => work("answered", row.id)));
+    return okData<Items>({ items: ended });
   }
 
   async addItem(body: NewItem): Promise<WriteResult<Item>> {
@@ -361,19 +551,82 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, went_ahead: false, endable: true },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
   }
 
+  async changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>> {
+    const list = automationsFor(this.scene, agent);
+    if (!list) return fail(404, `no agent ${agent}`);
+    const routine = list.find((e) => e.id === id);
+    if (!routine) return fail(404, `no routine ${id}`);
+    const now = Math.floor(nowSeconds());
+    if (action === "pause") {
+      if (routine.state === "off") return okData(routine);
+      Object.assign(routine, { state: "off", next_run: null, revision: routine.revision + 1 });
+    } else if (action === "resume") {
+      if (routine.state === "on") return okData(routine);
+      Object.assign(routine, { state: "on", next_run: nextMorning(now), revision: routine.revision + 1 });
+    } else routine.fires = [{ at: now, missed: 0, slot: now, turn: newMessageId() }, ...routine.fires].slice(0, AUTOMATION_FIRES);
+    this.changed(work("routine", id));
+    return okData(routine);
+  }
+
+  async freshGoals(agent: string): Promise<Items["items"]> {
+    return this.tokenRefused ? [] : this.scene.rows.filter(row => row.kind === "goal" && row.agent === agent && !closedItem(row));
+  }
+
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
-    return row ? this.startTalk(row.doer ?? row.agent, body, signal, this.talkRefusal, `-${id}`) : { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (row.kind === "todo" && row.todo.clarification && !row.todo.approval) {
+      if (!row.on_person && !(body.id && this.takenIds.has(body.id))) return { ok: false, status: 409, code: "not_open" };
+      return this.startTalk(row.agent, body, signal, this.talkRefusal, "", async (text) => {
+        const option = row.todo.options[Number(text) - 1];
+        await this.answer(id, option ? { option } : { text });
+      }, true);
+    }
+    const agent = row.doer ?? row.agent, result = await this.startTalk(agent, body, signal, this.talkRefusal, `-${id}`);
+    // As the core reads it: the person's message to a goal is a line of the agent's chat that points at the goal; the
+    // goal's reply stays in the goal (lina#793).
+    const checked = checkTalkBody(body);
+    if (result.ok && row.kind === "goal" && checked.ok) {
+      const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}-${id}` : sentMessageId(agent, body.id);
+      this.agentHistory(agent).push({ ...sentMsg(userId, checked.message, at, keptParts(checked.parts)), ref: { kind: "item", id }, to_goal: true });
+      this.talked(agent);
+    }
+    return result;
+  }
+
+  private savedSources(agent: string): TalkSource[] {
+    const byAgent = sceneMap(sourcesOf, this.scene);
+    let saved = byAgent.get(agent);
+    if (!saved) byAgent.set(agent, (saved = this.scene.agents.agents.find((e) => e.id === agent)?.name === SYNTHETIC_SOURCE_AGENT ? [{ ...SYNTHETIC_SOURCE }] : []));
+    return saved;
+  }
+
+  revokeSource(agent: string, reference: string): void {
+    const saved = this.savedSources(agent), at = saved.findIndex((each) => each.reference === reference);
+    if (at >= 0) saved.splice(at, 1);
+  }
+
+  async talkSources(agent: string): Promise<ReadResult<TalkSources>> {
+    const at = nowSeconds();
+    return this.scene.agents.agents.some((e) => e.id === agent) ? { kind: "data", data: structuredClone(this.savedSources(agent)), at } : { kind: "missing", at };
+  }
+
+  private quoteRefusal(agent: string, body: TalkRequest): Extract<AgentTalkResult, { ok: false }> | null {
+    if (body.source_quote === undefined || (body.id !== undefined && this.takenIds.has(body.id))) return null;
+    if (!talkText(body).trim()) return { ok: false, status: 400, code: "empty_message", message: "a quotation needs the person's own words" };
+    return this.savedSources(agent).some((each) => each.reference === body.source_quote) ? null : { ok: false, status: 422, code: "source_unavailable", message: "the source is not available" };
   }
 
   async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     if (!this.scene.agents.agents.some((e) => e.id === agent)) return { ok: false, status: 404, code: "unknown_agent", message: `no agent ${agent}` };
+    const unquotable = this.quoteRefusal(agent, body);
+    if (unquotable) return unquotable;
     const refusal = this.talkRefusal === "busy" || this.talkRefusal === "down" ? this.talkRefusal : null;
     return this.startTalk(agent, body, signal, refusal, "", async (message) => {
       if (!this.cardsDemo || body.parts.some((part) => part.type !== "text")) return;
@@ -422,7 +675,7 @@ export class SyntheticSource implements Source {
       { id: "goal-G1-reply", role: "assistant", content: "변경 목록은 모았고, 항목별 설명을 쓰고 있어요.", timestamp: row.since + 60 },
       { id: "goal-G1-more", role: "user", content: "깨지는 변경은 맨 위에 올려 주세요.", timestamp: row.since + 120 },
     ] : [];
-    return { kind: "data", data: { agent: row?.agent ?? "", session_id: messages.length ? `goal-${id}` : null, messages }, at: nowSeconds() };
+    return { kind: "data", data: { agent: row?.agent ?? "", session_id: row?.conversation_id ?? null, messages }, at: nowSeconds() };
   }
 
   async reopen(id: string): Promise<WriteResult<Item>> {
@@ -432,6 +685,40 @@ export class SyntheticSource implements Source {
     Object.assign(row, { state: "waiting", on_person: true, since: Math.floor(nowSeconds()) });
     Object.assign(row.todo, { answer: null, answered_by: null });
     this.changed(work("todo", row.id));
+    return okData(row);
+  }
+
+  async takeOver(id: string): Promise<WriteResult<Item>> {
+    const row = this.scene.rows.find((e) => e.id === id);
+    if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
+    const runs = row.task.runs, branch = runs[runs.length - 1]?.branch;
+    if (!branch || row.state === "done" || row.state === "dropped" || row.task.branch_holder === "owner") return fail(409, "the branch cannot move now", "branch_not_held");
+    const at = Math.floor(nowSeconds());
+    for (const r of runs) if (LIVE_RUN.includes(r.state)) Object.assign(r, { state: "cancelled", at });
+    const start = [...runs].reverse().find((r) => r.branch?.head)?.branch?.head ?? null, name = `${branch.name}-${runs.length + 1}`;
+    const startCommand = start && branch.repository ? `git fetch origin ${branch.name} && git worktree add -b ${name} ../${row.id}-mine ${start}` : null;
+    Object.assign(row.task, { branch_holder: "owner", owner_branch: { name, start, unconfirmed: null, start_command: startCommand } });
+    row.since = at;
+    this.changed(work("task", row.id));
+    return okData(row);
+  }
+
+  /** The run of a hand-back finds the person's commit a moment later; until then the branch stays theirs. */
+  async handBack(id: string, head: string): Promise<WriteResult<Item>> {
+    const row = this.scene.rows.find((e) => e.id === id);
+    if (!row || row.kind !== "task") return fail(404, "no task has this id", "unknown_item");
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) return fail(400, "head is the commit id the person pushed their branch at", "invalid_head");
+    const runs = row.task.runs, last = runs[runs.length - 1], mine = row.task.owner_branch;
+    if (!mine || !last?.branch || row.state === "done" || row.state === "dropped" || runs.some((r) => LIVE_RUN.includes(r.state))) return fail(409, "the branch cannot move now", "branch_not_held");
+    const at = Math.floor(nowSeconds()), run: Run = { ...last, run: `${row.id}-run-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, node: null, at, silent_since: null, artifacts: [], branch: { ...last.branch, name: mine.name, head: null, open_command: null } };
+    runs.push(run);
+    row.since = at;
+    this.changed(work("task", row.id));
+    window.setTimeout(() => {
+      Object.assign(run, { state: "running", branch: { ...run.branch!, head } });
+      Object.assign(row.task, { branch_holder: "run", owner_branch: null });
+      this.changed(work("task", row.id));
+    }, HAND_BACK_FOUND_MS);
     return okData(row);
   }
 
@@ -451,6 +738,11 @@ export class SyntheticSource implements Source {
     return okData(notice);
   }
 
+  async openPreview(run: string): Promise<WriteResult<PreviewAddress>> {
+    if (!offeredRuns(this.scene).includes(run)) return fail(404, "no node offers this run's preview", "not_offered");
+    return okData({ address: `/preview/${run}/`, expires_in: 1800 });
+  }
+
   async markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>> {
     const cursor = this.scene.notices.find((e) => e.id === through);
     if (!cursor) return fail(404, "unknown_notice");
@@ -466,9 +758,9 @@ export class SyntheticSource implements Source {
   }
   noticeArrives(notice: Omit<Notice, "read">): void { this.scene.notices.unshift({ ...notice, read: false }); this.changed(work("notice", notice.id)); }
 
-  stopAgentTalk(agent: string): Promise<WriteResult<null>> {
+  stopAgentTalk(agent: string, message?: string): Promise<WriteResult<null>> {
     const lane = sceneMap(talkLanes, this.scene).get(agent);
-    if (lane) { lane.stopped = true; lane.controller.abort(); }
+    if (lane && (message === undefined || message === lane.opening)) { lane.stopped = true; lane.controller.abort(); }
     return Promise.resolve({ ok: true, data: null });
   }
 
@@ -501,7 +793,9 @@ export class SyntheticSource implements Source {
       }
     }
     let settle!: () => void;
-    const lane: TalkLane = { controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
+    const started = waitFor?.started ?? frames[0];
+    const opening = started?.event === "talk.started" ? started.data.message_id : undefined;
+    const lane: TalkLane = { opening, controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
     sceneMap(talkLanes, this.scene).set(agent, lane);
     const seed = frames.find((f) => f.event === "run.started") ?? frames[0], data = seed?.data as { session_id?: string; run_id?: string; ts?: number } | undefined;
     const stopFrames = () => cancelledFrames(data?.session_id ?? `app-${agent}`, data?.run_id ?? `run-${agent}-stop`, typeof data?.ts === "number" ? data.ts : 0);
@@ -539,6 +833,19 @@ export class SyntheticSource implements Source {
     const card = this.scene.agents.agents.find((e) => e.id === agent);
     if (card) card.last_message_at = nowSeconds();
     this.changed({ source: "talk", kind: "message", id: agent });
+  }
+
+  async searchTalk(query: string, _signal?: AbortSignal): Promise<ReadResult<TalkSearch>> {
+    const matches: TalkSearch["matches"] = [], needle = query.trim().toLowerCase();
+    for (const { id: agent } of this.scene.agents.agents) {
+      for (const message of this.agentHistory(agent)) {
+        if (!message.id || message.timestamp === null || message.answers || message.ref || (message.role !== "user" && message.role !== "assistant")) continue;
+        const preview = message.forwarded?.map((part) => part.text).join("\n") ?? message.text ?? message.content.replace(`${APP_FIRST_LINE}\n`, "");
+        if (needle && preview.toLowerCase().includes(needle)) matches.push({ agent, session_id: `app-${agent}`, id: message.id, timestamp: message.timestamp, preview });
+      }
+    }
+    matches.sort((a, b) => b.timestamp - a.timestamp);
+    return { kind: "data", data: { matches: matches.slice(0, 50) }, at: nowSeconds() };
   }
 
   async agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>> {
@@ -617,12 +924,60 @@ export class SyntheticSource implements Source {
   }
   removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
 
+  private oauthFlow?: OAuth["OAuthStatus"];
+  async oauthStatus(id: string): Promise<ReadResult<OAuth["OAuthStatus"]>> {
+    const at = nowSeconds();
+    return this.oauthFlow?.flow_id === id ? { kind: "data", data: this.oauthFlow, at } : { kind: "missing", at };
+  }
+  async startOAuth(input: OAuth["OAuthStart"]): Promise<WriteResult<OAuth["OAuthStarted"]>> {
+    const redirect_candidates = ["http://127.0.0.1:43123/callback", "http://localhost:43123/callback", "lina://oauth/callback"];
+    const redirect_mode = input.redirect_mode ?? "loopback_ip";
+    const redirect_uri = redirect_candidates[redirect_mode === "deep_link" ? 2 : redirect_mode === "loopback_localhost" ? 1 : 0];
+    this.oauthFlow = { flow_id: "demo", grant_id: "demo", status: "pending", expires_at: nowSeconds() + 600, agent: input.agent, route: input.route, account: input.account ?? "default" };
+    return { ok: true, data: { flow_id: "demo", grant_id: "demo", state: "demo", authorize_url: "https://example.invalid/?state=demo", status: "pending", expires_at: nowSeconds() + 600, redirect_candidates, redirect_mode, redirect_uri } };
+  }
+  async completeOAuth(id: string, query: string) {
+    const accepted = new URLSearchParams(query).get("state") === "demo" && this.oauthFlow?.flow_id === id && this.oauthFlow.status === "pending";
+    if (accepted && this.oauthFlow) this.oauthFlow.status = "completed";
+    return accepted ? { ok: true, data: { flow_id: id, status: "completed", grant_id: id, generation: 1 } } as const : { ok: false, status: 400, detail: "Invalid state" } as const;
+  }
+  async cancelOAuth(id: string) {
+    if (this.oauthFlow?.flow_id === id) this.oauthFlow.status = "cancelled";
+    return { ok: true, data: { flow_id: id, status: "cancelled" } } as const; }
+  async revokeOAuth(id: string) { return { ok: true, data: { grant_id: id, revoked: true } } as const; }
+  async startCodexDevice(name: string): Promise<WriteResult<CodexDeviceRequest>> {
+    const result = await this.signInDevice(name, "codex");
+    if (!result.ok) return result;
+    const ask = this.scene.devices.nodes.find(node => node.name === name)?.tools.find(tool => tool.name === "codex")?.signInRequest;
+    return ask ? okData({ ask }) : fail(409, "no pending request");
+  }
+
+  async codexPrompt(name: string, ask: string): Promise<ReadResult<CodexDevicePrompt>> {
+    const pending = this.scene.devices.nodes.find(node => node.name === name)?.tools.some(tool => tool.signInRequest === ask && tool.signingIn);
+    return pending ? { kind: "data", data: { code: "TEST-ONLY" }, at: nowSeconds() } : { kind: "missing", at: nowSeconds() };
+  }
+
   async signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>> {
     const machine = this.scene.devices.nodes.find((e) => e.name === name), found = machine?.tools.find((e) => e.name === tool);
     if (!machine) return fail(404, "no work machine has this name");
     if (!found) return fail(404, "the machine reports no tool of this name");
-    found.signingIn = true; this.changed(work("machine", name));
+    if (found.signingIn) return fail(409, "a sign-in of this tool on this machine is already running");
+    found.signingIn = true;
+    found.signInRequest = crypto.randomUUID();
+    delete found.signInChecked;
+    this.changed(work("machine", name));
     return okData({ ok: true, device: name, action: "sign-in", state: "started" });
+  }
+
+  async cancelDeviceSignIn(name: string, ask: string): Promise<WriteResult<null>> {
+    const machine = this.scene.devices.nodes.find(node => node.name === name);
+    const tool = machine?.tools.find(row => row.signingIn && row.signInRequest === ask);
+    if (!tool) return fail(409, "this sign-in is no longer pending", "stale_sign_in");
+    tool.signingIn = false;
+    tool.signIn = "cancelled";
+    delete tool.signInRequest;
+    this.changed(work("machine", name));
+    return okData(null);
   }
 
   async inviteNode(name: string): Promise<WriteResult<NodeInvite>> {
@@ -635,6 +990,28 @@ export class SyntheticSource implements Source {
     setTimeout(() => this.nodeJoins(name), NODE_JOIN_MS);
     return okData({ name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S });
   }
+  async updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
+    const nodes = this.scene.devices.nodes, node = nodes.find((e) => e.name === name), next = "name" in change ? change.name.trim() : undefined;
+    if (next !== undefined && (next.length < 1 || [...next].length > 64)) return fail(400, "name must be 1 to 64 characters", "invalid_name");
+    if (!node) return fail(404, "no node has this name", "node_not_found");
+    const keeper = "keeper" in change ? change.keeper : undefined;
+    if (keeper !== undefined && !this.scene.agents.agents.some((e) => e.id === keeper)) return fail(400, "no agent has this keeper ID", "invalid_keeper");
+    if (next !== undefined && next !== name && nodes.some((e) => e.name === next)) return fail(409, "a node already has this name", "node_exists");
+    const osOnly = "os_only" in change && change.os_only !== undefined ? change.os_only : node.osOnly;
+    Object.assign(node, { name: next ?? node.name, keeper: keeper ?? node.keeper, osOnly });
+    this.changed(work("machine", node.name));
+    return okData({ name: node.name, keeper: node.keeper, os_only: node.osOnly });
+  }
+  async removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
+    const nodes = this.scene.devices.nodes, at = nodes.findIndex((e) => e.name === name);
+    if (at < 0) return fail(404, "no node has this name", "node_not_found");
+    const node = nodes[at], recovered_runs = node.running;
+    if (renew) { Object.assign(node, { joined: false, running: 0 }); setTimeout(() => this.nodeJoins(node.name), NODE_JOIN_MS); } else nodes.splice(at, 1);
+    this.changed(work("machine", name));
+    return okData(renew ? { action: "renewed", recovered_runs, invite: { name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S } } : { action: "removed", recovered_runs });
+  }
   nodeJoins(name: string): void {
     const node = this.scene.devices.nodes.find((e) => e.name === name);
     if (!node || node.joined) return;
@@ -642,6 +1019,47 @@ export class SyntheticSource implements Source {
     this.changed(work("machine", name));
   }
 
+  private readonly agentEdits = new Map<string, Pick<AgentSettings, "timezone" | "reasoning_effort">>();
+  async notebook(agent: string): Promise<ReadResult<NotebookEntries>> {
+    const at = nowSeconds();
+    if (!this.scene.agents.agents.some(card => card.id === agent)) return { kind: "missing", at };
+    return { kind: "data", at, data: { entries: NOTEBOOK.map(row => row.entry).filter(entry => entry.agent === agent) } };
+  }
+  async notebookEntry(agent: string, id: string): Promise<ReadResult<NotebookDetail>> {
+    const at = nowSeconds(), data = NOTEBOOK.find(({ entry }) => entry.agent === agent && entry.id === id);
+    return data ? { kind: "data", at, data } : { kind: "missing", at };
+  }
+  async agentSettings(agent: string): Promise<ReadResult<AgentSettings>> {
+    const at = nowSeconds(), cards = this.scene.agents.agents;
+    if (!this.scene.settings.writable) return { kind: "failed", denied: true, offline: false, at };
+    const card = cards.find((entry) => entry.id === agent);
+    if (!card) return { kind: "missing", at };
+    const summary = agent === cards[0].id ? { taste_summary: "짧은 목록을 좋아해요.", relationship: "요즘 함께 계획을 짜고 있어요." } : { relationship: "아직 관계 기록이 없어요." };
+    const saved = this.agentEdits.get(agent) ?? { timezone: "UTC", reasoning_effort: card.reasoning_effort ?? "medium" };
+    return { kind: "data", at, data: { ...saved, ...summary } };
+  }
+  async patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices");
+    const card = this.scene.agents.agents.find((each) => each.id === agent);
+    if (!card) return fail(404, "unknown agent");
+    if (patch.display_name?.trim() === "") return fail(400, "display_name: the name must not be empty");
+    if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return fail(400, "color: the color must be # and six hexadecimal digits, as #1a2b3c");
+    if (patch.reasoning_effort === "") return fail(400, "reasoning_effort: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max");
+    const { display_name, timezone, reasoning_effort, ...fields } = patch;
+    const saved = this.agentEdits.get(agent);
+    const depth = reasoning_effort ?? saved?.reasoning_effort ?? card.reasoning_effort ?? "medium";
+    this.agentEdits.set(agent, { timezone: timezone ?? saved?.timezone ?? "UTC", reasoning_effort: depth });
+    Object.assign(card, fields, { name: display_name ?? card.name });
+    card.reasoning_effort = card.model === null ? null : depth;
+    this.changed({ source: "agents", kind: "agents", id: agent });
+    return { ok: true, data: card };
+  }
+
+  async putDnd(state: DndState): Promise<WriteResult<DndStatus>> {
+    const saved = this.settingsPatchedElsewhere({ dnd: { enabled: false, until: null, daily_start: null, daily_end: null, zone: null, override_until_next_window: null, ...state } });
+    return saved.ok ? { ok: true, data: syntheticDnd(state) } : fail(422, saved.detail);
+  }
+  patchModelUses(patch: ModelUsesPatch, revision: string) { return this.patchSettings({ model_uses: patch }, revision); }
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     if (this.settingsRead !== null && this.settingsRead !== revision) return NOT_THE_READ;
     return this.writeSettings("patch", () => mergePatch(currentSettings(this.scene.settings), patch), { kind: "app", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.device });

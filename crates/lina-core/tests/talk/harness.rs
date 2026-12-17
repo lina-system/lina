@@ -21,7 +21,8 @@ pub struct Frame {
 
 type P<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-pub const NO_EMBEDDINGS: &str = "missing: magpie returned HTTP 404: no embeddings";
+pub const NO_EMBEDDINGS: &str =
+    "missing: HTTP 404: the provider refused the request; its message of 13 characters is not kept";
 pub const WAIT: Duration = Duration::from_secs(90);
 pub const CARD: &str = "This call did not run: it needs the person's yes.";
 pub const CARD_FULL: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer comes as a new message. Do not ask again, and do not try another way to the same end. End the turn now.";
@@ -516,8 +517,10 @@ pub fn heard(msg: &Value, content: &Value) -> String {
     n.trim_end_matches('\n').to_owned()
 }
 
+/// The ledger's usage of a reply that reported its prompt and output tokens and no cache counts: those are missing,
+/// not zero.
 pub fn counted(p: u64, c: u64) -> Value {
-    json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c, "prompt_tokens_details": {"cached_tokens": 0}})
+    json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c, "missing_tokens": ["cache_read", "cache_write"]})
 }
 pub fn usage(p: u64, c: u64) -> Value {
     json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c})
@@ -644,8 +647,18 @@ pub fn bash(id: &str, cmd: &str) -> Reply {
 pub fn too_long_reply() -> Reply {
     Reply::Status(400, r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#.into())
 }
+/// Answers the extract refiner's request for a read source with no facts, so it takes no reply of a turn.
+pub fn source_facts(req: &Request) -> Option<Reply> {
+    let session = req.headers.get("session-id")?;
+    session.strip_prefix("source:")?.parse::<i64>().ok()?;
+    Some(says(r#"{"facts":[]}"#))
+}
+pub fn scripted_turns(replies: Vec<Reply>) -> Magpie {
+    Magpie::start_with_background(replies, source_facts)
+}
+
 pub fn run(db: &Database, replies: Vec<Reply>) -> (Magpie, Core) {
-    let m = Magpie::start(replies);
+    let m = scripted_turns(replies);
     let core = Core::start(db, &m);
     (m, core)
 }

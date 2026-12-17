@@ -12,7 +12,7 @@ import {
 	resolveTelemetry,
 	type StreamFn,
 	type ThinkingLevel,
-} from "@oh-my-pi/pi-agent-core";
+} from "@lina-engine/agent-core";
 import type {
 	AssistantMessageEventStream,
 	Context,
@@ -25,25 +25,25 @@ import type {
 	ServiceTierByFamily,
 	SimpleStreamOptions,
 	TextContent,
-} from "@oh-my-pi/pi-ai";
-import { getCustomApi } from "@oh-my-pi/pi-ai/api-registry";
-import { resolveApiKeyOnce, withRequestServiceTier } from "@oh-my-pi/pi-ai/auth-retry";
-import type { Dialect } from "@oh-my-pi/pi-ai/dialect";
-import { isJudgmentApi } from "@oh-my-pi/pi-ai/judgment";
-import { getProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
-import { anthropicHostRunsTool } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { withCredentialRedaction } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
-import { serviceTierFamily } from "@oh-my-pi/pi-ai/types";
-import { syncOpenAIResponsesHistoryTexts } from "@oh-my-pi/pi-ai/utils";
-import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import { $env, discoversFromDisk, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
-import { getAgentDir, getModelDbPath, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
-import * as logger from "@oh-my-pi/pi-utils/logger";
-import * as postmortem from "@oh-my-pi/pi-utils/postmortem";
-import * as prompt from "@oh-my-pi/pi-utils/prompt";
-import { Snowflake } from "@oh-my-pi/pi-utils/snowflake";
-import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/ai";
+import { getCustomApi } from "@lina-engine/ai/api-registry";
+import { resolveApiKeyOnce, withRequestServiceTier } from "@lina-engine/ai/auth-retry";
+import type { Dialect } from "@lina-engine/ai/dialect";
+import { isJudgmentApi } from "@lina-engine/ai/judgment";
+import { getProviderHooks } from "@lina-engine/ai/provider-hooks";
+import { anthropicHostRunsTool } from "@lina-engine/ai/providers/anthropic";
+import { withCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
+import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
+import { serviceTierFamily } from "@lina-engine/ai/types";
+import { syncOpenAIResponsesHistoryTexts } from "@lina-engine/ai/utils";
+import { FALLBACK_DIALECT, preferredDialect } from "@lina-engine/catalog/identity";
+import { $env, discoversFromDisk, isInteractiveHost } from "@lina-engine/utils/env";
+import { getAgentDir, getModelDbPath, getProjectDir } from "@lina-engine/utils/dirs";
+import * as logger from "@lina-engine/utils/logger";
+import * as postmortem from "@lina-engine/utils/postmortem";
+import * as prompt from "@lina-engine/utils/prompt";
+import { Snowflake } from "@lina-engine/utils/snowflake";
+import { INTENT_FIELD } from "@lina-engine/wire";
 import { AsyncJobManager, type AsyncJobManagerApi } from "./async";
 import { loadCapability, reset as resetCapabilities } from "./capability";
 import {
@@ -180,7 +180,9 @@ import {
 	obfuscateProviderContext,
 	obfuscateToolResult,
 	obfuscateToolArguments,
+	replaceToolCallStrings,
 	type SecretObfuscator,
+	toolCallStrings,
 } from "./secrets";
 import {
 	AgentSession,
@@ -514,6 +516,7 @@ function applyMCPEnvironment(result: { exaApiKeys: string[] }): void {
 
 // Types
 export interface CreateAgentSessionOptions {
+	onCommandStarted?: ToolSession["onCommandStarted"];
 	/** Working directory for project-local discovery. Default: getProjectDir() */
 	cwd?: string;
 	/** Additional workspace directories beyond cwd (multi-root), absolute or cwd-relative. */
@@ -1505,8 +1508,8 @@ export const DISKLESS_SESSION_OPTIONS = {
  * const { session } = await createAgentSession();
  *
  * // With explicit model
- * import { ThinkingLevel } from '@oh-my-pi/pi-agent-core';
- * import { getBundledModel } from '@oh-my-pi/pi-catalog/models';
+ * import { ThinkingLevel } from '@lina-engine/agent-core';
+ * import { getBundledModel } from '@lina-engine/catalog/models';
  * const { session } = await createAgentSession({
  *   model: getBundledModel('anthropic', 'claude-opus-4-5'),
  *   thinkingLevel: ThinkingLevel.High,
@@ -2233,6 +2236,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			}
 		};
 		const toolSession: ToolSession = {
+			onCommandStarted: options.onCommandStarted,
 			get cwd() {
 				return sessionManager.getCwd();
 			},
@@ -2524,7 +2528,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							// final snapshot so that turn's prompt carries their instructions too.
 							await deferredMCPManager.waitForStartup(MCP_DISCOVERY_TURN_WAIT_MS);
 							if (liveSession.isDisposed) return;
-							await liveSession.refreshMCPTools(deferredMCPManager.getTools());
+							await liveSession.refreshMCPTools(
+								deferredMCPManager.getTools(),
+								deferredMCPManager.getWithdrawnToolNames(),
+							);
 						} catch (error) {
 							logger.error("MCP tool load failed", {
 								path: ".mcp.json",
@@ -3494,6 +3501,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			: (options.mcpTools ?? []).filter(tool => !explicitCustomToolNames.has(tool.name));
 		initialMcpManagerTools.push(...sdkMcpTools);
 		const sdkCustomTools = [...sdkMcpTools, ...explicitCustomTools];
+		const catalog = options.hostedSubagents?.toolCatalog?.(sdkCustomTools);
+		if (catalog) sdkCustomTools.push(catalog.search);
 		const sdkCustomToolNames = new Set(sdkCustomTools.map(tool => tool.name));
 		const allCustomTools = [
 			...registeredTools,
@@ -4132,6 +4141,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		const createTransformProviderContext = (journal?: DateCwdReminderJournal) => {
 			const dateCwdReminder = new DateCwdReminderInjector(journal);
 			return async (context: Context, transformModel: Model, _signal?: AbortSignal): Promise<Context> => {
+				if (catalog && context.tools) context = { ...context, tools: catalog.toolsForRequest(context.tools) };
 				// First, so the obfuscator also redacts secrets a description read off an image.
 				let transformed = await imageDescriptions.transform(context, transformModel, _signal);
 				transformed = obfuscateProviderContext(secrets.obfuscator, transformed);
@@ -4459,6 +4469,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// Recovery only fires on turns without tool calls and appends a new one,
 			// so streamed calls (and their speculation sessions) are never rewritten.
 			transformAssistantMessagePreservesToolCalls: true,
+			redactToolCalls: async message => {
+				const strings = toolCallStrings(message);
+				if (strings.length === 0) return;
+				const replaced = await session?.extensionRunner?.emitToolCallStrings(strings);
+				if (replaced)
+					replaceToolCallStrings(message, new Map(strings.map((text, index) => [text, replaced[index]!])));
+			},
 			resolveFallbackTool: resolveToolCommandTool,
 			suggestFallbackToolNames: suggestToolCommandNames,
 			intentTracing: intentTracingActive(settings),
@@ -5170,7 +5187,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			const ownedManager = ownedMcpManager;
 			ownedMcpManager.setOnToolsChanged(async tools => {
 				try {
-					await session.refreshMCPTools(tools);
+					await session.refreshMCPTools(tools, ownedManager.getWithdrawnToolNames());
 				} catch (error) {
 					logger.warn("MCP tool refresh failed", {
 						error: error instanceof Error ? error.message : String(error),
@@ -5248,7 +5265,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				if (owningSession.isDisposed) return;
 				await ownedMCPManager.reconcileProjectConfig(enabled);
 				if (owningSession.isDisposed) return;
-				await owningSession.refreshMCPTools(ownedMCPManager.getTools());
+				await owningSession.refreshMCPTools(ownedMCPManager.getTools(), ownedMCPManager.getWithdrawnToolNames());
 			});
 		}
 

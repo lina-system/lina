@@ -1,5 +1,7 @@
 //! `lina-mock-magpie <script.json> | --play`: CLI mock magpie server (docs/core/mock.md).
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,6 +32,9 @@ enum Step {
         parts: Vec<Piece>,
         #[serde(default)]
         usage: Option<Value>,
+        /// The model every chunk names; none names one without it.
+        #[serde(default)]
+        model: Option<String>,
     },
     Hold(Vec<String>),
     Cut,
@@ -65,12 +70,20 @@ impl Step {
                 body,
                 headers,
             } => Reply::Headed(status, headers.into_iter().collect(), body),
-            Step::Parts { parts, usage } => {
+            Step::Parts {
+                parts,
+                usage,
+                model,
+            } => {
                 let one = |(i, p)| match p {
                     Piece::Text(t) => Part::Text(t),
                     Piece::Call(c) => Part::Call(id(i), c.name, c.arguments),
                 };
-                Reply::Mixed(parts.into_iter().enumerate().map(one).collect(), usage)
+                let parts = parts.into_iter().enumerate().map(one).collect();
+                match model {
+                    Some(model) => Reply::Named(model, parts, usage),
+                    None => Reply::Mixed(parts, usage),
+                }
             }
             Step::Hold(c) => Reply::Hold(c),
             Step::Cut => started(path),

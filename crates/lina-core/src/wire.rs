@@ -3,6 +3,7 @@
 //! the lines of conversations from before the engine, and the MCP servers a turn is given.
 
 pub mod before;
+pub(crate) mod engines;
 pub mod frame;
 pub mod kept;
 pub mod landlock;
@@ -10,3 +11,4 @@ pub mod lines;
 pub mod pump;
 pub mod servers;
 pub mod session;
+pub mod worker;

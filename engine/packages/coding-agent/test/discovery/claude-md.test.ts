@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type ContextFile, contextFileCapability } from "@oh-my-pi/pi-coding-agent/capability/context-file";
-import { loadCapability } from "@oh-my-pi/pi-coding-agent/discovery";
-import { loadClaudeMd } from "@oh-my-pi/pi-coding-agent/discovery/claude-md";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { type ContextFile, contextFileCapability } from "@lina-engine/coding-agent/capability/context-file";
+import { loadCapability } from "@lina-engine/coding-agent/discovery";
+import { loadClaudeMd } from "@lina-engine/coding-agent/discovery/claude-md";
+import { TempDir } from "@lina-engine/utils";
 import { writeFiles } from "../helpers/tcodingagen30-discovery-context";
 
 describe("standalone CLAUDE.md discovery", () => {

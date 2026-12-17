@@ -1,11 +1,22 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod act;
+pub(super) mod check;
+mod kept;
+pub(super) mod live;
+mod model;
+mod named;
+mod probe;
+mod usage;
+
+pub(super) use model::settling as requests_settling;
+
 use std::path::Path as FsPath;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
-use axum::extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, State};
+use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
@@ -18,16 +29,20 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::activity::{self, Append, Line};
+use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
-use crate::goals::run_skills::{self, Folder, Skills};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
+use crate::goals::run_skills::{Folder, Skills};
+use crate::goals::worker::{self, Engine, Worker};
+use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunAnswer, RunId, Wait, guidance};
 use crate::large_files::Pointer;
+use crate::nodes::outbound::{self, Origin};
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
 use crate::skills;
-use crate::store::{self, Store, StoreError, Transaction};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
 const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
 /// Under the node's 30s request timeout so the node gets the poll's answer before giving up.
@@ -40,6 +55,10 @@ const AGENT: &str = "SELECT goals.agent FROM goals.runs AS runs
     JOIN goals.tasks USING (task_id) JOIN goals.goals AS goals USING (goal_id) WHERE runs.run_id = $1";
 const KIND: &str =
     "SELECT t.kind FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+use goals::runtime::KIT_CHANGED;
+/// Whether a run that waited at a usage limit read its kit at another version than `$2` before it stopped.
+const KIT_MOVED: &str = "SELECT EXISTS (SELECT FROM memory.reads m JOIN goals.runs r USING (run_id)
+    WHERE m.run_id = $1 AND m.via = 'skill' AND m.skill_version <> $2 AND r.pin IS NOT NULL)";
 
 #[derive(Deserialize)]
 struct Join {
@@ -53,8 +72,32 @@ struct Joined {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum RequestPoll {
+    CheckoutFailed {
+        checkout_failed: Held,
+    },
+    Start {
+        start: goals::runtime::Start,
+    },
+    Release {
+        release: Held,
+        #[serde(default)]
+        not_handed: bool,
+    },
+    Regular(Poll),
+}
+
+#[derive(Deserialize)]
 struct Poll {
-    room: u32,
+    build: Option<String>,
+    #[serde(default)]
+    accepts_sign_in: bool,
+    #[serde(default)]
+    accepts_device_sign_in: bool,
+    room: Option<u32>,
+    #[serde(default, deserialize_with = "present_live")]
+    live: Option<live::Live>,
     #[serde(default)]
     free_gpus: Vec<u32>,
     tools: Vec<String>,
@@ -62,6 +105,10 @@ struct Poll {
     facts: nodes::Facts,
     #[serde(default)]
     failing: Vec<nodes::FailingTool>,
+}
+
+fn present_live<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<live::Live>, D::Error> {
+    live::Live::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -72,36 +119,95 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    prepare: Option<serde_json::Value>,
+    protected: goals::runtime::ProtectedVersions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in: Option<nodes::SignIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_sign_ins: Option<Vec<Uuid>>,
     run: Option<Given>,
     stop: Vec<Uuid>,
     notes: Vec<Note>,
     lease: f64,
+    /// Left out when the owner asked no probe, so the answer to every other poll stays as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<nodes::GivenProbe>,
 }
 
 #[derive(Serialize)]
 struct Note {
     run: Uuid,
     words: String,
+    /// The receipt of the version of the person's answer this note carries (lina#1058); the end report gives it back
+    /// in `read` once the run took the note in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<Uuid>,
+    /// The answer the note hands, which the node writes to the run's answers file before it hands the note (lina#573).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answered: Option<RunAnswer>,
 }
 
 #[derive(Serialize)]
 struct Given {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<goals::resume::Assignment>,
+    #[serde(skip)]
+    original_input: String,
+    #[serde(skip)]
+    branch_start: Option<String>,
     run: Uuid,
     claim: Uuid,
+    supports_command_until: bool,
+    supports_end_report: bool,
+    activity_after: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity_usage: Option<serde_json::Value>,
     task: Uuid,
+    goal: Uuid,
     tool: Option<String>,
     /// Stored brief plus kind rules, added here so the record keeps only what the session/driver wrote.
     brief: String,
+    /// The person's answers on the task, apart from the brief: the node writes them to the run's answers file
+    /// (lina#573).
+    answers: Vec<RunAnswer>,
     repo: Option<String>,
     base: Option<String>,
     skills: Option<Skills>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<Worker>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine: Option<Engine>,
     after: Vec<AfterFile>,
     #[serde(skip)]
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    branch: Option<String>,
+    branch_pushed: bool,
+    branch_at: Option<String>,
+    /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
+    /// Left out when nothing was allowed, so a node that does not read it holds the run to its folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write: Option<String>,
+    /// The outbound destination list the node's gate holds this run to (lina#619).
+    outbound: outbound::Outbound,
 }
 
+#[derive(Deserialize)]
+struct SendAsked {
+    host: String,
+    size: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct SendAnswered {
+    answer: outbound::Answer,
+    reason: &'static str,
+}
+
+/// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
 #[derive(Serialize)]
 struct Handed {
     item: String,
@@ -110,28 +216,16 @@ struct Handed {
     value: String,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Cause {
-    Exit,
-    Timeout,
-    Stopped,
-}
-
-impl Cause {
-    fn as_str(self) -> &'static str {
-        match self {
-            Cause::Exit => "exit",
-            Cause::Timeout => "timeout",
-            Cause::Stopped => "stopped",
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Report {
+    checkpoint: Option<goals::resume::Save>,
+    resume_error: Option<goals::resume::Failure>,
     claim: Uuid,
+    #[serde(default)]
+    checks: bool,
     cause: Cause,
+    #[serde(default)]
+    incomplete_checkout: bool,
     exit_code: Option<i32>,
     result: Option<String>,
     head: Option<String>,
@@ -141,6 +235,10 @@ struct Report {
     leak: Option<Leak>,
     #[serde(default)]
     line: Option<String>,
+    /// The receipts of the answer notes the run took in (lina#1058).
+    #[serde(default)]
+    read: Vec<Uuid>,
+    resources: Option<goals::check::record::RunUsage>,
 }
 
 #[derive(Deserialize)]
@@ -169,13 +267,7 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
     let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
     tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
         .await?;
-    let role: String = tx
-        .query_one(
-            "SELECT role FROM world.agents WHERE agent_id = $1",
-            &[&agent],
-        )
-        .await?
-        .get(0);
+    let role = crate::world::agent::current_role(tx).await?;
     tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
         .await?;
     Ok(role)
@@ -194,11 +286,14 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .into_iter()
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
+        if run.resumes {
+            goals::run_unjoined(tx, run.run, KIT_CHANGED).await?;
+            continue;
+        }
         let role = agent_role(tx, run.run.0).await?;
         let joined = folder
-            .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
-            .map_err(|error| error.to_string())
-            .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
+            .requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref())
+            .map(|needs| needs.with_metadata_from(&run.needs));
         match joined {
             Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
             Err(refusal) => {
@@ -213,21 +308,88 @@ async fn give(
     tx: &Transaction<'_>,
     home: &FsPath,
     folder: Option<&Folder>,
+    files: Option<String>,
     mut claimed: Claimed,
 ) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
     let entries = std::mem::take(&mut claimed.secrets);
-    let skills = if claimed.skills.is_empty() {
-        None
+    // Before any vault read: no value is resolved for a run that cannot be given it.
+    if let Some(entry) = entries.iter().find(|e| e.file) {
+        let cause = secrets::in_a_file(&entry.item, &entry.env);
+        goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+        return Ok(None);
+    }
+    let task = if claimed.repo.is_some() {
+        guidance::Task::Code
     } else {
-        let role = agent_role(tx, claimed.run.0).await?;
-        let may_start = |_: &str, text: &str| skills::role_may_start(text, &role);
+        guidance::Task::Other
+    };
+    let engine = claimed.tool.as_deref() == Some(goals::node_tools::ENGINE);
+    let shell = claimed.tool.as_deref() == Some(goals::node_tools::SHELL);
+    let shell_script = shell.then(|| goals::shell_script(&claimed.task_brief, &claimed.brief));
+    if let Some(script) = shell_script
+        && let Err(why) = permissions::policy::check_shell_command(script)
+    {
+        goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("shell: {why}")).await?;
+        return Ok(None);
+    }
+    let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let preview = super::preview::asked(tx, claimed.task.0).await?;
+    let agent: String = tx.query_one(AGENT, &[&claimed.run.0]).await?.get(0);
+    let (brief, rule_receipts) = if let Some(script) = shell_script {
+        (script.to_owned(), Vec::new())
+    } else {
+        let handoff = Handoff::of(tx, claimed.task).await?.brief();
+        let agent_id = AgentId::new(agent.clone());
+        tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+            .await?;
+        let (rules_section, rule_receipts) =
+            crate::memory::briefing::rules_with_receipts(tx, &agent_id).await?;
+        tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+            .await?;
+        let rules_block = if rules_section.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{rules_section}")
+        };
+        // Only a worker engine run keeps and sends a progress file and declares its acts, so only it reads them back.
+        let resumed = if engine {
+            goals::progress::resume_note(tx, claimed.task, claimed.run).await?
+        } else {
+            None
+        };
+        let resumed = resumed.map(|note| note + "\n\n").unwrap_or_default();
+        let brief = resumed
+            + &handoff
+            + "\n\n"
+            + &claimed.brief
+            + &rules_block
+            + &guidance::rules(task, engine)
+            + &after_note(&after_rows);
+        (brief, rule_receipts)
+    };
+    let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
+        (None, None)
+    } else {
+        let role = if engine {
+            None
+        } else {
+            Some(agent_role(tx, claimed.run.0).await?)
+        };
+        let gather = |folder: &Folder| match &role {
+            Some(role) => folder
+                .gather(&claimed.skills, |_, text| {
+                    skills::role_may_start(text, role)
+                })
+                .map(|s| (Some(s), None)),
+            None => worker::kit(folder, task, &claimed.skills)
+                .map(|kit| (None, Some(Worker::new(brief.clone(), kit)))),
+        };
         let gathered = match folder {
-            Some(folder) => folder.gather(&claimed.skills, may_start),
-            None => Folder::read(&home.join("skills"))
-                .and_then(|f| f.gather(&claimed.skills, may_start)),
+            Some(f) => gather(f),
+            None => Folder::read(&home.join("skills")).and_then(|f| gather(&f)),
         };
         match gathered {
-            Ok(skills) => Some(skills),
+            Ok(delivery) => delivery,
             Err(error) => {
                 goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {error}"))
                     .await?;
@@ -235,18 +397,76 @@ async fn give(
             }
         }
     };
-    let task = if claimed.repo.is_some() {
-        guidance::Task::Code
-    } else {
-        guidance::Task::Other
-    };
-    let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    if let Some(kit) = worker.as_ref().map(|w| &w.kit) {
+        tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+            .await?;
+        let moved: bool = tx
+            .query_one(KIT_MOVED, &[&claimed.run.0, &kit.version])
+            .await?
+            .get(0);
+        tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+            .await?;
+        if moved {
+            goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
+            return Ok(None);
+        }
+    }
+    let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
+    if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
+        tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+            .await?;
+        crate::memory::reads::record_rules(
+            tx,
+            crate::memory::reads::Target::Run(claimed.run.0),
+            &rule_receipts,
+        )
+        .await?;
+        if let Some(kit) = run_skills {
+            for skill in &kit.skills {
+                crate::memory::reads::record_skill(
+                    tx,
+                    crate::memory::reads::Target::Run(claimed.run.0),
+                    &skill.name,
+                    &kit.version,
+                )
+                .await?;
+            }
+        }
+        tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+            .await?;
+    }
+    let activity_after = activity::cursor(tx, claimed.run).await?;
+    let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
+    let hosts: Vec<String> = crate::kits::bundled()
+        .iter()
+        .find(|kit| kit.kind.as_str() == kind)
+        .map(|kit| {
+            kit.outbound
+                .iter()
+                .map(|host| host.as_str().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
     let given = Given {
+        original_input: goals::resume::hash(claimed.brief.as_bytes()),
+        checkpoint: None,
         run: claimed.run.0,
         claim: claimed.claim.0,
+        supports_command_until: true,
+        supports_end_report: true,
+        activity_after,
+        activity_usage: if activity_after > 0 {
+            Some(activity::usage(tx, claimed.run).await?)
+        } else {
+            None
+        },
         task: claimed.task.0,
+        goal: claimed.goal.0,
         tool: claimed.tool,
-        brief: claimed.brief + &guidance::rules(task) + &after_note(&after_rows),
+        brief,
+        answers: claimed.answers,
+        worker,
+        engine: None,
         repo: claimed.repo,
         base: claimed.base,
         skills,
@@ -254,6 +474,17 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        branch: claimed.branch,
+        branch_pushed: claimed.branch_pushed,
+        branch_at: claimed.branch_at,
+        branch_start: claimed.branch_start,
+        preview,
+        write: claimed.write,
+        outbound: outbound::Outbound {
+            model: None,
+            files,
+            hosts,
+        },
     };
     Ok(Some((given, entries)))
 }
@@ -313,7 +544,7 @@ async fn handed(
         .map(|(entry, used)| Handed {
             item: entry.item.clone(),
             env: entry.env.clone(),
-            file: entry.file,
+            file: false,
             value: STANDARD.encode(used.value.open()),
         })
         .collect();
@@ -341,10 +572,12 @@ async fn unread(
     let until = SystemTime::now() + SECRETS_WAIT;
     match error {
         SecretsError::Away(line) => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {line}")).await?;
+            let cause = format!("secrets: {line}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         error @ SecretsError::Off => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {error}")).await?;
+            let cause = format!("secrets: {error}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         SecretsError::Missing(title) => {
             goals::run_unstarted(
@@ -387,8 +620,18 @@ fn after_note(rows: &[AfterRow]) -> String {
     note
 }
 
-/// Reads after-files outside the claim transaction so forge network reads do not hold the goals lock.
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
+    if given.worker.is_some() {
+        match model::engine(app, given.run).await? {
+            Ok(engine) => given.engine = Some(engine),
+            Err(cause) => {
+                let (run, claim) = (RunId(given.run), Claim(given.claim));
+                app.shared(async |tx| goals::run_unstarted(tx, run, claim, &cause).await)
+                    .await?;
+                return Ok(None);
+            }
+        }
+    }
     let rows = std::mem::take(&mut given.after_rows);
     if rows.is_empty() {
         return Ok(Some(given));
@@ -456,6 +699,18 @@ async fn read_after(
 }
 
 fn recorded_cause(kind: &str, report: &Report) -> String {
+    if kind == "code"
+        && report.incomplete_checkout
+        && matches!(report.cause, Cause::Exit | Cause::Stopped)
+    {
+        return crate::goals::verify::code::INCOMPLETE_CHECKOUT.to_owned();
+    }
+    if matches!(
+        report.cause,
+        Cause::Authentication | Cause::Permission | Cause::MissingBinary
+    ) {
+        return report.cause.as_str().to_owned();
+    }
     let readable = report
         .result
         .as_deref()
@@ -498,15 +753,25 @@ pub(super) fn invalid_name() -> Refusal {
     )
 }
 
-pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
-        .route("/runs/{run}/end", post(end))
-        .route(
-            "/runs/{run}/artifacts/{*name}",
-            put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
-        )
+        .merge(kept::routes())
+        .route("/snapshots/next", post(next_snapshot))
+        .route("/snapshots/retention", post(snapshot_retention))
+        .route("/runs/{run}/activity", post(append_activity))
+        .merge(check::routes())
+        .route("/runs/{run}/read", post(worker_read))
+        .route("/runs/{run}/act", post(act::act))
+        .route("/runs/{run}/usage", post(usage::record))
+        .route("/runs/{run}/push", post(push))
+        .route("/runs/{run}/sends", post(send))
+        .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/sign-ins/{ask}/end", post(sign_in_end))
+        .route("/sign-ins/{ask}/prompt", post(prompt))
+        .route("/probes/{probe}/end", post(probe::end))
+        .merge(model::routes())
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -518,6 +783,14 @@ impl FromRef<Arc<App>> for Store {
     }
 }
 
+fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(unauthorized)
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for Machine
 where
     Store: FromRef<S>,
@@ -525,12 +798,7 @@ where
     type Rejection = Refusal;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Refusal> {
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(unauthorized)?;
+        let token = bearer(&parts.headers)?;
         let machine = Store::from_ref(state)
             .shared(async |tx| nodes::machine_by_token(tx, token).await)
             .await
@@ -540,8 +808,39 @@ where
     }
 }
 
+async fn snapshot_retention(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Json(inventory): Json<crate::permissions::keep::remote::Inventory>,
+) -> JsonRes<crate::permissions::keep::remote::Retention> {
+    app.shared(async |tx| {
+        crate::permissions::decision::retain_on_node(tx, machine.0, &inventory).await
+    })
+    .await
+    .map(Json)
+}
+
+async fn next_snapshot(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(reply): Json<Option<nodes::copies::Reply>>,
+) -> JsonRes<Option<nodes::copies::Request>> {
+    let token = bearer(&headers)?;
+    let next = app.services.store.copies.next(machine, reply).await;
+    if next.is_some()
+        && !app
+            .shared(async |tx| nodes::poll_authorized(tx, machine, token).await)
+            .await?
+    {
+        return Err(unauthorized());
+    }
+    Ok(Json(next))
+}
+
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     let token = mint();
+    let mut reports = app.reports.lock().await;
     let machine = app
         .shared(async |tx| nodes::machine_join(tx, &join.code, &token).await)
         .await?
@@ -552,26 +851,183 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
                 "the join code is unknown, used or past its time",
             )
         })?;
+    reports.forget(machine);
     Ok(Json(Joined {
         node: machine.0,
         token,
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prompt {
+    code: String,
+}
+async fn prompt(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Path(ask): Path<Uuid>,
+    body: Result<Json<Prompt>, axum::extract::rejection::JsonRejection>,
+) -> Res<StatusCode> {
+    let Json(Prompt { code }) = body
+        .ok()
+        .filter(|Json(p)| {
+            (4..=32).contains(&p.code.len())
+                && p.code
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        .ok_or_else(|| Refusal::bad_request("invalid_prompt", "invalid device prompt"))?;
+    let token = bearer(&headers)?;
+    let active = app
+        .shared(async |tx| {
+            if !nodes::poll_authorized(tx, machine, token).await? {
+                return Ok(None);
+            }
+            nodes::expire_sign_ins(tx, Some(machine)).await?;
+            Ok(Some(
+                nodes::active_sign_ins(tx, machine).await?.contains(&ask),
+            ))
+        })
+        .await?
+        .ok_or_else(unauthorized)?;
+    if !active || !app.prompts.publish(ask, code) {
+        return Err(Refusal::conflict(
+            "stale_sign_in",
+            "no pending device prompt",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn sign_in_end(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Path(ask): Path<Uuid>,
+    report: Result<Json<nodes::SignInReport>, axum::extract::rejection::JsonRejection>,
+) -> Res<StatusCode> {
+    let Json(report) = report.map_err(|_| {
+        Refusal::bad_request("invalid_sign_in", "send only a supported sign-in outcome")
+    })?;
+    let token = bearer(&headers)?;
+    let accepted = app
+        .shared(async |tx| {
+            if !nodes::poll_authorized(tx, machine, token).await? {
+                return Ok(None);
+            }
+            nodes::sign_in_end(tx, machine, ask, report.outcome)
+                .await
+                .map(Some)
+        })
+        .await?
+        .ok_or_else(unauthorized)?;
+    if !accepted {
+        return Err(Refusal::conflict(
+            "stale_sign_in",
+            "the sign-in is not open for this node",
+        ));
+    }
+    app.prompts.remove(ask);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn poll(
     State(app): AppState,
     Machine(machine): Machine,
-    Json(poll): Json<Poll>,
+    headers: HeaderMap,
+    Json(request): Json<RequestPoll>,
 ) -> JsonRes<Answer> {
-    let (stop, notes, run) = app
+    let token = bearer(&headers)?;
+    if let RequestPoll::Regular(poll) = &request {
+        match &poll.live {
+            Some(live) => live.validate()?,
+            None if poll.room.is_none() => {
+                return Err(Refusal::unprocessable(
+                    "missing_capacity",
+                    "Expected live or room.",
+                ));
+            }
+            None => (),
+        }
+    }
+    let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
+    let mut selection = None;
+    let mut reports = app.reports.lock().await;
+    let received = SystemTime::now();
+    let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
+            if !nodes::poll_authorized(tx, machine, token).await? {
+                return Ok(None);
+            }
+            let poll = match &request {
+                RequestPoll::Regular(poll) => poll,
+                RequestPoll::CheckoutFailed {
+                    checkout_failed: held,
+                } => {
+                    goals::runtime::checkout_failed(tx, held.run, held.claim, machine.0).await?;
+                    return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
+                }
+                RequestPoll::Release {
+                    release,
+                    not_handed,
+                } => {
+                    if *not_handed {
+                        goals::runtime::not_handed(tx, release.run, release.claim, machine.0)
+                            .await?;
+                    } else {
+                        goals::runtime::release(tx, release.run, release.claim, machine.0).await?;
+                    }
+                    return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
+                }
+                RequestPoll::Start { start } => {
+                    let folder = if let Some(kit) = &start.observed.kit {
+                        let folder = Folder::read(&app.services.home.join("skills")).ok();
+                        if folder.as_ref().map(|f| &f.version) != Some(kit) {
+                            goals::runtime::release(tx, start.run, start.claim, machine.0).await?;
+                            return Ok(Some((
+                                Vec::new(),
+                                Vec::new(),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                            )));
+                        }
+                        folder
+                    } else {
+                        None
+                    };
+                    let claimed = goals::runtime::accept(tx, machine.0, start).await?;
+                    let run = match claimed {
+                        Some(c) => {
+                            give(
+                                tx,
+                                &app.services.home,
+                                folder.as_ref(),
+                                app.large_files.machine_origin(),
+                                c,
+                            )
+                            .await?
+                        }
+                        None => None,
+                    };
+                    return Ok(Some((Vec::new(), Vec::new(), run, None, None, None, None)));
+                }
+            };
+            let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
-            nodes::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
+            nodes::machine_report(tx, machine, &poll.tools, &poll.facts, poll.live.is_none())
+                .await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
-                    kept.push(held.run);
+                    if goals::runtime::authorized(tx, machine.0, held.run, held.claim).await? {
+                        kept.push(held.run);
+                    }
                 } else {
                     stop.push(held.run);
                 }
@@ -579,108 +1035,417 @@ async fn poll(
             let notes = goals::run_notes_hand(tx, &kept)
                 .await?
                 .into_iter()
-                .map(|(run, words)| Note { run, words })
+                .map(|n| {
+                    let (answer, answered) = n.answer.unzip();
+                    Note {
+                        run: n.run,
+                        words: n.words,
+                        answer,
+                        answered,
+                    }
+                })
                 .collect();
             let (mut claimed, mut folder) = (None, None);
-            if poll.room > 0 && !poll.tools.is_empty() {
+            let build = poll.build.as_deref().unwrap_or_default();
+            if poll.live.is_none()
+                && poll.room.unwrap_or_default() > 0
+                && !poll.tools.is_empty()
+                && !build.is_empty()
+            {
                 let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
                 let read = rejoin(tx, &app.services.home).await?;
                 let allows_take = read.allows_take();
-                claimed = if allows_take {
-                    if let Read::Folder(read) = read {
-                        folder = Some(read);
-                    }
-                    goals::run_claim(tx, machine, tools, free, lease).await?
-                } else {
-                    goals::run_claim_without_skills(tx, machine, tools, free, lease).await?
-                };
+                if let Read::Folder(read) = read {
+                    folder = Some(read);
+                }
+                claimed = goals::claim_queued(
+                    tx,
+                    machine,
+                    tools,
+                    free,
+                    lease,
+                    None,
+                    goals::Availability {
+                        skills: allows_take,
+                        build,
+                    },
+                )
+                .await?;
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
-                if may_take(
-                    allows_take,
-                    claimed.is_some(),
-                    app.started.elapsed(),
-                    app.lease,
-                ) {
-                    claimed = goals::run_take(tx, machine, tools, free, app.hold, lease).await?;
+                if build == crate::VERSION
+                    && may_take(
+                        allows_take,
+                        claimed.is_some(),
+                        app.started.elapsed(),
+                        app.lease,
+                    )
+                {
+                    let mut contacts = reports.contacts();
+                    contacts.insert(machine.0, (received, false));
+                    claimed = goals::take_with_contacts(
+                        tx,
+                        machine,
+                        tools,
+                        free,
+                        app.hold,
+                        lease,
+                        Some(&contacts),
+                    )
+                    .await?;
                 }
             }
-            let run = match claimed {
-                Some(claimed) => give(tx, &app.services.home, folder.as_ref(), claimed).await?,
-                None => None,
+            let prepare = if let Some(ref c) = claimed
+                && let Some(entry) = c.secrets.iter().find(|entry| entry.file)
+            {
+                goals::run_unstarted(
+                    tx,
+                    c.run,
+                    c.claim,
+                    &secrets::in_a_file(&entry.item, &entry.env),
+                )
+                .await?;
+                None
+            } else if let Some(c) = claimed {
+                let needs_kit =
+                    c.tool.as_deref() == Some(goals::node_tools::ENGINE) || !c.skills.is_empty();
+                if needs_kit && folder.is_none() {
+                    folder = Folder::read(&app.services.home.join("skills")).ok();
+                }
+                let kit = folder
+                    .as_ref()
+                    .filter(|_| needs_kit)
+                    .map(|f| f.version.as_str());
+                goals::runtime::reserve(tx, &c, kit, build, machine.0).await?
+            } else {
+                None
             };
-            Ok((stop, notes, run))
+            let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
+            let mut active = nodes::active_sign_ins(tx, machine).await?;
+            if sign_in.is_none() {
+                selection = app.prompts.select(&active);
+            }
+            if let Some(selected) = &selection
+                && !supports_device
+            {
+                nodes::sign_in_end(tx, machine, selected.id, nodes::SignInOutcome::Failed).await?;
+                active.retain(|id| *id != selected.id);
+            }
+            let active_sign_ins = poll.accepts_sign_in.then_some(active);
+            Ok(Some((
+                stop,
+                notes,
+                None,
+                prepare,
+                probe,
+                sign_in,
+                active_sign_ins,
+            )))
         })
-        .await?;
+        .await?
+        .ok_or_else(unauthorized)?;
+    if let RequestPoll::Regular(poll) = request {
+        reports.record(machine, received, poll.live);
+    }
+    drop(reports);
+    if !supports_device && let Some(selected) = selection.take() {
+        app.prompts.remove(selected.id);
+    }
     let run = match run {
-        // After-files first: a run they fail receives no secrets and records no secret use.
         Some((given, entries)) => match fill(&app, given).await? {
             Some(given) => handed(&app, given, &entries).await?,
             None => None,
         },
         None => None,
     };
+    let mut run = run;
+    if let Some(given) = &mut run
+        && given.tool.as_deref() != Some(goals::node_tools::SHELL)
+    {
+        let source =
+            super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+        if let Some(worker) = &mut given.worker {
+            use goals::resume::{assign, hash};
+            let bundle = serde_json::json!([
+                worker.system_prompt,
+                worker.tools,
+                worker.kit,
+                worker.agents,
+                given.skills,
+                given
+                    .engine
+                    .as_ref()
+                    .map(|e| (&e.model, &e.effort, &e.subagents))
+            ]);
+            let inputs = serde_json::json!([
+                given.original_input,
+                given.task,
+                given.goal,
+                given.repo,
+                given.base,
+                given.branch,
+                given.branch_at.as_ref().or(given.branch_start.as_ref()),
+                given.after
+            ]);
+            let access = serde_json::json!({"write":given.write,"hosts":given.outbound.hosts});
+            let Some(original)=app.shared(async |tx|Ok(tx.query_opt("UPDATE goals.runs SET started_scope=coalesce(started_scope,$3) WHERE run_id=$1 AND claim=$2 AND start_accepted AND lease_until>clock_timestamp() RETURNING started_scope",&[&given.run,&given.claim,&access]).await?.map(|row|row.get::<_,serde_json::Value>(0)))).await? else {return Err(stale_claim())};
+            if original["write"] != access["write"] {
+                given.write = None;
+            }
+            given.outbound.hosts.retain(|h| {
+                original["hosts"]
+                    .as_array()
+                    .is_some_and(|hosts| hosts.iter().any(|v| v == h))
+            });
+            let scope = serde_json::json!([
+                original,
+                given.outbound.model,
+                given.outbound.files,
+                given
+                    .secrets
+                    .iter()
+                    .map(|s| (&s.item, &s.env))
+                    .collect::<Vec<_>>()
+            ]);
+            let pins = serde_json::json!({"input_digest":hash(inputs.to_string().as_bytes()),"bundle_digest":hash(bundle.to_string().as_bytes()),"source_refs":source,"scope_revision":hash(scope.to_string().as_bytes())});
+            given.checkpoint = app
+                .shared(async |tx| assign(tx, RunId(given.run), Claim(given.claim), &pins).await)
+                .await?;
+            if given.checkpoint.is_none() {
+                run = None;
+            } else {
+                let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+                    .date_naive();
+                worker.add_date(date);
+                worker.brief.clone_from(&given.brief);
+            }
+        }
+    }
+    if let Some(given) = &run
+        && !app
+            .shared(async |tx| {
+                goals::runtime::authorized(tx, machine.0, given.run, given.claim).await
+            })
+            .await?
+    {
+        run = None;
+    }
+    let protected = app
+        .shared(async |tx| goals::runtime::protected(tx).await)
+        .await
+        .unwrap_or_default();
+    let sign_in = match selection {
+        Some(selected) => selected.dispatch().map(|ask| nodes::SignIn {
+            ask,
+            tool: "codex".into(),
+            device: true,
+        }),
+        None => sign_in,
+    };
     Ok(Json(Answer {
+        prepare,
+        protected,
         run,
         stop,
         notes,
         lease: app.lease.as_secs_f64(),
+        probe,
+        sign_in,
+        active_sign_ins,
     }))
 }
 
-async fn end(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRequest {
+    claim: Uuid,
+    name: String,
+    args: serde_json::Value,
+}
+
+async fn worker_read(
     State(app): AppState,
-    Machine(_machine): Machine,
+    Machine(machine): Machine,
     Path(run): Path<Uuid>,
-    Json(report): Json<Report>,
-) -> Res<StatusCode> {
-    let ended = app
-        .shared(async |tx| {
-            let (run, claim) = (RunId(run), Claim(report.claim));
-            if let Some(leak) = &report.leak {
-                let cause = format!(
-                    "secrets: the value of \"{}\" was in {}",
-                    leak.item, leak.file
-                );
-                return goals::run_unstarted(tx, run, claim, &cause).await;
-            }
-            if let Some(until) = report.limit_until {
-                let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return goals::run_waits(tx, run, claim, until, "usage limit").await;
-            }
-            let kind = tx
-                .query_opt(KIND, &[&run.0])
-                .await?
-                .map(|r| r.get::<_, String>(0))
-                .unwrap_or_default();
-            let stored = recorded_cause(&kind, &report);
-            let end = End {
-                cause: &stored,
-                exit_code: report.exit_code,
-                result: report.result.as_deref(),
-                head: report.head.as_deref(),
-            };
-            goals::run_end(tx, run, claim, end).await
+    Json(request): Json<ReadRequest>,
+) -> JsonRes<serde_json::Value> {
+    let holder = || async {
+        app.shared(async |tx| {
+            let row = tx
+                .query_opt(
+                    concat!(
+                        "SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                 JOIN goals.goals g USING (goal_id)
+                 WHERE r.run_id = $1 AND r.claim = $2 AND r.node_id = $3 AND r.state = 'running'
+                   AND ",
+                        crate::goals::runtime::started!(),
+                        " AND r.lease_until > now() AND r.tool = 'lina-engine'"
+                    ),
+                    &[&run, &request.claim, &machine.0],
+                )
+                .await?;
+            Ok(row.map(|r| r.get::<_, String>(0)))
         })
-        .await?;
-    if !ended {
+        .await?
+        .ok_or_else(stale_claim)
+    };
+    let agent = holder().await?;
+    let result = crate::tools::worker_read(
+        &app.services,
+        &store::AgentId::new(&agent),
+        run,
+        &request.name,
+        &request.args,
+    )
+    .await
+    .ok_or_else(|| {
+        Refusal::bad_request("invalid_read", "Pass a worker read tool and its arguments.")
+    })?;
+    if holder().await? != agent {
         return Err(stale_claim());
     }
-    if report.limit_until.is_some() || report.leak.is_some() {
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    let store = app.services.store.clone();
-    tokio::spawn(async move {
-        if let Err(error) = verify::one(&store, RunId(run)).await {
-            store::report(&error);
+    Ok(Json(result))
+}
+
+/// Answers a node's gate about a send that is not listed for the run (lina#619). The gate waits
+/// on this request and treats no answer as refuse; a claim that no longer holds the run gets 409.
+async fn send(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    headers: HeaderMap,
+    Json(asked): Json<SendAsked>,
+) -> JsonRes<SendAnswered> {
+    let claim = header_claim(&headers)?;
+    let to = Origin::of(&asked.host).ok_or_else(|| {
+        Refusal::unprocessable("invalid_host", "the host is not an http or https origin")
+    })?;
+    let answered = app
+        .shared(async |tx| {
+            if !goals::runtime::authorized(tx, machine.0, run, claim.0).await?
+                || !goals::run_renew(tx, RunId(run), claim, app.lease).await?
+            {
+                return Ok(None);
+            }
+            let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
+            let agent = AgentId::new(agent);
+            permissions::send::decide(tx, &agent, run, &to.to_string(), asked.size)
+                .await
+                .map(Some)
+        })
+        .await?;
+    let (answer, reason) = answered.ok_or_else(stale_claim)?;
+    Ok(Json(SendAnswered { answer, reason }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityReport {
+    restored: Option<goals::resume::Restored>,
+    claim: Uuid,
+    lines: Vec<Line>,
+}
+
+async fn append_activity(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_activity",
+            "Expected consecutive activity lines for this run.",
+        )
+    };
+    let ActivityReport {
+        claim,
+        lines,
+        restored,
+    } = super::json_body(body).ok_or_else(invalid)?;
+    if let Some(ack) = restored {
+        if !lines.is_empty() {
+            return Err(invalid());
         }
-    });
-    Ok(StatusCode::NO_CONTENT)
+        return if app
+            .shared(async |tx| {
+                goals::resume::confirm(tx, RunId(run), machine.0, Claim(claim), &ack).await
+            })
+            .await?
+        {
+            Ok(StatusCode::NO_CONTENT)
+        } else {
+            Err(stale_claim())
+        };
+    }
+    if lines
+        .iter()
+        .any(|l| l.seq <= 0 || !(0..=253402300799).contains(&l.at))
+        || lines
+            .windows(2)
+            .any(|pair| pair[0].seq.checked_add(1) != Some(pair[1].seq))
+    {
+        return Err(invalid());
+    }
+    match app
+        .shared(async |tx| activity::append(tx, RunId(run), machine.0, Claim(claim), &lines).await)
+        .await?
+    {
+        Append::Accepted => {
+            app.activity.notify_one();
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Append::Stale => Err(stale_claim()),
+        Append::Invalid => Err(invalid()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Push {
+    claim: Uuid,
+    head: Option<String>,
+    #[serde(default)]
+    pushing: Option<String>,
+}
+
+/// Asked before each push of a run's branch with the commit it pushes, and after it with the commit origin is at
+/// (lina#600): 204 while the claim holds the running run and runs hold the branch, else 409 and the node does not push.
+/// The run of a hand-back asks first with the commit it found the person's branch at, which gives the branch back.
+async fn push(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(push): Json<Push>,
+) -> Res<StatusCode> {
+    if [&push.head, &push.pushing]
+        .into_iter()
+        .flatten()
+        .any(|h| !goals::branch::commit(h))
+    {
+        return Err(Refusal::unprocessable(
+            "invalid_head",
+            "head and pushing must be commit ids of 40 or 64 lowercase hex digits",
+        ));
+    }
+    let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());
+    let may = app
+        .shared(async |tx| {
+            if !goals::runtime::authorized(tx, machine.0, run, push.claim).await? {
+                return Ok(false);
+            }
+            goals::run_may_push(tx, RunId(run), Claim(push.claim), head, pushing).await
+        })
+        .await?;
+    if may {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(stale_claim())
+    }
 }
 
 async fn upload(
     State(app): AppState,
-    Machine(_machine): Machine,
+    Machine(machine): Machine,
     Path((run, name)): Path<(Uuid, String)>,
     headers: HeaderMap,
     FileBody(body): FileBody,
@@ -697,6 +1462,12 @@ async fn upload(
         ));
     }
     let claim = header_claim(&headers)?;
+    if !app
+        .shared(async |tx| goals::runtime::authorized(tx, machine.0, run, claim.0).await)
+        .await?
+    {
+        return Err(stale_claim());
+    }
     let added = artifacts::keep(
         &app.services.store,
         &app.services.home,
@@ -736,7 +1507,7 @@ mod tests {
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
-    use axum::extract::{FromRequest, Request};
+    use axum::extract::{DefaultBodyLimit, FromRequest, Request};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

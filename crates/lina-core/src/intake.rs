@@ -1,0 +1,1681 @@
+//! Unified receiving place for owner words, agent messages, and outside notices (lina#58).
+//!
+//! Every item enters through [`receive`] or [`receive_with_model`], receives an idempotent
+//! [`IntakeDecision`] keyed by `request_key`, writes a one-line timeline record, and routes
+//! work without changing any session's system prompt, toolset, or earlier context.
+
+mod exchange;
+pub use exchange::send_from;
+mod model;
+mod rules;
+mod store;
+
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub use rules::{
+    AcceptMode, DEFAULT_OWNER_TODO_AGENT, DEFAULT_WORK_KIT, ExplicitTarget, GroundStrength,
+    IntakeConfig, KitRule, OutsideNotice, OutsideRule, Route, RoutineProposalSpec, RuleOutcome,
+    Source, SpeakerKind, TodoDomainRule, WorkSize, default_todo_domain_rules,
+    extract_explicit_target, format_timeline_line, parse_routine_proposal, passes_model_prefilter,
+    quote_for_session, routine_proposal_name, select_todo_agent, select_work_plan,
+};
+
+use crate::goals::handoff::{self, Handed};
+use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
+use crate::model::Magpie;
+use crate::permissions::ask::todo::{APPROVE, REJECT};
+use crate::permissions::redact;
+use crate::scheduler::{self, RoutineChange};
+use crate::settings;
+use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::talk;
+
+pub(crate) const ROUTINE_PROPOSAL_ONCE_PREFIX: &str = "intake:routine_proposal:";
+
+/// One item arriving at the receiving place.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IntakeRequest {
+    /// Stable idempotency key; submitting the same key twice yields one decision and one result.
+    pub request_key: String,
+    pub agent: String,
+    pub source: Source,
+    /// Sender identity (for `agent`: sending agent id; for `outside`: matches `outside.who`).
+    #[serde(default)]
+    pub sender: String,
+    /// Message text for `owner` or `agent` items. Ignored when `source == Outside` (uses `outside.what`).
+    #[serde(default)]
+    pub text: String,
+    /// Fixed schema required when `source == Source::Outside`.
+    #[serde(default)]
+    pub outside: Option<OutsideNotice>,
+    /// Optional reply target (recorded notice id, outgoing id, or todo id).
+    #[serde(default)]
+    pub reply_to: Option<Uuid>,
+    /// Optional thread identifier; follow-up items on an open goal's thread route directly there.
+    #[serde(default)]
+    pub thread_key: Option<String>,
+    /// True when the sender is a bot (excluded from model classification pre-filter).
+    #[serde(default)]
+    pub is_bot: bool,
+    /// Optional explicit work kind hint.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Optional explicit work size hint.
+    #[serde(default)]
+    pub size: Option<WorkSize>,
+}
+
+/// Recorded grounds for a goal opened from an outside notice, validated on resume.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalGrounds {
+    pub goal_id: Uuid,
+    pub source: String,
+    pub sender: String,
+    pub matched_rule: String,
+    pub strength: GroundStrength,
+    pub rule_version: String,
+    pub thread_key: Option<String>,
+}
+
+/// Result of checking whether an outside-opened goal's grounds still hold on resume.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroundsCheck {
+    NotOutside,
+    Valid(GoalGrounds),
+    Invalid {
+        grounds: GoalGrounds,
+        reason: String,
+    },
+}
+
+/// Persisted outcome of one intake item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntakeDecision {
+    pub decision_id: Uuid,
+    pub request_key: String,
+    pub agent: String,
+    pub source: Source,
+    pub speaker_kind: SpeakerKind,
+    pub sender: String,
+    pub source_id: Option<String>,
+    pub thread_key: Option<String>,
+    pub route: Route,
+    pub decided_by: String,
+    pub target_kind: Option<String>,
+    pub target_id: Option<Uuid>,
+    pub linked_goal_id: Option<Uuid>,
+    pub assigned_agent: Option<String>,
+    pub work_kind: Option<String>,
+    pub work_size: Option<WorkSize>,
+    pub work_kit: Option<String>,
+    pub placement: Option<String>,
+    pub accept_mode: AcceptMode,
+    pub would_route: Option<Route>,
+    pub reason: String,
+    pub timeline_line: String,
+    pub created_at: i64,
+    /// True when this response was served from an earlier decision with the same `request_key`.
+    pub deduplicated: bool,
+    /// Content ready for session delivery (only populated when the route delivers to a session).
+    /// Non-owner content is always line-by-line quoted as `<external-data>`.
+    pub session_payload: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum IntakeError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("unknown agent: {0}")]
+    UnknownAgent(String),
+    #[error("outside goal grounds no longer hold: {0}")]
+    GroundsInvalid(String),
+    #[error("store error: {0}")]
+    Store(#[from] StoreError),
+}
+
+/// Load the current [`IntakeConfig`] from install settings, falling back to defaults.
+pub async fn load_config(tx: &Transaction<'_>) -> Result<IntakeConfig, StoreError> {
+    settings::intake_config(tx).await
+}
+
+/// Receive one item using rule-first routing only (model disabled).
+pub async fn receive(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+) -> Result<IntakeDecision, IntakeError> {
+    receive_with_model(store, request, config, None).await
+}
+
+/// Result of running intake inside the HTTP server, carrying any queued turn to schedule.
+pub(crate) struct Received {
+    pub decision: IntakeDecision,
+    pub queued_turn: Option<talk::Turn>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassDelivery {
+    From(exchange::Exchange),
+    Deliver,
+    CallerDelivers,
+}
+
+impl PassDelivery {
+    fn exchange(self) -> Option<exchange::Exchange> {
+        match self {
+            Self::From(message) => Some(message),
+            Self::Deliver | Self::CallerDelivers => None,
+        }
+    }
+
+    fn matches(self, stored: &store::StoredDecision, agent: &AgentId) -> bool {
+        self.exchange() == stored.exchange
+            && (stored.exchange.is_none() || stored.decision.agent == agent.as_str())
+    }
+}
+
+/// Check whether a completed non-`pass` intake decision already exists for `request_key`.
+/// `pass` decisions are excluded because `talk.messages` is the source of truth for whether a
+/// passed owner-chat turn was actually admitted.
+pub(crate) async fn has_completed_non_pass_decision(
+    store: &Store,
+    agent: &AgentId,
+    request_key: &str,
+) -> Result<bool, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            Ok(store::find_by_request_key(tx, request_key)
+                .await?
+                .is_some_and(|stored| {
+                    stored.pending.is_none() && stored.decision.route != Route::Pass
+                }))
+        })
+        .await
+}
+
+/// Result of preparing an intake item (validation, pre-check, rules, and optional model call)
+/// before acquiring the server's turn-scheduling lock for DB admission.
+pub(crate) enum PreparedIntake {
+    /// Already decided with no pending cross-agent work and no turn to schedule.
+    Done(Box<IntakeDecision>),
+    /// Ready to commit (or complete pending cross-agent delivery) under the caller's scheduling lock.
+    PendingCommit(Box<PendingCommit>),
+}
+
+/// Opaque prepared intake work ready for `commit_prepared`.
+pub(crate) struct PendingCommit(PendingCommitKind);
+
+enum PendingCommitKind {
+    RetryCrossAgent(Box<RetryCrossAgent>),
+    Write(Box<PreparedWrite>),
+}
+
+struct RetryCrossAgent {
+    agent: AgentId,
+    stored: store::StoredDecision,
+    speaker_kind: SpeakerKind,
+    outside_source_label: String,
+    outside_date: String,
+    sender: String,
+    text: String,
+}
+
+struct PreparedWrite {
+    request_key: String,
+    agent: AgentId,
+    source: Source,
+    reply_to: Option<Uuid>,
+    owner_turn_id: Option<Uuid>,
+    speaker_kind: SpeakerKind,
+    accept_mode: AcceptMode,
+    pass_delivery: PassDelivery,
+    thread_key: Option<String>,
+    reply_target: Option<store::ResolvedReplyTarget>,
+    sender: String,
+    text: String,
+    outside_source_label: String,
+    outside_date: String,
+    source_id: Option<String>,
+    route: Route,
+    decided_by: String,
+    target_id: Option<Uuid>,
+    reason: String,
+    matched_outside_rule: Option<(String, GroundStrength, String)>,
+    would_route: Option<Route>,
+    title: String,
+    work_kind: String,
+    work_size: WorkSize,
+    work_kit: String,
+    todo_agent: Option<String>,
+    session_payload: Option<String>,
+}
+
+/// Receive one item through the unified intake pipeline, optionally calling `model` for
+/// pre-filtered items that no deterministic rule placed.
+pub async fn receive_with_model(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+) -> Result<IntakeDecision, IntakeError> {
+    match prepare_inner(store, request, config, model, PassDelivery::Deliver, None).await? {
+        PreparedIntake::Done(decision) => Ok(*decision),
+        PreparedIntake::PendingCommit(pending) => commit_prepared(store, *pending)
+            .await
+            .map(|received| received.decision),
+    }
+}
+
+/// Prepare one item for HTTP intake (`POST /api/lina/intake`), running rules and any model
+/// classification before the caller acquires its scheduling lock for `commit_prepared`.
+pub(crate) async fn prepare_for_http(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+) -> Result<PreparedIntake, IntakeError> {
+    prepare_inner(store, request, config, model, PassDelivery::Deliver, None).await
+}
+
+/// Prepare one item from ordinary owner chat (`POST /agents/{agent}/talk`), leaving `pass`
+/// delivery to the chat handler so the turn is admitted once with full client input and SSE stream.
+/// Any non-`pass` route that admits a turn uses `owner_turn_id` so the stored message id matches
+/// the `talk.started` frame returned to the chat client.
+pub(crate) async fn prepare_for_owner_chat(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+    owner_turn_id: Uuid,
+) -> Result<PreparedIntake, IntakeError> {
+    prepare_inner(
+        store,
+        request,
+        config,
+        model,
+        PassDelivery::CallerDelivers,
+        Some(owner_turn_id),
+    )
+    .await
+}
+
+async fn prepare_inner(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+    pass_delivery: PassDelivery,
+    owner_turn_id: Option<Uuid>,
+) -> Result<PreparedIntake, IntakeError> {
+    validate_request(request)?;
+    let agent = AgentId::new(request.agent.trim());
+    let speaker_kind = request.source.speaker_kind();
+    let accept_mode = config.accept_mode_for(request.source);
+
+    // 1. Check idempotency and gather DB context in one scoped read.
+    let pre = store
+        .scoped(&agent, async |tx| {
+            if let Some(mut stored) =
+                store::find_by_request_key(tx, request.request_key.trim()).await?
+            {
+                if !pass_delivery.matches(&stored, &agent) {
+                    return Ok(PreCheck::WrongExchange);
+                }
+                stored.decision.deduplicated = true;
+                return Ok(if stored.pending.is_some() {
+                    PreCheck::Pending(Box::new(stored))
+                } else {
+                    PreCheck::Existing(Box::new(stored.decision))
+                });
+            }
+            if !store::agent_on_roster(tx, agent.as_str()).await? {
+                return Ok(PreCheck::UnknownAgent);
+            }
+            let thread_key = effective_thread_key(request);
+            let open_thread_goal = match thread_key.as_deref() {
+                Some(key) => store::find_open_thread_goal(tx, key).await?,
+                None => None,
+            };
+            let reply_target = match request.reply_to {
+                Some(reply_id) => store::resolve_reply_target(tx, reply_id).await?,
+                None => None,
+            };
+            let sender = effective_sender(request);
+            let sender_on_roster = store::sender_on_roster(tx, request.source, &sender).await?;
+            let text = effective_text(request);
+            let explicit_valid = match rules::extract_explicit_target(&text) {
+                Some(target) if store::entity_exists(tx, target).await? => Some(target),
+                _ => None,
+            };
+            let open_goals = if config.model_enabled && model.is_some() {
+                store::list_open_goals(tx, &agent, model::MAX_OPEN_GOAL_CANDIDATES).await?
+            } else {
+                Vec::new()
+            };
+            Ok(PreCheck::Ready(PreContext {
+                thread_key,
+                open_thread_goal,
+                reply_target,
+                sender,
+                sender_on_roster,
+                explicit_valid,
+                open_goals,
+            }))
+        })
+        .await?;
+
+    let raw_text = effective_text(request);
+    let text = redact::stored(raw_text.trim());
+    let outside_source_label = request
+        .outside
+        .as_ref()
+        .map(OutsideNotice::source_label)
+        .unwrap_or_else(|| request.source.as_str().to_owned());
+    let outside_date = request
+        .outside
+        .as_ref()
+        .map(|n| n.when.as_str())
+        .unwrap_or("");
+
+    let ctx = match pre {
+        PreCheck::Existing(mut existing) => {
+            existing.session_payload = session_payload_for(
+                existing.route,
+                speaker_kind,
+                &outside_source_label,
+                outside_date,
+                &effective_sender(request),
+                &text,
+            );
+            return Ok(PreparedIntake::Done(existing));
+        }
+        PreCheck::Pending(stored) => {
+            return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
+                PendingCommitKind::RetryCrossAgent(Box::new(RetryCrossAgent {
+                    agent,
+                    stored: *stored,
+                    speaker_kind,
+                    outside_source_label,
+                    outside_date: outside_date.to_owned(),
+                    sender: effective_sender(request),
+                    text,
+                })),
+            ))));
+        }
+        PreCheck::WrongExchange => {
+            return Err(IntakeError::Invalid(
+                "message belongs to another exchange".into(),
+            ));
+        }
+        PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
+        PreCheck::Ready(ctx) => ctx,
+    };
+
+    let is_bot = request.is_bot || request.outside.as_ref().is_some_and(|n| n.is_bot);
+
+    // 2. Evaluate deterministic rules first (zero model calls).
+    let mut rule_outcome =
+        if matches!(pass_delivery, PassDelivery::From(_)) && request.reply_to.is_some() {
+            RuleOutcome::Decided {
+                route: Route::Pass,
+                decided_by: "rule:agent_answer".into(),
+                target_id: None,
+                reason: "reply to an agent question".into(),
+                matched_outside_rule: None,
+                kind: None,
+                size: None,
+            }
+        } else {
+            rules::evaluate_rules(
+                request.source,
+                &text,
+                request.outside.as_ref(),
+                ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
+                ctx.open_thread_goal,
+                config,
+            )
+        };
+
+    // Verify explicit goal/todo IDs actually exist in the store; if not, do not falsely attach.
+    if let RuleOutcome::Decided {
+        ref decided_by,
+        target_id: Some(_),
+        ..
+    } = rule_outcome
+        && (decided_by == "rule:explicit_goal_id" || decided_by == "rule:explicit_todo_id")
+        && ctx.explicit_valid.is_none()
+    {
+        rule_outcome = RuleOutcome::NeedsModel;
+    }
+
+    // 3. Determine route, deciding authority, work plan, and matched outside rule.
+    let (
+        mut route,
+        mut decided_by,
+        mut target_id,
+        mut reason,
+        matched_outside_rule,
+        kind_hint,
+        size_hint,
+    ) = match rule_outcome {
+        RuleOutcome::Decided {
+            route,
+            decided_by,
+            target_id,
+            reason,
+            matched_outside_rule,
+            kind,
+            size,
+        } => (
+            route,
+            decided_by,
+            target_id,
+            reason,
+            matched_outside_rule,
+            kind.or_else(|| request.kind.clone()),
+            size.or(request.size),
+        ),
+        RuleOutcome::NeedsModel => {
+            let allow_model = config.model_enabled
+                && model.is_some()
+                && config
+                    .model
+                    .as_deref()
+                    .is_some_and(|m| !m.trim().is_empty())
+                && rules::passes_model_prefilter(
+                    request.source,
+                    ctx.sender_on_roster,
+                    is_bot,
+                    config,
+                );
+            if allow_model {
+                let magpie = model.expect("checked is_some");
+                let model_name = config.model.as_deref().expect("checked non-empty");
+                match model::classify(
+                    magpie,
+                    &model::ClassifyInput {
+                        agent: &agent,
+                        model_name,
+                        effort: &config.reasoning_effort,
+                        request_key: request.request_key.trim(),
+                        source: request.source,
+                        sender: &ctx.sender,
+                        text: &text,
+                        open_goals: &ctx.open_goals,
+                    },
+                )
+                .await
+                {
+                    Some(m) => (
+                        m.route,
+                        format!("model:{}", m.model_name),
+                        m.target_id,
+                        m.reason,
+                        None,
+                        m.kind.or_else(|| request.kind.clone()),
+                        m.size.or(request.size),
+                    ),
+                    None => (
+                        Route::Pass,
+                        "rule:model_fallback_pass".to_owned(),
+                        None,
+                        "model returned no valid decision; passed through".to_owned(),
+                        None,
+                        request.kind.clone(),
+                        request.size,
+                    ),
+                }
+            } else {
+                let by = if is_bot || (request.source != Source::Owner && !ctx.sender_on_roster) {
+                    "rule:prefilter_pass"
+                } else {
+                    "rule:no_model_pass"
+                };
+                (
+                    Route::Pass,
+                    by.to_owned(),
+                    None,
+                    "no rule placed item and model not called; passed through".to_owned(),
+                    None,
+                    request.kind.clone(),
+                    request.size,
+                )
+            }
+        }
+    };
+
+    // 4. Enforce per-source accept_mode (`off`, `observe`, `auto`).
+    // Owner's own words ALWAYS work in every mode (`accept_mode_for(Owner) == Auto`).
+    let mut would_route: Option<Route> = None;
+    if request.source != Source::Owner {
+        match accept_mode {
+            AcceptMode::Off => {
+                if route != Route::Aside {
+                    would_route = Some(route);
+                    route = Route::Aside;
+                    decided_by = "rule:accept_mode_off".to_owned();
+                    target_id = None;
+                    reason = format!("source {} accept_mode is off", request.source.as_str());
+                }
+            }
+            AcceptMode::Observe => {
+                if route.opens_work() {
+                    would_route = Some(route);
+                    let prior_reason = reason.clone();
+                    route = Route::Observe;
+                    decided_by = "rule:observe_only".to_owned();
+                    target_id = None;
+                    reason = format!(
+                        "would open {}: {prior_reason}",
+                        would_route.unwrap().as_str()
+                    );
+                }
+            }
+            AcceptMode::Auto => {}
+        }
+    }
+
+    // Work opens under the item's first line. A line made only of bucket words would title a goal that gathers
+    // unrelated work (lina#67), so the item goes to the session, which opens a goal for each piece of work in it.
+    let title = summarize_title(&text);
+    if route.opens_work()
+        && let Err(bucket) = GoalTitle::parse(&title)
+    {
+        would_route = Some(route);
+        route = Route::Pass;
+        decided_by = "rule:catch_all_title".to_owned();
+        target_id = None;
+        reason = bucket.to_string();
+    }
+
+    let (work_kind, work_size, work_kit) =
+        rules::select_work_plan(&text, kind_hint.as_deref(), size_hint, config);
+    let todo_agent = (route == Route::OwnerTodo).then(|| rules::select_todo_agent(&text, config));
+    let source_id = request
+        .outside
+        .as_ref()
+        .map(|n| n.source_id.trim().to_owned());
+    let session_payload = session_payload_for(
+        route,
+        speaker_kind,
+        &outside_source_label,
+        outside_date,
+        &ctx.sender,
+        &text,
+    );
+
+    Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
+        PendingCommitKind::Write(Box::new(PreparedWrite {
+            request_key: request.request_key.trim().to_owned(),
+            agent,
+            source: request.source,
+            reply_to: request.reply_to,
+            owner_turn_id,
+            speaker_kind,
+            accept_mode,
+            pass_delivery,
+            thread_key: ctx.thread_key,
+            reply_target: ctx.reply_target,
+            sender: ctx.sender,
+            text,
+            outside_source_label,
+            outside_date: outside_date.to_owned(),
+            source_id,
+            route,
+            decided_by,
+            target_id,
+            reason,
+            matched_outside_rule,
+            would_route,
+            title,
+            work_kind,
+            work_size,
+            work_kit,
+            todo_agent,
+            session_payload,
+        })),
+    ))))
+}
+
+/// Commit a prepared intake decision (or recover pending cross-agent delivery) and return any
+/// newly admitted turn for the caller to schedule.
+pub(crate) async fn commit_prepared(
+    store: &Store,
+    pending: PendingCommit,
+) -> Result<Received, IntakeError> {
+    let write = match pending.0 {
+        PendingCommitKind::Write(write) => *write,
+        PendingCommitKind::RetryCrossAgent(retry) => {
+            let RetryCrossAgent {
+                agent,
+                mut stored,
+                speaker_kind,
+                outside_source_label,
+                outside_date,
+                sender,
+                text,
+            } = *retry;
+            let queued_turn = if let Some(pending) = stored.pending.take() {
+                complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+            } else {
+                None
+            };
+            stored.decision.session_payload = session_payload_for(
+                stored.decision.route,
+                speaker_kind,
+                &outside_source_label,
+                &outside_date,
+                &sender,
+                &text,
+            );
+            return Ok(Received {
+                decision: stored.decision,
+                queued_turn,
+            });
+        }
+    };
+    let PreparedWrite {
+        request_key,
+        agent,
+        source,
+        reply_to,
+        owner_turn_id,
+        speaker_kind,
+        accept_mode,
+        pass_delivery,
+        thread_key,
+        reply_target,
+        sender,
+        text,
+        outside_source_label,
+        outside_date,
+        source_id,
+        route,
+        decided_by,
+        mut target_id,
+        reason,
+        matched_outside_rule,
+        would_route,
+        title,
+        work_kind,
+        work_size,
+        work_kit,
+        todo_agent,
+        session_payload,
+    } = write;
+
+    // 5. Commit side effects and the intake decision record.
+    let mut assigned_agent: Option<String> = None;
+    let mut target_kind: Option<String> = None;
+    let mut linked_goal_id: Option<Uuid> = None;
+
+    let (mut stored, mut queued_turn) = store
+        .scoped(&agent, async |tx| {
+            let key = request_key.as_str();
+            store::lock_request_key(tx, key).await?;
+            // Re-check idempotency inside the serialized write transaction.
+            if let Some(mut existing) = store::find_by_request_key(tx, key).await? {
+                if !pass_delivery.matches(&existing, &agent) {
+                    return Ok(Err(IntakeError::Invalid("message belongs to another exchange".into())));
+                }
+                existing.decision.deduplicated = true;
+                return Ok(Ok((existing, None)));
+            }
+
+            let (placement, pinned_node_id) =
+                if matches!(route, Route::NewGoal | Route::AttachGoal | Route::OwnerTodo) {
+                    let (p, node_id) = store::choose_placement(tx, work_size).await?;
+                    (Some(p), node_id)
+                } else {
+                    (None, None)
+                };
+            let mut pending_cross_agent: Option<store::PendingCrossAgent> = None;
+            let mut queued_turn: Option<talk::Turn> = None;
+
+            match route {
+                Route::NewGoal => {
+                    let Some(taker) = handoff::taker(tx, &agent).await? else {
+                        return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                    };
+                    let direction = if speaker_kind == SpeakerKind::Owner {
+                        text.clone()
+                    } else {
+                        rules::quote_for_session(
+                            speaker_kind,
+                            &outside_source_label,
+                            &outside_date,
+                            &sender,
+                            &text,
+                        )
+                    };
+                    let item = Handed {
+                        title: GoalTitle::parse(&title).expect("a catch-all title passes the item"),
+                        direction: &direction,
+                        purpose: Some(work_kind.as_str()),
+                        area: None,
+                    };
+                    let goal = handoff::hand(tx, &taker, item).await?;
+                    goals::goal_set_work_plan(
+                        tx,
+                        goal,
+                        Some(work_kit.as_str()),
+                        Some(work_size.as_str()),
+                        placement.as_deref(),
+                        pinned_node_id,
+                    )
+                    .await?;
+                    target_id = Some(goal.0);
+                    target_kind = Some("goal".to_owned());
+                    if let Some(key) = thread_key.as_deref() {
+                        store::link_thread_goal(tx, key, goal.0, &agent).await?;
+                    }
+                    if source == Source::Outside
+                        && let Some((rule_name, strength, rule_version)) =
+                            matched_outside_rule.as_ref()
+                    {
+                        store::record_goal_grounds(
+                            tx,
+                            &GoalGrounds {
+                                goal_id: goal.0,
+                                source: outside_source_label.clone(),
+                                sender: sender.clone(),
+                                matched_rule: rule_name.clone(),
+                                strength: *strength,
+                                rule_version: rule_version.clone(),
+                                thread_key: thread_key.clone(),
+                            },
+                        )
+                        .await?;
+                    }
+                }
+                Route::AttachGoal => {
+                    let mut question_item = reply_target
+                        .map(|r| r.question_item)
+                        .unwrap_or(reply_to);
+                    target_kind = Some(if decided_by == "rule:explicit_todo_id" {
+                        question_item = target_id.or(question_item);
+                        if let Some(todo_uuid) = target_id
+                            && let Some(goal_uuid) = store::todo_goal(tx, todo_uuid).await?
+                        {
+                            target_id = Some(goal_uuid);
+                            "goal".to_owned()
+                        } else {
+                            "todo".to_owned()
+                        }
+                    } else if decided_by == "rule:reply_target" {
+                        reply_target
+                            .map(|r| r.target_kind)
+                            .unwrap_or("goal")
+                            .to_owned()
+                    } else {
+                        "goal".to_owned()
+                    });
+                    // For agent-to-agent messages, only Route::Pass delivers to a target session
+                    // (including deferred cross-agent delivery); non-pass decisions record only
+                    // the decision and timeline entry without waking the target session.
+                    if source != Source::Agent {
+                        let Some(row) = talk::agent(tx, &agent).await? else {
+                            return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                        };
+                        let payload = session_payload.as_deref().unwrap_or(text.as_str());
+                        if let Some(goal_uuid) = target_id
+                            && target_kind.as_deref() == Some("goal")
+                        {
+                            if let Some(key) = thread_key.as_deref() {
+                                store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
+                            }
+                            if let Some((conv, goal_agent)) =
+                                store::goal_conversation(tx, goal_uuid).await?
+                            {
+                                if goal_agent == agent.as_str() {
+                                    queued_turn = Some(
+                                        deliver_to_conversation(
+                                            tx,
+                                            &agent,
+                                            &row,
+                                            conv,
+                                            owner_turn_id.unwrap_or_else(Uuid::new_v4),
+                                            speaker_kind,
+                                            &text,
+                                            payload,
+                                            question_item,
+                                            None,
+                                        )
+                                        .await?,
+                                    );
+                                } else {
+                                    pending_cross_agent =
+                                        Some(store::PendingCrossAgent::GoalDelivery {
+                                            goal_agent,
+                                            conversation_id: conv,
+                                            speaker_kind,
+                                            owner_text: text.clone(),
+                                            quoted_payload: payload.to_owned(),
+                                            target_item: question_item,
+                                        });
+                                }
+                            } else {
+                                let conv = talk::app_conversation(tx, &agent, &row).await?;
+                                queued_turn = Some(
+                                    deliver_to_conversation(
+                                        tx,
+                                        &agent,
+                                        &row,
+                                        conv,
+                                        owner_turn_id.unwrap_or_else(Uuid::new_v4),
+                                        speaker_kind,
+                                        &text,
+                                        payload,
+                                        question_item,
+                                        talk::pointing(question_item.or(target_id)),
+                                    )
+                                    .await?,
+                                );
+                            }
+                        } else {
+                            let conv = talk::app_conversation(tx, &agent, &row).await?;
+                            queued_turn = Some(
+                                deliver_to_conversation(
+                                    tx,
+                                    &agent,
+                                    &row,
+                                    conv,
+                                    owner_turn_id.unwrap_or_else(Uuid::new_v4),
+                                    speaker_kind,
+                                    &text,
+                                    payload,
+                                    target_id.or(question_item),
+                                    talk::pointing(target_id),
+                                )
+                                .await?,
+                            );
+                        }
+                    }
+                }
+                Route::OwnerTodo => {
+                    let desired = todo_agent
+                        .as_deref()
+                        .unwrap_or(DEFAULT_OWNER_TODO_AGENT)
+                        .to_owned();
+                    let resolved_agent = if store::agent_on_roster(tx, &desired).await? {
+                        desired
+                    } else if store::agent_on_roster(tx, DEFAULT_OWNER_TODO_AGENT).await? {
+                        DEFAULT_OWNER_TODO_AGENT.to_owned()
+                    } else {
+                        agent.as_str().to_owned()
+                    };
+                    let once_key = format!("intake:todo:{key}");
+                    let new_todo = NewTodo {
+                        goal: None,
+                        task: None,
+                        what: &title,
+                        why: &text,
+                        recommend: "",
+                        material: "",
+                        once_key: Some(&once_key),
+                        options: &[],
+                        due: None,
+                        judgement: false,
+                        held: false,
+                        opened_by: OpenedBy::Person,
+                    };
+                    if let Some(todo_id) = goals::todo_open(tx, &agent, new_todo).await? {
+                        let assignee = AgentId::new(&resolved_agent);
+                        let _ = goals::todo_assign(tx, todo_id, &assignee).await?;
+                        target_id = Some(todo_id.0);
+                        target_kind = Some("todo".to_owned());
+                        assigned_agent = Some(resolved_agent.clone());
+                        let prep_title = format!("Prepare: {title}");
+                        let prep_direction = format!(
+                            "Solo preparation for owner to-do {}: draft, review, and gather material for: {text}. \
+                             Needs the owner before any send, spend, delete, or publish action.",
+                            todo_id.0
+                        );
+                        let outside_grounds = (source == Source::Outside)
+                            .then(|| {
+                                matched_outside_rule.as_ref().map(
+                                    |(rule_name, strength, rule_version)| {
+                                        store::PendingOutsideGrounds {
+                                            source: outside_source_label.clone(),
+                                            sender: sender.clone(),
+                                            matched_rule: rule_name.clone(),
+                                            strength: *strength,
+                                            rule_version: rule_version.clone(),
+                                            thread_key: thread_key.clone(),
+                                        }
+                                    },
+                                )
+                            })
+                            .flatten();
+                        if assignee.as_str() == agent.as_str() {
+                            let Some(taker) = handoff::taker(tx, &agent).await? else {
+                                return Ok(Err(IntakeError::UnknownAgent(
+                                    agent.as_str().to_owned(),
+                                )));
+                            };
+                            let prep = handoff::hand(tx, &taker, prep_item(&prep_title, &prep_direction))
+                                .await?;
+                            goals::goal_set_work_plan(
+                                tx,
+                                prep,
+                                Some(work_kit.as_str()),
+                                Some(work_size.as_str()),
+                                placement.as_deref(),
+                                pinned_node_id,
+                            )
+                            .await?;
+                            if let Some(grounds) = outside_grounds.as_ref() {
+                                store::record_goal_grounds(tx, &grounds.for_goal(prep.0)).await?;
+                            }
+                            linked_goal_id = Some(prep.0);
+                        } else {
+                            pending_cross_agent = Some(store::PendingCrossAgent::PrepGoal {
+                                assignee: resolved_agent,
+                                title: prep_title,
+                                direction: prep_direction,
+                                work_kit: Some(work_kit.clone()),
+                                work_size: Some(work_size.as_str().to_owned()),
+                                placement: placement.clone(),
+                                pinned_node_id,
+                                outside_grounds,
+                            });
+                        }
+                    }
+                }
+                Route::Idea => {
+                    let idea_id = store::insert_idea(
+                        tx,
+                        &agent,
+                        "idea",
+                        &title,
+                        &text,
+                        source,
+                        key,
+                    )
+                    .await?;
+                    target_id = Some(idea_id);
+                    target_kind = Some("idea".to_owned());
+                }
+                Route::RoutineProposal => {
+                    let spec = rules::parse_routine_proposal(&text);
+                    let raw_zone = goals::drive::zone_in_tx(tx, &agent).await?;
+                    let zone = if scheduler::cron::next_slot(
+                        &spec.cron,
+                        &raw_zone,
+                        SystemTime::now().into(),
+                    )
+                    .is_ok()
+                    {
+                        raw_zone
+                    } else {
+                        "UTC".to_owned()
+                    };
+                    let idea_id = store::insert_idea(
+                        tx,
+                        &agent,
+                        "routine_proposal",
+                        &spec.check,
+                        &text,
+                        source,
+                        key,
+                    )
+                    .await?;
+                    let routine_name = rules::routine_proposal_name(idea_id, &spec.check);
+                    let card_what = format!("Recurring check ({}): {}", spec.cadence, spec.check);
+                    let card_why = format!(
+                        "Schedule routine on cadence {} ({} {}) for {}. Accept to schedule once, or decline to dismiss.",
+                        spec.cadence,
+                        spec.cron,
+                        zone,
+                        agent.as_str()
+                    );
+                    let material = format!(
+                        "Check: {}\nCadence: {}\nCron: {}\nTime zone: {}",
+                        spec.check, spec.cadence, spec.cron, zone
+                    );
+                    let once_key = format!("{ROUTINE_PROPOSAL_ONCE_PREFIX}{idea_id}");
+                    let options = [APPROVE.to_owned(), REJECT.to_owned()];
+                    let new_todo = NewTodo {
+                        goal: None,
+                        task: None,
+                        what: &card_what,
+                        why: &card_why,
+                        recommend: "",
+                        material: &material,
+                        once_key: Some(&once_key),
+                        options: &options,
+                        due: None,
+                        judgement: true,
+                        held: false,
+                        opened_by: OpenedBy::Agent,
+                    };
+                    let todo_uuid = match goals::todo_open(tx, &agent, new_todo).await? {
+                        Some(todo_id) => {
+                            let approval = serde_json::json!({
+                                "target": card_what,
+                                "data": {
+                                    "kind": "routine_proposal",
+                                    "idea_id": idea_id,
+                                    "name": routine_name,
+                                    "check": spec.check,
+                                    "cadence": spec.cadence,
+                                    "cron": spec.cron,
+                                    "zone": zone,
+                                    "prompt": text,
+                                }
+                            });
+                            goals::todo_approval(tx, todo_id, &approval).await?;
+                            todo_id.0
+                        }
+                        None => store::find_open_todo_by_once_key(tx, &once_key)
+                            .await?
+                            .unwrap_or(idea_id),
+                    };
+                    target_id = Some(todo_uuid);
+                    target_kind = Some("routine_proposal".to_owned());
+                }
+                Route::Pass => {
+                    let Some(row) = talk::agent(tx, &agent).await? else {
+                        return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                    };
+                    let conv = if let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to) {
+                        match exchange::destination(tx, question, &agent, &sender).await? {
+                            exchange::Destination::Original(conv) => conv,
+                            exchange::Destination::Answered(existing) => return Ok(Ok((*existing, None))),
+                            exchange::Destination::Unknown => {
+                                return Ok(Err(IntakeError::Invalid("unknown agent question".into())));
+                            }
+                        }
+                    } else {
+                        talk::app_conversation(tx, &agent, &row).await?
+                    };
+                    if pass_delivery != PassDelivery::CallerDelivers {
+                        let payload = session_payload.as_deref().unwrap_or(text.as_str());
+                        queued_turn = Some(
+                            deliver_to_conversation(
+                                tx,
+                                &agent,
+                                &row,
+                                conv,
+                                Uuid::new_v4(),
+                                speaker_kind,
+                                &text,
+                                payload,
+                                reply_to,
+                                None,
+                            )
+                            .await?,
+                        );
+                    }
+                    target_kind = Some("conversation".to_owned());
+                    target_id = Some(conv);
+                }
+                Route::Aside | Route::Observe => {}
+            }
+
+            let timeline_line = rules::format_timeline_line(
+                source,
+                route,
+                &decided_by,
+                target_id,
+                assigned_agent.as_deref(),
+                would_route,
+                &reason,
+            );
+            let new = store::NewDecision {
+                exchange: pass_delivery.exchange(),
+                request_key: key,
+                agent: &agent,
+                source,
+                speaker_kind,
+                sender: &sender,
+                source_id: source_id.as_deref(),
+                thread_key: thread_key.as_deref(),
+                route,
+                decided_by: &decided_by,
+                target_kind: target_kind.as_deref(),
+                target_id,
+                linked_goal_id,
+                assigned_agent: assigned_agent.as_deref(),
+                work_kind: Some(work_kind.as_str()),
+                work_size: Some(work_size),
+                work_kit: Some(work_kit.as_str()),
+                placement: placement.as_deref(),
+                accept_mode,
+                would_route,
+                reason: &reason,
+                timeline_line: &timeline_line,
+                pending_cross_agent: pending_cross_agent.as_ref(),
+            };
+            let (stored, _) = store::insert_decision(tx, &new).await?;
+            Ok(Ok((stored, queued_turn)))
+        })
+        .await??;
+
+    // Complete any deferred cross-agent work (on initial run or retry recovery).
+    if let Some(pending) = stored.pending.take()
+        && let Some(turn) =
+            complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+    {
+        queued_turn = Some(turn);
+    }
+
+    // 6. Populate session delivery payload only when the route delivers content to a session.
+    // `aside` and `observe` never put message body into the main session's next turn.
+    stored.decision.session_payload = session_payload_for(
+        stored.decision.route,
+        speaker_kind,
+        &outside_source_label,
+        &outside_date,
+        &sender,
+        &text,
+    );
+
+    Ok(Received {
+        decision: stored.decision,
+        queued_turn,
+    })
+}
+
+fn session_payload_for(
+    route: Route,
+    speaker_kind: SpeakerKind,
+    outside_source_label: &str,
+    outside_date: &str,
+    sender: &str,
+    text: &str,
+) -> Option<String> {
+    match route {
+        Route::Pass => Some(rules::quote_for_session(
+            speaker_kind,
+            outside_source_label,
+            outside_date,
+            sender,
+            text,
+        )),
+        Route::AttachGoal if speaker_kind != SpeakerKind::Agent => Some(rules::quote_for_session(
+            speaker_kind,
+            outside_source_label,
+            outside_date,
+            sender,
+            text,
+        )),
+        Route::AttachGoal
+        | Route::NewGoal
+        | Route::OwnerTodo
+        | Route::Idea
+        | Route::Aside
+        | Route::Observe
+        | Route::RoutineProposal => None,
+    }
+}
+
+async fn complete_pending_cross_agent(
+    store: &Store,
+    agent: &AgentId,
+    decision: &mut IntakeDecision,
+    pending: store::PendingCrossAgent,
+) -> Result<Option<talk::Turn>, IntakeError> {
+    match pending {
+        store::PendingCrossAgent::PrepGoal {
+            assignee,
+            title,
+            direction,
+            work_kit,
+            work_size,
+            placement,
+            pinned_node_id,
+            outside_grounds,
+        } => {
+            let assignee_id = AgentId::new(&assignee);
+            let goal_id = if let Some(existing_id) = decision.linked_goal_id {
+                existing_id
+            } else {
+                store
+                    .scoped(&assignee_id, async |tx| {
+                        store::lock_cross_agent(tx, decision.decision_id).await?;
+                        if let Some(found) =
+                            store::find_prep_goal(tx, &assignee_id, &title, &direction).await?
+                        {
+                            if let Some(grounds) = outside_grounds.as_ref() {
+                                store::record_goal_grounds(tx, &grounds.for_goal(found)).await?;
+                            }
+                            return Ok(Ok(found));
+                        }
+                        let Some(taker) = handoff::taker(tx, &assignee_id).await? else {
+                            return Ok(Err(IntakeError::UnknownAgent(assignee.clone())));
+                        };
+                        let goal = handoff::hand(tx, &taker, prep_item(&title, &direction)).await?;
+                        goals::goal_set_work_plan(
+                            tx,
+                            goal,
+                            work_kit.as_deref(),
+                            work_size.as_deref(),
+                            placement.as_deref(),
+                            pinned_node_id,
+                        )
+                        .await?;
+                        if let Some(grounds) = outside_grounds.as_ref() {
+                            store::record_goal_grounds(tx, &grounds.for_goal(goal.0)).await?;
+                        }
+                        Ok(Ok(goal.0))
+                    })
+                    .await??
+            };
+            store
+                .scoped(agent, async |tx| {
+                    store::lock_request_key(tx, decision.request_key.trim()).await?;
+                    store::complete_cross_agent(tx, decision.decision_id, Some(goal_id)).await
+                })
+                .await?;
+            decision.linked_goal_id = Some(goal_id);
+            Ok(None)
+        }
+        store::PendingCrossAgent::GoalDelivery {
+            goal_agent,
+            conversation_id,
+            speaker_kind,
+            owner_text,
+            quoted_payload,
+            target_item,
+        } => {
+            let goal_agent_id = AgentId::new(&goal_agent);
+            let turn_id = decision.decision_id;
+            let delivered = store
+                .scoped(&goal_agent_id, async |tx| {
+                    store::lock_cross_agent(tx, decision.decision_id).await?;
+                    if store::turn_exists(tx, turn_id).await? {
+                        return Ok(Ok(None));
+                    }
+                    let Some(row) = talk::agent(tx, &goal_agent_id).await? else {
+                        return Ok(Err(IntakeError::UnknownAgent(goal_agent.clone())));
+                    };
+                    let turn = deliver_to_conversation(
+                        tx,
+                        &goal_agent_id,
+                        &row,
+                        conversation_id,
+                        turn_id,
+                        speaker_kind,
+                        &owner_text,
+                        &quoted_payload,
+                        target_item,
+                        None,
+                    )
+                    .await?;
+                    Ok(Ok(Some(turn)))
+                })
+                .await??;
+            store
+                .scoped(agent, async |tx| {
+                    store::lock_request_key(tx, decision.request_key.trim()).await?;
+                    store::complete_cross_agent(tx, decision.decision_id, None).await
+                })
+                .await?;
+            Ok(delivered)
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "delivers an intake row directly into talk admission with explicit transaction and target fields"
+)]
+async fn deliver_to_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    turn_id: Uuid,
+    speaker_kind: SpeakerKind,
+    owner_text: &str,
+    quoted_payload: &str,
+    target_item: Option<Uuid>,
+    native: Option<serde_json::Value>,
+) -> Result<talk::Turn, StoreError> {
+    if speaker_kind == SpeakerKind::Owner {
+        let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        return talk::admit_owner_turn(
+            tx,
+            agent,
+            row,
+            conversation,
+            target_item,
+            turn_id,
+            &input,
+            native,
+        )
+        .await;
+    }
+    // Goal turns start fresh, so goal conversations must carry a fresh goal digest.
+    match goals::session::of_conversation(tx, conversation).await? {
+        Some(goal) => {
+            goals::session::admit_note(tx, &goal, row, turn_id, quoted_payload, native).await
+        }
+        None => {
+            talk::queue(
+                tx,
+                agent,
+                row,
+                conversation,
+                turn_id,
+                talk::Said::Core(talk::Opener::Note, quoted_payload),
+                native,
+            )
+            .await
+        }
+    }
+}
+
+/// Check whether an outside-opened goal's recorded grounds still hold against the current config.
+pub async fn check_resume_grounds(
+    tx: &Transaction<'_>,
+    goal_id: GoalId,
+    config: &IntakeConfig,
+) -> Result<GroundsCheck, StoreError> {
+    let Some(grounds) = store::load_goal_grounds(tx, goal_id.0).await? else {
+        return Ok(GroundsCheck::NotOutside);
+    };
+    Ok(validate_grounds(grounds, config))
+}
+
+/// Check whether an outside-opened goal's recorded grounds still hold against stored settings.
+pub async fn check_stored_resume_grounds(
+    tx: &Transaction<'_>,
+    goal_id: GoalId,
+) -> Result<GroundsCheck, StoreError> {
+    let Some(grounds) = store::load_goal_grounds(tx, goal_id.0).await? else {
+        return Ok(GroundsCheck::NotOutside);
+    };
+    let config = load_config(tx).await?;
+    Ok(validate_grounds(grounds, &config))
+}
+
+fn validate_grounds(grounds: GoalGrounds, config: &IntakeConfig) -> GroundsCheck {
+    if config.accept_mode_for(Source::Outside) != AcceptMode::Auto {
+        return GroundsCheck::Invalid {
+            grounds,
+            reason: "outside accept_mode is no longer auto".to_owned(),
+        };
+    }
+    let Some(rule) = config.find_outside_rule(&grounds.matched_rule) else {
+        return GroundsCheck::Invalid {
+            grounds,
+            reason: "matched outside rule was removed".to_owned(),
+        };
+    };
+    if !rule.enabled {
+        return GroundsCheck::Invalid {
+            grounds,
+            reason: format!("matched outside rule {} is disabled", rule.name),
+        };
+    }
+    if rule.version != grounds.rule_version {
+        let reason = format!(
+            "outside rule {} changed from version {} to {}",
+            rule.name, grounds.rule_version, rule.version
+        );
+        return GroundsCheck::Invalid { grounds, reason };
+    }
+    if let Some(req_sender) = rule.sender.as_deref()
+        && !req_sender.eq_ignore_ascii_case(&grounds.sender)
+    {
+        let reason = format!(
+            "sender {} no longer matches outside rule {}",
+            grounds.sender, rule.name
+        );
+        return GroundsCheck::Invalid { grounds, reason };
+    }
+    GroundsCheck::Valid(grounds)
+}
+
+/// Resume a stopped goal only if any recorded outside grounds still hold.
+pub async fn resume_goal(
+    tx: &Transaction<'_>,
+    goal_id: GoalId,
+    config: &IntakeConfig,
+) -> Result<bool, IntakeError> {
+    if let GroundsCheck::Invalid { reason, .. } = check_resume_grounds(tx, goal_id, config).await? {
+        return Err(IntakeError::GroundsInvalid(reason));
+    }
+    Ok(goals::goal_resume_checked(tx, goal_id).await?)
+}
+
+/// List recent intake decisions (optionally filtered to one agent).
+pub async fn list_decisions(
+    tx: &Transaction<'_>,
+    agent: Option<&AgentId>,
+    limit: i64,
+) -> Result<Vec<IntakeDecision>, StoreError> {
+    store::list_decisions(tx, agent, limit).await
+}
+
+/// Load recorded grounds for a goal opened from outside, if any.
+pub async fn goal_grounds(
+    tx: &Transaction<'_>,
+    goal_id: GoalId,
+) -> Result<Option<GoalGrounds>, StoreError> {
+    store::load_goal_grounds(tx, goal_id.0).await
+}
+
+fn validate_request(request: &IntakeRequest) -> Result<(), IntakeError> {
+    if request.request_key.trim().is_empty() {
+        return Err(IntakeError::Invalid("request_key must not be empty".into()));
+    }
+    if request.agent.trim().is_empty() {
+        return Err(IntakeError::Invalid("agent must not be empty".into()));
+    }
+    match request.source {
+        Source::Outside => {
+            let Some(outside) = request.outside.as_ref() else {
+                return Err(IntakeError::Invalid(
+                    "outside source requires fixed schema 'outside' object".into(),
+                ));
+            };
+            outside
+                .validate()
+                .map_err(|msg| IntakeError::Invalid(msg.into()))?;
+        }
+        Source::Owner | Source::Agent => {
+            if request.text.trim().is_empty() {
+                return Err(IntakeError::Invalid("text must not be empty".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Settle an intake routine proposal when the owner answers its approval card.
+/// Approving schedules the proposed routine once in the keeper's app conversation;
+/// declining dismisses the proposal without scheduling anything. Returns `Ok(Err(reason))`
+/// when scheduling is refused so the caller can roll back closing the card.
+pub(crate) async fn routine_proposal_answered(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    once_key: &str,
+    answer: &str,
+) -> Result<Result<(), String>, StoreError> {
+    let Some(idea_id) = once_key
+        .strip_prefix(ROUTINE_PROPOSAL_ONCE_PREFIX)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return Ok(Ok(()));
+    };
+    match answer {
+        REJECT => {
+            let _ = store::set_routine_proposal_state(tx, idea_id, "dismissed").await?;
+            Ok(Ok(()))
+        }
+        APPROVE => {
+            let Some(stored) = store::load_routine_proposal_for_answer(tx, idea_id, todo.0).await?
+            else {
+                return Ok(Ok(()));
+            };
+            if stored.state != "open" {
+                return Ok(Ok(()));
+            }
+            let fallback = rules::parse_routine_proposal(&stored.body);
+            let data = stored
+                .approval
+                .as_ref()
+                .and_then(|v| v.get("data"))
+                .filter(|v| v.is_object());
+            let str_field = |key: &str| {
+                data.and_then(|d| d.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            let name = str_field("name")
+                .map(str::to_owned)
+                .unwrap_or_else(|| rules::routine_proposal_name(idea_id, &fallback.check));
+            let cron = str_field("cron")
+                .map(str::to_owned)
+                .unwrap_or(fallback.cron);
+            let zone = match str_field("zone") {
+                Some(z) => z.to_owned(),
+                None => goals::drive::zone_in_tx(tx, &stored.agent).await?,
+            };
+            let prompt = str_field("prompt")
+                .map(str::to_owned)
+                .unwrap_or(stored.body);
+
+            let outcome = crate::store::within(tx, &stored.agent, async || {
+                let Some(row) = talk::agent(tx, &stored.agent).await? else {
+                    return Ok(Err(format!("no agent {}", stored.agent.as_str())));
+                };
+                tx.batch_execute("SAVEPOINT routine_proposal_set").await?;
+                let conv = talk::app_conversation(tx, &stored.agent, &row).await?;
+                let change = RoutineChange {
+                    cron: Some(&cron),
+                    zone: Some(&zone),
+                    prompt: Some(&prompt),
+                    check_script: None,
+                    condition: None,
+                    on: Some(true),
+                };
+                match scheduler::routine_set(
+                    tx,
+                    &stored.agent,
+                    conv,
+                    &name,
+                    change,
+                    SystemTime::now().into(),
+                )
+                .await?
+                {
+                    Ok(_) => {
+                        tx.batch_execute("RELEASE SAVEPOINT routine_proposal_set")
+                            .await?;
+                        Ok(Ok(()))
+                    }
+                    Err(err) => {
+                        tx.batch_execute("ROLLBACK TO SAVEPOINT routine_proposal_set")
+                            .await?;
+                        tx.batch_execute("RELEASE SAVEPOINT routine_proposal_set")
+                            .await?;
+                        Ok(Err(err.to_string()))
+                    }
+                }
+            })
+            .await?;
+
+            match outcome {
+                Ok(()) => {
+                    let _ = store::set_routine_proposal_state(tx, idea_id, "accepted").await?;
+                    Ok(Ok(()))
+                }
+                Err(reason) => Ok(Err(reason)),
+            }
+        }
+        _ => Ok(Ok(())),
+    }
+}
+
+fn effective_text(request: &IntakeRequest) -> String {
+    match request.source {
+        Source::Outside => request
+            .outside
+            .as_ref()
+            .map(|n| n.what.clone())
+            .unwrap_or_default(),
+        Source::Owner | Source::Agent => request.text.clone(),
+    }
+}
+
+fn effective_sender(request: &IntakeRequest) -> String {
+    match request.source {
+        Source::Outside => request
+            .outside
+            .as_ref()
+            .map(|n| n.who.trim().to_owned())
+            .unwrap_or_default(),
+        Source::Owner => {
+            if request.sender.trim().is_empty() {
+                "owner".to_owned()
+            } else {
+                request.sender.trim().to_owned()
+            }
+        }
+        Source::Agent => request.sender.trim().to_owned(),
+    }
+}
+
+fn effective_thread_key(request: &IntakeRequest) -> Option<String> {
+    request
+        .thread_key
+        .as_deref()
+        .or_else(|| {
+            request
+                .outside
+                .as_ref()
+                .and_then(|n| n.thread_key.as_deref())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// The goal that prepares an owner to-do. Its title starts with "Prepare:", which names work, so it always parses.
+fn prep_item<'a>(title: &'a str, direction: &'a str) -> Handed<'a> {
+    Handed {
+        title: GoalTitle::parse(title).expect("a prep title names work"),
+        direction,
+        purpose: Some("todo_prep"),
+        area: None,
+    }
+}
+
+fn summarize_title(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Intake item");
+    let clean: String = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    match clean.char_indices().nth(120) {
+        Some((idx, _)) => format!("{}...", &clean[..idx]),
+        None => clean,
+    }
+}
+
+enum PreCheck {
+    WrongExchange,
+    Existing(Box<IntakeDecision>),
+    Pending(Box<store::StoredDecision>),
+    UnknownAgent,
+    Ready(PreContext),
+}
+
+struct PreContext {
+    thread_key: Option<String>,
+    open_thread_goal: Option<Uuid>,
+    reply_target: Option<store::ResolvedReplyTarget>,
+    sender: String,
+    sender_on_roster: bool,
+    explicit_valid: Option<ExplicitTarget>,
+    open_goals: Vec<model::OpenGoalCandidate>,
+}

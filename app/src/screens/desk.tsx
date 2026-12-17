@@ -1,50 +1,99 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import type { DeskRepo } from "../api/client";
-import { deskNodes, type DeskNode } from "../model/desk";
-import { href, linkClick } from "../router";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { DeskRepo, DeskTree } from "../api/client";
+import { areaKey, deskAncestors, deskNodes, folderKey, kindLabel, repoKey, sizeLabel, type DeskNode, type DeskSort } from "../model/desk";
+import { href, linkClick, navigate, parse } from "../router";
+import { dateClock } from "../time";
+import { ReferenceCard } from "../ui/canon/item-actions";
 import { FileIcon, FolderIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
-import { W } from "../words";
+import { useViews, ViewRows } from "../views/view-route";
+import { FILE_WORDS, SEP, VIEW_WORD, W } from "../words";
+import { DeskSearch } from "./desk-search";
+import "./desk.css";
+
+function RecentFiles({ tree }: { tree: DeskTree }) {
+  const recent = useMemo(() => [tree.inbox, ...tree.areas.flatMap((area) => area.repos)]
+    .flatMap(({ repo, entries }) => entries.filter((entry) => entry.kind === "file").map((entry) => ({ repo, entry })))
+    .sort((a, b) => b.entry.changed_at - a.entry.changed_at).slice(0, 4), [tree]);
+  if (!recent.length) return null;
+  return <section class="desk-recent" aria-label={FILE_WORDS.recent}>
+    <h2 class="section-head">{FILE_WORDS.recent}</h2>
+    <div class="desk-cards">{recent.map(({ repo, entry: { path, changed_at, size } }) => {
+      const cut = path.lastIndexOf("/");
+      const item = { title: path.slice(cut + 1), source: cut < 0 ? repo : `${repo}/${path.slice(0, cut)}`, firstLine: [dateClock(changed_at), size == null ? null : sizeLabel(size)].filter(Boolean).join(SEP) };
+      return <ReferenceCard key={folderKey(repo, path)} item={item} onOpen={() => navigate({ name: "file", repo, path })} />;
+    })}</div>
+  </section>;
+}
+
+const columns = ["name", "author", "date", "size", "type"] as const;
 
 export function DeskScreen() {
-  const { store } = useApp(), [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [sort, setSort] = useState<DeskSort>({ column: "date", direction: -1 });
+  const { store, selected } = useApp(), [open, setOpen] = useState<ReadonlySet<string>>(new Set()), lastRevealedSelection = useRef<string | null>(null);
   useEffect(() => { if (store.status("desk") !== "pending") void store.invalidate([["desk"]]); }, [store]);
-  const tree = store.get("desk");
+  const tree = store.get("desk"), views = useViews();
+  useLayoutEffect(() => {
+    const route = selected ? parse(selected) : null;
+    if (route?.name !== "file") { lastRevealedSelection.current = null; return; }
+    if (!tree || lastRevealedSelection.current === selected) return;
+    const keys = deskAncestors(tree, route.repo, route.path);
+    if (!keys) return;
+    lastRevealedSelection.current = selected;
+    setOpen((was) => (keys.every((k) => was.has(k)) ? was : new Set([...was, ...keys])));
+  }, [tree, selected]);
   if (!tree) return <p class="empty">{store.status("desk") === "pending" ? W.loading : W.readFailed()}</p>;
   const toggle = (key: string) => setOpen((was) => { const n = new Set(was); if (!n.delete(key)) n.add(key); return n; });
-  const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(repo)} depth={depth} open={open} toggle={toggle} />;
+  const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(repo, sort)} depth={depth} open={open} toggle={toggle} />;
   return (
     <div class="list desk" data-testid="screen-desk">
+      <DeskSearch />
+      <RecentFiles tree={tree} />
+      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
+      <div class="desk-scroll"><div class="desk-table">
+      <div class="desk-columns">{columns.map((column) => (
+        <button key={column} type="button" aria-pressed={column === sort.column} onClick={() => setSort({ column, direction: column === sort.column && sort.direction === 1 ? -1 : 1 })}>
+          {FILE_WORDS.columns[column]}{column === sort.column && (sort.direction === 1 ? " ↑" : " ↓")}
+        </button>
+      ))}</div>
       <section class="list-section"><h2 class="section-head"><span>{W.deskInbox}</span></h2>{tree.inbox.entries.length ? <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul> : <p class="empty">{W.empty}</p>}</section>
       {tree.areas.length ? (
         <section class="list-section">
           <h2 class="section-head"><span>{W.deskAreas}</span></h2>
           <ul class="rows desk-tree">
             {tree.areas.map(({ area, repos }) => {
-              const key = `area:${area}`, own = repos.length === 1 && repos[0].repo === area;
+              const key = areaKey(area), own = repos.length === 1 && repos[0].repo === area;
               return (
                 <Folder key={key} name={area} depth={0} open={open.has(key)} empty={own ? deskNodes(repos[0]).length === 0 : repos.length === 0} onToggle={() => toggle(key)}>
-                  {own ? nodes(repos[0], 1) : repos.map((r) => <Folder key={`repo:${r.repo}`} name={r.repo} depth={1} open={open.has(`repo:${r.repo}`)} empty={deskNodes(r).length === 0} onToggle={() => toggle(`repo:${r.repo}`)}>{nodes(r, 2)}</Folder>)}
+                  {own ? nodes(repos[0], 1) : repos.map((r) => <Folder key={repoKey(r.repo)} name={r.repo} depth={1} open={open.has(repoKey(r.repo))} empty={deskNodes(r).length === 0} onToggle={() => toggle(repoKey(r.repo))}>{nodes(r, 2)}</Folder>)}
                 </Folder>
               );
             })}
           </ul>
         </section>
       ) : null}
+      </div></div>
     </div>
   );
 }
 
 export function Nodes({ repo, nodes, depth, open, toggle }: { repo: string; nodes: readonly DeskNode[]; depth: number; open: ReadonlySet<string>; toggle: (key: string) => void }) {
-  return <>{nodes.map((node) => { const key = `${repo}/${node.path}`; return node.kind === "folder" ? <Folder key={key} name={node.name} depth={depth} open={open.has(key)} empty={node.children.length === 0} onToggle={() => toggle(key)}><Nodes repo={repo} nodes={node.children} depth={depth + 1} open={open} toggle={toggle} /></Folder> : <File key={key} repo={repo} node={node} depth={depth} />; })}</>;
+  return <>{nodes.map((node) => { const key = folderKey(repo, node.path); return node.kind === "folder" ? <Folder key={key} name={node.name} depth={depth} open={open.has(key)} empty={node.children.length === 0} onToggle={() => toggle(key)}><Nodes repo={repo} nodes={node.children} depth={depth + 1} open={open} toggle={toggle} /></Folder> : <File key={key} repo={repo} node={node} depth={depth} />; })}</>;
 }
 
 const Folder = ({ name, depth, open, empty, onToggle, children }: { name: string; depth: number; open: boolean; empty?: boolean; onToggle: () => void; children: ComponentChildren }) => (
   <li><button type="button" class="desk-row" style={{ "--depth": depth }} aria-expanded={open} onClick={onToggle}><FolderIcon /><span class="desk-name">{name}</span></button>{open ? <ul>{empty ? <li><p class="empty">{W.empty}</p></li> : children}</ul> : null}</li>
 );
 
-function File({ repo, node, depth }: { repo: string; node: DeskNode; depth: number }) {
+function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { kind: "file" }>; depth: number }) {
   const { selected } = useApp(), to = href({ name: "file", repo, path: node.path });
-  return <li><a href={to} class="desk-row" style={{ "--depth": depth }} aria-current={selected === to ? "page" : undefined} onClick={linkClick}><FileIcon /><span class="desk-name">{node.name}</span></a></li>;
+  const { changed_at, changed_by, size } = node.entry;
+  return <li><a href={to} class="desk-row desk-entry" style={{ "--depth": depth }} aria-label={node.name} aria-current={selected === to ? "page" : undefined} onClick={linkClick}>
+    <span class="desk-name"><FileIcon />{node.name}</span>
+    <span>{changed_by?.name}</span>
+    <time dateTime={new Date(changed_at * 1000).toISOString()}>{dateClock(changed_at)}</time>
+    <span>{size != null && sizeLabel(size)}</span>
+    <span>{kindLabel(node.name)}</span>
+  </a></li>;
 }

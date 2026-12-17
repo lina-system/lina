@@ -1,6 +1,6 @@
 # The chat window
 
-> Architecture: [Client-core UX contract](../../ARCHITECTURE.md#client-core-ux-contract)
+> Architecture: [Client-core UX contract](../ARCHITECTURE.md#client-core-ux-contract)
 
 Layout and rendering rules for an agent's chat in `lina-app`, at every window size. Card contents and controls are in
 [cards.md](cards.md). The styles are in `app/src/chat.css`; `app/tests/chat-layout.spec.ts` checks the rules on the
@@ -18,6 +18,8 @@ drawn page.
   (open and answered), task chips, approval cards (open and settled).
 - On a wide window, the agent's face hangs in the gutter left of the column, and the name sits beside it on the first row.
 - On a phone, the face and the name sit on a row above the turn, and the content below starts at the same x as the face.
+- The name row is 28 px tall and holds the name and the time of the reply. The owner's messages show no time; the day
+  label dates them.
 - A turn that continues after a card does not repeat the face and the name.
 
 ## Widths
@@ -32,22 +34,30 @@ drawn page.
 
 ## Spacing
 
-All spacing is on an 8 px scale.
+Spacing has three steps, measured from box to box: 16 px when the speaker changes, 7 px between related blocks, 2 px
+inside one answer.
 
 | Between | Space |
 | --- | --- |
-| Two turns, a day label and a turn | 32 px |
-| Blocks inside one turn (text, cards, tool steps) | 16 px |
-| A label and its item (name and first block, block and time) | 8 px |
+| The owner's message and the agent's turn, a day label and a turn | 16 px |
+| A turn and the card after it, two messages in a row from the same speaker | 7 px |
+| The name row, the tool steps and the text of one answer | 2 px |
 | Paragraphs inside a reply | 8 px |
-| A table or code block and the text around it | 16 px |
+| A table or code block and the text around it | 7 px, and 16 px between two of them |
+
+What is read, the owner's message and the agent's reply, is 16 px at every width with 25.28 px lines and letters 0.32 px
+closer (`--text-read`); code and tables keep their own spacing. From text edge to text edge that gives 34 px from a
+question to the answerer's name, 9 px from a tool step to the answer and 10 to 11 px from an answer to the card after
+it; the engines differ by under 1 px.
 
 ## Corners
 
 | Radius | Used by |
 | --- | --- |
-| `--r-card` (20 px) | Cards in the chat, the composer, the owner's bubble |
-| `--r-block` (12 px) | Blocks inside a turn: tables, code, tool steps |
+| `--r-card` (20 px) | Cards in the chat and the composer |
+| `--r-item` (16 px) | Item cards that keep their own width: goals, outputs and files |
+| `--r-bubble` (14 px) | The owner's bubble |
+| `--r-box` (12 px) | Tables and code |
 | `--r-pill` | Chips and the buttons of a card |
 
 ## Composer
@@ -66,6 +76,16 @@ All spacing is on an 8 px scale.
   most six rows of 44 px, scrolling inside. It is a solid surface, not glass, and it is drawn over the thread, over the
   docked approval card and over the button back to the latest (which hides while it is open), never over the composer.
   The chosen row is filled; the chip it adds goes to the attachments row and the `@word` leaves the text.
+- A goal's card in the agent's chat has `인용`. Pressed, the next message from the same composer goes to that goal
+  (`POST /goals/items/{id}/talk`), once; pressed again, it no longer does. Only an open goal's card in the thread has
+  it: not a question or approval card, not the docked card, not a card in a list, the feed or a detail, and the goal's
+  detail has no button for it. A message not answered is sent again under the same id, so the goal takes it once, and it keeps its line and its resend when the chat is left for another agent and opened again; the same words sent twice are two messages. A row right above the text field says `보낼 곳` and the goal's name, with a
+  mark that takes it back. While it is set it takes the progress row's place, so the composer names one goal only;
+  the progress row comes back once it is sent or taken back, and the panel button still opens the activity. Nothing else points the composer at a goal: not the progress row, not a new question, not
+  the goal open in the panel, not a source quoted into the composer (that quote stays apart from the target). Sent, cleared, or on leaving the agent's chat, the composer writes to the agent again; a
+  refused send brings the words and their goal back to an empty field and never sends them to the agent instead.
+- The message stays in the thread as the owner's line, with the goal's name under it in small grey type. The name opens
+  the goal. The goal's reply is read in the goal, not in the thread (lina#793).
 - The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
 - The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
   What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own page above the docked
@@ -127,7 +147,8 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
-  turn did. One finished step is one row: mark, name, input, time. Several make a summary row (the first step's name,
+  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name, input,
+  time. Several make a summary row (the first step's name,
   how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
   steps are done, and opens by itself.
 - **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address

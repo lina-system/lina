@@ -12,10 +12,13 @@ use lina_core::large_files::Sha256;
 
 use crate::folder::LOG;
 
+pub const FETCH_PINS_DIR: &str = "fetch-pins";
+pub const FETCH_PIN_LOCK: &str = "lock";
+
 const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
-#[error("the disk limit of {0} GiB is reached, raise --disk")]
+#[error("disk space unavailable: check the work volume and the {0} GiB disk limit")]
 pub struct Full(pub u64);
 
 /// Lock order: downloads, gate, log.txt. Never hold gate across a download.
@@ -60,11 +63,34 @@ fn size(path: &Path) -> io::Result<u64> {
     }
 }
 
-fn running(task: &Path) -> bool {
+fn locked(path: &Path) -> bool {
     // Unlock explicitly rather than on drop: a concurrent process spawn can inherit the fd across
     // fork and retain the flock, making a sweep mistake its probe for a running task (lina#2001).
-    File::open(task.join(LOG))
-        .is_ok_and(|log| log.try_lock().map_or(true, |()| log.unlock().is_err()))
+    File::open(path).is_ok_and(|file| file.try_lock().map_or(true, |()| file.unlock().is_err()))
+}
+
+fn running(task: &Path) -> bool {
+    locked(&task.join(LOG))
+}
+
+fn pinned(folder: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
+    for pin_dir in entries(&folder.join(FETCH_PINS_DIR))? {
+        if !present(fs::symlink_metadata(&pin_dir))?.is_some_and(|m| m.is_dir()) {
+            continue;
+        }
+        if locked(&pin_dir.join(FETCH_PIN_LOCK)) {
+            for entry in entries(&pin_dir)? {
+                if let Some(name) = entry.file_name()
+                    && name.to_str().is_some_and(|n| n.parse::<Sha256>().is_ok())
+                {
+                    names.insert(name.to_owned());
+                }
+            }
+        } else {
+            let _ = present(fs::remove_dir_all(&pin_dir));
+        }
+    }
+    Ok(())
 }
 
 fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
@@ -93,11 +119,30 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Resul
             idle.push(task);
         }
     }
+    pinned(folder, &mut kept)?;
     let over = |used: u64| used.saturating_add(extra) > limit;
     let used = size(&tasks)? + size(&files)?;
     let used = drop_files(&files, &kept, partials, used, over)?;
     let used = drop_tasks(idle, used, over)?;
-    Ok(!over(used))
+    Ok(!over(used) && has_space(&tasks, folder, 0) && has_space(&files, folder, extra))
+}
+
+// Either directory may be a mount. Before its first use, check the parent volume.
+fn has_space(target: &Path, folder: &Path, incoming: u64) -> bool {
+    let volume = rustix::fs::statvfs(target).or_else(|error| match error {
+        rustix::io::Errno::NOENT => rustix::fs::statvfs(folder),
+        _ => Err(error),
+    });
+    match volume {
+        Ok(v) => v.f_bavail.saturating_mul(v.f_frsize) > incoming,
+        Err(error) => {
+            eprintln!(
+                "lina-node: cannot measure free space on {}: {error}",
+                target.display()
+            );
+            false
+        }
+    }
 }
 
 fn drop_files(
@@ -184,6 +229,24 @@ mod tests {
         aged(root, &format!("tasks/{name}/log.txt"), 0, days);
         aged(root, &format!("tasks/{name}/work/made"), 100, days);
         root.join("tasks").join(name)
+    }
+
+    #[test]
+    fn managed_budget_cannot_grant_more_than_the_volume_has() {
+        let temp = TempDir::new("volume");
+        let root = temp.path();
+        gate(root).unwrap();
+        assert!(!sweep(root, u64::MAX, u64::MAX, true).unwrap());
+        assert!(sweep(root, u64::MAX, 1, true).unwrap());
+    }
+
+    #[test]
+    fn unavailable_work_volume_stops_admission_until_it_returns() {
+        let temp = TempDir::new("missing-volume");
+        let root = temp.path().join("node");
+        assert!(!sweep(&root, u64::MAX, 0, false).unwrap());
+        gate(&root).unwrap();
+        assert!(sweep(&root, u64::MAX, 0, false).unwrap());
     }
 
     #[test]

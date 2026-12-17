@@ -2,13 +2,15 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Settings, SettingsAuditLine, SettingsWritten } from "./api/client";
 import { App } from "./app";
+import { HttpSource } from "./data/http-source";
 import type { WriteResult } from "./data/source";
 import { Store } from "./data/store";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
-import { changesLine } from "./model/settings";
+import { changesLine, WORK_KINDS, workKinds } from "./model/settings";
+import { revisionOf } from "./data/synthetic-settings";
 import { setWide, typeText } from "./test/helpers";
 import { clock } from "./time";
-import { W } from "./words";
+import { KIND_TITLE, W } from "./words";
 
 const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
 const again = (s: SyntheticSource) => new SyntheticSource({ scene: s.scene });
@@ -34,10 +36,11 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   test("groups order, model/warning counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");
-    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-defaults", "settings-runners", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
+    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-dnd", "settings-defaults", "settings-usage", "settings-connections", "settings-work", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
-    expect(within(view.getByTestId("settings-runners")).getAllByTestId("row").map((r) => r.querySelector(".lines")?.textContent)).toEqual(["model-a높음", "model-c보통", "model-d"]);
+    expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
+    expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
     expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]")].map((r) => r.textContent)).toEqual(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]);
     expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨 · 탐색 실패", "물레방아연결 끊김 · 글결 실패"]);
     expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌연결됨");
@@ -95,7 +98,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vNoDev.unmount();
 
     const vMine = await openSet("#/settings");
-    expect(within(vMine.view.getByTestId("devices-mine")).getByTestId("row").textContent).toBe("나침반상태만 봅니다");
+    expect(within(vMine.view.getByTestId("devices-mine")).getByTestId("row").textContent).toBe("나침반상태만 보기");
     expect(vMine.view.getByTestId("devices-mine").querySelector("a, button, [role=switch]")).toBeNull();
     vMine.view.unmount();
     const vComp = await openSet("#/settings/device/나침반", { source: again(vMine.synthetic) });
@@ -136,7 +139,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const sDef = makeSrc();
     sDef.scene.settings.revisions[3].worker!.runners!.dsh.on = false;
     const vDef = await openSet("#/settings/default-runner", { source: sDef });
-    expect(vDef.view.getAllByRole("radio").map((c) => c.textContent)).toEqual(["model-a", "model-c"]);
+    expect(vDef.view.getAllByRole("radio").map((c) => c.textContent)).toEqual([W.ownModel, "model-a", "model-c"]);
     const pDef = vi.spyOn(sDef, "patchSettings");
     fireEvent.click(vDef.view.getByRole("radio", { name: "model-c" }));
     await waitFor(() => expect(pDef).toHaveBeenCalledWith({ worker: { default_runner: "codex" } }, expect.any(String)));
@@ -175,11 +178,11 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([...vRace.view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((r) => r.textContent)).toEqual(["급함 · S → model-d", "문서 → model-c"]);
     vRace.view.unmount();
 
-    const v422 = await openSet("#/settings");
+    const v422 = await openSet("#/settings/runner/claude");
     fireEvent.click(switchOf(v422.view, "model-a 켜기"));
     await waitFor(() => expect(v422.view.getByTestId("write-error").textContent).toBe("worker.default_runner: runner 'claude' is off"));
     expect(switchOf(v422.view, "model-a 켜기").getAttribute("aria-checked")).toBe("true");
-    expect(v422.view.getByTestId("screen-settings").dataset.revision).toBe("r3");
+    expect(revisionOf(v422.synthetic.scene.settings).id).toBe("r3");
     v422.view.unmount();
 
     const v429 = await openSet("#/settings");
@@ -268,12 +271,13 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const vEmpty = (await openSet("#/settings", { source: makeSrc("empty") })).view;
     expect([vEmpty.getByTestId("screen-settings").dataset.revision, vEmpty.getByTestId("rule-other").textContent, vEmpty.getByTestId("rollback").hasAttribute("disabled")]).toEqual(["r0", "그 외 → 자체 모델", true]);
     expect(vEmpty.getByTestId("settings-defaults").textContent).toContain("기본 모델자체 모델");
+    expect(within(vEmpty.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     vEmpty.unmount();
 
-    const vCl = await openSet("#/settings/runner/claude/model", { source: makeSrc("empty") });
+    const vCl = await openSet("#/settings/runner/lina-engine/model", { source: makeSrc("empty") });
     const pCl = vi.spyOn(vCl.synthetic, "patchSettings");
     fireEvent.click(vCl.view.getAllByRole("radio")[0]);
-    await waitFor(() => expect(pCl).toHaveBeenCalledWith({ worker: { runners: { claude: { type: "claude", model: "anthropic/model-a" } } } }, expect.any(String)));
+    await waitFor(() => expect(pCl).toHaveBeenCalledWith({ worker: { runners: { "lina-engine": { type: "lina-engine", model: "anthropic/model-a" } } } }, expect.any(String)));
     vCl.view.unmount();
 
     const sDown = makeSrc("models-down");
@@ -330,4 +334,163 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       changesLine(lineFn([{ path: "worker.routing", from: [docs], to: [{ ...docs, runner: "dsh" }] }]), cfg, []),
     ]).toEqual(["build-a 추가", "작업 모델 삭제", "모래톱 동시 작업 2", "자체 모델 접근 권한 전체", "build-a 추가 외 1개", "build-a 동시 작업 3", "quick · S 규칙 추가", "quick · S 규칙 삭제", "배정 규칙 순서", "docs → 자체 모델"]);
   });
+});
+
+describe("work kinds", () => {
+  test("every kind starts on the engine unless the default runner is a command runner", () => {
+    const starts = (settings: Settings) => workKinds(settings).map(([, runner]) => runner);
+    expect(workKinds({}).map(([kind]) => kind)).toEqual([...WORK_KINDS]);
+    expect(starts({})).toEqual(WORK_KINDS.map(() => "lina-engine"));
+    for (const outside of ["claude", "codex", "cursor", "antigravity"]) expect(starts({ worker: { default_runner: outside } })).toEqual(WORK_KINDS.map(() => "lina-engine"));
+    expect(starts({ worker: { default_runner: "dsh", runners: { dsh: { type: "command", argv: ["dsh", "-"] } } } })).toEqual(WORK_KINDS.map(() => "dsh"));
+  });
+});
+
+test("a missing runner keeps its last failed sign-in without offering another login", async () => {
+  const source = new SyntheticSource();
+  const [tool] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;
+  Object.assign(tool, { state: "failing", missing: true, signIn: "failed", failure: null });
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  const row = view.getAllByTestId("machine-tool")[0];
+  expect(row.textContent).toContain("도구 없음");
+  expect(row.textContent).toContain(W.loginFailed);
+  expect(within(row).getByRole("button").hasAttribute("disabled")).toBe(true);
+});
+
+test("only the initiating view shows a device prompt and cancellation clears it", async () => {
+  const source = new SyntheticSource();
+  source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0].name = "codex";
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  fireEvent.click(view.getByRole("button", { name: "codex 기기 코드로 로그인" }));
+  await view.findByText("TEST-ONLY");
+  expect(JSON.stringify(source.scene.devices)).not.toContain("TEST-ONLY");
+  fireEvent.click(view.getByRole("button", { name: "codex 로그인 취소" }));
+  await waitFor(() => expect(view.queryByText("TEST-ONLY")).toBeNull());
+  view.unmount();
+  expect((await source.startCodexDevice("모래톱")).ok).toBe(true);
+  const reopened = again(source);
+  const reads = vi.spyOn(reopened, "codexPrompt");
+  const next = await openSet("#/settings/device/모래톱", { source: reopened });
+  await next.view.findByRole("button", { name: "codex 로그인 취소" });
+  expect(reads).not.toHaveBeenCalled();
+});
+
+async function promptScreen(fetch: typeof window.fetch) {
+  const source = new SyntheticSource();
+  const tool = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0];
+  tool.name = "codex";
+  const http = new HttpSource("web", { fetch, token: () => null });
+  Object.assign(source, { codexPrompt: http.codexPrompt });
+  const start = vi.spyOn(source, "startCodexDevice");
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const click = async (name: string) => {
+    fireEvent.click(view.getByRole("button", { name }));
+    await tick(0);
+    await tick(0);
+  };
+  await click("codex 기기 코드로 로그인");
+  return { view, start, tool, tick, click };
+}
+
+test.each([[503, 403, false], [500, 410, false], [503, 404, true], [500, 401, true], [503, 502, true]] as const)("device prompt recovers from %i and stops on %i (previous success %s)", async (error, end, previous) => {
+  const statuses = previous ? [200, error, 200, end] : [error, 200, end];
+  const reads = vi.fn(async (_url: RequestInfo | URL) => Response.json({ code: "TEST-ONLY" }, { status: statuses.shift() }));
+  try {
+    const { view, start, tool, tick } = await promptScreen(reads);
+    const prompt = () => view.queryByText("TEST-ONLY");
+    if (previous) {
+      expect(prompt()).not.toBeNull();
+      await tick(2000);
+    }
+    expect(prompt()).toBeNull();
+    await tick(2000);
+    expect(prompt()).not.toBeNull();
+    await tick(2000);
+    expect(prompt()).toBeNull();
+    await tick(6000);
+    expect(reads).toHaveBeenCalledTimes(previous ? 4 : 3);
+    for (const [url] of reads.mock.calls) expect(String(url)).toContain(`/sign-in/${tool.signInRequest}/prompt`);
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+test("a late device prompt cannot replace the next request after cancellation", async () => {
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  const reads = vi.fn(async () => Response.json({ code: "NEW-ONLY" })).mockResolvedValueOnce(Response.json({ code: "OLD-ONLY" })).mockReturnValueOnce(late);
+  try {
+    const { view, tool, tick, click } = await promptScreen(reads);
+    const first = tool.signInRequest;
+    expect(view.queryByText("OLD-ONLY")).not.toBeNull();
+    await tick(5000);
+    expect(view.queryByText("OLD-ONLY")).toBeNull();
+    await click("codex 로그인 취소");
+    await click("codex 기기 코드로 로그인");
+    expect(tool.signInRequest).not.toBe(first);
+    finish(Response.json({ code: "OLD-ONLY" }));
+    await tick(2000);
+    expect(view.queryByText("OLD-ONLY")).toBeNull();
+    expect(view.queryByText("NEW-ONLY")).not.toBeNull();
+    expect(reads).toHaveBeenCalledTimes(4);
+    await click("codex 로그인 취소");
+    await tick(6000);
+    expect(view.queryByText("NEW-ONLY")).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(4);
+  } finally { vi.useRealTimers(); }
+});
+
+test("only an identified pending sign-in can be cancelled and retry is a separate action", async () => {
+  const source = new SyntheticSource();
+  const [tool, legacy] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;
+  legacy.signingIn = true;
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  const sent = vi.spyOn(source, "signInDevice");
+  const [row, pending] = view.getAllByTestId("machine-tool");
+  expect(within(pending).getByRole("button").hasAttribute("disabled")).toBe(true);
+  fireEvent.click(within(row).getByText(W.signIn));
+  const cancel = await within(row).findByRole("button", { name: `${tool.name} 로그인 취소` });
+  expect(row.textContent).toContain(W.loginRequested);
+  expect(row.textContent).not.toContain(W.loggedIn);
+  const first = tool.signInRequest;
+  expect(first).toBeTruthy();
+  fireEvent.click(cancel);
+  await waitFor(() => expect(row.textContent).toContain(W.loginCancelled));
+  expect(sent).toHaveBeenCalledExactlyOnceWith("모래톱", tool.name);
+  fireEvent.click(within(row).getByText(W.signIn));
+  await within(row).findByRole("button", { name: `${tool.name} 로그인 취소` });
+  expect(tool.signInRequest).not.toBe(first);
+  expect(await source.cancelDeviceSignIn("모래톱", first!)).toMatchObject({ ok: false, status: 409 });
+  expect(tool.signingIn).toBe(true);
+});
+
+test.each([
+  { outcome: "signed_in", checked: true, label: W.loggedIn },
+  { outcome: "signed_in", label: "로그인 여부 미확인" },
+  { outcome: "unverified", label: "로그인 여부 미확인" },
+  { outcome: "signed_out", label: "로그인되지 않음" },
+  { outcome: "check_failed", label: "로그인 상태 확인 실패" },
+  { outcome: "cancelled", label: W.loginCancelled },
+  { outcome: "failed", label: W.loginFailed },
+  { outcome: "expired", label: W.loginExpired },
+])("a runner result shows $label for $outcome only after the request ends", async ({ outcome, checked, label }) => {
+  const source = new class extends SyntheticSource {
+    report() { this.changed({ source: "goals", kind: "machine", id: "모래톱" }); }
+  }();
+  const { view, synthetic } = await openSet("#/settings/device/모래톱", { source });
+  const row = view.getAllByTestId("machine-tool")[0];
+  const tool = synthetic.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0];
+  fireEvent.click(within(row).getByText(W.signIn));
+  await waitFor(() => expect(row.textContent).toContain(W.loginRequested));
+  expect(row.textContent).not.toContain(W.loggedIn);
+  tool.signIn = outcome;
+  if (checked) tool.signInChecked = true;
+  else delete tool.signInChecked;
+  delete tool.signInRequest;
+  tool.signingIn = false;
+  act(() => source.report());
+  await waitFor(() => expect(row.textContent).toContain(label));
+  expect(within(row).getByText(W.signIn).hasAttribute("disabled")).toBe(false);
+  if (!checked) expect(row.textContent).not.toContain(W.loggedIn);
 });

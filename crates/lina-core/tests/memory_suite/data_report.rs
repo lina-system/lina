@@ -50,7 +50,8 @@ async fn seeded(name: &str) -> (support::Database, PathBuf) {
 
 #[tokio::test]
 async fn agent_pages_preserve_person_pages_sources_and_search_scope_on_upgrade() {
-    let (store, c) = crate::migrate::store_below("0232").await;
+    let (store, c) =
+        crate::migrate::store_below(&crate::migrate::number_of("_agent_pages.sql")).await;
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public" };
     ex! { c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256)
     VALUES ('a:peach', 'agent', 'a', 'user', 'owner', 'agent', 'I grow peaches. We picked peaches together.', 'x')" };

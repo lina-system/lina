@@ -5,12 +5,12 @@ import type { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { getEnvApiKey, type ImageContent, type TextContent } from "@oh-my-pi/pi-ai";
-import { resolveApiKeyOnce } from "@oh-my-pi/pi-ai/auth-retry";
-import { resolveXaiBaseUrl, XAI_DEFAULT_BASE_URL } from "@oh-my-pi/pi-ai/providers/xai-base-url";
-import { notebookToEditableText, type ReaderRemoteBackend } from "@oh-my-pi/pi-natives";
-import { $env, errorMessage, formatBytes, USER_AGENT } from "@oh-my-pi/pi-utils";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { getEnvApiKey, type ImageContent, type TextContent } from "@lina-engine/ai";
+import { resolveApiKeyOnce } from "@lina-engine/ai/auth-retry";
+import { resolveXaiBaseUrl, XAI_DEFAULT_BASE_URL } from "@lina-engine/ai/providers/xai-base-url";
+import { notebookToEditableText, type ReaderRemoteBackend } from "@lina-engine/natives";
+import { $env, errorMessage, formatBytes, USER_AGENT } from "@lina-engine/utils";
 import {
 	type ArchiveFormat,
 	formatArchiveEntryLines,
@@ -18,7 +18,7 @@ import {
 	openArchive,
 	parseArchivePathCandidates,
 	sniffArchiveFormat,
-} from "@oh-my-pi/pi-utils/ar";
+} from "@lina-engine/utils/ar";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
 import type { ToolSession } from "../sdk";
@@ -490,6 +490,11 @@ async function persistReadUrlArtifact(
 	session: ToolSession,
 	output: string,
 ): Promise<{ id?: string; path?: string } | undefined> {
+	const artifacts = session.getArtifactManager?.();
+	if (artifacts && !artifacts.streams) {
+		const id = await artifacts.save(output);
+		return id === undefined ? undefined : { id, path: (await artifacts.getPath(id)) ?? undefined };
+	}
 	const artifact = await session.allocateOutputArtifact?.();
 	if (!artifact?.path) return undefined;
 	await Bun.write(artifact.path, output);
@@ -637,11 +642,19 @@ export async function materializeReadUrlToFile(
 	// Without a session file there is no artifacts dir; a per-process temp dir still gives grep a file.
 	const root = session.getArtifactsDir?.();
 	const dir = root ? path.join(root, URL_SEARCH_DIR) : path.join(os.tmpdir(), "omp-url-search", String(process.pid));
-	await fs.mkdir(dir, { recursive: true });
 	const hash = Bun.hash(`${params.raw ? "raw" : "rendered"}:${details.finalUrl}`).toString(36);
 	const ext = getExtensionHint(details.finalUrl);
 	const contentPath = path.join(dir, `${hash}${/^\.[a-z0-9][a-z0-9+.-]{0,15}$/i.test(ext) ? ext : ".txt"}`);
-	await Bun.write(contentPath, content);
+	const artifacts = session.getArtifactManager?.();
+	const kept = artifacts ? await artifacts.keep(content) : content;
+	if (kept === undefined)
+		throw new ToolError("This page cannot be searched: its text could not be kept in the session's folder.");
+	const write = async () => {
+		await fs.mkdir(dir, { recursive: true });
+		await Bun.write(contentPath, kept);
+	};
+	if (root && artifacts) await artifacts.withWrite(write);
+	else await write();
 	return { path: contentPath, details };
 }
 

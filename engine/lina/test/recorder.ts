@@ -2,14 +2,14 @@
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
-import { readLines } from "@oh-my-pi/pi-utils/stream";
+import { readLines } from "@lina-engine/utils/stream";
 
-export interface RecordedRequest { method: string; url: string; host: string | undefined }
+export interface RecordedRequest { method: string; url: string; host: string | undefined; id?: string; by?: string }
 interface ScriptedCall { name: string; arguments: Record<string, unknown> }
 export type ScriptedReply =
-	| { text: string; promptTokens?: number }
+	| { text: string; promptTokens?: number; usage?: Record<string, unknown>; named?: string }
 	| { toolCall: ScriptedCall }
-	| { parts: Array<{ text: string } | { toolCall: ScriptedCall }> }
+	| { parts: Array<{ text: string } | { toolCall: ScriptedCall }>; promptTokens?: number }
 	| { neverEnds: string }
 	| { cut: true }
 	| { status: number; body: string; headers?: Record<string, string> };
@@ -43,11 +43,13 @@ function step(reply: ScriptedReply | undefined): unknown {
 	if ("status" in reply) return { refuse: { status: reply.status, body: reply.body, headers: reply.headers ?? {} } };
 	if ("cut" in reply) return "cut";
 	if ("neverEnds" in reply) return { hold: [reply.neverEnds] };
-	const usage = "promptTokens" in reply && reply.promptTokens !== undefined
+	const counted = "promptTokens" in reply && reply.promptTokens !== undefined
 		? { ...USAGE, prompt_tokens: reply.promptTokens, total_tokens: reply.promptTokens + USAGE.completion_tokens }
 		: USAGE;
+	const usage = "usage" in reply && reply.usage !== undefined ? reply.usage : counted;
 	const parts = "parts" in reply ? reply.parts : [reply];
-	return { parts: { usage, parts: parts.map(p => ("text" in p ? { text: p.text } : { call: p.toolCall })) } };
+	const named = "named" in reply && reply.named !== undefined ? { model: reply.named } : {};
+	return { parts: { usage, ...named, parts: parts.map(p => ("text" in p ? { text: p.text } : { call: p.toolCall })) } };
 }
 
 export async function startRecorder(): Promise<Recorder> {
@@ -59,7 +61,8 @@ export async function startRecorder(): Promise<Recorder> {
 
 	const server = http.createServer((req, res) => {
 		const url = req.url ?? "";
-		requests.push({ method: req.method ?? "", url, host: req.headers.host });
+		const id = req.headers["x-lina-request"], by = req.headers["x-lina-request-by"];
+		requests.push({ method: req.method ?? "", url, host: req.headers.host, ...(typeof id === "string" && { id }), ...(typeof by === "string" && { by }) });
 		const modelPost = req.method === "POST" && (url.endsWith("/chat/completions") || url.endsWith("/v1/messages") || url.endsWith("/responses"));
 		if (!modelPost) { req.resume(); res.writeHead(404).end(); return; }
 		const body: Buffer[] = [];

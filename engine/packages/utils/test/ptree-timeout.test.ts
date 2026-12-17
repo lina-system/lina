@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Process, ProcessStatus } from "@oh-my-pi/pi-natives";
+import { Process, ProcessStatus } from "@lina-engine/natives";
 import {
 	AbortError,
 	ChildProcess,
@@ -11,12 +11,7 @@ import {
 	NonZeroExitError,
 	spawn,
 	TimeoutError,
-} from "@oh-my-pi/pi-utils/ptree";
-
-// LINA: the test written `test(` is skipped on GitHub's hosted runners only (the engine lane sets LINA_HOSTED_RUNNER):
-// an abort's grace is 1 s, and under load the shell's trap did not write its marker inside it one run in a few (#355).
-// It still runs everywhere else.
-const test = process.env.LINA_HOSTED_RUNNER === "1" ? it.skip : it;
+} from "@lina-engine/utils/ptree";
 
 const UNSHARE = ["unshare", "--user", "--map-root-user", "--mount", "--propagation", "private"];
 const quiet = { stdin: "ignore", stdout: "ignore", stderr: "ignore" } as const;
@@ -372,7 +367,7 @@ describe.skipIf(notLinux)("ptree subreaper stop", () => {
 	);
 
 	// Only a stop with a grace period can promise the handler runs: a zero grace races SIGKILL against the trap.
-	test("gives the command its SIGTERM before the hard kill on an AbortSignal", async () => {
+	it("gives the command its SIGTERM before the hard kill on an AbortSignal", async () => {
 		await withTempDir(async dir => {
 			const pidFile = path.join(dir, "pid");
 			const marker = path.join(dir, "cleaned");
@@ -381,7 +376,7 @@ describe.skipIf(notLinux)("ptree subreaper stop", () => {
 				[
 					"/bin/sh",
 					"-c",
-					`trap 'echo cleaned > "${marker}"; exit 0' TERM; echo $$ > '${pidFile}'; sleep 3600 & wait`,
+					`trap '[ -n "$!" ] && kill "$!" 2>/dev/null; echo cleaned > "${marker}"; exit 0' TERM; echo $$ > '${pidFile}'; while :; do sleep 3600 & wait; done`,
 				],
 				{ subreaper: true, signal: controller.signal },
 			);

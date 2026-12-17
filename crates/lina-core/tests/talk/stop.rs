@@ -38,6 +38,64 @@ async fn stop_204(core: &Core) {
     assert!(stop(core, "alpha", Some(TOKEN)).await.status() == 204);
 }
 
+async fn stop_reply(core: &Core, message: &str) {
+    let response = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .query(&[("message_id", message)])
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+}
+
+#[tokio::test]
+async fn delayed_stop_leaves_the_next_reply_and_its_queue_running() {
+    let (release, gate) = mpsc::channel();
+    let replies = rs! { says("First answer."), Reply::BetweenDeltas("Second answer.".into(), gate, " Still here.".into()), says("Third answer.") };
+    let (db, _m, core) = start_alpha("talk_late_stop", replies);
+    let first = say(&core, "First.").await;
+    let old = vs(&first[0].data, "message_id");
+    let (mut second, mut body) = (send(&core, "alpha", "Second.").await, String::new());
+    read(&mut second, &mut body, Some("Second answer.")).await;
+    let (mut third, mut queued) = (
+        talk(&core, "alpha", typed_after("Third.")).await,
+        String::new(),
+    );
+    read(&mut third, &mut queued, Some("event: talk.started")).await;
+    let pending = frames(&queued);
+    for target in [old, old, "unknown", "", vs(&pending[0].data, "message_id")] {
+        stop_reply(&core, target).await;
+    }
+    release.send(()).unwrap();
+    read(&mut second, &mut body, None).await;
+    ev_end(&frames(&body), "assistant.completed run.completed done");
+    assert_eq!(streamed(&frames(&body)), "Second answer. Still here.");
+    read(&mut third, &mut queued, None).await;
+    assert_eq!(reply_text(&frames(&queued)), "Third answer.");
+    assert_eq!(turns(&db).await, ["complete", "complete", "complete"]);
+}
+
+#[tokio::test]
+async fn stop_racing_completion_cannot_follow_the_next_opener() {
+    let (release, gate) = mpsc::channel();
+    let replies = rs! { Reply::Gated(vec!["Visible.".into()], gate), says("Next answer.") };
+    let (db, _m, core) = start_alpha("talk_stop_switch", replies);
+    let (mut first, mut body) = (send(&core, "alpha", "First.").await, String::new());
+    read(&mut first, &mut body, Some("Visible.")).await;
+    let started = frames(&body);
+    let target = vs(&started[0].data, "message_id");
+    let ((), next) = tokio::join!(stop_reply(&core, target), async {
+        release.send(()).unwrap();
+        read(&mut first, &mut body, None).await;
+        say(&core, "Next.").await
+    });
+    assert_eq!(streamed(&frames(&body)), "Visible.");
+    assert_eq!(reply_text(&next), "Next answer.");
+    let states = turns(&db).await;
+    assert!(states == ["complete", "complete"] || states == ["interrupted", "complete"]);
+}
+
 async fn stop_at_hold(
     db_name: &str,
     cond: &str,
@@ -74,15 +132,24 @@ async fn stop_at_hold(
 #[tokio::test]
 async fn stop_stream_history_auth_and_idle() {
     // 1. Running + queued turn stopped; next turn gets partial reply + queued prompt.
-    {
+    for targeted in [false, true] {
         let r = rs! { Reply::Hold(vec!["Half of ".into(), "an answer".into()]), says("A whole answer.") };
-        let (db, m, core) = start_alpha("talk_stop_stream", r);
+        let name = if targeted {
+            "talk_stop_target"
+        } else {
+            "talk_stop_stream"
+        };
+        let (db, m, core) = start_alpha(name, r);
         let (mut f1, mut b1) = (send(&core, "alpha", "First.").await, String::new());
         read(&mut f1, &mut b1, Some("an answer")).await;
         let q = typed_after("Second.");
         let (mut f2, mut b2) = (talk(&core, "alpha", q).await, String::new());
         read(&mut f2, &mut b2, Some("event: talk.started")).await;
-        stop_204(&core).await;
+        if targeted {
+            stop_reply(&core, vs(&frames(&b1)[0].data, "message_id")).await;
+        } else {
+            stop_204(&core).await;
+        }
         read(&mut f1, &mut b1, None).await;
         read(&mut f2, &mut b2, None).await;
         let (first, second) = (frames(&b1), frames(&b2));
@@ -132,7 +199,8 @@ async fn stop_stream_history_auth_and_idle() {
             running["reply"],
             json!([{"id": id, "content": "stop01 stop02 stop03"}])
         );
-        stop_204(&core).await;
+        let opening = vs(arr(&running["messages"]).last().unwrap(), "id");
+        stop_reply(&core, opening).await;
         read(&mut stream, &mut body, None).await;
         let f = frames(&body);
         assert!(f0(&f, "run.cancelled")["message_id"] == id);
@@ -257,7 +325,7 @@ async fn stop_and_kill_preserve_stored_results_and_cut_running_commands() {
             drop(core);
             Core::start(&db, &m)
         } else {
-            stop_204(&core).await;
+            stop_reply(&core, vs(&frames(&body)[0].data, "message_id")).await;
             read(&mut first, &mut body, None).await;
             ev_is(
                 &frames(&body),

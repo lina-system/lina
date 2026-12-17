@@ -12,7 +12,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
@@ -29,7 +29,11 @@ use sha2_0_11::{Digest as _, Sha256};
 use tokio::time::{self, Instant};
 use url::{Host, Url};
 
-use super::{App, AppState, JsonRes, Refusal, json_body, tagged};
+use super::magpie::cache_breaks;
+use super::{App, AppState, Caller, JsonRes, Refusal, json_body, tagged};
+use crate::goals::drive;
+use crate::outgoing;
+use crate::permissions;
 use crate::push::{self, Owed};
 use crate::store::{self, StoreError};
 
@@ -51,6 +55,8 @@ const RECORD_SIZE: u32 = 4096;
 const IDLE: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often the dispatcher reads the day's prompt-cache breaks while their alert is on (lina#20).
+const CACHE_ALERT_EVERY: Duration = Duration::from_secs(60);
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -130,7 +136,11 @@ fn known_push_service(endpoint: &str) -> bool {
         && (PUSH_HOSTS.contains(&host) || PUSH_HOST_SUFFIXES.iter().any(|s| host.ends_with(s)))
 }
 
-async fn subscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) -> JsonRes {
+async fn subscribe(
+    State(app): AppState,
+    Extension(caller): Extension<Caller>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
     if app.push_key.is_none() {
         return Err(Refusal::unavailable(
             "push_off",
@@ -158,9 +168,25 @@ async fn subscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) ->
         Some(ms) if ms <= LATEST_EXPIRY_MS => Some(UNIX_EPOCH + Duration::from_millis(ms)),
         Some(_) => return Err(invalid_subscription("expirationTime is not a time")),
     };
-    let (id, created) = app
-        .shared(async |tx| push::push_subscribe(tx, &req.endpoint, &p256dh, &auth, expires).await)
-        .await?;
+    let pairing = match caller {
+        Caller::App => None,
+        Caller::Paired(id) => Some(id),
+    };
+    let Some((id, created)) = app
+        .shared(async |tx| {
+            if let Some(pairing) = pairing
+                && !permissions::pairing_active(tx, pairing).await?
+            {
+                return Ok(None);
+            }
+            Ok(Some(
+                push::push_subscribe(tx, &req.endpoint, &p256dh, &auth, expires, pairing).await?,
+            ))
+        })
+        .await?
+    else {
+        return Err(Refusal::unauthorized());
+    };
     Ok(Json(json!({"ok": true, "id": id, "created": created})))
 }
 
@@ -173,7 +199,76 @@ async fn unsubscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) 
     Ok(Json(json!({"ok": true, "removed": removed})))
 }
 
-/// Sweeps once at start, then on `work` events (or [`RETRY`] after an incomplete sweep); store commits wake the watch.
+/// Single outgoing dispatcher loop: runs on commit wakeups (`outgoing`, `goals`, `settings`) and
+/// on [`outgoing::DISPATCH_TICK`] (10 seconds), releasing due notifications and DND summaries.
+pub(super) async fn dispatcher(app: Arc<App>) {
+    let mut wake = app.services.store.subscribe();
+    let mut cursor = None;
+    let mut cache_checked: Option<Instant> = None;
+    loop {
+        let should_run = match cursor {
+            None => {
+                cursor = read(app.services.store.last_event().await);
+                true
+            }
+            Some(after) => match read(app.services.store.events_after(after).await) {
+                Some(events) => {
+                    if let Some(last) = events.last() {
+                        cursor = Some(last.seq);
+                    }
+                    events.iter().any(|e| {
+                        matches!(
+                            e.source.as_str(),
+                            "outgoing" | "goals" | "settings" | "reports" | "notices"
+                        )
+                    })
+                }
+                None => false,
+            },
+        };
+        if should_run {
+            let zone = read(drive::person_zone(&app.services.store).await)
+                .unwrap_or_else(|| "UTC".to_owned());
+            if let Some(batch) = read(
+                app.services
+                    .store
+                    .shared(async |tx| {
+                        outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
+                    })
+                    .await,
+            ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
+            {
+                app.services.store.notify();
+            }
+        }
+        // The alert reads every agent's day, so it runs here, apart from any turn, at most once a minute.
+        if cache_checked.is_none_or(|at| at.elapsed() >= CACHE_ALERT_EVERY) {
+            cache_checked = Some(Instant::now());
+            read(cache_breaks::alert(&app.services.store).await);
+        }
+        tokio::select! {
+            _ = wake.changed() => {}
+            () = time::sleep(outgoing::DISPATCH_TICK) => {
+                // Force a periodic tick run even without new events (for DND expiry and todos.times).
+                let zone = read(drive::person_zone(&app.services.store).await)
+                    .unwrap_or_else(|| "UTC".to_owned());
+                if let Some(batch) = read(
+                    app.services
+                        .store
+                        .shared(async |tx| {
+                            outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
+                        })
+                        .await,
+                ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
+                {
+                    app.services.store.notify();
+                }
+            }
+        }
+    }
+}
+
+/// Sweeps once at start, then on `goals` or `outgoing` events (or [`RETRY`] after an incomplete sweep); store commits wake the watch.
 pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
     let client = Client::builder()
         .timeout(SEND_TIMEOUT)
@@ -192,8 +287,12 @@ pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
                     if let Some(last) = events.last() {
                         cursor = Some(last.seq);
                     }
-                    events.iter().any(|e| e.source == "goals")
-                        || retry_at.is_some_and(|at| Instant::now() >= at)
+                    events.iter().any(|e| {
+                        matches!(
+                            e.source.as_str(),
+                            "goals" | "outgoing" | "settings" | "reports" | "notices"
+                        )
+                    }) || retry_at.is_some_and(|at| Instant::now() >= at)
                 }
                 None => false,
             },
@@ -226,11 +325,25 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
     let (mut left, mut stopped) = (false, None);
     for owed in &owed {
         let device = owed.subscription.id.as_str();
-        if stopped == Some(device) {
+        if stopped == Some(device)
+            || owed
+                .subscription
+                .pairing
+                .is_some_and(|pairing| app.is_revoked(Caller::Paired(pairing)))
+        {
+            stopped = Some(device);
             continue;
         }
         let recorded = match post_message(client, vapid, owed).await {
             Ok(s) if s.is_success() => {
+                if owed
+                    .subscription
+                    .pairing
+                    .is_some_and(|pairing| app.is_revoked(Caller::Paired(pairing)))
+                {
+                    stopped = Some(device);
+                    continue;
+                }
                 let shown = (!owed.close).then_some(owed.message.as_str());
                 app.services
                     .store

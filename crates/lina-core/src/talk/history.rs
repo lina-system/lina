@@ -1,23 +1,27 @@
 //! What the history of a conversation shows: its stored messages in the order they were said, the questions its calls
 //! put to the person, and the messages of its running turn that those do not show yet.
 
+pub(crate) mod search;
+
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::attempts;
 use super::run::tool_call;
 use super::{AGENT, CONVERSATION};
+use crate::goals;
 use crate::model::Call;
 use crate::permissions::words::{self, Words};
 use crate::services::Services;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::Found;
-use crate::talk::point::Pointer;
+use crate::talk::point::{Pointer, PointerKind};
 use crate::talk::references::Kind;
-use crate::talk::running::Running;
 use crate::tools::Tools;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
@@ -27,36 +31,55 @@ use crate::tools::Tools;
 /// after the card. Any other row of no turn sorts after the reply stored last before it: turns of a conversation run
 /// one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while the
 /// owner's message of a waiting turn is stored early and does not count. A turn's notes, its skills note
-/// (crate::skills::note) and what the core's former hooks told the model (a `hook` row), are for the model only and
-/// stay out, as does the material that opens the turn of a goal's end (crate::goals::end) and the opener of the turn that
-/// follows messages no reply has followed (crate::talk::awaiting).
+/// (crate::skills::note), its note of sorting corrections (crate::talk::kinds::note) and what the core's former hooks
+/// told the model (a `hook` row), are for the model only and stay out, as does the material that opens the turn of a
+/// goal's end (crate::goals::end) and the opener of the turn that follows messages no reply has followed
+/// (crate::talk::awaiting).
 /// The messages the history shows, and each question a call put to the person (`talk.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
 /// carries the state of its turn, of a failed one its cause and when its usage limit resets, and the one of a to-do's
 /// answer turn the item it answers.
+/// What the person sent from the chat to one of this agent's goals (lina#793): their own row in the goal's conversation,
+/// read in the columns of [`HISTORY`] with no turn of the chat behind it. Nothing is copied into the chat.
+const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.role, m.content,
+        extract(epoch FROM m.ts)::float8 AS ts, m.native -> 'ref' AS pointer, NULL::jsonb AS question,
+        NULL::text AS state, NULL::text AS target, NULL::text AS code, NULL::jsonb AS data, NULL::text AS answers,
+        NULL::text AS cause, NULL::bigint AS resets_at, NULL::jsonb AS forwarded, m.native -> 'input' AS input,
+        NULL::text AS kind_label, false AS awaiting_reset
+    FROM talk.messages AS m JOIN talk.conversations AS c ON c.conversation_id::text = m.session_id
+    WHERE m.agent_id = $1 AND c.agent_id = $1 AND c.kind = 'goal' AND m.role = 'user' AND m.speaker = 'owner'
+        AND m.native -> 'ref' ->> 'kind' = 'item'
+    ORDER BY m.message_id";
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at, forwarded, input
+        cause, resets_at, forwarded, input, kind_label, awaiting_reset
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
-            forwarded, input
+            forwarded, input, kind_label, awaiting_reset
         FROM (
-            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
-                turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
+            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id,
+                CASE WHEN messages.native ? 'reset_stopped' THEN 'interrupted' ELSE coalesce(reply.state, turns.state) END AS state,
+                CASE WHEN messages.native ? 'reset_stopped' THEN NULL WHEN reply.turn_id IS NULL THEN turns.cause ELSE reply.cause END AS cause,
+                floor(extract(epoch FROM CASE WHEN messages.native ? 'reset_stopped' THEN NULL
+                    WHEN reply.turn_id IS NULL THEN turns.resets_at ELSE reply.resets_at END))::bigint AS resets_at,
+                coalesce(messages.native ? 'await_reset' AND NOT messages.native ?| array['carried','reset_turn'], false) AS awaiting_reset,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
                 messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
-                messages.native -> 'input' AS input,
+                messages.native -> 'input' AS input, messages.native ->> 'kind_label' AS kind_label,
                 coalesce(messages.native ? 'note', false) AS note,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
             FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
+                LEFT JOIN talk.turns AS reply ON reply.turn_id = (messages.native ->> 'reset_turn')::uuid
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
-                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'awaiting']) IS NOT TRUE) AS said
+                AND (messages.speaker = 'owner' OR talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE)
+                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'kinds', 'awaiting']) IS NOT TRUE
+                AND NOT (coalesce(messages.native ? 'pasted', false) AND NOT coalesce(messages.native ? 'forwarded', false))) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL
@@ -72,7 +95,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL, NULL, NULL
+            NULL, NULL, NULL, NULL, NULL, false
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -89,6 +112,7 @@ const USED: &str = "SELECT messages.message_id, messages.turn_id, messages.role,
         extract(epoch FROM messages.ts)::float8 AS ts
     FROM talk.messages JOIN talk.turns ON turns.turn_id = messages.turn_id
     WHERE messages.agent_id = $1 AND messages.session_id = $2 AND turns.state IN ('complete', 'interrupted')
+        AND talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE
         AND ((messages.role = 'assistant' AND messages.tool_calls IS NOT NULL) OR messages.role = 'tool')
     ORDER BY messages.message_id";
 
@@ -100,6 +124,7 @@ const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
         AND messages.role = 'assistant'
         AND messages.content <> ''
         AND turns.state = 'running'
+        AND talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE
         AND (messages.native ?| array['skills', 'hook', 'note']) IS NOT TRUE
     ORDER BY messages.message_id";
 
@@ -119,6 +144,8 @@ struct Draft {
 pub struct History {
     agent: String,
     session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    awaiting_reset: Option<String>,
     messages: Vec<Entry>,
     /// Absent when the running turn has said nothing `messages` does not already show.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,6 +189,12 @@ enum Part {
         kind: Kind,
         target: String,
     },
+    Pasted {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
+    },
 }
 
 /// What the history shows of the input a row kept.
@@ -197,6 +230,8 @@ impl Sent {
 
 #[derive(Serialize)]
 pub(crate) struct Entry {
+    #[serde(skip)]
+    awaiting_reset: bool,
     #[serde(skip)]
     message_id: i64,
     #[serde(skip)]
@@ -242,9 +277,19 @@ pub(crate) struct Entry {
     /// With `text`: the pictures, files and references of the message in the order sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     parts: Option<Vec<Part>>,
+    /// On the reply or card of a commitment only: the phrase of the request's kind, shown above it (lina#522).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind_label: Option<String>,
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
+    /// On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation,
+    /// so it opens no turn of the chat and ends no reply of one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    to_goal: bool,
+    /// On the owner's message a goal's turn read: what came of it in that goal (crate::talk::attempts::outcome).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<Value>,
 }
 
 /// The app conversation's messages in the order they were said, or None when the core serves no such agent: the
@@ -269,15 +314,26 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
                 .map(|row| row.get(0));
             let (session_id, messages, reply) = match conversation {
                 Some(id) => {
-                    let (messages, reply) =
-                        shown(transaction, agent, id, &tools, &services.running).await?;
+                    let (mut messages, reply) =
+                        shown(transaction, agent, id, &tools, services).await?;
+                    with_goal_lines(transaction, agent, &mut messages).await?;
                     (Some(id.to_string()), messages, reply)
                 }
-                None => (None, entries(transaction, agent, None).await?, None),
+                None => {
+                    let mut messages = entries(transaction, agent, None).await?;
+                    with_goal_lines(transaction, agent, &mut messages).await?;
+                    (None, messages, None)
+                }
             };
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
                 session_id,
+                awaiting_reset: messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user" && m.turn_id.is_some())
+                    .filter(|m| m.awaiting_reset)
+                    .map(|m| m.id.clone()),
                 messages,
                 reply,
             }))
@@ -295,10 +351,11 @@ pub async fn history_of(
         .store
         .scoped(agent, async |transaction| {
             let (messages, reply) =
-                shown(transaction, agent, conversation, &tools, &services.running).await?;
+                shown(transaction, agent, conversation, &tools, services).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
+                awaiting_reset: None,
                 messages,
                 reply,
             })
@@ -315,8 +372,9 @@ async fn shown(
     agent: &AgentId,
     conversation: Uuid,
     tools: &Tools,
-    running: &Running,
+    services: &Services,
 ) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
+    let running = &services.running;
     let session = conversation.to_string();
     let mut streamed = running.said(conversation);
     let mut messages = entries(transaction, agent, Some(&session)).await?;
@@ -332,7 +390,42 @@ async fn shown(
         reply = draft(transaction, &session, &messages, streamed).await?;
     }
     with_tools(transaction, agent, &session, tools, &mut messages).await?;
+    with_outcomes(
+        transaction,
+        agent,
+        conversation,
+        &mut messages,
+        services.forge.is_some(),
+    )
+    .await?;
     Ok((messages, reply))
+}
+
+/// Puts on each of the owner's messages a goal's turn may have read what came of it (lina#827): every one in a goal's
+/// conversation, and those of the chat that point at a goal.
+async fn with_outcomes(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    messages: &mut [Entry],
+    desk: bool,
+) -> Result<(), StoreError> {
+    let of_goal = goals::session::of_conversation(transaction, conversation)
+        .await?
+        .is_some();
+    for entry in messages
+        .iter_mut()
+        .filter(|e| e.role == "user" && e.text.is_some())
+    {
+        let points = entry
+            .pointer
+            .as_ref()
+            .is_some_and(|p| p.kind == PointerKind::Item);
+        if of_goal || points {
+            entry.outcome = attempts::outcome(transaction, agent, entry.message_id, desk).await?;
+        }
+    }
+    Ok(())
 }
 
 fn says_running(messages: &[Entry]) -> bool {
@@ -383,55 +476,81 @@ pub(crate) async fn entries(
         .query(HISTORY, &[&agent.as_str(), &session_id])
         .await?
         .iter()
-        .map(|row| {
-            let sent = row
-                .get::<_, Option<Json<Value>>>("input")
-                .and_then(|Json(input)| Sent::of(input));
-            let (role, target, code): (String, Option<String>, Option<String>) =
-                (row.get("role"), row.get("target"), row.get("code"));
-            let data = row
-                .get::<_, Option<Json<Value>>>("data")
-                .map(|Json(data)| data);
-            let words = target
-                .as_deref()
-                .filter(|_| role == "approval")
-                .map(|target| {
-                    words::words(
-                        code.as_deref(),
-                        target,
-                        data.as_ref().unwrap_or(&Value::Null),
-                    )
-                });
-            Entry {
-                message_id: row.get("message_id"),
-                turn_id: row.get("turn_id"),
-                id: row.get("uid"),
-                role,
-                content: row.get("content"),
-                timestamp: row.get("ts"),
-                pointer: row
-                    .get::<_, Option<Json<Pointer>>>("pointer")
-                    .map(|Json(pointer)| pointer),
-                question: row
-                    .get::<_, Option<Json<Value>>>("question")
-                    .map(|Json(question)| question),
-                target,
-                code,
-                data,
-                words,
-                state: row.get("state"),
-                answers: row.get("answers"),
-                cause: row.get("cause"),
-                resets_at: row.get("resets_at"),
-                forwarded: row
-                    .get::<_, Option<Json<Value>>>("forwarded")
-                    .map(|Json(forwarded)| forwarded),
-                text: sent.as_ref().map(|sent| sent.text.clone()),
-                parts: sent.map(|sent| sent.parts),
-                tools: None,
-            }
-        })
+        .map(entry)
         .collect())
+}
+
+fn entry(row: &Row) -> Entry {
+    let sent = row
+        .get::<_, Option<Json<Value>>>("input")
+        .and_then(|Json(input)| Sent::of(input));
+    let (role, target, code): (String, Option<String>, Option<String>) =
+        (row.get("role"), row.get("target"), row.get("code"));
+    let data = row
+        .get::<_, Option<Json<Value>>>("data")
+        .map(|Json(data)| data);
+    let words = target
+        .as_deref()
+        .filter(|_| role == "approval")
+        .map(|target| {
+            words::words(
+                code.as_deref(),
+                target,
+                data.as_ref().unwrap_or(&Value::Null),
+            )
+        });
+    Entry {
+        awaiting_reset: row.get("awaiting_reset"),
+        message_id: row.get("message_id"),
+        turn_id: row.get("turn_id"),
+        id: row.get("uid"),
+        role,
+        content: row.get("content"),
+        timestamp: row.get("ts"),
+        pointer: row
+            .get::<_, Option<Json<Pointer>>>("pointer")
+            .map(|Json(pointer)| pointer),
+        question: row
+            .get::<_, Option<Json<Value>>>("question")
+            .map(|Json(question)| question),
+        target,
+        code,
+        data,
+        words,
+        state: row.get("state"),
+        answers: row.get("answers"),
+        cause: row.get("cause"),
+        resets_at: row.get("resets_at"),
+        forwarded: row
+            .get::<_, Option<Json<Value>>>("forwarded")
+            .map(|Json(forwarded)| forwarded),
+        text: sent.as_ref().map(|sent| sent.text.clone()),
+        parts: sent.map(|sent| sent.parts),
+        kind_label: row.get("kind_label"),
+        tools: None,
+        to_goal: false,
+        outcome: None,
+    }
+}
+
+/// Puts each line the person sent to one of the agent's goals after what the chat had shown by then.
+async fn with_goal_lines(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    messages: &mut Vec<Entry>,
+) -> Result<(), StoreError> {
+    for row in transaction.query(GOAL_LINES, &[&agent.as_str()]).await? {
+        let line = Entry {
+            to_goal: true,
+            ..entry(&row)
+        };
+        let at = messages
+            .iter()
+            .rposition(|shown| shown.timestamp <= line.timestamp)
+            .map_or(0, |before| before + 1);
+        messages.insert(at, line);
+    }
+    Ok(())
 }
 
 /// Puts each call an ended turn made on the first message of that turn after it, else on the turn's last message

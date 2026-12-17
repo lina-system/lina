@@ -2,32 +2,84 @@
 
 #[allow(dead_code)]
 mod lina_node;
+#[path = "../src/bin/lina-node/mac_slot.rs"]
+pub mod mac_slot;
+#[path = "../src/bin/lina-node/owner.rs"]
+pub mod owner;
+#[path = "../src/bin/lina-node/protocol.rs"]
+pub mod protocol;
+#[path = "../src/bin/lina-node/slot.rs"]
+pub mod slot;
 use lina_mock_magpie as magpie;
+mod runner;
 #[allow(dead_code)]
 mod server;
 mod support;
 
+#[path = "node_suite/activity.rs"]
+mod activity;
+#[path = "node_suite/acts.rs"]
+mod acts;
+#[path = "node_suite/built_in_store.rs"]
+mod built_in_store;
 #[path = "node_suite/button.rs"]
 mod button;
+#[path = "node_suite/container_slot.rs"]
+mod container_slot;
+#[path = "node_suite/end_saving.rs"]
+mod end_saving;
 #[cfg(target_os = "linux")]
 #[path = "node_suite/gpu_proof.rs"]
 mod gpu_proof;
+#[path = "node_suite/kept.rs"]
+mod kept;
 #[path = "node_suite/large_files.rs"]
 mod large_files;
+#[path = "node_suite/live.rs"]
+mod live;
+#[cfg(feature = "engine")]
+#[path = "node_suite/live_forge.rs"]
+mod live_forge;
+#[cfg(feature = "engine")]
+#[path = "node_suite/live_worker.rs"]
+mod live_worker;
+#[path = "node_suite/mac_account_slot.rs"]
+mod mac_account_slot;
 #[path = "node_suite/node.rs"]
 mod node;
+#[path = "node_suite/owner_labels.rs"]
+mod owner_labels;
+#[path = "node_suite/preview.rs"]
+mod preview;
+#[path = "node_suite/progress.rs"]
+mod progress;
+#[path = "node_suite/routing.rs"]
+mod routing;
+#[path = "node_suite/run_checks.rs"]
+mod run_checks;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
+#[path = "node_suite/sends.rs"]
+mod sends;
+#[path = "node_suite/sizing.rs"]
+mod sizing;
 #[path = "node_suite/skills.rs"]
 mod skills;
 #[path = "node_suite/staging.rs"]
 mod staging;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
+#[path = "node_suite/usage.rs"]
+mod usage;
+#[path = "node_suite/verify_code.rs"]
+mod verify_code;
+#[path = "node_suite/worker_model.rs"]
+mod worker_model;
 
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env as std_env, fs};
 
@@ -45,6 +97,21 @@ use serde_json::{Value, json};
 use server::Core;
 use support::Database;
 use uuid::Uuid;
+
+// A concurrent fork in this test process could inherit a writable script and block exec on Linux.
+fn write_executable(path: &Path, body: &str) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(body.as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
 
 #[allow(dead_code)]
 const LEASE: &str = "2";
@@ -105,6 +172,7 @@ struct TaskOpts<'a> {
     after: Vec<i32>,
     needs: Needs,
     secrets: Vec<SecretEntry>,
+    proof: Vec<goals::Proof>,
 }
 
 impl Default for TaskOpts<'_> {
@@ -120,6 +188,7 @@ impl Default for TaskOpts<'_> {
             after: Vec::new(),
             needs: Needs::default(),
             secrets: Vec::new(),
+            proof: Vec::new(),
         }
     }
 }
@@ -139,7 +208,13 @@ async fn queue_one(store: &Store, goal_title: &str, o: TaskOpts<'_>) -> (GoalId,
             after: o.after,
             needs: TaskNeeds::own(o.needs),
             secrets: o.secrets,
+            proof: o.proof,
+            outward: Vec::new(),
         };
+        let items: Vec<String> = nt.secrets.iter().map(|e| e.item.clone()).collect();
+        if !items.is_empty() {
+            person_names(tx, goal, &items).await?;
+        }
         let task = goals::plan_change(tx, goal, &[nt], &[]).await?[0];
         let nr = NewRun {
             brief: o.brief,
@@ -150,6 +225,25 @@ async fn queue_one(store: &Store, goal_title: &str, o: TaskOpts<'_>) -> (GoalId,
     })
     .await;
     (goal, task, run)
+}
+
+/// The person's words on the goal that name the vault items a task uses, which its run is queued on (lina#572).
+async fn person_names(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    items: &[String],
+) -> Result<(), StoreError> {
+    let words = format!("Use {} for this.", items.join(" and "));
+    tx.execute("SELECT set_config('lina.agent_id', 'alpha', true)", &[])
+        .await?;
+    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic') RETURNING message_id";
+    let message: i64 = tx.query_one(said, &[&words]).await?.get(0);
+    tx.execute("SELECT set_config('lina.agent_id', '', true)", &[])
+        .await?;
+    let decided = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, message_id) VALUES ($1, 'alpha', $2, 'person', $3)";
+    tx.execute(decided, &[&goal.0, &words, &message]).await?;
+    Ok(())
 }
 
 #[allow(dead_code)]
@@ -300,16 +394,15 @@ impl ScriptedRunner {
             .iter()
             .map(|(r, c)| json!({"run": r, "claim": c}))
             .collect();
-        let resp = self
+        self.poll_and_start(json!({"room":room,"tools":["claude"],"claims":claims,"facts":facts}))
+            .await
+    }
+    async fn poll_and_start(&self, request: Value) -> Value {
+        let poll = self
             .client
             .post(format!("{}/poll", self.base))
-            .bearer_auth(&self.token)
-            .json(&json!({"room": room, "tools": ["claude"], "claims": claims, "facts": facts}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        resp.json().await.unwrap()
+            .bearer_auth(&self.token);
+        runner::poll_and_start(poll, request).await
     }
 
     async fn poll(&self, room: u32, claims: &[(&str, &str)]) -> Value {
@@ -543,6 +636,8 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
                     after: vec![],
                     needs: Default::default(),
                     secrets: vec![],
+                    proof: Vec::new(),
+                    outward: Vec::new(),
                 })
                 .collect();
             let mut runs = Vec::new();
@@ -574,7 +669,10 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(names_in(&home), [".lina-node"]);
-    assert_eq!(names_in(&folder), ["state.json", "tasks"]);
+    assert_eq!(
+        names_in(&folder),
+        ["ledger.jsonl", "runs", "state.json", "tasks"]
+    );
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
         let r = tx.query_one("SELECT node_id, facts, tools, seen_at IS NOT NULL FROM public.nodes WHERE name = 'box'", &[]).await?;
@@ -675,7 +773,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
 // --- run_after ---
 
 const RESEARCH: &str = "printf 'Lund has 128000 people.\\n' > lund.md\nprintf 'result: done\\nstands: Lund is researched.\\nnext: Write the report.\\nartifacts: lund.md\\n' > RESULT.md\n";
-const REPORT: &str = "{ printf 'result: done\\nstands: The report is written.\\nnext: Send it.\\n\\n'; cat after/1/lund.md; } > RESULT.md\n";
+const REPORT: &str = "cp after/1/lund.md report.md\n{ printf 'result: done\\nstands: The report is written.\\nnext: Send it.\\nartifacts: report.md\\n\\n'; cat report.md; } > RESULT.md\n";
 
 struct Researched {
     h: Harness,
@@ -687,14 +785,17 @@ struct Researched {
 }
 
 async fn researched(name: &str) -> Researched {
-    let h = Harness::new(name).await;
+    research_with(Harness::new(name).await, None).await
+}
+
+async fn research_with(h: Harness, report_tool: Option<&str>) -> Researched {
     let goal = h.goal("report").await;
     let tasks = h
         .shared(async |tx| {
-            let mk = |title: &str, brief: &str, after: Vec<i32>| NewTask {
+            let mk = |title: &str, brief: &str, file: &str, after: Vec<i32>| NewTask {
                 title: title.into(),
                 purpose: title.into(),
-                done_when: "it is written".into(),
+                done_when: json!({"nonempty_files": [file]}).to_string(),
                 kind: TaskKind::Other { doer: None },
                 brief: brief.into(),
                 skills: vec![],
@@ -702,13 +803,18 @@ async fn researched(name: &str) -> Researched {
                 after,
                 needs: Default::default(),
                 secrets: vec![],
+                proof: Vec::new(),
+                outward: Vec::new(),
             };
             goals::plan_change(
                 tx,
                 goal,
                 &[
-                    mk("Research Lund", RESEARCH, vec![]),
-                    mk("Write the report", REPORT, vec![1]),
+                    mk("Research Lund", RESEARCH, "lund.md", vec![]),
+                    NewTask {
+                        tool: report_tool.map(str::to_owned),
+                        ..mk("Write the report", REPORT, "report.md", vec![1])
+                    },
                 ],
                 &[],
             )
@@ -812,3 +918,6 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     assert!(answer["run"].is_null(), "{answer}");
     assert_eq!(r.h.run_state(next).await, "cancelled");
 }
+
+#[path = "node_suite/end_delivery.rs"]
+mod end_delivery;

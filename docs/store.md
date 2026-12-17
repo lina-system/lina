@@ -1,23 +1,32 @@
 # Core database
 
-> Architecture: [Storage layout](../ARCHITECTURE.md#storage-layout)
+> Architecture: [Storage layout](ARCHITECTURE.md#storage-layout)
 
 All structured persistent state lives in PostgreSQL with `pgvector` under `services/store/` (Docker Compose project `lina-server`, service `db`, volume `lina-server-pgdata`, init script `services/store/initdb/10-lina-store.sh`). Applied migrations in `services/store/migrations/` are immutable.
 
 ## Schemas
 
-One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` for shared platform tables.
+One schema per domain of [ARCHITECTURE.md](ARCHITECTURE.md), plus `public` for shared platform tables.
 
 | Schema | Holds |
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
-| `goals` | goals, tasks, runs, artifacts, the failed commits of a run's files (`commit_failures`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports and their versions |
-| `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
+| `goals` | goals, tasks (with `held_by`, the to-dos a task waits on before its first run), runs, the person's answers each run reached and read (`run_answers`), artifacts, the failed commits of a run's files (`commit_failures`), the outward acts of a task (`acts`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports, their versions and each version's images |
+| `memory` | raw sources and spans, `standing_rules`, `corrections`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (one table for each width: `embeddings_2048` (`halfvec`), and `embeddings` for the 1,024 values of earlier releases; `embedding_model` names the one in use) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
+| `learning` | learning review evidence, pending review queue, and append-only `learning.reviews` outcomes ([learn.md](core/learn.md)) |
 | `world` | agents, the owner, tastes |
-| `permissions` | call grants, decisions, pairings, secret store connections and uses |
-| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`); migration `0220` moved the last four out of `goals` |
+| `permissions` | call grants, decisions, writes a run may make outside its task folder (`write_grants`), pairings, secret store connections and uses |
+| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`, `node_probes`); migration `0220` moved `routines`, `fires`, `nodes` and `node_asks` out of `goals` |
+
+The `report` tool saves inline Markdown images such as `![Sales](charts/sales.png)` with the version in `goals.report_images`. The file must pass the same working folder check as `@file:`. A report can have up to 16 PNG, JPEG, GIF or WebP pictures totaling 20 MiB. Each file must match its extension and decode within 8192 pixels per side and a 64 MiB allocation limit. The stored body uses `images/0`, `images/1` and so on. `GET /api/lina/reports/{id}/images/{position}?version=1` reads through `goals.report_items` with the same access as the report. Omit `version` for the latest version.
 
 - [`services/store/renames.tsv`](../services/store/renames.tsv) maps every object name before migration `0206` to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
+
+## Goal digest sizes
+
+Each main `goal_turn` request stores a JSON object in `public.model_calls.digest`. Its `bytes` counts the rendered digest and `window_cut` counts extra bytes removed after the three [section limits](core/goals.md). Each of `decisions`, `tasks` and `results` records bytes sent (`bytes`), item counts (`whole`, `lined`, `left_out`) and bytes removed from the items (`cut`). Earlier rows, subagent requests and other purposes have SQL NULL. Gateway token counts stay in `usage`.
+
+A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a ledger row outlives its turn, and `cache_evidence`: the prompt-cache facts the gateway reported for the request and the core process that sent it. Rows of other purposes and rows written before these columns existed have SQL NULL in both. A compaction is kept on its conversation instead: the update of `talk.conversations` that places a summary in the prefix also appends the time to `compacted_at`, so the next request of the conversation is read against it even after a failed turn or a restart of the core.
 
 ## Roles and row-level security
 
@@ -28,6 +37,7 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 
 - Agent-scoped queries run inside `Store::scoped` (`SET LOCAL lina.agent_id`). Shared goal and dispatch queries run inside `Store::shared`, where RLS hides agent-private rows.
 - `memory.standing_rules` enforces immutability and tombstone erasure via triggers and `memory.record_standing_rule(...)`; writes require an owner conversation source turn.
+- `permissions.decisions` is append-only: triggers refuse a delete, a `TRUNCATE` and any change except to `undo` and `spent_by`, for the owner role too. A row cites stored sources by id in `evidence.sources`, and a delete on `talk.messages`, `memory.sources`, `memory.spans`, `memory.lines` or `memory.channel_messages` appends a `withdrawn` row for each decision that cites a deleted row. Later judgments read `permissions.standing_decisions`, which leaves those decisions out ([permissions.md](core/permissions.md#sources-and-withdrawal)).
 
 ## Migrations
 
@@ -48,5 +58,5 @@ lina-core data report <file> [--before <report>]
 ```
 
 - `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two kinds of rows a migration writes again in place count as `rewritten by a migration`: a table `services/store/renames.tsv` marks `rows`, when the report was taken before it moved; and a column a migration of `IN_PLACE` in `crates/lina-core/src/data_report.rs` sets from one value to another (`0212`, `public.events.source`), only when that migration ran after the report and only for the rows its transaction wrote (their `xmin` is its ledger row's), which must hold the new value and, with the old one put back, give the report's count and digest.
-- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file S3 objects after restore.
+- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file objects after restore.
 - Restoring a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.

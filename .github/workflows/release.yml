@@ -1,6 +1,6 @@
 name: Release
 
-# Builds a release from a `v<version>` tag (docs/versioning.md): one `lina-server` archive for Linux x86_64 and one for
+# Builds a release from a `v<version>` tag (docs/development/versioning.md): one `lina-server` archive for Linux x86_64 and one for
 # arm64 (the core binaries, the engine for that target, the web app, the skills, the store files, the installer and
 # the service unit, laid out by scripts/release/pack_server.sh), the engine alone for macOS arm64, each with the
 # licence and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a
@@ -66,8 +66,8 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
-      # alpha.N waits for MN to have no open issue; alpha.4 for M2, M3 and M4 closed with their exit checks in the
-      # notes; no alpha.2 or alpha.3; alpha.4.K follows alpha.4 (docs/versioning.md).
+      # alpha.N waits for MN to have no open issue; alpha.5 for M2, M3, M4 and M5 closed with their exit checks in the
+      # notes; no alpha.2, alpha.3 or alpha.4; alpha.5.K follows alpha.5 (docs/development/versioning.md).
       - name: The release may be made
         if: github.ref_type == 'tag'
         env:
@@ -209,7 +209,7 @@ jobs:
       # on the hosted arm64 runner (run 48264490044).
       - name: Build lina-engine
         env:
-          OMP_NATIVE_CARGO_PROFILE: ci
+          LINA_ENGINE_NATIVE_CARGO_PROFILE: ci
         run: bun lina/build.ts
       - name: Start lina-engine
         run: packages/coding-agent/dist/lina-engine --version

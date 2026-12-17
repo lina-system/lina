@@ -10,7 +10,8 @@ use std::{fs, path::PathBuf};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::wire::frame::{
-    Call, CommandEnv, Effort, McpServer, Model, Open, Outcome, Tool, Transport, When,
+    Call, CommandEnv, Effort, McpServer, Model, Open, Outcome, Tool, ToolLoadMode, ToolPackage,
+    Transport, When,
 };
 use lina_core::wire::lines::{self, Conversation, Derived};
 use lina_core::wire::pump::{Handle, Launch, Report, start};
@@ -47,6 +48,30 @@ fn launch(name: &str) -> Launch {
     l.args = vec!["lina".into()];
     l
 }
+
+#[test]
+fn the_engine_identifies_the_executable_in_its_first_frame() {
+    use sha2::{Digest, Sha256};
+    let engine = launch("build");
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(&engine.program).unwrap(), &mut digest).unwrap();
+    let output = std::process::Command::new(&engine.program)
+        .arg("lina")
+        .current_dir(&engine.dir)
+        .env("LINA_ENGINE_HOME", &engine.home)
+        .output()
+        .unwrap();
+    let hello: Value =
+        serde_json::from_slice(output.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let (_, build) = hello["build"]
+        .as_str()
+        .unwrap()
+        .split_once("+sha256:")
+        .unwrap();
+    assert_eq!(build, format!("{:x}", digest.finalize()));
+}
+
 fn open(magpie: &Magpie) -> Open {
     let p = json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]});
     Open {
@@ -55,6 +80,7 @@ fn open(magpie: &Magpie) -> Open {
             name: "search".into(),
             description: "Searches the notes.".into(),
             parameters: p,
+            load_mode: ToolLoadMode::Essential,
         }],
         models: vec![Model {
             id: "scripted".into(),
@@ -73,9 +99,15 @@ fn open(magpie: &Magpie) -> Open {
         tool_limit: 0,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
-        ended_lines: 0,
+        write: None,
+        round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
+        edit: Default::default(),
+        compaction: false,
+        worker_activity: false,
+        worker_commands: false,
+        request_ids: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {
@@ -264,6 +296,148 @@ impl Served {
 }
 
 #[tokio::test]
+async fn the_worker_package_lists_its_two_reads_and_can_find_another_tool() {
+    let magpie = Magpie::start(vec![stream_ok("Ready.")]);
+    let mut worker = open(&magpie);
+    worker.tools = ["lina_recall", "lina_open", "check_notes"]
+        .into_iter()
+        .map(|name| Tool {
+            name: name.into(),
+            description: format!("Run {name}."),
+            parameters: json!({"type": "object", "properties": {}}),
+            load_mode: ToolPackage::Worker.load_mode(name),
+        })
+        .collect();
+    let (handle, mut reports) = start(worker, vec![], launch("worker-tools")).unwrap();
+    handle.say("Read the notes.", When::Now, None);
+    assert_eq!(
+        until_settled(&mut reports).await.last(),
+        Some(&settled(Outcome::Completed))
+    );
+    let requests = magpie.requests();
+    let tools = requests[0].body["tools"].as_array().unwrap();
+    let offered = |name: &str| tools.iter().find(|t| t["function"]["name"] == name);
+    assert!(offered("lina_recall").is_some() && offered("lina_open").is_some());
+    assert!(offered("check_notes").is_none());
+    assert!(
+        offered("tool_search").unwrap()["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("check_notes")
+    );
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+}
+
+#[tokio::test]
+async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
+    use axum::{Json, Router, routing::post};
+    use lina_core::permissions::mcp_oauth::{GrantKey, GrantRecord, McpOAuthRuntime, TokenPair};
+    use lina_core::wire::servers::read_for_agent;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    const ACCESS: &str = "synthetic-upstream-access-676";
+    const REFRESH: &str = "synthetic-upstream-refresh-676";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = format!("http://{}/fixture", listener.local_addr().unwrap());
+    let initialized = Arc::new(AtomicBool::new(false));
+    let seen = initialized.clone();
+    let mock = Router::new().route("/fixture", post(move |headers: axum::http::HeaderMap, Json(msg): Json<Value>| async move {
+        assert!(headers["authorization"] == format!("Bearer {ACCESS}"));
+        let result = match msg["method"].as_str() {
+            Some("initialize") => {
+                seen.store(true, Ordering::SeqCst);
+                json!({"protocolVersion":msg["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"fixture","version":"1"}})
+            },
+            Some("tools/list") => json!({"tools":[]}),
+            _ => json!({}),
+        };
+        Json(json!({"jsonrpc":"2.0", "id":msg["id"], "result":result}))
+    }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let mut l = launch("oauth");
+    let dir = l.dir.clone();
+    let core = dir.join("core");
+    fs::create_dir(&core).unwrap();
+    fs::write(
+        core.join("mcp.json"),
+        json!({"mcpServers":{"mail":{"url":upstream,"auth":"oauth"}}}).to_string(),
+    )
+    .unwrap();
+    let rt = McpOAuthRuntime::new(core.clone());
+    rt.proxy.start().await.unwrap();
+    let key = GrantKey::new("alpha", "mail", "default");
+    let grant_id = rt.store.ensure_grant_id(&key).unwrap();
+    rt.store
+        .commit(&GrantRecord {
+            grant_id,
+            key,
+            upstream_url: upstream.clone(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            generation: 1,
+            active: true,
+            tokens: TokenPair {
+                access_token: ACCESS.into(),
+                refresh_token: Some(REFRESH.into()),
+                expires_at: None,
+            },
+        })
+        .unwrap();
+    let granted = read_for_agent(&core, "alpha", &["mail".into()], Some(&rt)).await;
+    let magpie = Magpie::start(vec![stream_ok("Ready.")]);
+    let mut config = open(&magpie);
+    config.mcp_servers = granted.servers;
+    // Observe the bytes crossing the process boundary, including the engine's own diagnostics.
+    l.args = vec![
+        "-c".into(),
+        r#"umask 077; /usr/bin/tee frames.in | "$@" 2>engine.err | /usr/bin/tee frames.out"#.into(),
+        "capture".into(),
+        l.program.into_os_string(),
+        "lina".into(),
+    ];
+    l.program = "/bin/sh".into();
+    let (handle, mut reports) = start(config, Vec::new(), l).unwrap();
+    handle.say("Ready?", When::Now, None);
+    let events = until_settled(&mut reports).await;
+    assert!(events.last() == Some(&settled(Outcome::Completed)));
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+    assert!(initialized.load(Ordering::SeqCst));
+    for file in ["frames.in", "frames.out", "engine.err"] {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(
+            !text.contains(ACCESS) && !text.contains(REFRESH),
+            "raw provider value in {file}"
+        );
+        if file == "frames.in" {
+            assert!(!text.contains(&upstream));
+            let frame = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|f| f["mcp_servers"].is_array())
+                .unwrap();
+            let servers = frame["mcp_servers"].as_array().unwrap();
+            assert_eq!(servers.len(), 1);
+            let url = servers[0]["url"].as_str().unwrap();
+            assert!(
+                url.starts_with("http://127.0.0.1:") && url.ends_with(&format!("/mcp/{grant_id}"))
+            );
+            assert!(
+                servers[0]["headers"]["Authorization"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Bearer lina_mcp_")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
     let args = json!({"query": "build status"});
     let ask = Reply::Asked(vec![("call_1".into(), "search".into(), args)], usage());
@@ -349,6 +523,8 @@ async fn an_engine_the_core_kills_takes_its_mcp_server_and_what_that_started() {
         name: "stubborn".into(),
         transport: tr,
         timeout_ms: None,
+        load_mode: ToolLoadMode::Discoverable,
+        tool_modes: Default::default(),
     };
     op.mcp_servers = vec![srv];
     let (handle, mut reports) = start(op, vec![], launch).unwrap();
@@ -680,6 +856,355 @@ fn subagent(r: &Request) -> bool {
 }
 
 #[tokio::test]
+async fn parts_use_the_bound_model_and_return_to_the_lead_without_activity_frames() {
+    use lina_core::goals::assign::{self, Kind, Routes};
+    use lina_core::wire::frame::{Route, Verdict};
+
+    let task = json!({"context": "Check the build.", "tasks": [
+        {"name": "Notes", "agent": "research", "task": "Check the notes.", "solutionSpace": "one look"}
+    ]});
+    let magpie = Magpie::start(vec![
+        call_reply("call-task", "task", task),
+        stream_ok("done: checked\nproof: notes\nconfidence: high, checked the notes"),
+        stream_ok("Done."),
+    ]);
+    let mut lead = open(&magpie);
+    lead.models.push(Model {
+        id: "research-model".into(),
+        ..lead.models[0].clone()
+    });
+    lead.agents = assign::agents();
+    let routes =
+        Routes::default().with(Kind::Research, Route::new("research-model", None).unwrap());
+    assign::bind(&mut lead.agents, &routes);
+    let (handle, mut reports) = start(lead, vec![], launch("parts")).unwrap();
+    handle.say("Check the build.", When::Now, None);
+    loop {
+        match event(&mut reports).await {
+            Event::Ask(ask) => {
+                assert_eq!(ask.tool, "task");
+                handle.verdict(ask.id, Verdict::Allow, None);
+            }
+            Event::Settled { outcome, .. } => {
+                assert_eq!(outcome, Outcome::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let requests = magpie.requests();
+    let models: Vec<_> = requests
+        .iter()
+        .map(|r| r.body["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["scripted", "research-model", "scripted"]);
+    assert!(
+        tool_results(&requests[2])
+            .iter()
+            .any(|s| s.contains("proof: notes"))
+    );
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+}
+
+const HIGH: &str =
+    "done: looked\nproof: `make test` printed 12 passed\nconfidence: high, the run is shown";
+const LOW: &str = "done: looked\nproof: none\nconfidence: low, no test was run";
+
+/// A lead on `scripted` that gives parts of each kind, with `worker_activity` on: the core a node is.
+fn parts_lead(magpie: &Magpie) -> Open {
+    use lina_core::goals::assign::{self, Kind, Routes};
+    use lina_core::wire::frame::{Agent, Route};
+
+    let mut lead = open(magpie);
+    for id in [
+        "code-model",
+        "research-model",
+        "browser-model",
+        "spare-model",
+    ] {
+        lead.models.push(Model {
+            id: id.into(),
+            ..lead.models[0].clone()
+        });
+    }
+    lead.agents = assign::agents();
+    lead.agents.push(Agent {
+        name: "code".into(),
+        description: "Does code work.".into(),
+        prompt: "You do code work.".into(),
+        route: None,
+    });
+    let route = |model: &str, fallback: Option<&str>| {
+        Route::new(model, fallback.map(str::to_owned)).unwrap()
+    };
+    let routes = Routes::default()
+        .with(Kind::Code, route("code-model", Some("spare-model")))
+        .with(Kind::Research, route("research-model", None))
+        .with(Kind::Browser, route("browser-model", None));
+    assign::bind(&mut lead.agents, &routes);
+    lead.worker_activity = true;
+    lead
+}
+
+/// One turn of `lead`, allowing each `task` call; the part events the core received.
+async fn parts_turn(lead: Open, name: &str) -> Vec<Event> {
+    let (handle, mut reports) = start(lead, vec![], launch(name)).unwrap();
+    handle.say("Check the build.", When::Now, None);
+    let mut moves = Vec::new();
+    loop {
+        match event(&mut reports).await {
+            Event::Ask(ask) => {
+                assert_eq!(ask.tool, "task");
+                handle.verdict(ask.id, lina_core::wire::frame::Verdict::Allow, None);
+            }
+            e @ (Event::Subagent(_) | Event::Retry(_)) => moves.push(e),
+            Event::Settled { outcome, .. } => {
+                assert_eq!(outcome, Outcome::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+    moves
+}
+
+/// The models the workers of the part `Look {name}.` asked, in order.
+fn asked(requests: &[Request], name: &str) -> Vec<String> {
+    let look = format!("Look {name}.");
+    requests
+        .iter()
+        .filter(|r| subagent(r) && body_text(r).contains(&look))
+        .map(|r| r.body["model"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn moves_said(moves: &[Event]) -> Vec<String> {
+    use lina_core::goals::activity::{RetryReason, SubagentState};
+    moves
+        .iter()
+        .map(|e| match e {
+            Event::Subagent(p) => {
+                let state = match p.state {
+                    SubagentState::Start => "start",
+                    SubagentState::End => "end",
+                    SubagentState::Failed => "failed",
+                };
+                format!("{} {state} {}", p.agent, p.model)
+            }
+            Event::Retry(r) => {
+                let reason = match r.reason {
+                    RetryReason::Unavailable => "unavailable",
+                    RetryReason::CheckFailed => "check_failed",
+                    RetryReason::LowConfidence => "low_confidence",
+                };
+                format!("retry {} -> {} {reason}", r.from, r.to)
+            }
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+fn look(items: &[(&str, &str)]) -> Value {
+    let tasks: Vec<Value> = items
+        .iter()
+        .map(|(agent, name)| json!({"agent": agent, "name": name, "task": format!("Look {name}."), "solutionSpace": "one look"}))
+        .collect();
+    json!({"context": "Check the build.", "tasks": tasks})
+}
+
+#[tokio::test]
+async fn each_kind_asks_its_model_and_an_unserved_model_moves_to_the_fallback_as_the_core_hears() {
+    let not_served = json!({"error": {"message": "The model does not exist or you do not have access to it.",
+        "type": "invalid_request_error", "code": "model_not_found"}});
+    let magpie = Magpie::answering(move |req| {
+        if subagent(req) {
+            return match req.body["model"].as_str() {
+                Some("code-model") => Reply::Status(404, not_served.to_string()),
+                _ => stream_ok(HIGH),
+            };
+        }
+        match tool_results(req).len() {
+            0 => call_reply(
+                "call-task",
+                "task",
+                look(&[("code", "A"), ("research", "B"), ("browser", "C")]),
+            ),
+            _ => stream_ok("Done."),
+        }
+    });
+    let moves = parts_turn(parts_lead(&magpie), "parts-kinds").await;
+    let requests = magpie.requests();
+    assert_eq!(asked(&requests, "A"), ["code-model", "spare-model"]);
+    assert_eq!(asked(&requests, "B"), ["research-model"]);
+    assert_eq!(asked(&requests, "C"), ["browser-model"]);
+    let lead: Vec<_> = requests.iter().filter(|r| !subagent(r)).collect();
+    assert!(lead.iter().all(|r| r.body["model"] == "scripted"));
+    assert_eq!(
+        tool_results(lead.last().unwrap())
+            .join("\n")
+            .split("<task-result ")
+            .filter(|part| part.contains("12 passed"))
+            .count(),
+        3
+    );
+    let said = moves_said(&moves);
+    let code: Vec<_> = said
+        .iter()
+        .filter(|l| l.starts_with("code ") || l.starts_with("retry "))
+        .collect();
+    assert_eq!(
+        code,
+        [
+            "code start code-model",
+            "retry code-model -> spare-model unavailable",
+            "code end spare-model"
+        ]
+    );
+    let mut others: Vec<_> = said.iter().filter(|l| !code.contains(l)).cloned().collect();
+    others.sort();
+    assert_eq!(
+        others,
+        [
+            "browser end browser-model",
+            "browser start browser-model",
+            "research end research-model",
+            "research start research-model"
+        ]
+    );
+}
+
+/// The gateway's refusal with `status` and `code`, as an OpenAI error envelope.
+fn refusal(status: u16, code: &str) -> Reply {
+    let body = json!({"error": {"message": "the request failed", "type": "invalid_request_error", "code": code}});
+    Reply::Status(status, body.to_string())
+}
+
+/// A lead whose code part gets `first` for the first `times` requests on its kind's model, then answers.
+async fn code_part_failing(
+    name: &str,
+    first: fn() -> Reply,
+    times: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut failed = 0;
+    let magpie = Magpie::answering(move |req| {
+        if subagent(req) {
+            if req.body["model"] == "code-model" && failed < times {
+                failed += 1;
+                return first();
+            }
+            return stream_ok(HIGH);
+        }
+        match tool_results(req).len() {
+            0 => call_reply("call-task", "task", look(&[("code", "A")])),
+            _ => stream_ok("Done."),
+        }
+    });
+    let moves = parts_turn(parts_lead(&magpie), name).await;
+    (asked(&magpie.requests(), "A"), moves_said(&moves))
+}
+
+#[tokio::test]
+async fn a_parts_failed_first_request_meets_the_one_action_of_its_kind_as_the_core_hears() {
+    let overloaded = || refusal(529, "overloaded_error");
+    let (asked, said) = code_part_failing("parts-overload-twice", overloaded, 2).await;
+    assert_eq!(asked, ["code-model"; 3]);
+    assert_eq!(said, ["code start code-model", "code end code-model"]);
+
+    let (asked, said) = code_part_failing("parts-overload-thrice", overloaded, 3).await;
+    assert_eq!(
+        asked,
+        ["code-model", "code-model", "code-model", "spare-model"]
+    );
+    assert_eq!(
+        said,
+        [
+            "code start code-model",
+            "retry code-model -> spare-model unavailable",
+            "code end spare-model"
+        ]
+    );
+
+    for (name, reply) in [
+        (
+            "parts-quota",
+            (|| refusal(429, "account_limit")) as fn() -> Reply,
+        ),
+        ("parts-sign-in", || refusal(401, "invalid_api_key")),
+        ("parts-content", || refusal(400, "content_filter")),
+        ("parts-no-wait", || refusal(429, "rate_limit_exceeded")),
+    ] {
+        let (asked, said) = code_part_failing(name, reply, usize::MAX).await;
+        assert_eq!(asked, ["code-model"], "{name}");
+        assert_eq!(
+            said,
+            ["code start code-model", "code failed code-model"],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_low_confidence_result_is_given_again_once_on_the_leads_model_as_the_core_hears() {
+    let magpie = Magpie::answering(|req| {
+        if subagent(req) {
+            return stream_ok(if req.body["model"] == "research-model" {
+                LOW
+            } else {
+                HIGH
+            });
+        }
+        let results = tool_results(req);
+        match results.len() {
+            0 => call_reply("call-task", "task", look(&[("research", "B")])),
+            1 => {
+                let first = results[0]
+                    .split("<task-result id=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap();
+                let again = json!({"context": "Check the build.", "tasks": [
+                    {"again": first, "task": "The proof names no test run.", "solutionSpace": "one look"}
+                ]});
+                call_reply("call-again", "task", again)
+            }
+            _ => stream_ok("Done."),
+        }
+    });
+    let moves = parts_turn(parts_lead(&magpie), "parts-again").await;
+    let requests = magpie.requests();
+    assert_eq!(asked(&requests, "B"), ["research-model", "scripted"]);
+    let second = requests
+        .iter()
+        .filter(|r| subagent(r))
+        .nth(1)
+        .map(body_text)
+        .unwrap();
+    for given in [
+        "confidence: low, no test was run",
+        "The proof names no test run.",
+    ] {
+        assert!(second.contains(given), "{given}");
+    }
+    assert_eq!(
+        moves_said(&moves),
+        [
+            "research start research-model",
+            "research end research-model",
+            "retry research-model -> scripted low_confidence",
+            "research start scripted",
+            "research end scripted"
+        ]
+    );
+    let lead = requests.iter().rev().find(|r| !subagent(r)).unwrap();
+    assert!(tool_results(lead).last().unwrap().contains("12 passed"));
+}
+
+#[tokio::test]
 async fn a_subagents_hardline_command_is_blocked_with_the_cores_reason() {
     let mkfs = json!({"command": "mkfs.linanone /no-such-device"});
     let m = Magpie::answering(move |req| {
@@ -758,10 +1283,10 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
     async fn goal_run(db: &str, tp: (&str, &str), args: Value, fb: &'static str) -> Served {
         let m = Magpie::answering(move |req| {
             let goals = req.body.to_string().contains("\"name\":\"plan\"");
-            if goals && tool_results(req).is_empty() {
-                call_reply("call-plan", "plan", args.clone())
-            } else {
-                stream_ok(fb)
+            match (goals, tool_results(req).len()) {
+                (true, 0) => call_reply("call-plan", "plan", args.clone()),
+                (true, 1) => call_reply("find-note", "tool_search", json!({"query": "run_note"})),
+                _ => stream_ok(fb),
             }
         });
         let s = Served::start(db, m, server::GOAL_DRIVER_ON).await;
@@ -778,19 +1303,37 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
         s
     }
     let a1 = json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from",
-        "done_when": "RESULT.md names vendors.md, which lists five vendors", "kind": "other", "brief": "Collect vendors."}]});
+        "done_when": "RESULT.md names vendors.md, which lists five vendors", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect vendors."}]});
     let a2 = json!({"add": [{"title": "Render the clip", "purpose": "A clip to show",
-        "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", "tool": "claude", "needs": {"cpus": 8}}]});
+        "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Render one.", "tool": "claude", "needs": {"cpus": 8}}]});
     let p1 = ("Find vendors", "Five vendors.");
     let s1 = goal_run("contract_goal_plan", p1, a1, "Planned.").await;
     let q = "SELECT count(*) FROM goals.tasks WHERE title = 'Collect vendors'";
     let ok = async || s1.one::<i64>(q).await == 1;
     until("the goal did not plan", ok).await;
-    let first = s1.m.requests().remove(0).body.to_string();
-    for o in ["goal_set", "plan", "run_note", "search", "verify"] {
-        assert!(first.contains(&format!("\"name\":\"{o}\"")));
+    until("the goal did not find run_note", async || {
+        s1.m.requests().iter().any(|r| tool_results(r).len() == 2)
+    })
+    .await;
+    let requests = s1.m.requests();
+    let tools = requests[0].body["tools"].as_array().unwrap();
+    let offered = |name: &str| tools.iter().find(|t| t["function"]["name"] == name);
+    for name in ["goal_set", "open", "plan", "search", "todo_open", "verify"] {
+        assert!(offered(name).is_some(), "{name}");
     }
-    assert!(!first.contains("\"name\":\"skills_list\""));
+    let catalog = offered("tool_search").unwrap()["function"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(offered("run_note").is_none() && catalog.contains("run_note"));
+    assert!(offered("skills_list").is_none() && !catalog.contains("skills_list"));
+    let after = requests
+        .iter()
+        .find(|r| tool_results(r).len() == 2)
+        .unwrap();
+    assert_eq!(after.body["tools"], requests[0].body["tools"]);
+    let schema: Value = serde_json::from_str(&tool_results(after)[1]).unwrap();
+    assert_eq!(schema["name"], "run_note");
+    assert!(schema["parameters"].is_object());
 
     let p2 = ("Render a clip", "A clip to watch.");
     let s2 = goal_run("contract_goal_needs", p2, a2, "Nothing.").await;

@@ -202,9 +202,15 @@ async fn opened(
         tool_limit: 0,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
-        ended_lines: 0,
+        write: None,
+        round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
+        edit: Default::default(),
+        compaction: false,
+        worker_activity: false,
+        worker_commands: false,
+        request_ids: false,
     };
     let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
     handle.say("read-back", When::Now, None);

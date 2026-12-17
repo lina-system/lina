@@ -1,4 +1,4 @@
-# cargo-deny for the Rust workspace (docs/ci.md, "cargo-deny"). Licenses are not checked.
+# cargo-deny for the Rust workspace (docs/development/ci.md, "cargo-deny"). Licenses are not checked.
 
 [advisories]
 ignore = [

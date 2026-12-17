@@ -1,16 +1,17 @@
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "@lina-engine/agent-core";
 import type {
 	BranchSummaryEntry as CoreBranchSummaryEntry,
 	CompactionEntry as CoreCompactionEntry,
-} from "@oh-my-pi/pi-agent-core/compaction/entries";
+} from "@lina-engine/agent-core/compaction/entries";
 import type {
 	ImageContent,
 	MessageAttribution,
+	PriorRequest,
 	ServiceTierByFamily,
 	StopReason,
 	TextContent,
 	Usage,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import type { AiuTotals } from "./aiu-billing";
 import type { StructuredSubagentSchemaMode } from "../task/task-details";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
@@ -273,6 +274,15 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	usage: Usage;
 	stopReason: StopReason;
 	errorMessage?: string;
+	/** What the response named as its model and how a failed call failed, as on its {@link AssistantMessage}. */
+	responseModel?: string;
+	errorStatus?: number;
+	errorCode?: string;
+	errorId?: number;
+	gatewayStatus?: number;
+	gatewayCode?: string;
+	sentRequestId?: string;
+	priorRequests?: PriorRequest[];
 	/**
 	 * A cache-warm refresh that answered for the conversation as it stood: when it was sent (a hit restarts
 	 * the cache lifetime then) and whether it read the cache. Absent on a failed, replaced or outdated refresh.
@@ -402,7 +412,7 @@ export interface TitleChangeEntry extends SessionEntryBase {
 	trigger?: string;
 }
 
-declare module "@oh-my-pi/pi-agent-core/compaction/entries" {
+declare module "@lina-engine/agent-core/compaction/entries" {
 	interface CustomCompactionSessionEntries {
 		titleChange: TitleChangeEntry;
 		credentialPin: CredentialPinEntry;

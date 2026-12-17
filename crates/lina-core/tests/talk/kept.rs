@@ -199,11 +199,11 @@ async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_a
     ]);
     fs::write(folder.join("CLAUDE.md"), "untracked rules\n").unwrap();
     let _ = fs::remove_file(folder.join(".git/hooks/pre-commit"));
-    // A home's `.ssh` lies in no work tree.
     let canon = fs::canonicalize(&folder).unwrap();
-    let ssh = canon
-        .with_file_name("kept_instruction_files_home")
-        .join(".ssh");
+    let home = fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("lina-kept-home-{}", uuid::Uuid::new_v4()));
+    let ssh = home.join(".ssh");
     fs::create_dir_all(&ssh).unwrap();
     fs::write(ssh.join("config"), "Host old\n").unwrap();
     let written = [
@@ -273,7 +273,7 @@ async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_a
         json!(true),
         "the tracked file is kept with its work tree"
     );
-    // The `.ssh` folder is kept as itself, or with the work tree that holds it when the build folder lies in one.
+    assert_eq!(rows[3].3["roots"][0]["git"], json!(false));
     let root = PathBuf::from(rows[3].3["roots"][0]["path"].as_str().unwrap());
     assert!(ssh.join("config").starts_with(&root), "{}", root.display());
     for (id, ..) in rows.iter().rev() {
@@ -283,6 +283,7 @@ async fn a_write_to_an_instruction_file_or_into_git_or_ssh_runs_on_a_kept_copy_a
         assert!(undone.is_ok(), "{id}: {undone:?}");
     }
     assert_eq!(read(), before);
+    fs::remove_dir_all(home).unwrap();
 }
 
 /// A write that answers Keep but of which nothing can be kept, such as an instruction file in the core's own folder,

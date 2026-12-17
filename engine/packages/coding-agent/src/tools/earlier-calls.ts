@@ -12,9 +12,10 @@
  * ```
  */
 import * as path from "node:path";
-import type { AgentToolContext, EarlierToolCall, ToolCallContext } from "@oh-my-pi/pi-agent-core";
-import { effectWaitsFor, type ToolEffect } from "@oh-my-pi/pi-ai";
-import { untilAborted } from "@oh-my-pi/pi-utils";
+import type { AgentToolContext, EarlierToolCall, ToolCallContext } from "@lina-engine/agent-core";
+import { effectWaitsFor, type ToolEffect } from "@lina-engine/ai";
+import { untilAborted } from "@lina-engine/utils";
+import { approvalCacheKeyForPath, approvalDirectoryKey } from "./approval-cache";
 
 /** The earlier calls a call doing each effect waits for. */
 export const OBSERVED_BY: Record<ToolEffect, (call: EarlierToolCall) => boolean> = {
@@ -40,8 +41,24 @@ export interface FileTouchingTool {
 	touchedFiles(args: unknown): readonly string[] | undefined;
 }
 
-function isFileTouching(tool: unknown): tool is FileTouchingTool {
+export function isFileTouching(tool: unknown): tool is FileTouchingTool {
 	return typeof (tool as Partial<FileTouchingTool> | undefined)?.touchedFiles === "function";
+}
+
+/**
+ * Whether any target returned by `touchedFiles()` addresses `local://` or lies inside `artifactsDir`.
+ * Both sides are normalized with `approvalCacheKeyForPath` so symlinked parent directories (such as
+ * `/var` -> `/private/var` or a linked `LINA_ENGINE_HOME`) compare consistently.
+ */
+export function touchesArtifactsDir(touched: readonly string[] | undefined, artifactsDir: string | null): boolean {
+	if (artifactsDir === null || !touched || touched.length === 0) return false;
+	const dirKey = approvalCacheKeyForPath(artifactsDir);
+	const dirPrefix = approvalDirectoryKey(artifactsDir);
+	return touched.some(file => {
+		if (file.startsWith("local://")) return true;
+		const key = approvalCacheKeyForPath(file);
+		return key === dirKey || key.startsWith(dirPrefix);
+	});
 }
 
 /**

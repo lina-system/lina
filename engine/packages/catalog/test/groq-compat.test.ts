@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { resolveModelPolicy } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { buildModel } from "@lina-engine/catalog/build";
+import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { spec } from "./helpers/ucatalog2";
 
 // Groq validates request properties strictly: `reasoning_content` on an assistant turn and Qwen's

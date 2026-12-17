@@ -4,6 +4,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -245,6 +246,60 @@ impl Store {
         };
         run(&mut command);
     }
+
+    #[allow(dead_code)]
+    fn dump(&self, database: &str) -> Vec<u8> {
+        let mut command = self.client("pg_dump");
+        command.args(["--format=custom", database]);
+        let output = output(&mut command);
+        assert!(
+            output.status.success(),
+            "{command:?} failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    #[allow(dead_code)]
+    fn restore(&self, database: &str, dump: &[u8]) {
+        run(self.client("dropdb").args(["--force", database]));
+        let mut command = match &self.postgres {
+            Postgres::Local { bin } => {
+                let mut command = Command::new(bin.join("pg_restore"));
+                command.args(["--host", "127.0.0.1", "--port", &self.port]);
+                command.args(["--username", "lina"]);
+                command
+            }
+            Postgres::Container { name } => {
+                docker(&["exec", "-i", name, "pg_restore", "--username", "lina"])
+            }
+        };
+        command
+            .args(["--create", "--exit-on-error", "--dbname", "postgres"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .unwrap_or_else(|error| panic!("could not run {command:?}: {error}"));
+        let mut stdin = child.stdin.take().unwrap();
+        let (output, wrote) = thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(dump));
+            let output = child
+                .wait_with_output()
+                .unwrap_or_else(|error| panic!("could not wait on {command:?}: {error}"));
+            let wrote = writer.join().unwrap();
+            (output, wrote)
+        });
+        assert!(
+            output.status.success(),
+            "{command:?} failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        wrote.unwrap();
+    }
 }
 
 /// The folder that holds the test clusters: `LINA_TEST_PG_ROOT` when it is set, otherwise cargo's temporary folder
@@ -446,6 +501,13 @@ impl Unmigrated {
         owner_dsn(&self.0.port, database)
     }
 
+    pub fn app_dsn(&self, database: &str) -> String {
+        format!(
+            "host=127.0.0.1 port={} user=lina_app password={APP_PASSWORD} dbname={database}",
+            self.0.port
+        )
+    }
+
     /// Runs `lina-core migrate` on one of this store's databases; it must succeed.
     pub fn migrate(&self, database: &str) {
         migrate(&self.0, database);
@@ -454,6 +516,16 @@ impl Unmigrated {
     /// Runs a shell line where this store's client tools are, connecting as the superuser lina; it must succeed.
     pub fn sh(&self, line: &str) {
         self.0.sh(line);
+    }
+
+    /// Takes a custom-format `pg_dump` of `database` from this cluster.
+    pub fn dump(&self, database: &str) -> Vec<u8> {
+        self.0.dump(database)
+    }
+
+    /// Drops `database` and restores a custom-format dump into this cluster with `--create --exit-on-error`.
+    pub fn restore(&self, database: &str, dump: &[u8]) {
+        self.0.restore(database, dump);
     }
 }
 

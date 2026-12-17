@@ -11,10 +11,38 @@ use crate::model;
 use crate::services::Services;
 use crate::store::AgentId;
 use crate::talk::failure::Failure;
-use crate::talk::frames::Frame;
+use crate::talk::frames::{Delivery, Frame};
 use crate::talk::input::Input;
-use crate::talk::{Said, Target, Turn, end_frames, insert_message, opening, pointing};
+use crate::talk::{Said, Target, Turn, end_frames, insert_message, opening, pointing, send};
 use crate::wire::frame::Words;
+
+#[derive(Clone)]
+pub enum Outcome {
+    Pending,
+    Committed,
+    GoalUnavailable,
+    Cancelled,
+    Failed(Failure),
+}
+
+pub struct Pending {
+    pub goal: Option<Uuid>,
+    pub agent: AgentId,
+    pub conversation: Uuid,
+    pub outcome: watch::Receiver<Outcome>,
+}
+
+pub struct Candidate {
+    pub agent: AgentId,
+    pub target: Target,
+    pub id: Uuid,
+    pub input: Input,
+}
+
+pub struct Stops {
+    pub agent: broadcast::Receiver<AgentId>,
+    pub conversation: broadcast::Receiver<()>,
+}
 
 pub struct Steer {
     pub agent: AgentId,
@@ -22,7 +50,80 @@ pub struct Steer {
     pub id: Uuid,
     pub input: Input,
     pub frames: UnboundedSender<Frame>,
-    pub stops: broadcast::Receiver<AgentId>,
+    pub stops: Stops,
+    outcome: watch::Sender<Outcome>,
+}
+
+impl Steer {
+    pub fn new(
+        agent: AgentId,
+        target: Target,
+        id: Uuid,
+        input: Input,
+        frames: UnboundedSender<Frame>,
+        stops: Stops,
+    ) -> Self {
+        let (outcome, _) = watch::channel(Outcome::Pending);
+        Self {
+            agent,
+            target,
+            id,
+            input,
+            frames,
+            stops,
+            outcome,
+        }
+    }
+
+    pub fn pending(&self, conversation: Uuid) -> Pending {
+        Pending {
+            agent: self.agent.clone(),
+            conversation,
+            goal: self.target.goal(),
+            outcome: self.outcome.subscribe(),
+        }
+    }
+    pub fn unavailable(self) {
+        let _ = self.outcome.send(Outcome::GoalUnavailable);
+    }
+
+    pub fn steered(self, conversation: Uuid) {
+        let started = Frame::TalkStarted {
+            agent: self.agent.as_str().to_owned(),
+            session_id: conversation.to_string(),
+            message_id: Some(opening(&self.agent, self.id)),
+            delivery: Some(Delivery::Steered),
+        };
+        end_frames(&self.frames, started);
+        let _ = self.outcome.send(Outcome::Committed);
+    }
+
+    pub fn opened(self, conversation: Uuid, message_id: String) -> (UnboundedSender<Frame>, Stops) {
+        let started = Frame::TalkStarted {
+            agent: self.agent.as_str().to_owned(),
+            session_id: conversation.to_string(),
+            message_id: Some(message_id),
+            delivery: None,
+        };
+        send(&self.frames, started);
+        let _ = self.outcome.send(Outcome::Committed);
+        (self.frames, self.stops)
+    }
+
+    pub fn cancel(self) {
+        end_frames(
+            &self.frames,
+            Frame::RunCancelled {
+                message_id: opening(&self.agent, self.id),
+            },
+        );
+        let _ = self.outcome.send(Outcome::Cancelled);
+    }
+
+    pub fn fail(self, failure: Failure) {
+        end_frames(&self.frames, Frame::Error(failure.clone()));
+        let _ = self.outcome.send(Outcome::Failed(failure));
+    }
 }
 
 pub struct Steers {
@@ -48,11 +149,46 @@ impl Steers {
         self.pushed.send_modify(|n| *n += 1);
     }
 
-    /// The agent whose message with this id still waits for its turn's next step.
-    pub fn holder(&self, id: Uuid) -> Option<AgentId> {
+    /// The pending steer that holds this client-made id until its row commits or is discarded.
+    pub fn pending(&self, id: Uuid) -> Option<Pending> {
         let waiting = self.waiting();
-        let steer = waiting.values().flatten().find(|steer| steer.id == id);
-        steer.map(|steer| steer.agent.clone())
+        waiting.iter().find_map(|(&conversation, queue)| {
+            queue
+                .iter()
+                .find(|steer| steer.id == id)
+                .map(|steer| steer.pending(conversation))
+        })
+    }
+
+    /// Discards stopped steers at the front of `conversation`, then returns the next steer's data for fallback
+    /// admission while leaving the steer reserved in the queue until admission commits or fails.
+    pub fn peek_open(&self, conversation: Uuid) -> Option<Candidate> {
+        let mut discarded = Vec::new();
+        let candidate = {
+            let mut waiting = self.waiting();
+            let queue = waiting.get_mut(&conversation)?;
+            while let Some(front) = queue.front_mut() {
+                if stopped(&mut front.stops, &front.agent) {
+                    discarded.push(queue.pop_front().expect("front exists"));
+                } else {
+                    break;
+                }
+            }
+            let candidate = queue.front().map(|steer| Candidate {
+                agent: steer.agent.clone(),
+                target: steer.target,
+                id: steer.id,
+                input: steer.input.clone(),
+            });
+            if queue.is_empty() {
+                waiting.remove(&conversation);
+            }
+            candidate
+        };
+        for steer in discarded {
+            steer.cancel();
+        }
+        candidate
     }
 
     pub fn pushes(&self) -> watch::Receiver<u64> {
@@ -74,9 +210,12 @@ impl Steers {
     }
 }
 
-fn stopped(stops: &mut broadcast::Receiver<AgentId>, agent: &AgentId) -> bool {
+fn stopped(stops: &mut Stops, agent: &AgentId) -> bool {
+    if !stops.conversation.is_empty() {
+        return true;
+    }
     loop {
-        match stops.try_recv() {
+        match stops.agent.try_recv() {
             Ok(stopped) if stopped == *agent => return true,
             Ok(_) => {}
             Err(broadcast::error::TryRecvError::Empty) => return false,
@@ -90,7 +229,7 @@ fn stopped(stops: &mut broadcast::Receiver<AgentId>, agent: &AgentId) -> bool {
 /// Discards stopped steers (`RunCancelled` + `Done`), commits remaining steers to the turn, then pops and closes them.
 pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Vec<Words>, Failure> {
     let mut discarded = Vec::new();
-    let taken: Vec<(String, Input, Option<Uuid>)> = {
+    let taken: Vec<(String, Input, Target)> = {
         let mut waiting = services.steers.waiting();
         let Some(queue) = waiting.get_mut(&turn.conversation) else {
             return Ok(Vec::new());
@@ -105,7 +244,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         }
         let taken = kept
             .iter()
-            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target.item))
+            .map(|s| (opening(&s.agent, s.id), s.input.clone(), s.target))
             .collect();
         if kept.is_empty() {
             waiting.remove(&turn.conversation);
@@ -115,12 +254,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         taken
     };
     for steer in discarded {
-        end_frames(
-            &steer.frames,
-            Frame::RunCancelled {
-                message_id: opening(&steer.agent, steer.id),
-            },
-        );
+        steer.cancel();
     }
     if taken.is_empty() {
         return Ok(Vec::new());
@@ -128,14 +262,20 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
     let stored = turn
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
-            for (message, input, item) in &taken {
+            for (message, input, target) in &taken {
+                if let Some(goal) = target.direct_goal
+                    && !crate::goals::session::lock_destination(tx, goal, turn.conversation).await?
+                {
+                    stored.push(None);
+                    continue;
+                }
                 let content = insert_message(
                     tx,
                     turn,
                     message,
                     timezone,
                     Said::Owner(input),
-                    pointing(*item),
+                    pointing(target.item),
                 )
                 .await?;
                 let own = model::text(&content, input.images().len());
@@ -143,23 +283,41 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
                     Some(block) => format!("{own}\n\n{block}"),
                     None => own.to_owned(),
                 };
-                stored.push(Words {
+                stored.push(Some(Words {
                     text,
                     images: input.images().to_vec(),
-                });
+                }));
             }
             Ok(stored)
         })
-        .await
-        .map_err(Failure::store)?;
-    for _ in &taken {
-        let steer = services
-            .steers
-            .pop(turn.conversation)
-            .expect("only the conversation's task takes its steers");
-        let _ = steer.frames.send(Frame::Done);
+        .await;
+    match stored {
+        Ok(stored) => {
+            for words in &stored {
+                let steer = services
+                    .steers
+                    .pop(turn.conversation)
+                    .expect("only the conversation's task takes its steers");
+                if words.is_some() {
+                    steer.steered(turn.conversation);
+                } else {
+                    steer.unavailable();
+                }
+            }
+            Ok(stored.into_iter().flatten().collect())
+        }
+        Err(error) => {
+            let failure = Failure::store(error);
+            for _ in &taken {
+                let steer = services
+                    .steers
+                    .pop(turn.conversation)
+                    .expect("only the conversation's task takes its steers");
+                steer.fail(failure.clone());
+            }
+            Err(failure)
+        }
     }
-    Ok(stored)
 }
 
 #[cfg(test)]
@@ -170,7 +328,7 @@ mod tests {
     use tokio::sync::{Notify, broadcast, mpsc};
     use uuid::Uuid;
 
-    use super::{Steer, Steers, take};
+    use super::{Outcome, Steer, Steers, take};
     use crate::model::Magpie;
     use crate::services::{AppTools, Services};
     use crate::store::{AgentId, Store};
@@ -188,6 +346,7 @@ mod tests {
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),
+            mcp_oauth: None,
             model: magpie,
             refine: Notify::new(),
             running: Running::default(),
@@ -206,7 +365,9 @@ mod tests {
             conversation,
             id,
             message: opening(agent, id),
+            reset_for: None,
             content: "Hello.".to_owned(),
+            routine: false,
         }
     }
 
@@ -219,17 +380,22 @@ mod tests {
         let (frames, rx) = mpsc::unbounded_channel();
         let id = Uuid::new_v4();
         let msg_id = opening(agent, id);
-        let steer = Steer {
-            agent: agent.clone(),
-            target: Target {
+        let steer = Steer::new(
+            agent.clone(),
+            Target {
                 conversation: Some(conversation),
                 item: None,
+                direct_goal: None,
+                clarification: false,
             },
             id,
-            input: Input::from_words(Client::Web, words),
+            Input::from_words(Client::Web, words),
             frames,
-            stops,
-        };
+            super::Stops {
+                agent: stops,
+                conversation: broadcast::channel(1).1,
+            },
+        );
         (steer, msg_id, rx)
     }
 
@@ -281,7 +447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn active_steer_after_stopped_steer_is_retained_until_committed() {
+    async fn failed_steer_insert_discards_steer_and_notifies_waiters() {
         let services = services();
         let (alpha, conv) = (AgentId::new("alpha"), Uuid::new_v4());
         let turn = turn(&alpha, conv);
@@ -289,15 +455,20 @@ mod tests {
         let (stopped_tx, _) = broadcast::channel(4);
         let (stopped, stopped_id, mut rx_stopped) =
             mk_steer(&alpha, conv, "stopped", stopped_tx.subscribe());
+        let stopped_uuid = stopped.id;
         stopped_tx.send(alpha.clone()).unwrap();
 
         let (other_tx, _) = broadcast::channel(4);
         let (active, _, mut rx_active) =
             mk_steer(&alpha, conv, "still active", other_tx.subscribe());
+        let active_uuid = active.id;
         other_tx.send(AgentId::new("beta")).unwrap();
 
         services.steers.push(conv, stopped);
         services.steers.push(conv, active);
+
+        let mut stopped_wait = services.steers.pending(stopped_uuid).unwrap().outcome;
+        let mut active_wait = services.steers.pending(active_uuid).unwrap().outcome;
 
         let error = take(&services, &turn, "UTC")
             .await
@@ -306,13 +477,21 @@ mod tests {
         assert_cancelled(&mut rx_stopped, &stopped_id);
         assert!(matches!(
             rx_active.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty)
+            Ok(Frame::Error(failure)) if failure.cause == Cause::Store
         ));
-        let remaining = services
-            .steers
-            .pop(conv)
-            .expect("uncommitted active steer stays in queue");
-        assert_eq!(remaining.input.words(), "still active");
+        assert!(matches!(rx_active.try_recv(), Ok(Frame::Done)));
+        assert!(matches!(
+            rx_active.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(matches!(
+            *stopped_wait.borrow_and_update(),
+            Outcome::Cancelled
+        ));
+        assert!(matches!(
+            *active_wait.borrow_and_update(),
+            Outcome::Failed(ref failure) if failure.cause == Cause::Store
+        ));
         assert!(services.steers.pop(conv).is_none());
     }
 }

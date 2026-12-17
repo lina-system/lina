@@ -16,7 +16,7 @@ Each slide makes one point. Build the slides on one picture and change it from s
 
 Keep text to the minimum. Put each label on the thing it names, in plain words a person would say, not tags like "Tests: pass". Never caption what a picture shows, and never give a fact twice, across slides or in the text under them.
 
-Show what came of each thing the person asked for, and whether it is done, still running, failed, or not checked. Never show something done that still waits on the person. Show any bug found and fixed on the way. If a visible change has no screenshot, say so on its slide and name what changed on screen. Draw only from facts you have. Never invent a number, and never draw a screen you did not capture.
+Show what came of each thing the person asked for, and whether it is done, still running, failed, or not checked. Never show something done that the person still has to act on. Show any bug found and fixed on the way. If a visible change has no screenshot, say so on its slide and name what changed on screen. Draw only from facts you have. Never invent a number, and never draw a screen you did not capture.
 
 ## Subtitles
 

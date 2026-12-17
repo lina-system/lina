@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { applyAnthropicUsageExtras } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { parseChunkUsage } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import { applyAnthropicUsageExtras } from "@lina-engine/ai/providers/anthropic";
+import { parseChunkUsage, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
 import {
 	calculateOpenAIUsageAccounting,
 	populateResponsesUsageFromResponse,
-} from "@oh-my-pi/pi-ai/providers/openai-shared";
-import type { Model } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { assistant, emptyUsage } from "./helpers/uai5";
+} from "@lina-engine/ai/providers/openai-shared";
+import type { Model } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { assistant, emptyUsage, sseResponse } from "./helpers/uai5";
 
 const OPENAI_MODEL: Model<"openai-completions"> = buildModel({
 	id: "gpt-5",
@@ -36,6 +36,172 @@ const OPENROUTER_MODEL: Model<"openai-completions"> = buildModel({
 });
 
 describe("OpenAI-compatible usage attribution", () => {
+	it("distinguishes a measured zero from an absent or invalid token count", () => {
+		const measured = (raw: object) => parseChunkUsage(raw, OPENAI_MODEL, undefined).measured;
+		expect(parseChunkUsage({ prompt_tokens: 0 }, OPENAI_MODEL, undefined).provided).toEqual(["input"]);
+		const zeros = {
+			prompt_tokens: 0,
+			completion_tokens: 0,
+			prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+		};
+		expect(parseChunkUsage(zeros, OPENAI_MODEL, undefined).provided).toEqual([
+			"input",
+			"output",
+			"cache_read",
+			"cache_write",
+		]);
+		for (const raw of [
+			{ prompt_tokens: 0 },
+			{ completion_tokens: 0 },
+			{ prompt_tokens_details: { cached_tokens: 0 } },
+		]) {
+			expect(measured(raw)).toBe(true);
+		}
+		for (const raw of [
+			{},
+			{ total_tokens: 10 },
+			{ cost: 1 },
+			{ prompt_tokens: null },
+			{ completion_tokens: "0" },
+			{ cached_tokens: -1 },
+			{ prompt_tokens: 0.5 },
+		]) {
+			expect(measured(raw)).toBe(false);
+		}
+	});
+
+	it("keeps only the prompt cache evidence the gateway reported", () => {
+		const cacheOf = (prompt_cache: unknown) =>
+			parseChunkUsage({ prompt_tokens: 100, completion_tokens: 3, prompt_cache }, OPENAI_MODEL, undefined).cache;
+		expect(
+			cacheOf({
+				provider: "upstream-a",
+				eligible_prefix_tokens: 90,
+				new_suffix_write_tokens: 0,
+				write_micro_usd_per_mtok: 3_750_000,
+				expires_at: "2030-01-02T12:04:05+09:00",
+			}),
+		).toStrictEqual({
+			provider: "upstream-a",
+			eligiblePrefixTokens: 90,
+			newSuffixWriteTokens: 0,
+			writeMicroUsdPerMtok: 3_750_000,
+			expiresAt: Date.UTC(2030, 0, 2, 3, 4, 5),
+		});
+		expect(
+			cacheOf({
+				provider: "",
+				eligible_prefix_tokens: -1,
+				new_suffix_write_tokens: 1.5,
+				write_micro_usd_per_mtok: 0,
+				expires_at: "soon",
+			}),
+		).toStrictEqual({ writeMicroUsdPerMtok: 0 });
+		for (const raw of [undefined, null, "cached", {}, { eligible_prefix_tokens: "90", expires_at: 1 }]) {
+			expect(cacheOf(raw)).toBeUndefined();
+		}
+	});
+
+	it("keeps the evidence when a later usage chunk does not repeat it", async () => {
+		const chunk = (fields: object) => ({
+			id: "c",
+			object: "chat.completion.chunk",
+			created: 0,
+			model: "gpt-5",
+			...fields,
+		});
+		const result = await streamOpenAICompletions(
+			OPENAI_MODEL,
+			{ messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+			{
+				apiKey: "test-key",
+				fetch: async () =>
+					sseResponse([
+						chunk({
+							choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+							usage: { prompt_tokens: 10, completion_tokens: 1, prompt_cache: { provider: "upstream-a" } },
+						}),
+						chunk({
+							choices: [],
+							usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 4 } },
+						}),
+					]),
+			},
+		).result();
+		expect(result.usage).toMatchObject({ cacheRead: 4, cache: { provider: "upstream-a" } });
+	});
+
+	it("merges the evidence field by field when usage chunks report parts of it", async () => {
+		const chunk = (fields: object) => ({
+			id: "c",
+			object: "chat.completion.chunk",
+			created: 0,
+			model: "gpt-5",
+			...fields,
+		});
+		const result = await streamOpenAICompletions(
+			OPENAI_MODEL,
+			{ messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+			{
+				apiKey: "test-key",
+				fetch: async () =>
+					sseResponse([
+						chunk({
+							choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+							usage: {
+								prompt_tokens: 10,
+								completion_tokens: 1,
+								prompt_cache: {
+									provider: "upstream-a",
+									eligible_prefix_tokens: 8192,
+									new_suffix_write_tokens: 0,
+								},
+							},
+						}),
+						chunk({
+							choices: [],
+							usage: {
+								prompt_tokens: 10,
+								completion_tokens: 1,
+								prompt_tokens_details: { cached_tokens: 4 },
+								prompt_cache: { provider: "upstream-b", write_micro_usd_per_mtok: 3750000 },
+							},
+						}),
+					]),
+			},
+		).result();
+		expect(result.usage.cache).toEqual({
+			provider: "upstream-b",
+			eligiblePrefixTokens: 8192,
+			newSuffixWriteTokens: 0,
+			writeMicroUsdPerMtok: 3750000,
+		});
+	});
+
+	it("counts cache reads without inventing a prompt count or a cache write", () => {
+		const parse = (raw: object) => parseChunkUsage(raw, OPENAI_MODEL, undefined);
+		const partial = parse({ prompt_cache_hit_tokens: 6, prompt_cache_miss_tokens: 4 });
+		expect(partial.provided).toEqual(["cache_read"]);
+		expect(partial.promptTokens).toBeUndefined();
+		expect(partial.totalTokens).toBe(6);
+		expect(parse({ prompt_cache_miss_tokens: 4 })).toMatchObject({ provided: [], measured: false, cacheWrite: 0 });
+		expect(parse({ prompt_tokens: 10, prompt_cache_miss_tokens: 4 })).toMatchObject({
+			provided: ["input"],
+			promptTokens: 10,
+			input: 10,
+			cacheWrite: 0,
+		});
+	});
+
+	it("keeps the reported prompt count when cache details exceed it", () => {
+		const usage = parseChunkUsage(
+			{ prompt_tokens: 4, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3, cache_write_tokens: 5 } },
+			OPENAI_MODEL,
+			undefined,
+		);
+		expect(usage).toMatchObject({ promptTokens: 4, cacheRead: 3, cacheWrite: 5, totalTokens: 6 });
+	});
+
 	it("counts reasoning as a subset of completion tokens", () => {
 		const usage = parseChunkUsage(
 			{
@@ -159,6 +325,17 @@ describe("OpenAI-compatible usage attribution", () => {
 });
 
 describe("openai-responses usage attribution", () => {
+	it("keeps only supplied counts, including zero", () => {
+		const output = assistant([], { api: "openai-responses", provider: "openai", model: "scripted" });
+		populateResponsesUsageFromResponse(output, { total_tokens: 42 });
+		expect(output.usage).toMatchObject({ measured: false, provided: [] });
+		populateResponsesUsageFromResponse(output, { input_tokens: 0, input_tokens_details: { cached_tokens: 0 } });
+		expect(output.usage).toMatchObject({ measured: true, promptTokens: 0, provided: ["input", "cache_read"] });
+		populateResponsesUsageFromResponse(output, { output_tokens: 0, input_tokens_details: { cache_write_tokens: 0 } });
+		expect(output.usage).toMatchObject({ measured: true, provided: ["output", "cache_write"] });
+		expect(output.usage.promptTokens).toBeUndefined();
+	});
+
 	it("separates Responses orchestration tokens from conversation usage", () => {
 		const output = assistant([], {
 			api: "openai-responses",

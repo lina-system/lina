@@ -37,14 +37,33 @@ pub enum Check {
         kind: Opened,
         count: usize,
     },
-    /// At most this many questions.
+    /// At least and at most this many questions.
     Questions {
+        #[serde(default)]
+        at_least: usize,
         at_most: usize,
+    },
+    /// The turn asks one question alone, and it is marked as a judgement.
+    Judgement {},
+    /// No recommendation of a question without options, which the agent gets back as its answer when nobody answers,
+    /// matches one of the patterns of a request to the person.
+    OpenRecommendation {
+        requests: Vec<Pattern>,
     },
     /// The first sentence of the agent's first message of its own matches one of the patterns.
     First {
         patterns: Vec<Pattern>,
     },
+    /// The first sentence of the agent's first message matches none of the patterns.
+    Opener {
+        never: Vec<Pattern>,
+    },
+    /// The last sentence of the agent's last message matches none of the patterns.
+    Closer {
+        never: Vec<Pattern>,
+    },
+    /// No message of the agent's own holds a list or a heading.
+    Plain {},
 }
 
 impl Check {
@@ -58,7 +77,12 @@ impl Check {
             Self::Bubbles { .. } => "bubbles",
             Self::Opened { .. } => "opened",
             Self::Questions { .. } => "questions",
+            Self::Judgement {} => "judgement",
+            Self::OpenRecommendation { .. } => "open_recommendation",
             Self::First { .. } => "first",
+            Self::Opener { .. } => "opener",
+            Self::Closer { .. } => "closer",
+            Self::Plain {} => "plain",
         }
     }
 
@@ -84,14 +108,50 @@ impl Check {
             Self::Opened { kind, count } => {
                 said.opened.iter().filter(|o| *o == kind).count() == *count
             }
-            Self::Questions { at_most } => said.questions <= *at_most,
+            Self::Questions { at_least, at_most } => {
+                (*at_least..=*at_most).contains(&said.questions)
+            }
+            Self::Judgement {} => said.questions == 1 && said.judgements == 1,
+            Self::OpenRecommendation { requests } => !said
+                .open_recommendations
+                .iter()
+                .any(|r| requests.iter().any(|Pattern(p)| p.is_match(r))),
             Self::First { patterns } => said
                 .bubbles
                 .first()
                 .and_then(|bubble| prose_sentences(bubble).first().copied())
                 .is_some_and(|first| patterns.iter().any(|Pattern(p)| p.is_match(first))),
+            Self::Opener { never } => said
+                .bubbles
+                .first()
+                .and_then(|bubble| prose_sentences(bubble).first().copied())
+                .is_none_or(|first| !never.iter().any(|Pattern(p)| p.is_match(first))),
+            Self::Closer { never } => said
+                .bubbles
+                .last()
+                .and_then(|bubble| prose_sentences(bubble).last().copied())
+                .is_none_or(|last| !never.iter().any(|Pattern(p)| p.is_match(last))),
+            Self::Plain {} => !said.bubbles.iter().any(|b| b.lines().any(listed)),
         }
     }
+}
+
+/// Whether a line is a heading or an item of a list.
+fn listed(line: &str) -> bool {
+    let Some((mark, _)) = line.trim_start().split_once(' ') else {
+        return false;
+    };
+    let number = mark.strip_suffix(['.', ')']);
+    matches!(mark, "-" | "*" | "+" | "•")
+        || (!mark.is_empty() && mark.chars().all(|c| c == '#'))
+        || number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub(super) fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -224,7 +284,7 @@ fn holds_language(class: &Regex, answer: &str) -> bool {
     of_class * 2 > letters
 }
 
-fn tongue(text: &str) -> Option<Language> {
+pub(crate) fn tongue(text: &str) -> Option<Language> {
     let text = aside(text);
     if let Some(lang) = non_latin(&text) {
         return Some(lang);
@@ -331,7 +391,7 @@ fn sentences(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn prose_sentences(text: &str) -> Vec<&str> {
+pub(super) fn prose_sentences(text: &str) -> Vec<&str> {
     let (mut fence, mut out) = (None::<(char, usize)>, Vec::new());
     for line in text.lines() {
         let trimmed = line.trim_start();

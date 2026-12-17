@@ -1,0 +1,27 @@
+kind: code
+skills:
+  entry: [follow-playbook]
+  # Every skill folder in library/skills, so a new skill joins the kit without an edit here.
+  listed: all
+  # Given only when the task names them.
+  on_request: [arena, swarm, interrogate]
+  # Meant for a machine's human user: never given to a run, even when named.
+  never: [which-skill, automate-me, ketchup-video, recall, reflect]
+tools: [lina-engine]
+machine: {}
+# The node, not the run, pushes the branch to the task's repository after the run; the run sends nowhere.
+outbound: []
+secrets: []
+spend_limit: none
+paid_tools: []
+ask_first: [push, pull_request, comment]
+checks:
+  proof: [forge]
+  judged: []
+result:
+  artifacts: []
+origin:
+  source: lina
+  commit: lina
+  approval: merge
+  sandbox: true

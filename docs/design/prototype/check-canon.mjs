@@ -1,0 +1,199 @@
+import './check-realistic-data.mjs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { createContext, runInContext } from 'node:vm'
+import assert from 'node:assert/strict'
+const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
+const css = readFileSync(new URL('tokens.css', import.meta.url))
+const appCss = readFileSync(new URL('../../../app/src/design/tokens.css', import.meta.url))
+assert(css.equals(appCss), 'Prototype tokens differ from the app')
+assert.match(read('index.html'), /<link [^>]*rel="stylesheet" href="tokens\.css"/)
+const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map((m) => m[1]))
+const styles = read('styles.css') + read('threads.css')
+assert.doesNotMatch(styles, /url\s*\(/i, 'Use approved item images instead of CSS backgrounds')
+for (const [, name] of styles.matchAll(/--([\w-]+)\s*:/g))
+  assert(!shared.has(name), 'Prototype overrides shared token --' + name)
+
+function load(phone) {
+  const context = createContext({
+    URLSearchParams,
+    location: { search: '' },
+    matchMedia: () => ({ matches: phone }),
+    document: {
+      addEventListener() {},
+      querySelector() {
+        return { addEventListener() {} }
+      },
+      documentElement: { classList: { contains: () => false } },
+    },
+    window: { addEventListener() {} },
+  })
+  const run = (code) => runInContext(code, context)
+  for (const [, name] of read('index.html').matchAll(/<script src="([^"]+)"/g))
+    run(read(name).replace(/\n(?:route|boot)\(\)\s*$/, ''))
+  return run
+}
+const stats = (html) => {
+  const buttons = [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0])
+  const rows = [
+    ...html.matchAll(/<(div|nav) class="(?:social|actions|shareActions)\b([^"]*)"[^>]*>([\s\S]*?)<\/\1>/g),
+  ].filter((m) => !m[2].includes('versions'))
+  return {
+    count: buttons.filter((s) => s.includes('대화로')).length,
+    max: Math.max(0, ...rows.map((m) => (m[3].match(/<(button|a)\b/g) || []).length)),
+  }
+}
+let checked = 0
+for (const phone of [false, true]) {
+  const run = load(phone)
+  let total = 0
+  let maxActions = 0
+  const approved = new Set(
+    run(
+      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
+    ),
+  )
+  const paths = run(
+    `['menu','todo','search','settings','nodes','account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+  )
+  function check(path, html) {
+    checked++
+    const s = stats(html),
+      detail = /^scenario\/\d+$/.test(path)
+    maxActions = Math.max(maxActions, s.max)
+    assert.equal(s.count, detail ? 1 : 0, path + ' conversation buttons')
+    if (detail) assert(html.includes('대화로 시작'))
+    assert(s.max <= 4, path + ' actions ' + s.max)
+    assert(!/에게 보내기|인용해 대화|undefined|NaN/.test(html), path)
+    for (const [svg] of html.matchAll(/<svg[\s\S]*?<\/svg>/g))
+      assert(approved.has(svg), path + ' unapproved graphic')
+    for (const [, src] of html.matchAll(/<img[^>]+src="(.*?)"/g))
+      assert(['studio.jpg', 'snow0.png', 'snow1.png'].includes(src), path + ' photo')
+    if (path !== 'scenario') assert(!/class="art"/.test(html), path)
+    if (path.startsWith('world')) assert(!/<img/.test(html), path)
+    if (path.startsWith('desk') || path.startsWith('talk')) assert(!/studio\.jpg/.test(html), path)
+    if (path.startsWith('feed') || path.startsWith('original')) {
+      const expected = path === 'original/0' || path === 'feed/0' || (!phone && path === 'feed')
+      assert.equal((html.match(/<img\b/g) || []).length, Number(expected), path)
+    }
+    if (path.startsWith('feed') || path.startsWith('original'))
+      assert(
+        [...html.matchAll(/<img[^>]+src="(.*?)"/g)].every((m) => m[1] === 'studio.jpg'),
+        path,
+      )
+    for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
+      assert(
+        run(`Object.hasOwn(actions,'${action}')`) || ['share', 'dismiss', 'mention', 'note'].includes(action),
+        action,
+      )
+    return s
+  }
+  for (const m4 of [false, true]) {
+    const path = phone ? 'menu' : 'desk'
+    const html = run(`m4=${m4};current=parse('${path}');screen(current)`)
+    check(path, html)
+    const links = [...html.matchAll(/data-do="(go|talk):([^"]+)"/g)].map(([, kind, value]) =>
+      kind === 'talk' ? 'talk' : value,
+    )
+    const top = m4
+      ? ['search', 'todo', 'desk', 'feed']
+      : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
+    if (phone || m4) {
+      assert.deepEqual(links, [
+        ...top,
+        ...(phone && !m4 ? ['goals'] : []),
+        ...Array(6).fill('talk'),
+        'settings',
+        'nodes',
+        'account',
+      ])
+      assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
+    } else {
+      const rail = run('goalSidebar.mini()')
+      const tree = run('goalSidebar.tree()')
+      check('rail', rail)
+      check('goals', tree)
+      assert.deepEqual(
+        [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
+        [...top, 'settings', 'nodes', 'account'],
+      )
+      assert.deepEqual(
+        [...tree.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
+        [0, 1, 2, 3, 4, 5],
+      )
+      assert.equal((tree.match(/data-g="show:/g) || []).length, 8)
+      assert.match(rail, /data-g="reset"[^>]+aria-pressed="true"/)
+      assert.match(tree, /data-g="pin"[^>]+aria-pressed="true"/)
+    }
+    assert(!html.includes('data-do="layout:'))
+  }
+  run('m4=false')
+  if (phone) {
+    for (const path of ['goals', 'related/1']) check(path, run(`current=parse('${path}');screen(current)`))
+  }
+  for (const id of run('goals.map(g=>g.id)')) {
+    const html = run(`current=parse('goal/${id}');screen(current)`)
+    check('goal/' + id, html)
+    assert(html.includes(run(`goals[${id}].title`) + '에 메시지'))
+    assert(html.includes('id="goal-send"'))
+  }
+  for (const path of paths) {
+    const html = run(`current=parse('${path}');more='';screen(current)`)
+    const s = check(path, html)
+    total += s.count
+    if (/^(desk|scenario|feed|world)\/\d+$/.test(path)) {
+      assert(html.includes(`data-item="${path}"`), path)
+      check(path, run(`more='${path}';screen(current)`))
+      const menu = run(`sheet('${path}')`)
+      check('share', menu)
+      assert(menu.includes(run(`esc(item('${path}').title)`)) && menu.includes(run(`item('${path}').source`)))
+    }
+  }
+  assert(total <= 5, 'Too many conversation buttons: ' + total)
+  for (const i of [0, 1, 2])
+    check(
+      'scenario/studio',
+      run(`newDraft('매주 금요일 정산 요약');studioMode=${i};draft.result=sample(draft);studio()`),
+    )
+  for (const f of run('files.map(f=>f.id)')) check('desk/' + f, run(`compare=0;screen(parse('desk/${f}'))`))
+  check('scenario/0', run(`picker=true;screen(parse('scenario/0'))`))
+  check('todo', run(`expanded=1;screen(parse('todo'))`))
+  const { left, top } = run(
+    'popoverPosition({left:1220,right:1264,top:760,bottom:804},{width:446,height:260},1280,844)',
+  )
+  assert(left >= 12 && left + 446 <= 1268 && top + 260 <= 752)
+  const start = run('popoverPosition({left:0,right:44,top:10,bottom:54},{width:446,height:260},1280,844)')
+  assert(start.left === 12 && start.top === 62)
+  assert.equal(run('draft.result.includes("500,000원")'), true)
+  assert(
+    run(
+      `reply('world/0','@모아 어때?');thread('world/0').replies.at(-1).a===2&&comments('world/0').includes('골목')`,
+    ),
+  )
+  assert(
+    run(
+      'shouldReturn(156,390,0)&&!shouldReturn(155,390,0)&&shouldReturn(30,390,.46)&&!shouldReturn(30,390,.45)',
+    ),
+  )
+  const log = run(`revise('합계만 보여 줘');studioMode=0;studio()`)
+  assert.match(log, /정산 요약 만들기[\s\S]+합계만 보여 줘[\s\S]+<mark class="revision">합계만 표시<\/mark>/)
+  assert.equal((log.match(/<li>/g) || []).length, 4)
+  assert.equal((log.match(/실행 조건 · 매주 금요일/g) || []).length, 2)
+  assert(
+    run(
+      `revise('매주 월요일로 바꿔 줘');draft.time==='매주 월요일' && draft.steps.length===2 && sample(draft)==='합계 500,000원'`,
+    ),
+  )
+  assert(run(`articles.filter(x=>x.hero).length===1&&events.every(x=>!x.photo)`))
+  console.log(
+    `${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`,
+  )
+}
+const blocked =
+  /[\u2013\u2014]|\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
+for (const file of readdirSync(new URL('.', import.meta.url), { recursive: true, withFileTypes: true })) {
+  if (!file.isFile()) continue
+  const path = file.parentPath + '/' + file.name
+  const text = readFileSync(path, 'utf8')
+  assert(!blocked.test(file.name) && !blocked.test(text), 'Private or prohibited text in ' + file.name)
+}
+console.log(checked + ' renders checked. Shared tokens match. No prohibited text found.')

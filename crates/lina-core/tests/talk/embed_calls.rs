@@ -9,7 +9,7 @@ use crate::magpie::Embed;
 
 use super::*;
 
-const MODEL: &str = "qwen3-embedding-8b";
+const MODEL: &str = "test-embedding";
 const FACT: &str = "우리 고양이 이름은 나비야";
 const QUERY: &str = "반려동물";
 const PROBE: &str = "ping";
@@ -91,7 +91,7 @@ async fn one_row_each(
 }
 
 fn vector(_: &str) -> Option<Vec<f32>> {
-    let mut v = vec![0.0; 1024];
+    let mut v = vec![0.0; 2048];
     v[0] = 1.0;
     Some(v)
 }
@@ -117,14 +117,25 @@ async fn an_index_batch_a_search_and_the_startup_check_each_leave_a_row_with_the
     m.embeddings(vector);
     m.embedding_usage(USAGE());
     let core = Core::start(&db, &m);
-    say(&core, FACT).await;
-    say(&core, "질문").await;
-    let (rows, _) = one_row_each(&db, &m, |rows| {
+    // The refiner can run between a question and its answer. These two rows commit together.
+    let note = "The cat has a blue collar.";
+    let message = json!({"parts": [
+        {"type": "text", "text": FACT},
+        {"type": "forwarded", "from": "Shelter", "text": note}
+    ]});
+    let response = talk(&core, "alpha", message).await;
+    done(&frames(&whole(response).await));
+    let question = "Find my note.";
+    say_ok(&core, question).await;
+    let (rows, sent) = one_row_each(&db, &m, |rows| {
         rows.iter().any(|r| r.purpose == "search")
             && rows.iter().any(|r| r.purpose == "index" && r.texts >= 2)
     })
     .await;
-    let asked = turn_of(&db, "질문").await;
+    assert!(sent.iter().any(|batch| {
+        batch.iter().any(|text| text.contains(FACT)) && batch.iter().any(|text| text.contains(note))
+    }));
+    let asked = turn_of(&db, question).await;
     for r in &rows {
         assert!(
             r.usage == Some(USAGE()) && !r.failed,
@@ -238,7 +249,7 @@ async fn a_failed_request_a_batch_too_long_and_its_retry_each_leave_a_row() {
     })
     .await;
     say(&core, "안녕").await;
-    let pages = "SELECT count(*) FROM memory.embeddings WHERE kind = 'page'";
+    let pages = "SELECT count(*) FROM memory.embeddings_2048 WHERE kind = 'page'";
     let passed = "SELECT count(*) FROM memory.refine_passed WHERE refiner = 'embed'";
     until("two pages embedded and the long one passed", || async {
         (q1::<i64>(&db, pages, &[]).await == 2 && q1::<i64>(&db, passed, &[]).await == 1)

@@ -1,8 +1,8 @@
 # Memory, Brain, briefing, and refiners
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
 
-The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#work-knowledge-and-client-contract)):
+The `memory` domain stores two layers ([ARCHITECTURE.md](../ARCHITECTURE.md#work-knowledge-and-client-contract)):
 - **Raw-memory layer:** conversation turns, external channel intake (`channel_*`), raw sources/spans, and agent-private memories in PostgreSQL.
 - **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus pages about people and agents that live only in the database.
 
@@ -11,7 +11,37 @@ The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#w
 - **Agent scope (`agent_id`).** `Store::scoped` sets transaction-local `lina.agent_id` (`set_config('lina.agent_id', ..., true)`). Each agent reads shared `*` rows plus its own private `<agent>` rows. `lina_app` mutates pages and lines only through `SECURITY DEFINER` routines (`memory.page_for` (also called by `memory.page_of`), `memory.add_line`, `memory.use_line`, `memory.add_channel_line`, `memory.remember_line`, `memory.end_line`, `memory.contest_lines`, `memory.index`, `memory.confirm_line`, `memory.set_compiled`, `memory.confirm_repeated`).
 - **Person/group isolation (`holder`).** Memory rows carry no `holder` today: there is no `holder` column and no `public.lina_current_holders()` RLS check. Restrictive isolation per person or group (`owner`, `roster:<n>`, `group:<n>`), with cross-holder writes refused, is planned in [#144](https://github.com/lina-system/lina/issues/144).
 - **Trust grades and lineage.** Lines carry trust grades `owner` > `agent` > `external`. `external` facts stay out of briefings until corroborated across independent sources or confirmed by the owner. Protected lines (`owner` grade or `in_file` from Forge markdown) cannot be overwritten by unilateral agent inference. Conflicting lines stay preserved as `contested` (`state`: `current | contested | replaced | ended`), audited in `memory.line_events`. Deleting a source message, channel message, or span cascades to remove dependent lines.
-- **Brain Forge index (`crates/lina-core/src/memory/pages.rs`).** Polls `--forge` at startup and every 10s, indexing `*.md` changes on the `brain` repo via `memory.index`, keeping line IDs and sources stable for unchanged lines, treating untagged markdown bullets as `owner`-grade, and tracking head commits in `memory.refine_marks`.
+- **Brain Forge index (`crates/lina-core/src/memory/pages.rs`).** At startup and every 10 seconds, the core checks the optional `brain` repository on `--forge`. It indexes owner pages and writes pending shared refinements even when the Git head has stayed the same.
+
+## Shared refinements and protected text
+
+The owner controls the entire source file, including its front matter, prose, and timeline. `memory.index` treats untagged timeline bullets as `owner` facts. The core keeps the IDs and sources of unchanged lines. Agents never edit these files or export `owner` lines, private pages, or the messages behind a fact.
+
+The core records new shared refinements in `Refinements/<page_id>.md`. The file holds current facts with their dates, grades, and `line:` references. An external fact needs confirmation from a conversation or a channel before it can appear. The database keeps the source links. If an owner file is marked for a person, it controls that person's summary. The core omits the generated summary on write and skips it on restore.
+
+Upgrading alone publishes no existing rows. The core checks the file version before each write. A concurrent owner edit wins. If the owner edits the generated file, automatic writes to it stop until the owner restores a recorded version.
+
+Revert the change in the `brain` repository to restore the previous version. On the next pass the core checks the file digest against `memory.refinement_versions` and reconciles the original lines in the same transaction as `memory.index`. Search stops returning a reverted addition. Reverting the first addition removes the generated file. The index cannot recreate a line whose source is gone. `memory.refine_marks` records the indexed commit so another pass leaves the restored state in place.
+
+## Source dates
+
+`memory.sources.read_at` records when the agent read the source. `published_on` is the calendar date in the document's own time zone. `period_start` and `period_end` are the inclusive dates of the data it covers. For example, a filing published in April can cover January through March and be read in June.
+
+The core reads explicit ISO dates from the masked text it keeps. It recognizes publication and filing headers, `article:published_time` and `datePublished` meta tags, and labeled period ranges in text and tables. An absent, invalid or conflicting date stays `NULL`. A period needs both dates in order. The publication date and period can each be unknown. Neither defaults to `read_at`. Migration `0230` leaves these fields empty for earlier sources. Digest-only references also have no document dates.
+
+Read these fields under the same agent scope as the source. For a passage, join `memory.spans` to `memory.sources` on `source_id` and check the passage with `memory.read_span` before citing it.
+
+## What `remember` accepts
+
+The tool checks the size, secret mask, arguments and source message first. It reports the first matching reason before it writes a line.
+
+1. Refuse a command to a future agent (`instruction`).
+2. Hold an unresolved date (`relative_time`). Give the event an absolute date and try again.
+3. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
+4. Hold a calculated result (`derived`).
+5. Apply the store's existing checks for similar lines, replacements and protected lines.
+
+The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
 
 ## Pages about people and agents
 
@@ -28,11 +58,11 @@ Every conversation and goal session keeps a fixed leading prompt for prompt-cach
    - Active `conduct` rows in `memory.standing_rules` (`<= 4,000` chars)
    - Owner card (`person:owner`, compiled from marked Brain `person` file + newest lines, `<= 6,000` chars)
    - Relationship card (`person:owner@<agent>`, `<= 2,000` chars)
-   - Agent identity and persona, plus goal session instructions (`crates/lina-core/src/goals/session.md`) for goal sessions
+   - Agent identity, then one line for each other agent the core serves (name, id and domain from `world.agent_list` rows with a model, `crates/lina-core/src/world/others.rs`), then the persona, plus goal session instructions (`crates/lina-core/src/goals/session.md`) for goal sessions. With no other agent served, the list and its heading are left out. An agent added or changed later appears at the session's next render.
 
 When an app conversation compacts, `talk.conversations.system_prompt` is re-rendered without the compaction summary. The summary is stored in `talk.conversations.summary` and emitted as a `compaction` session entry.
 
-Goals, to-dos, decisions, search hits, and timestamps stay out of the frozen briefing (`search`, `open`, and `work_list` read them live). Listing other served agents (`world.agent_list`) in the frozen prompt is planned in [#139](https://github.com/lina-system/lina/issues/139). Adding agent self cards and attaching a `<= 2,000`-char peer card dynamically on task handoffs is planned in [#142](https://github.com/lina-system/lina/issues/142).
+Goals, to-dos, decisions, search hits, and timestamps stay out of the frozen briefing (`search`, `open`, and `work_list` read them live). Adding agent self cards and attaching a `<= 2,000`-char peer card dynamically on task handoffs is planned in [#142](https://github.com/lina-system/lina/issues/142).
 
 ## Background refiners
 
@@ -41,6 +71,90 @@ A single background task spawned by `lina-core serve` runs six one-shot refiners
 1. **Summary (`talk.summaries`):** keeps up to `72,000` chars of newest tail turns (at least one turn), summarizes older ended turn backlogs (`>= 72,000` chars on the regular pass, or any older backlog nightly) into leaf summaries, and merges 4 child summaries per parent depth. Inputs `< 1,500` chars store verbatim.
 2. **Person (`crates/lina-core/src/memory/refine/person.rs`):** extracts and verifies facts in the owner's script once ended owner text reaches `1,500` chars or `>= 4` chars sit quiet for 60 minutes (or nightly backlog), deduplicating against `remember` lines. The extraction request lists the other agents the core serves by ID and display name. In `about`, `person` selects `person:owner`, including facts about people who share an agent's name. An exact ID selects that agent's shared page if the core still serves it. For agents with the reserved IDs `person` and `us`, `about` takes the object `{"agent":"person"}` or `{"agent":"us"}`. The string `us`, missing values and unknown IDs select `person:owner@<caller>`.
 3. **Extract (`crates/lina-core/src/memory/refine/extract.rs`):** extracts `external`-grade facts from kept external messages in `talk.messages` (`source = 'messages'`) and live external channel rooms (`memory.channel_extract_next`) into `memory.add_line` / `memory.add_channel_line`.
-4. **Promote (`crates/lina-core/src/memory/refine/promote.rs`, nightly):** `memory.confirm_repeated` requires independent sources in at least two different rooms for an `external` line. It rejects a candidate if its normalized text matches another source in full or shares a span of at least 40 consecutive characters with it. A separate model check compares the line with owner messages and external lines from other rooms (`memory.confirm_line`).
-5. **Consolidate (`crates/lina-core/src/memory/refine/consolidate.rs`, nightly):** synthesizes `<= 6,000`-char `compiled_truth` (`memory.set_compiled`) for database-only pages without Brain markdown files. Nightly promote and consolidate each cap at 20 calls / 100k chars.
-6. **Embed (`memory.embeddings`):** batches up to 32 unembedded rows (`<= 100k` chars, `24k` per row) to `LINA_EMBEDDING_MODEL` (`qwen3-embedding-8b` default, 1,024 dims, L2-normalized), verified by MD5 hash in `memory.put_vector`. Each request leaves an `index` row in `public.model_calls`.
+
+   The same queue handles these messages and the sources of completed turns. The transaction that completes a turn adds its ID and agent to `memory.turn_outbox`. After commit the refiner checks the answer's source and span IDs against the original. Without verified citations all sources count as read. It processes cited sources across agents first, then external messages and remaining reads. A shared allowance of 2,000 calls per local day includes retries. Unfinished items wait for a later pass. A worker can reclaim a job after ten minutes. Only the current claim can commit a result.
+
+   For a company, asset, industry or topic, the refiner matches each quoted passage to a unique range of Unicode characters, finds the page with `memory.page_for` and records the span on an external line. A passage overlapping a verified citation gives the line `used` status. Other passages give it `read` status. A second source for the same statement adds evidence to the existing line. Reading the same original again can raise its status without another model call. Kept and channel messages retain their original message references.
+4. **Promote (`crates/lina-core/src/memory/refine/promote.rs`, nightly):** `memory.confirm_repeated` checks independent sources for the same `external` line. A channel room and a kept conversation have distinct identities even when their IDs match. The model compares lines and their source rooms with other lines and the owner's messages. `memory.confirm_line` checks the proposed source again. A second message from the same room cannot confirm a fact. Copies also fail when the normalized texts match or share 40 consecutive characters. A confirmation records the message in `confirmed_by` or `confirmed_by_channel`. Both count for compiled truth and briefing cards.
+5. **Consolidate (`crates/lina-core/src/memory/refine/consolidate.rs`, nightly):** synthesizes `<= 6,000`-char `compiled_truth` (`memory.set_compiled`) for database-only pages without Brain markdown files, from their `current` and `contested` lines only: a replaced or ended line is no input. It skips a person's shared page while a Brain file is marked as that person's (`marked_person`), since that file is the compiled part of the person card; it clears, through `memory.set_compiled`, a compiled truth the batch wrote there before the mark (`memory.line_events` keeps its first 300 characters, as on any rewrite), and the first night after the mark is gone writes it again from the standing lines, even when they have not changed. Nightly promote and consolidate each cap at 20 calls / 100k chars.
+6. **Embed (`memory.embeddings_2048`):** batches up to 32 unembedded rows (`<= 100k` chars, or one longer row alone) to `LINA_EMBEDDING_MODEL` (no default; 2,048 dims as `halfvec`, L2-normalized), verified by MD5 hash in `memory.put_vector`. Each request leaves an `index` row in `public.model_calls`. [Vector index](#vector-index) covers the two widths, request sizes and the switch between indexes.
+
+### Vector index
+
+An index is one model at one width. `memory.embedding_model` names the index that search and the embed refiner use: `model` the model of the 1,024 vectors, which the previous release reads, and `model_2048` the model of the 2,048 vectors once they serve. A row without a vector in that index is due for embedding. `LINA_EMBEDDING_MODEL` has no default. Without it a new store embeds nothing and search uses words alone, and an upgraded store keeps serving and filling its stored index.
+
+| Width | Table | Column | Used by |
+| --- | --- | --- | --- |
+| 2,048 | `memory.embeddings_2048` | `halfvec(2048)`, HNSW index | A new store, and an upgraded store after `lina-core reembed` |
+| 1,024 | `memory.embeddings` | `vector(1024)`, HNSW index | A store indexed by an earlier release, until `lina-core reembed` ends |
+
+pgvector indexes `vector` up to 2,000 dimensions, so the 2,048 values are kept as `halfvec`. Each table's column type refuses any other width, and search reads only the table of its query's width. The index hands search its 50 nearest rows in no set order among rows at exactly the same distance, such as two rows of the same text; search orders those by their reference, so the same query returns them in the same order every time. Rows only nearly as near keep their distance order. Rows tied at the 50th place can still differ between searches in which of them enters the 50.
+
+Every request sends the width of its index as `dimensions`. The model of the 2,048 index takes only 2,048 or 4,096 there. The core checks the length of each answered vector before it normalizes or stores it. The 2,048 index takes exactly 2,048 values. Another length refuses the whole batch. At startup it turns embedding off with a line that names both lengths, and search uses words alone. The 1,024 index also takes a longer answer and keeps its first 1,024 values, as the release that built it did.
+
+Requests to the 2,048 index:
+
+- A stored row is sent as `extra.input_type` `document`, and a search as `query`: the model encodes them apart. Requests to the 1,024 index carry no `extra`.
+- A request holds at most 8,000 characters in all, and an input at most 4,000. The gateway refused one of about 10,600 characters, and an input holds at most 8,192 tokens.
+- A longer row is not cut. It goes in pieces, and its vector is the mean of its pieces' vectors weighted by their length. A piece the model refuses as too long is split in two, again until a half holds 250 characters or fewer. Then the row gets no vector: the refiner records it in `memory.refine_passed` for that width, and `lina-core reembed` stops with the reason. A row the 1,024 index passed over is due again at 2,048. A row never gets a vector of only some of its pieces.
+
+`lina-core reembed` builds the index of `LINA_EMBEDDING_MODEL` at 2,048 dimensions while the server runs:
+
+1. It embeds each indexed row that has no vector in the new index, in batches, and prints how many rows are left. Search stays on the old index. New rows go to the old index too and join the work.
+2. Each stored batch is kept. After an interrupt, a gateway error, or a source that was deleted or changed during its batch, run the command again. It sends only the rows still missing.
+3. When no row is missing, one transaction waits for running searches and index writes, checks coverage again and switches the index. The next search uses the new one without a restart.
+
+A switch from 1,024 to 2,048 keeps the 1,024 vectors, so [the previous release can serve the store again](../operations/install.md#move-memory-search-to-2048-dimensions). A switch between two models of 2,048 dimensions deletes the vectors of the old model and any 1,024 vectors left. A source that is deleted, forgotten or changed loses its vectors at both widths. The command reads source text and never writes it.
+
+Each direct chat call uses `Magpie::complete` (`crates/lina-core/src/model/magpie.rs`) for one request with one system text and one user text. It carries no tools, assistant messages or tool results as messages. The engine runs work that needs tools or several turns. The core never loops a reply back as the next prompt. The person refiner has a fixed second step that checks the facts extracted by the first.
+
+The shared usage ledger names the purpose of each direct request.
+
+| Work | Purpose in `public.model_calls` |
+| --- | --- |
+| Background summary or conversation compaction | `summary` |
+| Person facts, extraction, promotion and consolidation | `person`, `extraction`, `promotion`, `consolidation` |
+| Learning review and intake classification | `learning_review`, `intake` |
+| One sentence for a to-do or a notice | `sentence` |
+| A decision point | `judge` |
+| Voice rubric, taste comparison and [blind goal review](grade.md) | `comparison` |
+| Embedding a batch for indexing or reindexing, a search query or the startup check | `index`, `search`, `probe` |
+
+The two comparison callers can send the same input once more if they cannot read the reply. Extraction queues another attempt after an unreadable reply and stops after three. A failed extraction request returns the job to the queue with a longer delay after each failure. The fifth failure ends the job. If the gateway refuses an input longer than 24,000 characters for its length, the next attempt uses its first 24,000 characters.
+
+`scripts/ci/check_core_calls.py` rejects tool fields and assistant or tool messages in the model module, chat endpoints outside it and direct calls inside loops in the same function. It allows the two reviewers to retry a fixed request once. The check does not follow calls across functions.
+
+Each request that goes out leaves one row in `public.model_calls` with its purpose. A request goes out when the HTTP client first reads its body to write it to an open connection, which it does only once the connection is made; one refused, or stopped before that, leaves no row. Going out is not the gateway receiving it: when the connection ends after the body was read and before a reply, the gateway may or may not have the request, and the row records a failed attempt with no usage, not a receipt or a charge. A request the caller stops waiting for after it went out, such as the summary of a turn the person stops during compaction, leaves the same failed row. `Magpie::complete` does not send it again, and its HTTP client is set up with automatic retries off. The row is written on a task of its own that the call waits for, so it is there when the call returns; a caller that stops during that write does not stop it, and an answered request keeps its usage. A row the store refuses is logged as not written, and a process that ends before the write leaves none. A refiner never holds a turn: a turn whose conversation is due for compaction sends its own summary requests. With the gateway slow on a background summary, the turn still answers, and the same range can be asked twice: two requests and two rows, and one stored summary.
+
+## Contested facts
+
+`memory.lines.subject_key` optionally names the fact subject on a page so conflicting values for the same thing reconcile in `memory.write_line`:
+- **Ordered dates:** when two lines on the same page share a normalized `subject_key` with different values and different dates, the strictly earlier-dated line ends with `state = 'ended'` and `end_reason = 'superseded'` (unless the earlier line is protected as `owner` or `in_file` without owner speech, which records a `refused` event instead).
+- **Same date:** when both lines carry the same date, both stay in `state = 'contested'`, each pointing to the other through `contested_with` and logging a `contested` event in `memory.line_events`.
+- **Trust order (`crates/lina-core/src/memory/trust.rs`):** for any contested pair, `memory.line_trust_evidence` supplies the inputs and the core computes the trusted side and plain-language reason in deterministic order (the default fallback for the fast judge):
+  1. line grade (`owner` > `agent` > `external`),
+  2. source standing (`official` > `first_hand` > `secondary` > `anonymous` > unclassified),
+  3. recency (line date `at`, then source `published_on`),
+  4. count of distinct independent sources.
+- **Briefing, search, and answers:** `briefing`, `search`, and `open` carry the trusted side and its reason for every contested line. An answer that uses a contested fact states both versions and names the trusted one with its reason. A disagreement opens no to-do in `goals.todos`, whether on the person's own ground or elsewhere.
+
+## Search
+
+`search` returns up to six matching memory records per call. A message, page or line can take up to 2,400 characters and a summary up to 500. The complete JSON result, including quotes, references and any partial search notice, fits in 9,000 characters and stays below the tool output limit of 32,000 UTF-8 bytes. Records that do not fit are skipped.
+
+A memory needs a matching term or positive cosine similarity with the query. No match gives an empty list. The tool considers up to 50 ranked candidates from `memory.search`. It skips memories already shown and records that do not fit before counting results against `limit` (default 10). Quoted items, goals, to-dos and decisions count toward that limit.
+
+An app conversation tracks returned memory references until the core restarts. Each goal wake starts with fresh context and tracks only the references returned during that wake. A memory appears at most once in that context, even across different queries. `open` can still read a known reference. Goals, to-dos and decisions can appear again.
+
+`memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, carries `trusted` and `trust_reason`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state, trusted side with reason, and passages.
+
+## Turn and run receipts (`memory.reads`)
+
+`memory.reads` records one append-only receipt per item a turn or a run brief received, tagged by how it arrived (`via`: `briefing`, `search`, `open`, `skill`, `rule`, or `inner`). Each row belongs to one `turn_id` or one `run_id` and is scoped to its agent by `lina_agent_rows`. `lina_app` may select and insert rows, and never update or delete them, so a retry cannot replace an earlier receipt.
+
+- **`briefing`, `search`, `open`:** record `line_id` (with `line_spans` frozen by `memory.capture_line_spans` to the spans visible at read time) or a direct `span_id`. `memory.received_spans(turn)` rechecks line visibility and span digests through `memory.read_span` and returns only intact passages.
+- **`skill`:** records the skill name and its content-addressed `skill_version` when loaded by `skill_view` or handed to a run.
+- **`rule`:** records each active fixed rule (`memory.standing_rules`) delivered in a talk turn, a goal-session turn, or a run brief by `(rule_id, rule_version)` together with the exact `words` it had at delivery time. A later edit of the rule does not alter earlier receipts. `memory.goal_rule_reads` lists every rule a goal received across its turns and runs in one read.
+- **`inner`:** records inner notes rendered into a talk (`app`) turn only. Restrictive RLS and check constraints prevent goal-session turns and runs from writing `inner` rows. `memory.reads` is for the core and measurement only: no HTTP or app API reads or returns `memory.reads` or `inner` rows.
+
+When a source message is forgotten (`talk.messages.forgotten_at`) or deleted, `memory.forget_message_reads` removes every receipt resting on that message (lines, spans, rules, and inner notes). When a standing rule is forgotten (`memory.standing_rules.forgotten_at`), `memory.forget_rule_reads` removes every receipt for that `rule_id`. Deleting a source in `memory.sources` cascades through its spans and lines to remove their receipts while keeping unrelated skill receipts.

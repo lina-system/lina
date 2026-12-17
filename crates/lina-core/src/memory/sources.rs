@@ -1,16 +1,25 @@
 //! Originals an agent read in a turn (lina#1899), stored whole or by digest.
 
+mod dates;
+
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio_postgres::types::ToSql;
 
 use crate::large_files::POINTER_LIMIT;
-use crate::store::{StoreError, Transaction};
+use crate::permissions::redact;
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::Turn;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
-const KEEP_WHOLE: &str = "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
-    VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text)
-    ON CONFLICT DO NOTHING";
+const KEEP_WHOLE: &str = "INSERT INTO memory.sources AS s (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,
+        published_on, period_start, period_end)
+    VALUES ($1, $2, $3, $4, $5, encode(sha256(convert_to($6::text, 'UTF8')), 'hex'), octet_length($6::text), $6::text,
+        $7::text::date, $8::text::date, $9::text::date)
+    ON CONFLICT (turn_id, kind, sha256, md5(origin)) DO UPDATE SET reread_at = EXCLUDED.read_at
+    WHERE s.origin = EXCLUDED.origin AND s.message_id <> EXCLUDED.message_id
+    RETURNING source_id, message_id";
 const KEEP_REFERENCE: &str =
     "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes)
     VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -67,25 +76,124 @@ pub struct Original {
     pub held: Held,
 }
 
+pub(crate) struct WebExcerpt {
+    pub id: i64,
+    pub origin: String,
+    pub sha256: String,
+    pub excerpt: String,
+}
+
+pub(crate) async fn web_excerpts(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    id: Option<i64>,
+) -> Result<Vec<WebExcerpt>, StoreError> {
+    let pages = "SELECT source_id, origin, sha256, body
+        FROM memory.sources
+        WHERE agent_id = $1 AND kind = 'web_page' AND body IS NOT NULL
+          AND ($2::bigint IS NULL OR source_id = $2)
+        ORDER BY source_id DESC LIMIT 12";
+    let params: [&(dyn ToSql + Sync); 2] = [&agent.as_str(), &id];
+    let rows = tx.query_raw(pages, params).await?;
+    tokio::pin!(rows);
+    let mut excerpts = Vec::new();
+    while let Some(row) = rows.try_next().await? {
+        let page = tokio::task::spawn_blocking(move || WebExcerpt {
+            id: row.get("source_id"),
+            origin: redact::stored(row.get("origin")),
+            sha256: row.get("sha256"),
+            excerpt: redact::stored(row.get("body"))
+                .trim()
+                .chars()
+                .take(600)
+                .collect(),
+        })
+        .await
+        .expect("masking a page does not panic");
+        excerpts.push(page);
+    }
+    Ok(excerpts)
+}
+
+/// The caller resolves the message by UID in this transaction. A repeated read keeps the first message's ID.
+pub(crate) async fn keep_with_id(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    message: &tokio_postgres::Row,
+    original: &Original,
+) -> Result<Option<i64>, StoreError> {
+    if message.try_get::<_, Option<uuid::Uuid>>("turn_id")? != Some(turn.id)
+        || message.try_get::<_, &str>("agent_id")? != turn.agent.as_str()
+        || message.try_get::<_, uuid::Uuid>("conversation_id")? != turn.conversation
+        || !message.try_get::<_, bool>("live")?
+    {
+        return Ok(None);
+    }
+    let message_id: i64 = message.try_get("message_id")?;
+    let repeated = keep(tx, turn, message_id, original).await?;
+    let (digest, bytes) = match &original.held {
+        Held::Whole(text) => (
+            format!("{:x}", Sha256::digest(text.as_bytes())),
+            text.len() as i64,
+        ),
+        Held::Reference { sha256, bytes } => (sha256.clone(), *bytes as i64),
+    };
+    let sql = "SELECT source_id FROM memory.sources
+        WHERE turn_id = $1 AND kind = $2 AND sha256 = $3 AND md5(origin) = md5($4)
+          AND origin = $4 AND bytes = $5 AND (message_id = $6 OR source_id = $7)
+          AND memory.source_is_live(source_id)";
+    Ok(tx
+        .query_opt(
+            sql,
+            &[
+                &turn.id,
+                &original.kind.as_str(),
+                &digest,
+                &original.origin,
+                &bytes,
+                &message_id,
+                &repeated,
+            ],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub async fn keep(
     transaction: &Transaction<'_>,
     turn: &Turn,
     message_id: i64,
     original: &Original,
-) -> Result<(), StoreError> {
+) -> Result<Option<i64>, StoreError> {
     let (agent, kind) = (turn.agent.as_str(), original.kind.as_str());
     match &original.held {
         Held::Whole(text) => {
-            transaction
-                .execute(
+            let dates = dates::extract(text);
+            let (start, end) = dates.period.unzip();
+            let row = transaction
+                .query_opt(
                     KEEP_WHOLE,
-                    &[&agent, &turn.id, &message_id, &kind, &original.origin, text],
+                    &[
+                        &agent,
+                        &turn.id,
+                        &message_id,
+                        &kind,
+                        &original.origin,
+                        text,
+                        &dates.published.map(|d| d.to_string()),
+                        &start.map(|d| d.to_string()),
+                        &end.map(|d| d.to_string()),
+                    ],
                 )
                 .await?;
+            Ok(row.and_then(|r| {
+                let stored_message: i64 = r.get(1);
+                (stored_message != message_id).then(|| r.get(0))
+            }))
         }
         Held::Reference { sha256, bytes } => {
             let bytes = *bytes as i64;
-            transaction
+            let inserted = transaction
                 .execute(
                     KEEP_REFERENCE,
                     &[
@@ -99,9 +207,22 @@ pub async fn keep(
                     ],
                 )
                 .await?;
+            if inserted != 0 {
+                return Ok(None);
+            }
+            let row = transaction
+                .query_opt(
+                    "SELECT source_id, message_id FROM memory.sources
+                     WHERE turn_id = $1 AND kind = $2 AND sha256 = $3 AND md5(origin) = md5($4) AND origin = $4",
+                    &[&turn.id, &kind, sha256, &original.origin],
+                )
+                .await?;
+            Ok(row.and_then(|r| {
+                let stored_message: i64 = r.get(1);
+                (stored_message != message_id).then(|| r.get(0))
+            }))
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

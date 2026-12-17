@@ -137,7 +137,7 @@ pub fn failed() -> Reply {
 pub fn gopen(title: &str, purpose: &str, dir: &str) -> Reply {
     call(
         "goal_open",
-        json!({"title": title, "purpose": purpose, "direction": dir}),
+        json!({"title": title, "purpose": purpose, "direction": dir, "how": "proceed"}),
     )
 }
 pub fn gset(state: &str, why: &str) -> Reply {
@@ -317,6 +317,8 @@ pub fn new_task(title: &str, kind: TaskKind) -> NewTask {
         after: Vec::new(),
         needs: Default::default(),
         secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {
@@ -366,8 +368,56 @@ pub async fn open_goal(
     })
     .await
 }
+pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
+    let (machine, _) = invite_join(s, "box").await;
+    let task = new_task(title, other());
+    let (goal, conv, tasks) = open_goal(s, "alpha", title, "do it well", &[task]).await;
+    let cl = shared(s, async |tx| {
+        let new = NewRun {
+            brief: title,
+            started_by: StartedBy::Plan,
+            tool: None,
+        };
+        goals::run_queue(tx, tasks[0], new).await?;
+        Ok(goals::run_claim(
+            tx,
+            machine,
+            &["claude".into()],
+            &[],
+            Duration::from_secs(600),
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+    let report = "result: done\nstands: Work complete.\nnext: Review the work.";
+    assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
+    goals::verify::one(s, &std::env::temp_dir(), cl.run, None)
+        .await
+        .unwrap();
+    assert!(
+        shared(s, async |tx| {
+            goals::run_verdict(
+                tx,
+                cl.run,
+                &alpha(),
+                goals::Verdict::Accepted,
+                "Checked the work",
+            )
+            .await
+        })
+        .await
+    );
+    (goal, conv)
+}
+
+pub const NOTES_CONDITION: &str = r#"{"nonempty_files":["notes.md"]}"#;
+
 pub async fn one_task(s: &Store) -> (GoalId, Uuid, TaskId) {
-    let tasks = [new_task("Collect vendors", other())];
+    let tasks = [NewTask {
+        done_when: NOTES_CONDITION.into(),
+        ..new_task("Collect vendors", other())
+    }];
     let (g, c, t) = open_goal(s, "alpha", "Find chair vendors", "do it well", &tasks).await;
     (g, c, t[0])
 }
@@ -512,7 +562,13 @@ pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Val
     talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_parts(core: &Core, agent: &str, parts: Value) -> Vec<(String, Value)> {
-    let url = format!("{}/{agent}/talk", core.agents);
+    talk_to(format!("{}/{agent}/talk", core.agents), parts).await
+}
+pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)> {
+    let url = format!("{}/goals/items/{id}/talk", api(core));
+    talk_to(url, json!([{"type": "text", "text": msg}])).await
+}
+pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
@@ -550,6 +606,28 @@ pub fn driver_home(db: &Database, m: &Magpie, home: &Path) -> Core {
     let env = [("LINA_HOME", home.to_str().unwrap())];
     Core::launch(db, m, &env, GOAL_DRIVER_ON)
 }
+pub async fn claim_started(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    let claimed = goals::run_claim(tx, machine, tools, &[], lease).await?;
+    if let Some(c) = &claimed {
+        let setup = goals::runtime::setup(
+            c.tool.as_deref(),
+            c.repo.as_deref(),
+            c.base.as_deref(),
+            c.branch.as_deref(),
+            None,
+        );
+        let runtime = json!({"node":lina_core::VERSION,"setup":setup});
+        let changed=tx.execute("UPDATE goals.runs SET started_runtime=coalesce(started_runtime,$3), start_accepted=true WHERE run_id=$1 AND claim=$2",&[&c.run.0,&c.claim.0,&runtime]).await?;
+        assert_eq!(changed, 1);
+    }
+    Ok(claimed)
+}
+
 pub async fn end_run(s: &Store, run: RunId, claim: Claim, result: Option<&str>) -> bool {
     let e = End {
         cause: "exit",
@@ -639,24 +717,57 @@ pub fn stand_in_engine(home: &Path) -> PathBuf {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     script
 }
+fn node_facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
+}
 pub struct Runner {
     client: reqwest::Client,
     base: String,
     token: String,
+    tools: &'static [&'static str],
 }
 pub struct Given {
     pub run: RunId,
     pub claim: Uuid,
     pub task: TaskId,
     pub brief: String,
+    /// The person's answers the claim gives apart from the brief (lina#573), as the node reads them.
+    pub answers: Vec<goals::RunAnswer>,
     pub repo: Option<String>,
 }
+fn answer_line(a: &goals::RunAnswer) -> String {
+    format!("{} -> {}", a.question, a.answer)
+}
+impl Given {
+    /// Each answer of the claim as `question -> answer`.
+    pub fn answered(&self) -> Vec<String> {
+        self.answers.iter().map(answer_line).collect()
+    }
+}
+/// Each answer a claim of a run of `task` would give now, as `question -> answer` (lina#573).
+pub async fn task_answered(s: &Store, task: TaskId) -> Vec<String> {
+    let given = shared(s, async |tx| goals::task_answers(tx, task).await).await;
+    given.iter().map(answer_line).collect()
+}
 impl Runner {
+    /// A node that offers an outside coding app only: it takes work queued on that app and work that names no tool.
     pub fn new(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["claude"])
+    }
+    /// A node that offers the worker engine only: it takes the work a plan saves, which names the engine.
+    pub fn engine(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["lina-engine"])
+    }
+    /// A node that offers the shell tool only: it takes shell runs.
+    pub fn shell(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["shell"])
+    }
+    fn offering(core: &Core, token: &str, tools: &'static [&'static str]) -> Self {
         Self {
             client: http(),
             base: format!("{}/node", api(core)),
             token: token.to_owned(),
+            tools,
         }
     }
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -665,19 +776,30 @@ impl Runner {
             .bearer_auth(&self.token)
     }
     pub async fn poll(&self) -> Option<Given> {
-        let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
-        let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        let run = &r.json::<Value>().await.unwrap()["run"];
+        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": node_facts()});
+        let poll = self.req(reqwest::Method::POST, "/poll");
+        let run = &crate::runner::poll_and_start(poll, body).await["run"];
         let id = |k: &str| run[k].as_str().unwrap().parse::<Uuid>().unwrap();
         (!run.is_null()).then(|| Given {
             run: RunId(id("run")),
             claim: id("claim"),
             task: TaskId(id("task")),
             brief: run["brief"].as_str().unwrap().into(),
+            answers: serde_json::from_value(run["answers"].clone()).unwrap(),
             repo: run["repo"].as_str().map(str::to_owned),
         })
+    }
+    /// One poll that holds `given`'s claim and takes no new run, as a node polls while the run runs: the notes it
+    /// hands that run.
+    pub async fn notes(&self, given: &Given) -> Vec<Value> {
+        let held = json!([{"run": given.run.0, "claim": given.claim}]);
+        let body = json!({"room": 0, "tools": self.tools, "claims": held, "facts": node_facts()});
+        let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer = r.json::<Value>().await.unwrap();
+        let run = json!(given.run.0);
+        let notes = answer["notes"].as_array().unwrap().iter();
+        notes.filter(|n| n["run"] == run).cloned().collect()
     }
     pub async fn take(&self) -> Given {
         let mut given = None;

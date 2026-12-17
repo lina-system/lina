@@ -27,6 +27,62 @@ paths:
       operationId: runAutomation
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}/mail-count:
+    put:
+      operationId: declareMailCount
+      description: An owner device requests one mail count per scheduled period for the current routine revision. The server verifies the mailbox with a read.
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MailCountDeclaration'}}}}
+      responses:
+        '204': {description: The current binding is active.}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+    delete:
+      operationId: releaseMailCount
+      description: Stop counting and filling missed periods for the bound mailbox. The routine remains scheduled.
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MailCountDeclaration'}}}}
+      responses:
+        '204': {description: The specified declaration has been released.}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/coverage:
+    get:
+      operationId: getChannelCoverage
+      description: An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages.
+      responses:
+        '200':
+          description: Current reader status and any verified progress.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChannelCoverage'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/intake:
+    post:
+      operationId: ingestChannelPass
+      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChannelIntakeRequest'}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/ChannelIntakeResult'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /nodes:
     get:
       operationId: getDevices
@@ -35,8 +91,29 @@ paths:
   /nodes/invites:
     post:
       operationId: inviteNode
+      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}:
+    patch:
+      operationId: updateNode
+      description: Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NodeUpdate'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeDetails'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/remove:
+    post:
+      operationId: removeNode
+      description: Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, properties: {renew: {type: boolean, default: false}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeChange'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/probe:
+    post:
+      operationId: probeNode
+      description: Only the owner's device can probe a node. The node runs one pinned check on its next poll, with no conversation and no model, and the call waits up to one lease for its report. A pass sets the node's provenAt; a failed or timed-out probe clears it and leaves the node's runs and token as they were. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found, and a node that has not joined returns 409 node_not_joined.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeProbe'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}/restart:
     post:
       operationId: restartDeviceService
@@ -49,6 +126,32 @@ paths:
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [tool], properties: {tool: {type: string}}}}}}
       responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/codex-device-sign-in:
+    post:
+      operationId: startCodexDeviceSignIn
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/CodexDeviceRequest'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in/{ask}/prompt:
+    get:
+      operationId: codexDevicePrompt
+      description: Only the initiating owner device can read this uncached prompt while the request is active.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: ask, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CodexDevicePrompt'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in/{ask}/cancel:
+    post:
+      operationId: cancelDeviceSignIn
+      description: Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: ask, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {description: Request cancelled}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /quota:
     get: {operationId: getQuota, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
   /usage:
@@ -62,6 +165,14 @@ paths:
     get: {operationId: getStatusChecks, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/StatusChecks'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
   /usage/agents:
     get: {operationId: getAgentUsage, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/AgentUsageView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /usage/cache-breaks:
+    get:
+      operationId: getCacheBreaks
+      description: The prompt-cache breaks of one local day of the person, every agent's read in that agent's own scope. A break is proven only from gateway-reported cache counts and prefix attribution; a request without them counts in insufficientCalls, never as a break or a zero.
+      parameters:
+        - {$ref: '#/components/parameters/IfNoneMatch'}
+        - {name: date, in: query, description: 'The local day, YYYY-MM-DD, in the person''s time zone. Defaults to today.', schema: {type: string, format: date}}
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/CacheBreaksView'}}}}, '304': {}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /settings:
     get:
       operationId: getWorkSettings
@@ -92,11 +203,93 @@ paths:
       operationId: getWorkSettingsModels
       parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelsView'}}}}, '304': {}, '401': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/NotOwnerDevice'}}
+  /settings/models/uses:
+    get:
+      operationId: getModelUses
+      description: Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes.
+      responses:
+        '200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/ModelUsesView'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+    patch:
+      operationId: patchModelUses
+      description: An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit.
+      parameters: [{$ref: '#/components/parameters/IfMatch'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ModelUsesPatch'}
+            example: {goal: {model: model-b, reasoning_effort: high}}
+      responses:
+        '200': {$ref: '#/components/responses/Written'}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        '412': {$ref: '#/components/responses/Stale'}
+        '422': {$ref: '#/components/responses/InvalidSettings'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /settings/route:
     post:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /settings/dnd:
+    get:
+      operationId: getDnd
+      description: Read the single do-not-disturb state shared by every notification channel.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+    put:
+      operationId: putDnd
+      description: Update the single do-not-disturb state and append one settings event on change.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DndState'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /outgoing/released:
+    get:
+      operationId: listReleasedOutgoing
+      description: List outgoing notifications released by the single dispatcher for channel bridges.
+      parameters:
+        - {name: after, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: after_id, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: agent, in: query, required: false, schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, default: 100, minimum: 1, maximum: 500}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ReleasedOutgoingView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /intake:
+    post:
+      operationId: submitIntake
+      description: Receive one item from the owner, an agent, or an outside notice into the unified intake pipeline.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/IntakeRequest'}}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/IntakeDecision'}}}}
+        '400': {$ref: '#/components/responses/CoreRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/CoreRefused'}
+        '409': {$ref: '#/components/responses/CoreRefused'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /intake/decisions:
+    get:
+      operationId: listIntakeDecisions
+      description: List recent intake decisions and their one-line timeline records.
+      parameters:
+        - {name: agent, in: query, required: false, schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, default: 50, minimum: 1, maximum: 200}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/IntakeDecisionList'}}}}
+        '400': {$ref: '#/components/responses/CoreRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /outgoing/badge:
+    get:
+      operationId: getOutgoingBadge
+      description: Count open now-class outgoing notifications excluding reach_out.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/OutgoingBadge'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /outgoing/seen:
+    post:
+      operationId: markOutgoingSeen
+      description: Drop unsent pending or held outgoing rows for an item the person opened.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SeenRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SeenResult'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /push/key:
     get: {operationId: getPushKey, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PushKey'}}}}, '304': {}, '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}}}
   /push/subscriptions:
@@ -131,24 +324,48 @@ components:
     Stale: {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     InvalidSettings: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    MailCountDeclaration:
+      type: object
+      additionalProperties: false
+      required: [revision, account]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        account: {type: string, minLength: 1, writeOnly: true}
     Automation:
       type: object
-      required: [id, kind, name, when, state, next_run, fires]
+      required: [id, revision, kind, name, when, state, next_run, fires]
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [routine]}
+        revision: {type: integer, format: int64, minimum: 1}
+        kind: {type: string, enum: [routine, monitor]}
         name: {type: string}
-        when: {type: string}
+        when: {type: string, description: 'Cron and time zone for a routine, or the condition checked by a monitor.'}
         state: {type: string, enum: ['on', 'off']}
         next_run: {type: integer, nullable: true}
-        fires: {type: array, items: {type: object, required: [slot, missed, turn, at], properties: {slot: {type: integer}, missed: {type: integer}, turn: {type: string, format: uuid}, at: {type: integer}}}}
+        fires:
+          type: array
+          items:
+            type: object
+            required: [slot, missed, at]
+            properties:
+              slot: {type: integer}
+              missed: {type: integer}
+              turn: {type: string, format: uuid, description: The turn this fire started. Omitted when the fire started no turn.}
+              at: {type: integer}
+              outcome:
+                type: string
+                enum: [quiet, failed, skipped_by_check]
+                description: The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
+              reason:
+                type: string
+                description: The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes.
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
     RecordNode:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus]
+      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus, provenAt, osOnly]
       properties:
         name: {type: string}
         keeper: {type: string}
@@ -156,7 +373,7 @@ components:
         seenAt: {type: integer, nullable: true}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
-        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true}, signingIn: {type: boolean}}}}
+        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, missing: {type: boolean, description: 'The last sign-in failed and the node no longer reports the tool. This row is for display only.'}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}
         os: {type: string, nullable: true, enum: [linux, macos, null]}
         arch: {type: string, nullable: true}
         cpus: {type: integer, minimum: 0, nullable: true}
@@ -165,8 +382,76 @@ components:
         fastLink: {type: boolean, nullable: true}
         unconfined: {type: array, items: {type: string}}
         userSetup: {type: array, items: {type: string}}
-        gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
+        gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}, busy: {type: boolean}}}}
+        provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
+        osOnly: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
+    NodeUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: {type: string, minLength: 1, maxLength: 64}
+            keeper: {type: string, minLength: 1}
+            os_only: {type: boolean}
+        - type: object
+          additionalProperties: false
+          required: [keeper]
+          properties:
+            keeper: {type: string, minLength: 1}
+            os_only: {type: boolean}
+        - type: object
+          additionalProperties: false
+          required: [os_only]
+          properties:
+            os_only: {type: boolean}
+    NodeDetails:
+      type: object
+      additionalProperties: false
+      required: [name, keeper, os_only]
+      properties:
+        name: {type: string}
+        keeper: {type: string}
+        os_only: {type: boolean}
+    NodeProbe:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [result, elapsed_ms, proven_at]
+          properties:
+            result: {type: string, enum: [passed]}
+            elapsed_ms: {type: integer, minimum: 0}
+            proven_at: {type: integer, nullable: true}
+        - type: object
+          additionalProperties: false
+          required: [result, reason, elapsed_ms]
+          properties:
+            result: {type: string, enum: [failed]}
+            reason: {type: string, description: 'missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+            elapsed_ms: {type: integer, minimum: 0}
+        - type: object
+          additionalProperties: false
+          required: [result]
+          properties:
+            result: {type: string, enum: [timed_out]}
+    NodeChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action, recovered_runs]
+          properties:
+            action: {type: string, enum: [removed]}
+            recovered_runs: {type: integer, minimum: 0}
+        - type: object
+          additionalProperties: false
+          required: [action, recovered_runs, invite]
+          properties:
+            action: {type: string, enum: [renewed]}
+            recovered_runs: {type: integer, minimum: 0}
+            invite: {$ref: '#/components/schemas/NodeInvite'}
+    CodexDeviceRequest: {type: object, additionalProperties: false, required: [ask], properties: {ask: {type: string, format: uuid}}}
+    CodexDevicePrompt: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, nullable: true}}}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
     QuotaAccount:
@@ -224,7 +509,7 @@ components:
       type: object
       additionalProperties: false
       required: [source, kind, id, at]
-      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
+      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents, outgoing, intake], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
     ChangeBatch: {type: object, additionalProperties: false, required: [cursor, events], properties: {cursor: {type: string}, events: {type: array, items: {$ref: '#/components/schemas/ChangeEvent'}}}}
     ChangeResync: {type: object, additionalProperties: false, required: [cursor, resync], properties: {cursor: {type: string}, resync: {type: boolean, enum: [true]}}}
     ChangeMessage: {oneOf: [{$ref: '#/components/schemas/ChangeBatch'}, {$ref: '#/components/schemas/ChangeResync'}]}
@@ -233,7 +518,35 @@ components:
       additionalProperties: false
       required: [name, ok, line, at, staleAfter, stale, state, file]
       properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
-    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, engines, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, engines: {type: object, additionalProperties: false, required: [running, waiting], properties: {running: {type: integer, minimum: 0}, waiting: {type: integer, minimum: 0}}}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    CacheBreaksView:
+      type: object
+      additionalProperties: false
+      required: [version, at, date, zone, breaks, knownMicroUsd, unpricedBreaks, insufficientCalls]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        date: {type: string, format: date}
+        zone: {type: string}
+        breaks: {type: array, description: In time order., items: {$ref: '#/components/schemas/CacheBreak'}}
+        knownMicroUsd: {type: number, description: The summed rewrite cost of the breaks with a reported write price, in millionths of a US dollar.}
+        unpricedBreaks: {type: integer, description: Breaks whose rewrite has no reported write price.}
+        insufficientCalls: {type: integer, description: Requests of the day whose reported usage could not decide whether the prefix was rewritten.}
+    CacheBreak:
+      type: object
+      additionalProperties: false
+      required: [agent, conversation, turn, purpose, at, cause, detail, calls, rewriteTokens, rewriteMicroUsd]
+      properties:
+        agent: {type: string}
+        conversation: {type: string, format: uuid}
+        turn: {type: string, format: uuid}
+        purpose: {type: string, enum: [turn, goal_turn]}
+        at: {type: string, format: date-time, description: When the turn's first rewriting request was sent.}
+        cause: {type: string, enum: [compaction, memory_reinjection, restart, expiry_after_gap, model_switch, provider_switch, other]}
+        detail: {type: string, nullable: true, enum: [frozen_plugin_section_restore_failed, unknown, null], description: Set only when cause is other.}
+        calls: {type: array, items: {type: integer}, description: The model call rows of the turn that rewrote the prefix.}
+        rewriteTokens: {type: integer}
+        rewriteMicroUsd: {type: number, nullable: true, description: Rewritten tokens times the reported write price. Null when a request reported no price.}
     AgentUsageView:
       type: object
       additionalProperties: false
@@ -248,7 +561,7 @@ components:
         noAgent: {allOf: [{$ref: '#/components/schemas/UsageSums'}]}
         total: {$ref: '#/components/schemas/UsageSums'}
     AgentUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [agent], properties: {agent: {type: string}}}]}
-    PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison, index, search, probe]}}}]}
+    PurposeUsage: {allOf: [{$ref: '#/components/schemas/UsageSums'}, {type: object, required: [purpose], properties: {purpose: {type: string, enum: [turn, goal_turn, summary, extraction, promotion, consolidation, person, sentence, subagent, comparison, index, search, probe, worker, judge]}}}]}
     UsageSums:
       description: Tokens counted from the usage the gateway sent in the person's day, week and month, and per window the calls those tokens leave out. `unmeasured` calls answered with no token count; `failed` calls did not answer. The tokens are the whole spend only when both are zero.
       type: object
@@ -262,14 +575,125 @@ components:
     Change: {type: object, additionalProperties: false, required: [path, from, to], properties: {path: {type: string}, from: {nullable: true}, to: {nullable: true}}}
     Revision: {type: object, additionalProperties: false, required: [id, at, by, base], properties: {id: {type: string}, at: {type: number, nullable: true}, by: {$ref: '#/components/schemas/By'}, base: {type: string, nullable: true}}}
     AuditLine: {type: object, additionalProperties: false, required: [rev, at, by, base, changes], properties: {rev: {type: string}, at: {type: number}, by: {$ref: '#/components/schemas/By'}, base: {type: string}, changes: {type: array, items: {$ref: '#/components/schemas/Change'}}, rollback_of: {type: string}}}
+    ModelChoice:
+      type: object
+      nullable: true
+      description: A null goal follows the agent defaults. A null subagent size follows the active session.
+      additionalProperties: false
+      required: [model, reasoning_effort]
+      properties:
+        model: {type: string, minLength: 1, pattern: '\S'}
+        reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
+    SubagentModels:
+      type: object
+      additionalProperties: false
+      properties:
+        S: {$ref: '#/components/schemas/ModelChoice'}
+        M: {$ref: '#/components/schemas/ModelChoice'}
+        L: {$ref: '#/components/schemas/ModelChoice'}
+    ModelUsesPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        goal: {$ref: '#/components/schemas/ModelChoice'}
+        subagent:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            S: {$ref: '#/components/schemas/ModelChoice'}
+            M: {$ref: '#/components/schemas/ModelChoice'}
+            L: {$ref: '#/components/schemas/ModelChoice'}
+    ModelUsesView:
+      type: object
+      additionalProperties: false
+      required: [version, at, writable, uses]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        writable: {type: boolean}
+        uses:
+          type: object
+          additionalProperties: false
+          required: [goal, subagent, embedding]
+          properties:
+            goal: {$ref: '#/components/schemas/ModelChoice'}
+            subagent: {$ref: '#/components/schemas/SubagentModels'}
+            embedding:
+              type: object
+              readOnly: true
+              additionalProperties: false
+              required: [model]
+              properties:
+                model: {type: string}
     Settings:
       type: object
       additionalProperties: false
       properties:
+        model_uses:
+          type: object
+          description: Saved overrides. Use PATCH /settings/models/uses to change these entries.
+          additionalProperties: false
+          properties:
+            goal: {$ref: '#/components/schemas/ModelChoice'}
+            subagent: {$ref: '#/components/schemas/SubagentModels'}
+        cache_break_alert:
+          type: object
+          description: One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set.
+          additionalProperties: false
+          properties:
+            enabled: {type: boolean, default: false}
+            threshold_micro_usd: {type: integer, minimum: 0, default: 16000}
         channels: {type: object, additionalProperties: {type: boolean}}
+        channel_readers:
+          type: object
+          additionalProperties: false
+          properties:
+            calendar: {$ref: '#/components/schemas/CalendarReader'}
+            discord: {$ref: '#/components/schemas/DiscordReader'}
+            mail: {$ref: '#/components/schemas/MailReader'}
+            slack: {$ref: '#/components/schemas/ChannelReader'}
         devices: {type: object, additionalProperties: false, properties: {nodes: {type: object, additionalProperties: {$ref: '#/components/schemas/Device'}}}}
+        dnd: {$ref: '#/components/schemas/DndState'}
+        intake: {$ref: '#/components/schemas/IntakeSettings'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
+    CalendarReader:
+      type: object
+      additionalProperties: false
+      required: [item, account]
+      properties:
+        item: {type: string, minLength: 1, pattern: '\S'}
+        field: {type: string, minLength: 1, pattern: '\S'}
+        account:
+          type: string
+          description: Explicit calendar ID. The primary alias can change after sign-in.
+          pattern: '^[^\s/\\\u0000-\u001f\u007f-\u009f]+$'
+          not: {pattern: '^(?:[pP][rR][iI][mM][aA][rR][yY]|\.{1,2}|events)$'}
+    ChannelReader:
+      type: object
+      additionalProperties: false
+      required: [item]
+      properties:
+        item: {type: string, minLength: 1, pattern: \S}
+        field: {type: string, minLength: 1, pattern: \S}
+    DiscordReader:
+      type: object
+      additionalProperties: false
+      required: [item, account]
+      properties:
+        item: {type: string, minLength: 1, pattern: \S}
+        field: {type: string, minLength: 1, pattern: \S}
+        account: {type: string, minLength: 1, pattern: \S}
+    MailReader:
+      type: object
+      additionalProperties: false
+      required: [item]
+      properties:
+        item: {type: string, minLength: 1, pattern: \S}
+        field: {type: string, minLength: 1, pattern: \S}
+        shared_mailboxes: {type: array, maxItems: 128, items: {type: string, minLength: 1, pattern: \S}}
     Device:
       type: object
       properties:
@@ -343,9 +767,359 @@ components:
     ShowMessage:
       type: object
       additionalProperties: false
-      required: [v, type, tag, kind, target, at, title, body]
-      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}}
+      required: [v, type, tag, kind, target, at, title, body, navigate]
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
-      # recommended option, shown under the title.
+      # recommended option, shown under the title. `navigate` (lina#33): the app's address of what the push is about,
+      # relative to the app's scope, which the device resolves into the absolute address it opens: `#/talk/<agent>?card=<id>`
+      # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
+      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+    ChannelCoverage:
+      type: object
+      additionalProperties: false
+      required: [channels]
+      properties:
+        channels:
+          type: object
+          additionalProperties: false
+          properties:
+            mail:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/MailCoverage'}
+            calendar:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/CalendarCoverage'}
+    UnverifiedChannel:
+      description: No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds.
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [uncollected, unknown, failed]}
+    MailCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read]}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Upper bound of the last completed mailbox scan in Unix seconds.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before, count]
+          properties:
+            kind: {type: string, enum: [unavailable]}
+            after: {type: integer, nullable: true}
+            before: {type: integer}
+            count: {type: integer, minimum: 1}
+    CalendarCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read, failed], description: A failed read can retain the previous verified progress for the same calendar.}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before]
+          properties:
+            kind: {type: string, enum: [unknown_history]}
+            after: {type: integer}
+            before: {type: integer}
+    ChannelAttachment:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties: {name: {type: string}, kind: {type: string}}
+    ChannelMessageInput:
+      type: object
+      additionalProperties: false
+      required: [channel, account, room, id, sender, ts, text]
+      properties:
+        channel: {type: string}
+        account: {type: string}
+        room: {type: string}
+        room_name: {type: string, nullable: true}
+        id: {type: string}
+        sender: {type: string}
+        sender_name: {type: string, nullable: true}
+        sender_phone: {type: string, nullable: true}
+        sender_mail: {type: string, nullable: true}
+        ts: {type: string}
+        text: {type: string}
+        attachments: {type: array, nullable: true, items: {$ref: '#/components/schemas/ChannelAttachment'}}
+    ChannelIntakeOk:
+      type: object
+      additionalProperties: false
+      required: [status, channel, machine, at]
+      properties:
+        status: {type: string, enum: [ok]}
+        channel: {type: string}
+        machine: {type: string}
+        at: {type: string}
+        messages: {type: array, items: {$ref: '#/components/schemas/ChannelMessageInput'}}
+    ChannelIntakeFailed:
+      type: object
+      additionalProperties: false
+      required: [status, channel, machine, at, code]
+      properties:
+        status: {type: string, enum: [failed]}
+        channel: {type: string}
+        machine: {type: string}
+        at: {type: string}
+        code: {type: string}
+    ChannelIntakeRequest: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOk'}, {$ref: '#/components/schemas/ChannelIntakeFailed'}]}
+    ChannelIntakeOkResult:
+      type: object
+      additionalProperties: false
+      required: [channel, machine, status, read, wrote]
+      properties:
+        channel: {type: string}
+        machine: {type: string}
+        status: {type: string, enum: [ok]}
+        read: {type: integer}
+        wrote: {type: integer}
+    ChannelIntakeFailedResult:
+      type: object
+      additionalProperties: false
+      required: [channel, machine, status, code]
+      properties:
+        channel: {type: string}
+        machine: {type: string}
+        status: {type: string, enum: [failed]}
+        code: {type: string}
+    ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
+    DndState:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: {type: boolean}
+        until: {type: string, format: date-time, nullable: true}
+        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
+        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
+        zone: {type: string, nullable: true}
+        override_until_next_window: {type: string, format: date-time, nullable: true}
+    DndStatus:
+      type: object
+      additionalProperties: false
+      required: [active, enabled]
+      properties:
+        active: {type: boolean}
+        enabled: {type: boolean}
+        until: {type: string, format: date-time}
+        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        zone: {type: string}
+        override_until_next_window: {type: string, format: date-time}
+        ends_at: {type: string, format: date-time}
+    OutgoingAttention:
+      type: object
+      additionalProperties: false
+      required: [question, options, recommended]
+      properties:
+        question: {type: string}
+        options: {type: array, items: {type: string}}
+        recommended: {type: string}
+    OutgoingRow:
+      type: object
+      additionalProperties: false
+      required: [id, agent, kind, purpose, class, state, title, body]
+      properties:
+        id: {type: string, format: uuid}
+        agent: {type: string}
+        kind: {type: string, enum: [question, approval, hand_over, goal_end, monitor, follow_up, report, notice, reach_out, risk]}
+        purpose: {type: string, enum: [acknowledgement, answer, result, attention]}
+        item_kind: {type: string, nullable: true}
+        item_id: {type: string, nullable: true}
+        class: {type: string, enum: [now, later, listed]}
+        state: {type: string, enum: [pending, sent, held, dropped]}
+        title: {type: string}
+        body: {type: string}
+        attention: {$ref: '#/components/schemas/OutgoingAttention', nullable: true}
+        due_at_rfc3339: {type: string, format: date-time}
+        deliver_after_rfc3339: {type: string, format: date-time}
+        sent_at_rfc3339: {type: string, format: date-time}
+        once_key: {type: string, nullable: true}
+        delivery_kind: {type: string, enum: [single, dnd_summary, later_digest]}
+        delivery_tag: {type: string, nullable: true}
+    ReleasedOutgoingView:
+      type: object
+      additionalProperties: false
+      required: [released]
+      properties:
+        released: {type: array, items: {$ref: '#/components/schemas/OutgoingRow'}}
+    OutgoingBadge:
+      type: object
+      additionalProperties: false
+      required: [count]
+      properties:
+        count: {type: integer, minimum: 0}
+    SeenRequest:
+      type: object
+      additionalProperties: false
+      required: [item_kind, item_id]
+      properties:
+        item_kind: {type: string}
+        item_id: {type: string}
+    SeenResult:
+      type: object
+      additionalProperties: false
+      required: [ok, dropped]
+      properties:
+        ok: {type: boolean, enum: [true]}
+        dropped: {type: integer, minimum: 0}
+    IntakeOutsideNotice:
+      type: object
+      additionalProperties: false
+      required: [who, when, what, source_id]
+      properties:
+        who: {type: string, minLength: 1}
+        when: {type: string, format: date-time}
+        what: {type: string, minLength: 1}
+        source_id: {type: string, minLength: 1}
+        channel: {type: string, nullable: true}
+        thread_key: {type: string, nullable: true}
+        is_bot: {type: boolean}
+    IntakeRequest:
+      type: object
+      additionalProperties: false
+      required: [request_key, agent, source]
+      properties:
+        request_key: {type: string, minLength: 1}
+        agent: {type: string, minLength: 1}
+        source: {type: string, enum: [owner, agent, outside]}
+        sender: {type: string}
+        text: {type: string}
+        outside: {$ref: '#/components/schemas/IntakeOutsideNotice', nullable: true}
+        reply_to: {type: string, format: uuid, nullable: true}
+        thread_key: {type: string, nullable: true}
+        is_bot: {type: boolean}
+        kind: {type: string, nullable: true}
+        size: {type: string, enum: [S, M, L, null], nullable: true}
+    IntakeDecision:
+      type: object
+      additionalProperties: false
+      required:
+        - decision_id
+        - request_key
+        - agent
+        - source
+        - speaker_kind
+        - sender
+        - source_id
+        - thread_key
+        - route
+        - decided_by
+        - target_kind
+        - target_id
+        - linked_goal_id
+        - assigned_agent
+        - work_kind
+        - work_size
+        - work_kit
+        - placement
+        - accept_mode
+        - would_route
+        - reason
+        - timeline_line
+        - created_at
+        - deduplicated
+        - session_payload
+      properties:
+        decision_id: {type: string, format: uuid}
+        request_key: {type: string}
+        agent: {type: string}
+        source: {type: string, enum: [owner, agent, outside]}
+        speaker_kind: {type: string, enum: [owner, agent, outside]}
+        sender: {type: string}
+        source_id: {type: string, nullable: true}
+        thread_key: {type: string, nullable: true}
+        route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal]}
+        decided_by: {type: string}
+        target_kind: {type: string, nullable: true}
+        target_id: {type: string, format: uuid, nullable: true}
+        linked_goal_id: {type: string, format: uuid, nullable: true}
+        assigned_agent: {type: string, nullable: true}
+        work_kind: {type: string, nullable: true}
+        work_size: {type: string, enum: [S, M, L, null], nullable: true}
+        work_kit: {type: string, nullable: true}
+        placement: {type: string, nullable: true}
+        accept_mode: {type: string, enum: [off, observe, auto]}
+        would_route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal, null], nullable: true}
+        reason: {type: string}
+        timeline_line: {type: string}
+        created_at: {type: integer}
+        deduplicated: {type: boolean}
+        session_payload: {type: string, nullable: true}
+    IntakeDecisionList:
+      type: object
+      additionalProperties: false
+      required: [decisions]
+      properties:
+        decisions: {type: array, items: {$ref: '#/components/schemas/IntakeDecision'}}
+    IntakeSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        accept_mode:
+          type: object
+          additionalProperties: false
+          properties:
+            owner: {type: string, enum: [off, observe, auto]}
+            agent: {type: string, enum: [off, observe, auto]}
+            outside: {type: string, enum: [off, observe, auto]}
+        outside_rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, version, route]
+            properties:
+              name: {type: string}
+              version: {type: string}
+              channel: {type: string}
+              sender: {type: string}
+              contains: {type: string}
+              route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal]}
+              strength: {type: string, enum: [explicit, inferred]}
+              kind: {type: string}
+              size: {type: string, enum: [S, M, L]}
+              enabled: {type: boolean}
+        kit_rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, work_kit]
+            properties:
+              name: {type: string}
+              kind: {type: string}
+              keyword: {type: string}
+              work_kit: {type: string}
+              size: {type: string, enum: [S, M, L]}
+        todo_domain_rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [domain, agent, keywords]
+            properties:
+              domain: {type: string}
+              agent: {type: string}
+              keywords: {type: array, items: {type: string}}
+        model_enabled: {type: boolean}
+        model: {type: string}
+        reasoning_effort: {type: string, enum: [none, low, medium, high, xhigh]}
     CoreError: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

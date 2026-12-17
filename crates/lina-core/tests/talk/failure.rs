@@ -20,7 +20,7 @@ async fn failure_causes_and_error_isolation() {
             NO_REPLY,
             "refused",
             vec!["gpt-x", "HTTP 400"],
-            "model gpt-x is not allowed (HTTP 400)",
+            "HTTP 400: the provider refused the request",
             true,
         ),
         (
@@ -30,7 +30,7 @@ async fn failure_causes_and_error_isolation() {
             NO_REPLY,
             "unreachable",
             vec!["magpie is busy", "HTTP 503"],
-            "magpie is busy",
+            "HTTP 503: the model call failed",
             false,
         ),
         (
@@ -99,88 +99,86 @@ async fn failure_causes_and_error_isolation() {
         )
         .await;
         assert!(
-            turn.text.contains("model gpt-x is out of quota (HTTP 429)")
+            turn.text
+                .contains("HTTP 429: the provider limited the request")
                 && turn.history["resets_at"] == json!(resets)
                 && m.requests().len() == 1
         );
     }
 }
 
+/// A provider can repeat what the request held in the message of an answer that fails the turn. The core keeps the
+/// status and the cause of such an answer, and the repeated text nowhere: not on the turn, not in its log.
 #[tokio::test]
-async fn ended_results_cut_shutdown_and_model_calls() {
-    let carried = |msgs: &[Value]| -> Vec<String> {
-        results(&json!({"messages": msgs}))
-            .into_iter()
-            .map(|(_, c)| c)
-            .collect()
-    };
-    let cut = |whole: &str| -> String {
-        let chars = whole.chars().count();
-        assert!(chars > 3_000);
-        format!(
-            "{}\n[{} more characters of this result were left out once its turn ended; run the tool again to read them]",
-            whole.chars().take(3_000).collect::<String>(),
-            chars - 3_000
-        )
-    };
-    // 1. Ended turn's long result goes out cut identically on later turns; pre-cut session line preserved.
-    {
-        let (db, wd, m, core, _) = ask_wd(
-            "talk_ended_result", &[("long.txt", &"가나다라마바사\n".repeat(1_000)), ("other.txt", &"아자차카타파하\n".repeat(1_000))],
-            rs! { rcall!("call_read", read {"path": "long.txt"}), says("Read it."), rcall!("call_other", read {"path": "other.txt"}), says("Read the other."), says("Third.") },
-            "Read long.txt.",
-        ).await;
-        let _ = wd;
-        say(&core, "Now other.txt.").await;
-        say(&core, "And then?").await;
-        let sent = requests(&m);
-        assert!(sent.len() == 5);
-        let first = &carried(&sent[1])[0];
-        assert!(carried(&sent[2]) == [cut(first)]);
-        let running = carried(&sent[3]);
-        assert!(running.len() == 2 && running[0] == cut(first));
-        let second = &running[1];
-        assert!(
-            second.starts_with("[other.txt#")
-                && second.chars().count() > 3_000
-                && !second.contains("left out once its turn ended")
-        );
-        assert!(
-            carried(&sent[4]) == [cut(first), cut(second)]
-                && sent[4][..sent[2].len()] == sent[2][..]
-        );
-        let (_, msgs) = stored(&db).await;
-        let tools: Vec<_> = msgs
-            .iter()
-            .filter(|(r, ..)| r == "tool")
-            .map(|(_, c, ..)| c.as_str())
+async fn a_failing_answer_that_repeats_the_request_keeps_its_status_and_not_its_text() {
+    const SAID: &str = "MADE-UP-REPEATED-VALUE";
+    // A limit and a provider's own failure are tried three times before the turn fails.
+    let cases = [
+        (400u16, "refused", 1),
+        (401, "refused", 1),
+        (403, "refused", 1),
+        (404, "refused", 1),
+        (413, "refused", 1),
+        (422, "refused", 1),
+        (429, "limit", 3),
+        (500, "unreachable", 3),
+    ];
+    for (status, cause, tries) in cases {
+        let db = alpha_db(&format!("talk_failure_repeats_{status}"));
+        let body = json!({"error": {"message": format!("Refused the value {SAID}")}}).to_string();
+        let replies = (0..tries)
+            .map(|_| Reply::Status(status, body.clone()))
             .collect();
-        assert!(tools == [first.as_str(), second.as_str()]);
+        let (m, core) = run(&db, replies);
+        let f = say(&core, &format!("Check {SAID}.")).await;
+        assert!(
+            m.requests().len() == tries,
+            "{status}: {} request(s)",
+            m.requests().len()
+        );
+        let row = db_row(&db, "SELECT state, error, cause FROM talk.turns").await;
+        let (state, kept, was): (&str, String, &str) = (row.get(0), row.get(1), row.get(2));
+        assert!(state == "failed" && was == cause, "{status}: {state} {was}");
+        assert!(
+            kept.contains(&format!("HTTP {status}")) && !kept.contains(SAID),
+            "{kept}"
+        );
+        core.logged(&format!("failed on the engine ({cause})"))
+            .await;
+        let logged: Vec<String> = core
+            .stderr()
+            .into_iter()
+            .filter(|line| line.contains("failed on the engine"))
+            .collect();
+        assert!(
+            logged.len() == 1
+                && logged[0].contains(&format!("HTTP {status}"))
+                && core.stderr().iter().all(|line| !line.contains(SAID)),
+            "{status}: {} log line(s) of the failure",
+            logged.len()
+        );
+        for frame in f.iter().filter(|f| f.event == "error") {
+            assert!(frame.data["cause"] == cause);
+            lacks(&frame.data.to_string(), &[SAID]);
+        }
+        // The history shows the person's own message whole, and the repeated value nowhere else.
+        let h = hist(&core).await;
+        for message in h["messages"].as_array().unwrap() {
+            let mut rest = message.clone();
+            let own = rest.as_object_mut().unwrap();
+            if message["role"] == "user" {
+                has(&message["content"].to_string(), &[SAID]);
+                own.remove("content");
+                own.remove("text");
+            }
+            lacks(&rest.to_string(), &[SAID]);
+        }
     }
-    {
-        let (db, _wd, m, core, _) = ask_wd(
-            "talk_ended_result_lines", &[("long.txt", &"가나다라마바사\n".repeat(1_000))],
-            rs! { rcall!("call_read", read {"path": "long.txt"}), says("Read it."), says("Second.") }, "Read long.txt.",
-        ).await;
-        let kept = cut(&carried(&requests(&m)[1])[0]);
-        let row = db_row(
-            &db,
-            "SELECT seq, line FROM talk.session_lines WHERE line LIKE '%\"role\":\"toolResult\"%'",
-        )
-        .await;
-        let (seq, mut line): (i64, Value) = (row.get(0), serde_json::from_str(row.get(1)).unwrap());
-        line["message"]["content"] = json!([{"type": "text", "text": kept}]);
-        db_exec(
-            &db,
-            "UPDATE talk.session_lines SET line = $2 WHERE seq = $1",
-            &[&seq, &line.to_string()],
-        )
-        .await;
-        say(&core, "And now?").await;
-        let sent = requests(&m);
-        assert!(sent.len() == 3 && carried(&sent[2]) == vec![kept]);
-    }
-    // 2. Shutdown terminates foreground and background child processes.
+}
+
+#[tokio::test]
+async fn shutdown_and_model_calls() {
+    // 1. Shutdown terminates foreground and background child processes.
     {
         let db = alpha_db("engine_shutdown");
         let h = home("engine_shutdown");
@@ -208,7 +206,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         gone(&waited).await;
         gone(&child).await;
     }
-    // 3. model_calls rows per round and on failed stream retry.
+    // 2. model_calls rows per round and on failed stream retry.
     {
         let ask_u = |id: &str, u: Value| {
             Reply::Asked(vec![call(id, "search", json!({"query": "없는말"}))], u)

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -16,7 +18,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _ALL_LANES = {
     "core": "true", "macos": "true", "helper": "true", "ci_scripts": "true",
-    "app": "true", "contract": "true", "engine": "true", "library": "true", "dev_red_fix": "false",
+    "app": "true", "contract": "true", "engine": "true", "library": "true", "browser": "true", "dev_red_fix": "false",
 }
 _ENGINE_NATIVE_JOBS = {"engine-native-linux-x64", "engine-native-linux-arm64", "engine-native-darwin-arm64"}
 _ENGINE_TEST_JOBS = {
@@ -110,10 +112,40 @@ def test_a_failed_detect_skips_nothing():
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
+        "engine-native-darwin-arm64",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
     } | _ENGINE_NATIVE_JOBS
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "merge_group"])
+def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_push_and_dispatch(event):
+    job = _JOBS["engine-native-darwin-arm64"]
+    for name in ("Build the Apple Silicon worker", "Check the unpacked worker and engine"):
+        [step] = [s for s in job["steps"] if s.get("name") == name]
+        assert gha.condition(step.get("if", "true"), {"github": {"event_name": event}})
+    uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == "lina-darwin-arm64"]
+    [upload] = uploads
+    assert gha.condition(upload["if"], {"github": {"event_name": event}}) == (event in {"push", "workflow_dispatch"})
+
+
+def test_mac_archive_checks_both_unpacked_files_with_the_input_before_verify_arch(tmp_path):
+    steps = _JOBS["engine-native-darwin-arm64"]["steps"]
+    [check] = [s["run"] for s in steps if s.get("name") == "Check the unpacked worker and engine"]
+    for path in ("target/release/lina-node", "engine/packages/coding-agent/dist/lina-engine"):
+        binary = tmp_path / path
+        binary.parent.mkdir(parents=True)
+        binary.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "${0##*/} version"\n', encoding="utf-8")
+        binary.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", 'lipo() { echo "$@"; }\n' + check],
+        cwd=tmp_path, env={**os.environ, "RUNNER_TEMP": str(tmp_path)}, check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.splitlines() == [
+        "lina-node -verify_arch arm64", "lina-node version",
+        "lina-engine -verify_arch arm64", "lina-engine version",
+    ]
 
 
 def test_engine_jobs_skip_cleanly_when_engine_lane_is_off():

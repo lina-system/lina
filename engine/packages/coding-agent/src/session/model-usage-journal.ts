@@ -14,8 +14,8 @@
  * journal?.(message, userPrompt);
  * ```
  */
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { logger } from "@oh-my-pi/pi-utils";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { logger } from "@lina-engine/utils";
 import type { CompletionRecord } from "./session-entries";
 import type { SessionManager } from "./session-manager";
 
@@ -101,6 +101,14 @@ export function journalCompletion(
 					usage: message.usage,
 					stopReason: message.stopReason,
 					errorMessage: message.errorMessage,
+					responseModel: message.responseModel,
+					errorStatus: message.errorStatus,
+					errorCode: message.errorCode,
+					errorId: message.errorId,
+					gatewayStatus: message.gatewayStatus,
+					gatewayCode: message.gatewayCode,
+					sentRequestId: message.sentRequestId,
+					priorRequests: message.priorRequests,
 					duration: message.duration,
 					ttft: message.ttft,
 					...(options.usageOnly ? {} : { completion: completionRecord(prompt, message) }),

@@ -26,7 +26,7 @@ import {
 	toolWireSchema,
 	withRequestServiceTier,
 	type UserMessage,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import {
 	type Dialect,
 	encodeInbandToolHistory,
@@ -34,17 +34,17 @@ import {
 	renderInbandToolPrompt,
 	renderToolExamples,
 	wrapInbandToolStream,
-} from "@oh-my-pi/pi-ai/dialect";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { appendDuplicateSuffix, MAX_TOOL_CALL_ID_LENGTH } from "@oh-my-pi/pi-ai/providers/transform-messages";
+} from "@lina-engine/ai/dialect";
+import * as AIError from "@lina-engine/ai/error";
+import { appendDuplicateSuffix, MAX_TOOL_CALL_ID_LENGTH } from "@lina-engine/ai/providers/transform-messages";
 import {
 	type CursorExecResolvedCarrier,
 	copyCursorExecResolved,
 	getStreamingPartialJson,
 	kCursorExecResolved,
-} from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { schemaDefinesProperty } from "@oh-my-pi/pi-ai/utils/schema/json-schema-validator";
-import { stamp } from "@oh-my-pi/pi-ai/utils/schema/stamps";
+} from "@lina-engine/ai/utils/block-symbols";
+import { schemaDefinesProperty } from "@lina-engine/ai/utils/schema/json-schema-validator";
+import { stamp } from "@lina-engine/ai/utils/schema/stamps";
 import {
 	createHarmonyAuditEvent,
 	detectHarmonyLeakInAssistantMessage,
@@ -54,10 +54,10 @@ import {
 	isHarmonyLeakMitigationTarget,
 	recoverHarmonyToolCall,
 	signalListLabel,
-} from "@oh-my-pi/pi-ai/utils/harmony-leak";
-import { isDsmlLeakRecoveryTarget, removeDsmlToolMarkupLeak } from "@oh-my-pi/pi-ai/utils/dsml-leak";
-import { cloneJsonTree, Laps, logger, sanitizeText, structuredCloneJSON, toError } from "@oh-my-pi/pi-utils";
-import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/ai/utils/harmony-leak";
+import { isDsmlLeakRecoveryTarget, removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
+import { cloneJsonTree, Laps, logger, sanitizeText, structuredCloneJSON, toError } from "@lina-engine/utils";
+import { INTENT_FIELD } from "@lina-engine/wire";
 import { LiveSteeringChannel } from "./live-steering";
 import { agentPauseGate } from "./pause";
 import { type AgentRunCoverage, type AgentRunSummary, ToolCallBlockedError } from "./run-collector";
@@ -1350,7 +1350,7 @@ async function runLoopBody(
 			stream,
 			messages.filter(message => !undelivered.has(message)),
 		);
-		const aborted = emitAbortedAssistantMessage(null, false, new Set(), currentContext, config, stream, signal);
+		const aborted = await emitAbortedAssistantMessage(null, false, new Set(), currentContext, config, stream, signal);
 		newMessages.push(aborted);
 		await emitTurnEnd(stream, currentContext, aborted, [], config, signal, { willContinue: false });
 		endAgentStream(stream, newMessages, telemetry, stepCounter.count);
@@ -1586,6 +1586,27 @@ async function runLoopBody(
 					turnOpen = true;
 				}
 
+				const canDispatchToolCalls = (message: AssistantMessage): boolean => {
+					const finalToolCalls = message.content.filter(
+						(content): content is Extract<AssistantMessage["content"][number], { type: "toolCall" }> =>
+							content.type === "toolCall" &&
+							(content as CursorExecResolvedCarrier)[kCursorExecResolved] !== true,
+					);
+					if (
+						finalToolCalls.length === 0 ||
+						(message.stopReason !== "toolUse" && message.stopReason !== "stop") ||
+						isDeadlineExceeded(config.deadline)
+					) {
+						return false;
+					}
+					const softGateActive =
+						softRequiredTool !== undefined && !hardToolChoiceBlocks(config.toolChoice, softRequiredTool);
+					return (
+						!softGateActive ||
+						finalToolCalls.every(toolCall => softSatisfies?.(toolCall) ?? toolCall.name === softRequiredTool)
+					);
+				};
+
 				// Stream assistant response
 				let recovered: HarmonyRecoveredToolCall | undefined;
 				let message: AssistantMessage;
@@ -1610,28 +1631,7 @@ async function runLoopBody(
 							emitTurnInputs();
 							inputsEmitted = true;
 						},
-						message => {
-							const finalToolCalls = message.content.filter(
-								(content): content is Extract<AssistantMessage["content"][number], { type: "toolCall" }> =>
-									content.type === "toolCall" &&
-									(content as CursorExecResolvedCarrier)[kCursorExecResolved] !== true,
-							);
-							if (
-								finalToolCalls.length === 0 ||
-								(message.stopReason !== "toolUse" && message.stopReason !== "stop") ||
-								isDeadlineExceeded(config.deadline)
-							) {
-								return false;
-							}
-							const softGateActive =
-								softRequiredTool !== undefined && !hardToolChoiceBlocks(config.toolChoice, softRequiredTool);
-							return (
-								!softGateActive ||
-								finalToolCalls.every(
-									toolCall => softSatisfies?.(toolCall) ?? toolCall.name === softRequiredTool,
-								)
-							);
-						},
+						canDispatchToolCalls,
 					);
 					harmonyRetryAttempt = 0;
 					harmonyTruncateResumeCount = 0;
@@ -1685,6 +1685,14 @@ async function runLoopBody(
 					// ids are already claimed at run scope.
 					ensureUniqueToolCallIds(message, toolCallIdsDispatchedUnder(currentContext));
 					message = snapshotAssistantMessage(message);
+					// Prepared before redaction, as a streamed turn is, so its calls run with the arguments the model wrote.
+					if (!signal?.aborted && canDispatchToolCalls(message)) {
+						preparedDispatchByMessage.set(
+							message,
+							await prepareToolCallDispatch(message, currentContext, config, signal),
+						);
+					}
+					await config.redactToolCalls?.(message);
 					currentContext.messages.push(message);
 					stream.push({ type: "message_start", message: snapshotAssistantMessage(message) });
 					stream.push({ type: "message_end", message: snapshotAssistantMessage(message) });
@@ -2447,7 +2455,7 @@ async function streamAssistantResponse(
 				}
 				await speculationCoordinator?.close("run aborted");
 				speculationSettled = true;
-				const aborted = emitAbortedAssistantMessage(
+				const aborted = await emitAbortedAssistantMessage(
 					partialMessage,
 					addedPartial,
 					completedToolCallIds,
@@ -2495,19 +2503,32 @@ async function streamAssistantResponse(
 
 					const event = next.value;
 					if (event.type === "done" || event.type === "error") {
-						let finalMessage = recoverTransientErrorToolTurn(
-							retainCompletedToolCalls(await response.result(), completedToolCallIds),
-							context.tools ?? [],
-						);
+						const result = await response.result();
+						const streamedContent = turnSnapshot?.content;
+						// The shared watchdog can finish with an empty error after the UI
+						// received output. Preserve the last snapshot so recovery sees it.
+						const timedOutAfterOutput =
+							result.stopReason === "error" &&
+							result.content.length === 0 &&
+							AIError.is(result.errorId, AIError.Flag.Timeout) &&
+							streamedContent !== undefined &&
+							streamedContent.length > 0;
+						let finalMessage = timedOutAfterOutput
+							? retainCompletedToolCalls({ ...result, content: streamedContent }, completedToolCallIds)
+							: recoverTransientErrorToolTurn(
+									retainCompletedToolCalls(result, completedToolCallIds),
+									context.tools ?? [],
+								);
 						if (harmonyMitigationEnabled) {
 							const detection = detectHarmonyLeakInAssistantMessage(finalMessage);
 							if (detection) {
 								const recovered = recoverHarmonyToolCall(finalMessage, detection);
 								const removed = recovered?.removed ?? extractHarmonyRemoved(finalMessage, detection);
 								if (addedPartial) {
-									emitDiscardedHarmonyPartial(
+									await emitDiscardedHarmonyPartial(
 										partialMessage,
 										stream,
+										config,
 										`Discarded after GPT-5 Harmony protocol leakage (${signalListLabel(detection.signals)})`,
 									);
 									context.messages.pop();
@@ -2550,6 +2571,7 @@ async function streamAssistantResponse(
 								speculationCoordinator.attach(finalMessage);
 							}
 						}
+						await config.redactToolCalls?.(finalMessage);
 						if (addedPartial) {
 							context.messages[context.messages.length - 1] = finalMessage;
 						} else {
@@ -2771,9 +2793,10 @@ async function streamAssistantResponse(
 						const recovered = recoverHarmonyToolCall(trailing, detection);
 						const removed = recovered?.removed ?? extractHarmonyRemoved(trailing, detection);
 						if (addedPartial) {
-							emitDiscardedHarmonyPartial(
+							await emitDiscardedHarmonyPartial(
 								partialMessage,
 								stream,
+								config,
 								`Discarded after GPT-5 Harmony protocol leakage (${signalListLabel(detection.signals)})`,
 							);
 							context.messages.pop();
@@ -2810,6 +2833,7 @@ async function streamAssistantResponse(
 						speculationCoordinator.attach(trailing);
 					}
 				}
+				await config.redactToolCalls?.(trailing);
 				if (addedPartial) {
 					context.messages[context.messages.length - 1] = trailing;
 				} else {
@@ -2913,16 +2937,16 @@ function recoverTransientErrorToolTurn(
 	};
 }
 
-function emitDiscardedHarmonyPartial(
+async function emitDiscardedHarmonyPartial(
 	partialMessage: AssistantMessage | null,
 	stream: EventStream<AgentEvent, AgentMessage[]>,
+	config: AgentLoopConfig,
 	errorMessage: string,
-): void {
+): Promise<void> {
 	if (!partialMessage) return;
-	stream.push({
-		type: "message_end",
-		message: snapshotAssistantMessage({ ...partialMessage, stopReason: "error", errorMessage }),
-	});
+	const discarded = snapshotAssistantMessage({ ...partialMessage, stopReason: "error", errorMessage });
+	await config.redactToolCalls?.(discarded);
+	stream.push({ type: "message_end", message: discarded });
 }
 
 function isStringRecord(value: unknown): value is Record<string, string> {
@@ -2963,7 +2987,7 @@ export function abortReasonText(signal: AbortSignal | undefined): string {
 	return toolScopedAbortReason(signal)?.message ?? AIError.callerAbortReason(signal) ?? "Request was aborted";
 }
 
-function emitAbortedAssistantMessage(
+async function emitAbortedAssistantMessage(
 	partialMessage: AssistantMessage | null,
 	addedPartial: boolean,
 	completedToolCallIds: ReadonlySet<string>,
@@ -2971,7 +2995,7 @@ function emitAbortedAssistantMessage(
 	config: AgentLoopConfig,
 	stream: EventStream<AgentEvent, AgentMessage[]>,
 	requestSignal: AbortSignal | undefined,
-): AssistantMessage {
+): Promise<AssistantMessage> {
 	const model = config.getModel?.() ?? config.model;
 	const errorMessage = abortReasonText(requestSignal);
 	const errorId =
@@ -3009,6 +3033,7 @@ function emitAbortedAssistantMessage(
 		retained.toolCallAbortMessages = toolCallAbortMessages;
 	}
 	const abortedMessage = snapshotAssistantMessage(retained);
+	await config.redactToolCalls?.(abortedMessage);
 	if (addedPartial) {
 		context.messages[context.messages.length - 1] = abortedMessage;
 	} else {

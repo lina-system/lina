@@ -9,11 +9,11 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
-import type { AgentEvent, AgentIdentity, AgentMessage, AgentTelemetryConfig } from "@oh-my-pi/pi-agent-core";
-import { AgentBusyError, extractIntent, recordHandoff, resolveTelemetry } from "@oh-my-pi/pi-agent-core";
-import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@oh-my-pi/pi-ai";
-import { SERVICE_TIER_FAMILIES } from "@oh-my-pi/pi-ai/types";
-import { isCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
+import type { AgentEvent, AgentIdentity, AgentMessage, AgentTelemetryConfig } from "@lina-engine/agent-core";
+import { AgentBusyError, extractIntent, recordHandoff, resolveTelemetry } from "@lina-engine/agent-core";
+import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@lina-engine/ai";
+import { SERVICE_TIER_FAMILIES } from "@lina-engine/ai/types";
+import { isCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
 import {
 	flattenLine,
 	isRecord,
@@ -24,8 +24,8 @@ import {
 	pushLoopPhase,
 	sanitizeText,
 	untilAborted,
-} from "@oh-my-pi/pi-utils";
-import { discoversFromDisk } from "@oh-my-pi/pi-utils/env";
+} from "@lina-engine/utils";
+import { discoversFromDisk } from "@lina-engine/utils/env";
 import {
 	ASYNC_JOB_MANAGER_SHUTDOWN_REASON,
 	AsyncJobError,
@@ -112,6 +112,7 @@ import {
 	resolveTaskEffortLevel,
 	type TaskEffort,
 	type ThinkingLevelCeiling,
+	toReasoningEffort,
 } from "../thinking/levels";
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ContextFileEntry, ToolSession } from "../tools";
@@ -159,6 +160,7 @@ import {
 	type StructuredSubagentOutput,
 	type StructuredSubagentSchemaMode,
 	type StructuredSubagentSchemaSource,
+	type TaskSize,
 	type TaskToolDetails,
 	type YieldItem,
 } from "./task-details";
@@ -476,6 +478,7 @@ export function collectIrcPeerRoster(
 
 /** Options for subagent execution */
 export interface ExecutorOptions {
+	size?: TaskSize;
 	cwd: string;
 	/** Cost gate of the parent session tree; the subagent's requests count toward it. */
 	costGate?: CostGateApi;
@@ -1492,6 +1495,7 @@ const MAX_YIELD_TOOL_ERRORS = 6;
 
 /** Inputs for the run monitor driving one subagent assignment. */
 interface RunMonitorArgs {
+	size?: TaskSize;
 	index: number;
 	id: string;
 	agent: Pick<AgentDefinition, "name" | "source">;
@@ -2164,7 +2168,14 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	};
 
 	const emitSubagentEvent = (event: AgentSessionEvent) => {
-		const payload = { id, event };
+		const payload = {
+			id,
+			event,
+			...(event.type === "message_end" && {
+				size: args.size,
+				reasoningEffort: toReasoningEffort(activeSession?.thinkingLevel) ?? "none",
+			}),
+		};
 		emitSubagentFrame(args.eventBus, args.subagentEventBus, TASK_SUBAGENT_EVENT_CHANNEL, payload);
 	};
 
@@ -5327,6 +5338,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		agent,
 		task,
 		assignment,
+		size: options.size,
 		description: options.description,
 		modelRegistry: options.modelRegistry,
 		settings,
@@ -5897,8 +5909,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 
 			monitor.setActiveSession(session);
 			if (hosted) {
-				session.agent.addBeforeModelCall(() => {
-					const stop = hosted.beforeRequest(id, session.agent);
+				session.agent.addBeforeModelCall(async (_context, signal) => {
+					const stop = await hosted.beforeRequest(id, session.agent, signal);
 					if (stop) hostStop = stop.reason;
 					return stop;
 				});

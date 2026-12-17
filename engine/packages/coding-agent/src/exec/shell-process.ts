@@ -9,8 +9,8 @@
  * `skill://` and `attachment://`. Every other scheme is missing there.
  */
 import * as fs from "node:fs/promises";
-import type { ToolTier } from "@oh-my-pi/pi-agent-core";
-import { SHELL_PROCESS_SELECTOR } from "@oh-my-pi/pi-utils";
+import type { ToolTier } from "@lina-engine/agent-core";
+import { SHELL_PROCESS_SELECTOR } from "@lina-engine/utils";
 import { getActiveSkills } from "../extensibility/skills";
 import { LocalProtocolHandler, resolveLocalRoot } from "../internal-urls/local-protocol";
 import { InternalUrlRouter } from "../internal-urls/router";
@@ -35,7 +35,7 @@ function mount(flags: string, url: string, host: string): string {
  * The script that mounts, in a shell process started for `context`'s session,
  * the host entries behind the URL paths it may open, from the sources the
  * scheme handlers read: the `local://` root, each skill's directory and
- * instruction file, and the attachments that exist now. `tier`
+ * instruction file, and the attachments with source files. `tier`
  * is what its command was approved at: `local://` is read-only when writing
  * it needs more.
  */
@@ -44,11 +44,16 @@ export async function shellMounts(context: ResolveContext, tier: ToolTier): Prom
 	const localOptions = LocalProtocolHandler.resolveOptions(context);
 	if (localOptions) {
 		const root = resolveLocalRoot(localOptions);
+		const artifacts = context.session?.getArtifactManager?.();
+		const maskedOnly = artifacts?.streams === false;
 		// The session scratch root always exists, like a mount point.
-		await fs.mkdir(root, { recursive: true });
+		const ensureRoot = () => fs.mkdir(root, { recursive: true });
+		if (artifacts) await artifacts.withWrite(ensureRoot);
+		else await ensureRoot();
 		const decision = InternalUrlRouter.instance().writeTier("local://", undefined, context.session);
 		const refused = typeof decision !== "string" && decision.policy === "deny";
-		const readOnly = refused || TIER_RANK[typeof decision === "string" ? decision : decision.tier] > TIER_RANK[tier];
+		const readOnly =
+			maskedOnly || refused || TIER_RANK[typeof decision === "string" ? decision : decision.tier] > TIER_RANK[tier];
 		script += mount(readOnly ? "-r " : "", "local://", root);
 	}
 	for (const skill of context.skills ?? getActiveSkills()) {
@@ -58,7 +63,7 @@ export async function shellMounts(context: ResolveContext, tier: ToolTier): Prom
 		script += mount("-r -e ", url, skill.filePath);
 	}
 	for (const attachment of context.session?.getImageAttachments?.() ?? []) {
-		script += mount("-r -e ", attachment.uri, attachment.sourcePath);
+		if (attachment.sourcePath) script += mount("-r -e ", attachment.uri, attachment.sourcePath);
 	}
 	return script;
 }

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import * as vcs from "@lina-engine/natives/vcs";
+import { TempDir } from "@lina-engine/utils";
 import { git } from "../helpers/ucodingagen14";
 
 describe("git show byte stream", () => {

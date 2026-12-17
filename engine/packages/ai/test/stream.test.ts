@@ -3,10 +3,10 @@ import { type ChildProcess, execSync, spawn } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { getEnvApiKey } from "@oh-my-pi/pi-ai/env-api-key";
-import { complete, stream } from "@oh-my-pi/pi-ai/stream";
+import { type } from "@lina-engine/schema";
+import { Effort } from "@lina-engine/ai";
+import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
+import { complete, stream } from "@lina-engine/ai/stream";
 import type {
 	Api,
 	AssistantMessage,
@@ -15,10 +15,10 @@ import type {
 	OptionsForApi,
 	Tool,
 	ToolResultMessage,
-} from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { $which } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { $which } from "@lina-engine/utils";
 import { removeWithRetries } from "../../utils/src/temp";
 import { withEnv } from "./helpers";
 import { e2eApiKey, resolveApiKey } from "./oauth";

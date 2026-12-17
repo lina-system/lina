@@ -51,18 +51,30 @@ macro_rules! srows {
 
 #[path = "memory_suite/agent_effort.rs"]
 mod agent_effort;
+#[path = "memory_suite/channel_readers.rs"]
+mod channel_readers;
+#[path = "memory_suite/channel_search.rs"]
+mod channel_search;
 #[path = "memory_suite/channels.rs"]
 mod channels;
 #[path = "memory_suite/data_report.rs"]
 mod data_report;
+#[path = "memory_suite/history.rs"]
+mod history;
+#[path = "memory_suite/learn.rs"]
+mod learn;
 #[path = "memory_suite/linking.rs"]
 mod linking;
 #[path = "memory_suite/migrate.rs"]
 mod migrate;
 #[path = "memory_suite/pages.rs"]
 mod pages;
+#[path = "memory_suite/routine_outputs.rs"]
+mod routine_outputs;
 #[path = "memory_suite/search.rs"]
 mod search;
+#[path = "memory_suite/search_forgotten.rs"]
+mod search_forgotten;
 #[path = "memory_suite/search_goals.rs"]
 mod search_goals;
 #[path = "memory_suite/secrets_check.rs"]
@@ -71,6 +83,8 @@ mod secrets_check;
 mod session_backfill;
 #[path = "memory_suite/session_lines.rs"]
 mod session_lines;
+#[path = "memory_suite/source_dates.rs"]
+mod source_dates;
 #[path = "memory_suite/storage_backup.rs"]
 mod storage_backup;
 #[path = "memory_suite/storage_check.rs"]
@@ -79,6 +93,8 @@ mod storage_check;
 mod store;
 #[path = "memory_suite/summaries.rs"]
 mod summaries;
+#[path = "memory_suite/extraction.rs"]
+mod turn_extraction;
 
 #[allow(dead_code)]
 mod helpers {

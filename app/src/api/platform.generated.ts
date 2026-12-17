@@ -36,6 +36,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/automations/{id}/mail-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description An owner device requests one mail count per scheduled period for the current routine revision. The server verifies the mailbox with a read. */
+        put: operations["declareMailCount"];
+        post?: never;
+        /** @description Stop counting and filling missed periods for the bound mailbox. The routine remains scheduled. */
+        delete: operations["releaseMailCount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/automations/{id}/pause": {
         parameters: {
             query?: never;
@@ -84,6 +102,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/channels/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages. */
+        get: operations["getChannelCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes. */
+        post: operations["ingestChannelPass"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Receive one item from the owner, an agent, or an outside notice into the unified intake pipeline. */
+        post: operations["submitIntake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List recent intake decisions and their one-line timeline records. */
+        get: operations["listIntakeDecisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models/state": {
         parameters: {
             query?: never;
@@ -110,6 +196,73 @@ export interface paths {
         get: operations["getDevices"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists. */
+        patch: operations["updateNode"];
+        trace?: never;
+    };
+    "/nodes/{name}/codex-device-sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["startCodexDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can probe a node. The node runs one pinned check on its next poll, with no conversation and no model, and the call waits up to one lease for its report. A pass sets the node's provenAt; a failed or timed-out probe clears it and leaves the node's runs and token as they were. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found, and a node that has not joined returns 409 node_not_joined. */
+        post: operations["probeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found. */
+        post: operations["removeNode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -148,6 +301,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{name}/sign-in/{ask}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account. */
+        post: operations["cancelDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/sign-in/{ask}/prompt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Only the initiating owner device can read this uncached prompt while the request is active. */
+        get: operations["codexDevicePrompt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/invites": {
         parameters: {
             query?: never;
@@ -157,7 +344,59 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists. */
         post: operations["inviteNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/badge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        get: operations["getOutgoingBadge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/released": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List outgoing notifications released by the single dispatcher for channel bridges. */
+        get: operations["listReleasedOutgoing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        post: operations["markOutgoingSeen"];
         delete?: never;
         options?: never;
         head?: never;
@@ -244,6 +483,24 @@ export interface paths {
         patch: operations["patchWorkSettings"];
         trace?: never;
     };
+    "/settings/dnd": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the single do-not-disturb state shared by every notification channel. */
+        get: operations["getDnd"];
+        /** @description Update the single do-not-disturb state and append one settings event on change. */
+        put: operations["putDnd"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/history": {
         parameters: {
             query?: never;
@@ -290,6 +547,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/settings/models/uses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
+        get: operations["getModelUses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
+        patch: operations["patchModelUses"];
         trace?: never;
     };
     "/settings/rollback": {
@@ -372,6 +647,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/usage/cache-breaks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The prompt-cache breaks of one local day of the person, every agent's read in that agent's own scope. A break is proven only from gateway-reported cache counts and prefix attribution; a request without them counts in insufficientCalls, never as a break or a zero. */
+        get: operations["getCacheBreaks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -401,18 +693,31 @@ export interface components {
             fires: {
                 at: number;
                 missed: number;
+                /**
+                 * @description The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
+                 * @enum {string}
+                 */
+                outcome?: "quiet" | "failed" | "skipped_by_check";
+                /** @description The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes. */
+                reason?: string;
                 slot: number;
-                /** Format: uuid */
-                turn: string;
+                /**
+                 * Format: uuid
+                 * @description The turn this fire started. Omitted when the fire started no turn.
+                 */
+                turn?: string;
             }[];
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "routine";
+            kind: "routine" | "monitor";
             name: string;
             next_run: number | null;
+            /** Format: int64 */
+            revision: number;
             /** @enum {string} */
             state: "on" | "off";
+            /** @description Cron and time zone for a routine, or the condition checked by a monitor. */
             when: string;
         };
         By: {
@@ -421,6 +726,73 @@ export interface components {
             kind: "cli" | "app" | "outside" | "rollback";
             principal: string;
         } | null;
+        CacheBreak: {
+            agent: string;
+            /**
+             * Format: date-time
+             * @description When the turn's first rewriting request was sent.
+             */
+            at: string;
+            /** @description The model call rows of the turn that rewrote the prefix. */
+            calls: number[];
+            /** @enum {string} */
+            cause: "compaction" | "memory_reinjection" | "restart" | "expiry_after_gap" | "model_switch" | "provider_switch" | "other";
+            /** Format: uuid */
+            conversation: string;
+            /**
+             * @description Set only when cause is other.
+             * @enum {string|null}
+             */
+            detail: "frozen_plugin_section_restore_failed" | "unknown" | null;
+            /** @enum {string} */
+            purpose: "turn" | "goal_turn";
+            /** @description Rewritten tokens times the reported write price. Null when a request reported no price. */
+            rewriteMicroUsd: number | null;
+            rewriteTokens: number;
+            /** Format: uuid */
+            turn: string;
+        };
+        CacheBreaksView: {
+            at: number;
+            /** @description In time order. */
+            breaks: components["schemas"]["CacheBreak"][];
+            /** Format: date */
+            date: string;
+            /** @description Requests of the day whose reported usage could not decide whether the prefix was rewritten. */
+            insufficientCalls: number;
+            /** @description The summed rewrite cost of the breaks with a reported write price */
+            knownMicroUsd: number;
+            /** @description Breaks whose rewrite has no reported write price. */
+            unpricedBreaks: number;
+            version: number;
+            zone: string;
+        };
+        CalendarCoverage: {
+            /** @description Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number;
+                before: number;
+                /** @enum {string} */
+                kind: "unknown_history";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /**
+             * @description A failed read can retain the previous verified progress for the same calendar.
+             * @enum {string}
+             */
+            status: "read" | "failed";
+        };
+        CalendarReader: {
+            /** @description Explicit calendar ID. The primary alias can change after sign-in. */
+            account: string;
+            field?: string;
+            item: string;
+        };
         Change: {
             from: unknown;
             path: string;
@@ -439,7 +811,7 @@ export interface components {
              * @description Change stream event source.
              * @enum {string}
              */
-            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents";
+            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents" | "outgoing" | "intake";
         };
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
         ChangeResync: {
@@ -447,12 +819,80 @@ export interface components {
             /** @enum {boolean} */
             resync: true;
         };
+        ChannelAttachment: {
+            kind: string;
+            name: string;
+        };
+        ChannelCoverage: {
+            channels: {
+                calendar?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["CalendarCoverage"];
+                mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
+            };
+        };
+        ChannelIntakeFailed: {
+            at: string;
+            channel: string;
+            code: string;
+            machine: string;
+            /** @enum {string} */
+            status: "failed";
+        };
+        ChannelIntakeFailedResult: {
+            channel: string;
+            code: string;
+            machine: string;
+            /** @enum {string} */
+            status: "failed";
+        };
+        ChannelIntakeOk: {
+            at: string;
+            channel: string;
+            machine: string;
+            messages?: components["schemas"]["ChannelMessageInput"][];
+            /** @enum {string} */
+            status: "ok";
+        };
+        ChannelIntakeOkResult: {
+            channel: string;
+            machine: string;
+            read: number;
+            /** @enum {string} */
+            status: "ok";
+            wrote: number;
+        };
+        ChannelIntakeRequest: components["schemas"]["ChannelIntakeOk"] | components["schemas"]["ChannelIntakeFailed"];
+        ChannelIntakeResult: components["schemas"]["ChannelIntakeOkResult"] | components["schemas"]["ChannelIntakeFailedResult"];
+        ChannelMessageInput: {
+            account: string;
+            attachments?: components["schemas"]["ChannelAttachment"][] | null;
+            channel: string;
+            id: string;
+            room: string;
+            room_name?: string | null;
+            sender: string;
+            sender_mail?: string | null;
+            sender_name?: string | null;
+            sender_phone?: string | null;
+            text: string;
+            ts: string;
+        };
+        ChannelReader: {
+            field?: string;
+            item: string;
+        };
         CloseMessage: {
             tag: string;
             /** @enum {string} */
             type: "close";
             /** @enum {integer} */
             v: 1;
+        };
+        CodexDevicePrompt: {
+            code: string | null;
+        };
+        CodexDeviceRequest: {
+            /** Format: uuid */
+            ask: string;
         };
         CoreError: {
             error: {
@@ -525,6 +965,34 @@ export interface components {
             /** @enum {string} */
             state: "started";
         };
+        DiscordReader: {
+            account: string;
+            field?: string;
+            item: string;
+        };
+        DndState: {
+            daily_end?: string | null;
+            daily_start?: string | null;
+            enabled?: boolean;
+            /** Format: date-time */
+            override_until_next_window?: string | null;
+            /** Format: date-time */
+            until?: string | null;
+            zone?: string | null;
+        };
+        DndStatus: {
+            active: boolean;
+            daily_end?: string;
+            daily_start?: string;
+            enabled: boolean;
+            /** Format: date-time */
+            ends_at?: string;
+            /** Format: date-time */
+            override_until_next_window?: string;
+            /** Format: date-time */
+            until?: string;
+            zone?: string;
+        };
         Error: {
             error: {
                 code: string;
@@ -536,6 +1004,141 @@ export interface components {
             at: number;
             revisions: components["schemas"]["AuditLine"][];
             version: number;
+        };
+        IntakeDecision: {
+            /** @enum {string} */
+            accept_mode: "off" | "observe" | "auto";
+            agent: string;
+            assigned_agent: string | null;
+            created_at: number;
+            decided_by: string;
+            /** Format: uuid */
+            decision_id: string;
+            deduplicated: boolean;
+            /** Format: uuid */
+            linked_goal_id: string | null;
+            placement: string | null;
+            reason: string;
+            request_key: string;
+            /** @enum {string} */
+            route: "new_goal" | "attach_goal" | "owner_todo" | "idea" | "aside" | "pass" | "observe" | "routine_proposal";
+            sender: string;
+            session_payload: string | null;
+            /** @enum {string} */
+            source: "owner" | "agent" | "outside";
+            source_id: string | null;
+            /** @enum {string} */
+            speaker_kind: "owner" | "agent" | "outside";
+            /** Format: uuid */
+            target_id: string | null;
+            target_kind: string | null;
+            thread_key: string | null;
+            timeline_line: string;
+            work_kind: string | null;
+            work_kit: string | null;
+            /** @enum {string|null} */
+            work_size: "S" | "M" | "L" | null;
+            /** @enum {string|null} */
+            would_route: "new_goal" | "attach_goal" | "owner_todo" | "idea" | "aside" | "pass" | "observe" | "routine_proposal" | null;
+        };
+        IntakeDecisionList: {
+            decisions: components["schemas"]["IntakeDecision"][];
+        };
+        IntakeOutsideNotice: {
+            channel?: string | null;
+            is_bot?: boolean;
+            source_id: string;
+            thread_key?: string | null;
+            what: string;
+            /** Format: date-time */
+            when: string;
+            who: string;
+        };
+        IntakeRequest: {
+            agent: string;
+            is_bot?: boolean;
+            kind?: string | null;
+            outside?: components["schemas"]["IntakeOutsideNotice"];
+            /** Format: uuid */
+            reply_to?: string | null;
+            request_key: string;
+            sender?: string;
+            /** @enum {string|null} */
+            size?: "S" | "M" | "L" | null;
+            /** @enum {string} */
+            source: "owner" | "agent" | "outside";
+            text?: string;
+            thread_key?: string | null;
+        };
+        IntakeSettings: {
+            accept_mode?: {
+                /** @enum {string} */
+                agent?: "off" | "observe" | "auto";
+                /** @enum {string} */
+                outside?: "off" | "observe" | "auto";
+                /** @enum {string} */
+                owner?: "off" | "observe" | "auto";
+            };
+            kit_rules?: {
+                keyword?: string;
+                kind?: string;
+                name: string;
+                /** @enum {string} */
+                size?: "S" | "M" | "L";
+                work_kit: string;
+            }[];
+            model?: string;
+            model_enabled?: boolean;
+            outside_rules?: {
+                channel?: string;
+                contains?: string;
+                enabled?: boolean;
+                kind?: string;
+                name: string;
+                /** @enum {string} */
+                route: "new_goal" | "attach_goal" | "owner_todo" | "idea" | "aside" | "pass" | "observe" | "routine_proposal";
+                sender?: string;
+                /** @enum {string} */
+                size?: "S" | "M" | "L";
+                /** @enum {string} */
+                strength?: "explicit" | "inferred";
+                version: string;
+            }[];
+            /** @enum {string} */
+            reasoning_effort?: "none" | "low" | "medium" | "high" | "xhigh";
+            todo_domain_rules?: {
+                agent: string;
+                domain: string;
+                keywords: string[];
+            }[];
+        };
+        MailCountDeclaration: {
+            account: string;
+            /** Format: int64 */
+            revision: number;
+        };
+        MailCoverage: {
+            /** @description Upper bound of the last completed mailbox scan in Unix seconds. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number | null;
+                before: number;
+                count: number;
+                /** @enum {string} */
+                kind: "unavailable";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /** @enum {string} */
+            status: "read";
+        };
+        MailReader: {
+            field?: string;
+            item: string;
+            shared_mailboxes?: string[];
         };
         Model: {
             accounts: number;
@@ -554,6 +1157,12 @@ export interface components {
             usable: boolean;
             warning: string | null;
         };
+        /** @description A null goal follows the agent defaults. A null subagent size follows the active session. */
+        ModelChoice: {
+            model: string;
+            /** @enum {string} */
+            reasoning_effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+        } | null;
         /** @enum {string} */
         ModelState: "ok" | "off" | "out_of_quota" | "no_account" | "unknown";
         ModelsView: {
@@ -570,10 +1179,60 @@ export interface components {
             version: number;
             warnings: string[];
         };
+        ModelUsesPatch: {
+            goal?: components["schemas"]["ModelChoice"];
+            subagent?: {
+                L?: components["schemas"]["ModelChoice"];
+                M?: components["schemas"]["ModelChoice"];
+                S?: components["schemas"]["ModelChoice"];
+            };
+        };
+        ModelUsesView: {
+            at: number;
+            uses: {
+                readonly embedding: {
+                    model: string;
+                };
+                goal: components["schemas"]["ModelChoice"];
+                subagent: components["schemas"]["SubagentModels"];
+            };
+            version: number;
+            writable: boolean;
+        };
+        NodeChange: {
+            /** @enum {string} */
+            action: "removed";
+            recovered_runs: number;
+        } | {
+            /** @enum {string} */
+            action: "renewed";
+            invite: components["schemas"]["NodeInvite"];
+            recovered_runs: number;
+        };
+        NodeDetails: {
+            keeper: string;
+            name: string;
+            os_only: boolean;
+        };
         NodeInvite: {
             code: string;
             expires_in: number;
             name: string;
+        };
+        NodeProbe: {
+            elapsed_ms: number;
+            proven_at: number | null;
+            /** @enum {string} */
+            result: "passed";
+        } | {
+            elapsed_ms: number;
+            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout. */
+            reason: string;
+            /** @enum {string} */
+            result: "failed";
+        } | {
+            /** @enum {string} */
+            result: "timed_out";
         };
         NodesView: {
             at: number;
@@ -581,13 +1240,59 @@ export interface components {
             /** @enum {integer} */
             version: 1;
         };
+        NodeUpdate: {
+            keeper?: string;
+            name: string;
+            os_only?: boolean;
+        } | {
+            keeper: string;
+            os_only?: boolean;
+        } | {
+            os_only: boolean;
+        };
+        OutgoingAttention: {
+            options: string[];
+            question: string;
+            recommended: string;
+        };
+        OutgoingBadge: {
+            count: number;
+        };
+        OutgoingRow: {
+            agent: string;
+            attention?: components["schemas"]["OutgoingAttention"];
+            body: string;
+            /** @enum {string} */
+            class: "now" | "later" | "listed";
+            /** Format: date-time */
+            deliver_after_rfc3339?: string;
+            /** @enum {string} */
+            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_tag?: string | null;
+            /** Format: date-time */
+            due_at_rfc3339?: string;
+            /** Format: uuid */
+            id: string;
+            item_id?: string | null;
+            item_kind?: string | null;
+            /** @enum {string} */
+            kind: "question" | "approval" | "hand_over" | "goal_end" | "monitor" | "follow_up" | "report" | "notice" | "reach_out" | "risk";
+            once_key?: string | null;
+            /** @enum {string} */
+            purpose: "acknowledgement" | "answer" | "result" | "attention";
+            /** Format: date-time */
+            sent_at_rfc3339?: string;
+            /** @enum {string} */
+            state: "pending" | "sent" | "held" | "dropped";
+            title: string;
+        };
         PathError: {
             message: string;
             path: string;
         };
         PurposeUsage: components["schemas"]["UsageSums"] & {
             /** @enum {string} */
-            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe";
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge";
         };
         PushKey: {
             enabled: boolean;
@@ -639,6 +1344,8 @@ export interface components {
                 busy: boolean;
                 index: number;
                 memory: number;
+                /** @enum {string} */
+                vendor?: "nvidia" | "amd" | "apple";
             }[];
             joined: boolean;
             keeper: string;
@@ -646,6 +1353,10 @@ export interface components {
             name: string;
             /** @enum {string|null} */
             os: "linux" | "macos" | null;
+            /** @description When true, the node accepts only tasks whose joined needs explicitly require its OS. */
+            osOnly: boolean;
+            /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
+            provenAt: number | null;
             running: number;
             seenAt: number | null;
             steady: boolean | null;
@@ -657,14 +1368,27 @@ export interface components {
                     since: number;
                     tail: string;
                 } | null;
+                /** @description The last sign-in failed and the node no longer reports the tool. This row is for display only. */
+                missing?: boolean;
                 name: string;
+                /** @description Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired. */
                 signIn: string | null;
+                /** @description True only for a session confirmed by the tool status command. */
+                signInChecked?: boolean;
                 signingIn: boolean;
+                /**
+                 * Format: uuid
+                 * @description Pending request that the owner may cancel.
+                 */
+                signInRequest?: string;
                 /** @enum {string} */
                 state: "passing" | "failing";
             }[];
             unconfined: string[];
             userSetup: string[];
+        };
+        ReleasedOutgoingView: {
+            released: components["schemas"]["OutgoingRow"][];
         };
         RemoveRequest: {
             endpoint: string;
@@ -718,7 +1442,29 @@ export interface components {
             on?: boolean;
             type?: string;
         };
+        SeenRequest: {
+            item_id: string;
+            item_kind: string;
+        };
+        SeenResult: {
+            dropped: number;
+            /** @enum {boolean} */
+            ok: true;
+        };
         Settings: {
+            /** @description One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set. */
+            cache_break_alert?: {
+                /** @default false */
+                enabled: boolean;
+                /** @default 16000 */
+                threshold_micro_usd: number;
+            };
+            channel_readers?: {
+                calendar?: components["schemas"]["CalendarReader"];
+                discord?: components["schemas"]["DiscordReader"];
+                mail?: components["schemas"]["MailReader"];
+                slack?: components["schemas"]["ChannelReader"];
+            };
             channels?: {
                 [key: string]: boolean;
             };
@@ -726,6 +1472,13 @@ export interface components {
                 nodes?: {
                     [key: string]: components["schemas"]["Device"];
                 };
+            };
+            dnd?: components["schemas"]["DndState"];
+            intake?: components["schemas"]["IntakeSettings"];
+            /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
+            model_uses?: {
+                goal?: components["schemas"]["ModelChoice"];
+                subagent?: components["schemas"]["SubagentModels"];
             };
             todos?: {
                 ceiling?: number;
@@ -783,9 +1536,13 @@ export interface components {
         };
         ShowMessage: {
             at: number;
+            badge?: number;
             body: string;
             /** @enum {string} */
+            interruptionLevel?: "time-sensitive" | "active" | "passive" | "none";
+            /** @enum {string} */
             kind: "ask" | "reply" | "blocked" | "question";
+            navigate: string;
             recommend?: string;
             tag: string;
             target: string;
@@ -817,8 +1574,17 @@ export interface components {
             at: number;
             checks: components["schemas"]["StatusCheck"][];
             core_version: string;
+            engines: {
+                running: number;
+                waiting: number;
+            };
             /** @enum {integer} */
             version: 1;
+        };
+        SubagentModels: {
+            L?: components["schemas"]["ModelChoice"];
+            M?: components["schemas"]["ModelChoice"];
+            S?: components["schemas"]["ModelChoice"];
         };
         SubscriptionRequest: {
             endpoint: string;
@@ -833,6 +1599,11 @@ export interface components {
             id: string;
             /** @enum {boolean} */
             ok: true;
+        };
+        /** @description No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds. */
+        UnverifiedChannel: {
+            /** @enum {string} */
+            status: "uncollected" | "unknown" | "failed";
         };
         UsageCounts: {
             month: number;
@@ -1009,6 +1780,66 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
         };
     };
+    declareMailCount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailCountDeclaration"];
+            };
+        };
+        responses: {
+            /** @description The current binding is active. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    releaseMailCount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailCountDeclaration"];
+            };
+        };
+        responses: {
+            /** @description The specified declaration has been released. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     pauseAutomation: {
         parameters: {
             query?: never;
@@ -1084,6 +1915,111 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
         };
     };
+    getChannelCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current reader status and any verified progress. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelCoverage"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    ingestChannelPass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelIntakeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelIntakeResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    submitIntake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntakeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeDecision"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["CoreRefused"];
+            409: components["responses"]["CoreRefused"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    listIntakeDecisions: {
+        parameters: {
+            query?: {
+                agent?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeDecisionList"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getModelsState: {
         parameters: {
             query?: never;
@@ -1140,6 +2076,123 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    updateNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDetails"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    startCodexDeviceSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodexDeviceRequest"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    probeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeProbe"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    removeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @default false */
+                    renew?: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -1210,6 +2263,59 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    cancelDeviceSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ask: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    codexDevicePrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ask: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodexDevicePrompt"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     inviteNode: {
         parameters: {
             query?: never;
@@ -1238,6 +2344,80 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getOutgoingBadge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutgoingBadge"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    listReleasedOutgoing: {
+        parameters: {
+            query?: {
+                after?: string;
+                after_id?: string;
+                agent?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasedOutgoingView"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    markOutgoingSeen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeenRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeenResult"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
         };
     };
     getPushKey: {
@@ -1462,6 +2642,54 @@ export interface operations {
             500: components["responses"]["StoreError"];
         };
     };
+    getDnd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DndStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    putDnd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DndState"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DndStatus"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["InvalidSettings"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getWorkSettingsHistory: {
         parameters: {
             query?: {
@@ -1538,6 +2766,61 @@ export interface operations {
             };
             401: components["responses"]["NotOwnerDevice"];
             500: components["responses"]["NotOwnerDevice"];
+        };
+    };
+    getModelUses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelUsesView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    patchModelUses: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "goal": {
+                 *         "model": "model-b",
+                 *         "reasoning_effort": "high"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ModelUsesPatch"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Written"];
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            412: components["responses"]["Stale"];
+            422: components["responses"]["InvalidSettings"];
+            428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["StoreError"];
         };
     };
     rollbackWorkSettings: {
@@ -1674,6 +2957,40 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+        };
+    };
+    getCacheBreaks: {
+        parameters: {
+            query?: {
+                /** @description The local day, YYYY-MM-DD, in the person's time zone. Defaults to today. */
+                date?: string;
+            };
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheBreaksView"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
         };
     };
 }

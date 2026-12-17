@@ -1,7 +1,7 @@
-import type { AgentOptions, AgentTelemetryConfig, AgentTool, AgentToolContext } from "@oh-my-pi/pi-agent-core";
+import type { AgentOptions, AgentTelemetryConfig, AgentTool, AgentToolContext } from "@lina-engine/agent-core";
 import type { ToolConversationState } from "./tool-state";
-import type { FetchImpl, ImageContent, Message, Model, ServiceTierByFamily, ToolChoice } from "@oh-my-pi/pi-ai";
-import { logger } from "@oh-my-pi/pi-utils";
+import type { FetchImpl, ImageContent, Message, Model, ServiceTierByFamily, ToolChoice } from "@lina-engine/ai";
+import { logger } from "@lina-engine/utils";
 import type { NamedSecretEntry } from "../secrets/obfuscator";
 import type { AsyncJobManagerApi } from "../async/job-manager";
 import type { NotifyBatch } from "../async/notify";
@@ -81,8 +81,8 @@ export type ImageAttachmentEntry = {
 	label: string;
 	uri: string;
 	image: ImageContent;
-	/** Existing content-addressed file path containing the original image bytes. */
-	sourcePath: string;
+	/** Absent when the session holds the image only in memory. */
+	sourcePath?: string;
 };
 
 /**
@@ -122,6 +122,7 @@ export interface FileChangeReport {
 
 /** Session context for tool factories */
 export interface ToolSession {
+	onCommandStarted?: ((call: string, until: number | null) => void) | undefined;
 	/** Current working directory */
 	cwd: string;
 	/** Cost gate of the session tree, forwarded to subagents. */

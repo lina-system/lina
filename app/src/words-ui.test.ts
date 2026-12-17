@@ -10,7 +10,7 @@ import { bindKeyboardInset, type InsetHost } from "./keyboard-inset";
 import { talkError } from "./screens/talk";
 import { writeError } from "./screens/write-error";
 import { REDUCED_MOTION, slideMotion, type MotionHost } from "./stack-motion";
-import { BACK_PX, EDGE_PX, isStandalone, stackBusy, swipeBack } from "./swipe-back";
+import { isStandalone, stackBusy, swipeBack } from "./swipe-back";
 import { containsText } from "./text-match";
 import { ago, clockAt, dateClock, duration, until } from "./time";
 import * as words from "./words";
@@ -65,6 +65,10 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
     const lines = [...strings(shown), ...[30, 59 * 60, 3 * 3600, 2 * 86400].flatMap((s) => [duration(s), ago(s), until(s)])];
     expect(lines.length).toBeGreaterThan(300);
     expect([...new Set(lines.filter((line) => BANNED.some((w) => (typeof w === "string" ? line.includes(w) : w.test(line)))))]).toEqual([]);
+    const states = ["planned", "in_progress", "waiting", "stopped", "done"] as const;
+    const labels = states.flatMap((state) => Object.keys(words.REASON_WORD).map((reason) => words.stateLabel(state, reason)));
+    const work = strings([words.STATE_WORD, words.READING_WORD, words.RUN_STATE_WORD, words.DETAIL_WORD, words.NOW_WORD, words.STOP_WORD, words.STEP_WORD, words.STEP_DONE_WORD]);
+    expect([...work, ...labels].filter((line) => /(?:할게요|했어요|드려요|드릴게요|할까요|있어요|해요|했어|할게|할까|합니다|했습니다)[.!?]?$/.test(line))).toEqual([]);
     expect(words.STOP_WORD.why.gate).toBe("승인 필요");
     expect([duration(30), duration(12 * 60), duration(3 * 3600 + 5), duration(2 * 86400)]).toEqual(["1분 전 시작", "12분 전 시작", "3시간 전 시작", "2일 전 시작"]);
 
@@ -109,20 +113,20 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
     };
     const hueGap = (a: Rgba, b: Rgba) => { const g = Math.abs(hue(a) - hue(b)); return Math.min(g, 360 - g); };
     const dist = (a: Rgba, b: Rgba) => { const [la, lb] = [lab(a), lab(b)]; return Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]); };
-    const WHITE: Rgba = [255, 255, 255, 1];
 
     for (const [block, page] of [[light, "#ffffff"], [dark, "#000000"]] as const) {
       for (const s of ["bg", "bg-2", "sidebar", "bar"]) expect(cr(parseCol(token(block, "label-2")), over(parseCol(token(block, s)), parseCol(page)))).toBeGreaterThanOrEqual(4.5);
       expect(cr(parseCol(token(block, "label-2")), over(parseCol(token(block, "fill")), over(parseCol(token(block, "sidebar")), parseCol(token(block, "bg")))))).toBeGreaterThanOrEqual(4.5);
-      expect(cr(WHITE, parseCol(scheme(block, "red-fill")))).toBeGreaterThanOrEqual(4.5);
+      const onFill = parseCol(scheme(block, "on-fill"));
+      expect(cr(onFill, parseCol(scheme(block, "red-fill")))).toBeGreaterThanOrEqual(4.5);
       expect(hueGap(parseCol(scheme(block, "red-fill")), parseCol(scheme(block, "red")))).toBeLessThanOrEqual(5);
       const accentFill = parseCol(scheme(block, "accent-fill"));
-      expect(cr(WHITE, accentFill)).toBeGreaterThanOrEqual(4.5);
+      expect(cr(parseCol(scheme(block, "on-accent")), accentFill)).toBeGreaterThanOrEqual(4.5);
       expect(hueGap(accentFill, parseCol(scheme(block, "accent")))).toBeLessThanOrEqual(5);
       const states = [scheme(block, "accent"), scheme(block, "red"), scheme(block, "orange"), "#34c759"].map(parseCol);
       for (let i = 0; i < 6; i++) {
         const col = parseCol(scheme(block, `agent-${i}`));
-        expect(cr(WHITE, col)).toBeGreaterThanOrEqual(4.5);
+        expect(cr(onFill, col)).toBeGreaterThanOrEqual(4.5);
         for (const st of states) { expect(dist(col, st)).toBeGreaterThanOrEqual(30); expect(hueGap(col, st)).toBeGreaterThanOrEqual(30); }
       }
     }
@@ -135,7 +139,6 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
     for (const s of ["bg", "bg-2"]) expect(cr(parseCol(token(dark, "accent")), over(parseCol(token(dark, s)), parseCol("#000000")))).toBeGreaterThanOrEqual(4.5);
     expect(cr(parseCol(scheme(dark, "on-accent")), parseCol(token(dark, "accent-fill")))).toBeGreaterThanOrEqual(4.5);
     for (const p of ["bg", "bg-2"]) expect(cr(parseCol(token(dark, "red-text")), over(parseCol(token(dark, "sidebar")), over(parseCol(token(dark, p)), parseCol("#000000"))))).toBeGreaterThanOrEqual(4.5);
-    expect(token(light, "red-text")).toBe(token(light, "red"));
   });
 });
 
@@ -160,19 +163,19 @@ describe("time, text matching, swipe-back, motion and keyboard inset", () => {
       const onBack = vi.fn();
       const sw = swipeBack({ standalone: () => opts.standalone ?? true, atRoot: () => opts.atRoot ?? false, busy: () => opts.busy ?? false, onBack });
       const drag = (from: { x: number; y: number }, to: { x: number; y: number }) => {
-        sw.start(from);
-        for (let s = 1; s <= 5; s += 1) sw.move({ x: from.x + ((to.x - from.x) * s) / 5, y: from.y + ((to.y - from.y) * s) / 5 });
-        return sw.end(to);
+        sw.start({ clientX: from.x, clientY: from.y, timeStamp: 0 }, 390);
+        for (let s = 1; s <= 5; s += 1) sw.move({ clientX: from.x + ((to.x - from.x) * s) / 5, clientY: from.y + ((to.y - from.y) * s) / 5, timeStamp: s * 100 });
+        return sw.end({ clientX: to.x, clientY: to.y, timeStamp: 510 });
       };
       return { onBack, drag };
     };
     const rOk = rec();
-    expect(rOk.drag({ x: 4, y: 300 }, { x: 4 + BACK_PX + 10, y: 310 })).toBe(true);
+    expect(rOk.drag({ x: 4, y: 300 }, { x: 4 + 156, y: 310 })).toBe(true);
     expect(rOk.onBack).toHaveBeenCalledTimes(1);
     expect([
-      rec().drag({ x: EDGE_PX + 1, y: 300 }, { x: EDGE_PX + 200, y: 300 }),
-      rec().drag({ x: 4, y: 300 }, { x: 4 + BACK_PX - 1, y: 300 }),
-      rec().drag({ x: 4, y: 100 }, { x: 4 + BACK_PX + 20, y: 500 }),
+      rec().drag({ x: 33, y: 300 }, { x: 233, y: 300 }),
+      rec().drag({ x: 4, y: 300 }, { x: 4 + 155, y: 300 }),
+      rec().drag({ x: 4, y: 100 }, { x: 4 + 176, y: 500 }),
       rec({ standalone: false }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
       rec({ atRoot: true }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
       rec({ busy: true }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),

@@ -125,6 +125,37 @@ async fn a_message_told_to_a_goal_carries_its_forwarded_text_as_outside_data() {
 }
 
 #[tokio::test]
+async fn a_message_told_to_a_goal_carries_its_pasted_text_as_outside_data() {
+    let (db, s) = store("goal_told_pasted").await;
+    let (goal, _, _) = one_task(&s).await;
+    let m = keyed(vec![
+        ("app", goal_tell(goal)),
+        ("app", text("Passed on.")),
+        ("goal", text("Read.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+
+    let parts = json!([
+        {"type": "text", "text": OAK},
+        {"type": "pasted", "text": "Vendor quote: $500", "source": "clipboard"},
+    ]);
+    talk_parts(&core, "alpha", parts).await;
+    wait_asked(&m, "goal", 1).await;
+    let q = "SELECT message_id FROM talk.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
+    let said_id: i64 = sq1(&s, "alpha", q, &[&OAK]).await;
+    let woken = wake_msg(&m, 0);
+    let (_, told) = woken
+        .split_once("The person said about this goal:\n")
+        .unwrap_or_else(|| panic!("{woken}"));
+    let own = format!("- message {said_id}: {OAK}\n<external-data>\n");
+    assert!(told.starts_with(&own), "{woken}");
+    let quoted =
+        "source: pasted | date: unknown | from: clipboard\n> Vendor quote: $500\n</external-data>";
+    assert!(told.contains(quoted), "{woken}");
+}
+
+#[tokio::test]
 async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
     let (db, s) = store("goal_decision_told").await;
     let (goal, conv, _) = one_task(&s).await;
@@ -179,4 +210,72 @@ async fn a_goals_conversation_refuses_own() {
     assert!(content(&refusal).contains(own_e), "{refusal}");
     assert!(todos(&s).await.is_empty());
     wait_settled(&s, conv).await;
+}
+
+#[tokio::test]
+async fn the_write_card_and_the_owners_decision_name_the_same_node_and_page() {
+    let (db, s) = store("goal_write_page").await;
+    let (goal, conv, task) = one_task(&s).await;
+    let (node, token) = invite_join(&s, "page-node").await;
+    let target = "/synthetic/site/page.txt";
+    let write = json!({"node": "page-node", "target": target});
+    let ask = json!({"task": 1, "what": "Publish the page", "why": "The site needs the update.", "write": write});
+    let m = keyed(vec![
+        ("goal", call("todo_open", ask)),
+        ("goal", text("Waiting for approval.")),
+        ("goal", text("Received the answer.")),
+    ]);
+    let core = owner_core(&db, &m, "page-approval", true);
+    Runner::new(&core, &token).take_exit(PAGE_BLOCKED).await;
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+    assert!(digest(&m, 0).contains(target));
+    let [(todo, title)] = <[_; 1]>::try_from(todos(&s).await).unwrap();
+    assert_contains_all(&title, &["page-node", target]);
+    let card: Value = q1(
+        &s,
+        "SELECT approval FROM goals.todos WHERE todo_id = $1 AND task_id = $2",
+        &[&todo, &task.0],
+    )
+    .await;
+    assert_eq!(
+        card["data"]["write"],
+        json!({"node":"page-node", "target": target, "task": 1})
+    );
+    let granted = "SELECT granted_at IS NOT NULL FROM permissions.write_grants WHERE todo_id = $1 AND node_id = $2 AND target = $3";
+    assert!(!q1::<bool>(&s, granted, &[&todo, &node.0, &target]).await);
+    let (status, body) = post_json(
+        &core,
+        &format!("/goals/items/{todo}/answer"),
+        Some(&json!({"option":"approve"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(q1::<bool>(&s, granted, &[&todo, &node.0, &target]).await);
+    let sentence: String = q1(&s, "SELECT sentence FROM goals.decisions WHERE goal_id = $1 AND todo_id = $2 AND origin = 'person'", &[&goal.0, &todo]).await;
+    assert_contains_all(&sentence, &["page-node", target]);
+}
+
+const PAGE_BLOCKED: &str = "result: blocked\nstands: The outside write was refused.\nnext: Ask for approval.\n\nProposal: write /synthetic/site/page.txt on page-node.";
+
+#[tokio::test]
+async fn a_blocked_write_report_alone_does_not_grant_permission() {
+    let (db, s) = store("goal_page_report").await;
+    let (_, conv, task) = one_task(&s).await;
+    let (_, token) = invite_join(&s, "page-node").await;
+    let m = keyed(vec![("goal", text("The write needs approval."))]);
+    let core = driver(&db, &m);
+    Runner::new(&core, &token).take_exit(PAGE_BLOCKED).await;
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    assert!(digest(&m, 0).contains("/synthetic/site/page.txt"));
+    let count: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND approval IS NOT NULL",
+        &[&task.0],
+    )
+    .await;
+    eprintln!("approval cards after a blocked report without a tool call: {count}");
+    assert!(!q1::<bool>(&s, "SELECT EXISTS (SELECT FROM permissions.write_grants WHERE task_id = $1 AND granted_at IS NOT NULL)", &[&task.0]).await);
 }

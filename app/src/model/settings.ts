@@ -2,7 +2,7 @@ import type { AgentCard, MachineTool, NodeInvite, NodesView, RecordNode, Setting
 import { ago } from "../time";
 import { serviceName, SEP, W } from "../words";
 
-export const BUILTIN_RUNNER = "claude", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
+export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
 export type RuleSize = (typeof RULE_SIZES)[number];
 const CONNECTED_WITHIN = 10 * 60, RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
 
@@ -38,6 +38,12 @@ export function runnerName(name: string, settings: Settings): string {
 }
 
 export const defaultRunner = (settings: Settings) => settings.worker?.default_runner || BUILTIN_RUNNER;
+
+// New work that names an outside coding app starts on the engine instead (goals::node_tools::for_new_work).
+const OUTSIDE_APPS: readonly string[] = ["claude", "codex", "cursor", "antigravity"];
+export const WORK_KINDS = ["code", "research", "docs", "device"] as const;
+export const startsOn = (runner: string) => (OUTSIDE_APPS.includes(runner) ? BUILTIN_RUNNER : runner);
+export const workKinds = (settings: Settings) => WORK_KINDS.map((kind) => [kind, startsOn(defaultRunner(settings))] as const);
 export const runnerOn = (runner: SettingsRunner | undefined) => runner?.on !== false;
 
 export type DeviceRole = "work" | "files" | "person";
@@ -59,8 +65,26 @@ export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...row.tools.f
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 
-export const machineToolLine = ({ state, failure }: MachineTool, now: number) =>
-  failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
+function signInOutcome({ signIn, signInChecked, signingIn, signInRequest }: MachineTool) {
+  if (signingIn) return signInRequest ? W.loginRequested : null;
+  switch (signIn) {
+    case "signed_in": return signInChecked === true ? W.loggedIn : W.loginUnverified;
+    case "unverified": return W.loginUnverified;
+    case "signed_out": return W.signedOut;
+    case "check_failed": return W.loginCheckFailed;
+    case "cancelled": return W.loginCancelled;
+    case "failed": return W.loginFailed;
+    case "expired": return W.loginExpired;
+    default: return null;
+  }
+}
+
+export const machineToolLine = (tool: MachineTool, now: number) => {
+  const { state, failure } = tool;
+  const health = tool.missing ? W.toolMissing : failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
+  const outcome = signInOutcome(tool);
+  return outcome ? [health, outcome].join(SEP) : health;
+};
 export const capField = (role: DeviceRole): "cap" | "named_cap" => (role === "work" ? "cap" : "named_cap");
 export const capOf = (row: DeviceRow) => (row.role === "work" ? row.device.cap : (row.device.named_cap ?? row.device.cap)) ?? CAP_MIN;
 
@@ -98,10 +122,6 @@ export const EFFORTS: readonly string[] = Object.keys(W.effortWord);
 export const effortWord = (effort: string) => (Object.hasOwn(W.effortWord, effort) ? W.effortWord[effort] : effort);
 export const agentLine = (agent: Pick<AgentCard, "model" | "reasoning_effort">, settings: Settings, models: readonly SettingsModel[]) =>
   !agent.model ? W.empty : [modelLabel(agent.model, settings, models), agent.reasoning_effort ? effortWord(agent.reasoning_effort) : ""].filter(Boolean).join(SEP);
-export const runnerLine = (runner: SettingsRunner, settings: Settings, _models: readonly SettingsModel[]) => {
-  const effort = effortOf(runner.model, settings);
-  return effort ? effortWord(effort) : "";
-};
 export const pickModel = (model: SettingsModel) => modelValue(model, null);
 
 export function quotaWord(model: SettingsModel, now: number, until: (seconds: number) => string, stale = false): { text: string; tone: "" | "is-red" | "is-grey" } {

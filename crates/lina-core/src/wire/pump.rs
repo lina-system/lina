@@ -32,6 +32,97 @@ use crate::process::kill_trees;
 const DRAIN: Duration = Duration::from_secs(1);
 /// Strip store URLs, vault creds, and API keys from the engine's environment.
 const INHERITED: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR"];
+fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> io::Result<()> {
+    let folders: Vec<&Path> = [&launch.dir, &launch.home]
+        .into_iter()
+        .chain(&launch.tmp)
+        .map(PathBuf::as_path)
+        .collect();
+    #[cfg(target_os = "linux")]
+    if !launch.outbound_ports.is_empty() {
+        let run = launch
+            .tmp
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing worker temp directory"))?;
+        let tasks = launch
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing task directory"))?
+            .canonicalize()?;
+        let mut read: Vec<_> = [
+            "/usr",
+            "/etc",
+            "/bin",
+            "/lib",
+            "/lib64",
+            "/sbin",
+            "/sys",
+            "/dev/urandom",
+            "/dev/random",
+            "/dev/zero",
+            "/proc/cpuinfo",
+            "/proc/meminfo",
+            "/proc/stat",
+        ]
+        .iter()
+        .map(Path::new)
+        .filter(|p| p.exists())
+        .collect();
+        read.extend([run, launch.program.as_path()]);
+        read.extend(launch.readable.iter().map(PathBuf::as_path));
+        if read
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|root| tasks.starts_with(root)))
+        {
+            return Err(io::Error::other("worker files overlap system folders"));
+        }
+        let mut write = folders.clone();
+        write.push(Path::new("/dev/null"));
+        let private = landlock::sealed(&read, &write)?
+            .ok_or_else(|| io::Error::other("worker read isolation unavailable"))?;
+        if let Some(target) = grant {
+            private.allow_target(target)?;
+        }
+        // SAFETY: only allocation-free Landlock operations run after fork.
+        unsafe { cmd.pre_exec(move || private.restrict_with_own_proc()) };
+    }
+    if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
+        let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
+        if let Some(target) = grant {
+            outer.allow_target(target)?;
+        }
+        // SAFETY: restrict_with_outbound uses only allocation-free syscalls between fork and exec.
+        unsafe { cmd.pre_exec(move || outer.restrict_with_outbound()) };
+        return Ok(());
+    }
+    if let Some(outer) = landlock::ruleset(&folders)? {
+        if let Some(target) = grant {
+            outer.allow_target(target)?;
+        }
+        // SAFETY: restrict uses only allocation-free syscalls between fork and exec.
+        unsafe { cmd.pre_exec(move || outer.restrict()) };
+    } else if !cfg!(target_os = "macos") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this machine cannot confine a worker run",
+        ));
+    }
+    Ok(())
+}
+
+pub const HELLO_LIMIT: Duration = Duration::from_secs(60);
+
+pub fn isolate(cmd: &mut Command, home: &Path) {
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("LINA_ENGINE_HOME", home)
+        .env("LINA_ENGINE_NATIVES_DIR", home.join("natives"))
+        .env("PATH", WORKER_PATH);
+}
+
+pub const WORKER_PATH: &str = "/usr/bin:/bin";
 const TAIL: usize = 4 << 10;
 
 #[derive(Default)]
@@ -70,8 +161,21 @@ pub struct Launch {
     pub dir: PathBuf,
     pub home: PathBuf,
     pub tmp: Option<PathBuf>,
-    /// Confine engine commands to `tmp` and `/dev/null` via Landlock; engine writes remain unrestricted.
+    pub(crate) place: Option<super::engines::Place>,
+    worker: bool,
+    pub expected_build: Option<String>,
+    /// When true, `program` is a container runtime client attaching to a pre-created container slot
+    /// that already carries the worker's isolation, environment, mounts, and resource limits.
+    pub contained: bool,
+    pub(super) variables: Vec<(&'static str, String)>,
+    /// Confine engine commands to `tmp` and `/dev/null` via Landlock. A worker's commands are held to its work
+    /// folder, and the worker engine itself to its work, home and scratch folders (see [`start`]).
     pub held: bool,
+    /// When non-empty on a whole-device worker launch, OS-level confinement restricts outbound
+    /// network connections to these loopback TCP ports (outbound gate + node ledger IPC), failing
+    /// closed if the host lacks OS confinement.
+    pub outbound_ports: Vec<u16>,
+    pub(super) readable: Vec<PathBuf>,
     pub start_time: Duration,
     pub stop_time: Duration,
 }
@@ -84,9 +188,36 @@ impl Launch {
             dir,
             home,
             tmp: None,
+            place: None,
+            worker: false,
+            expected_build: None,
+            contained: false,
+            variables: Vec::new(),
             held: false,
-            start_time: Duration::from_secs(60),
+            outbound_ports: Vec::new(),
+            readable: Vec::new(),
+            start_time: HELLO_LIMIT,
             stop_time: Duration::from_secs(5),
+        }
+    }
+
+    pub fn worker(program: PathBuf, dir: PathBuf, home: PathBuf, tmp: PathBuf) -> Self {
+        Self {
+            args: vec!["lina".into()],
+            tmp: Some(tmp),
+            worker: true,
+            held: true,
+            ..Self::new(program, dir, home)
+        }
+    }
+
+    pub fn contained(runtime: PathBuf, args: Vec<OsString>, dir: PathBuf, home: PathBuf) -> Self {
+        Self {
+            args,
+            worker: true,
+            contained: true,
+            held: false,
+            ..Self::new(runtime, dir, home)
         }
     }
 }
@@ -108,7 +239,7 @@ pub enum Stop {
 
 #[rustfmt::skip]
 enum Order {
-    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold,
+    Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
     ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>), End(End),
 }
 
@@ -129,6 +260,8 @@ impl Handle {
     pub fn retry(&self) { let _ = self.commands.send(Order::Retry(None)); }
     pub fn retry_without_images(&self) { let _ = self.commands.send(Order::Retry(Some(false))); }
     pub fn hold(&self) { let _ = self.commands.send(Order::Hold); }
+    /// Sent on the same queue as `hold`, so a hold for the count that ends the turn reaches the engine first.
+    pub fn counted(&self, id: String) { let _ = self.commands.send(Order::Counted(id)); }
     pub fn stop(&self) { self.stop_with(Stop::Whole); }
     pub fn stop_to_sent(&self) { self.stop_with(Stop::ToSent); }
     fn stop_with(&self, stop: Stop) {
@@ -166,23 +299,35 @@ pub fn start(
     lines: Vec<String>,
     launch: Launch,
 ) -> io::Result<(Handle, mpsc::UnboundedReceiver<Report>)> {
-    let mut cmd = Command::new(&launch.program);
+    let grant = open
+        .write
+        .as_deref()
+        .map(|path| granted(path, &launch))
+        .transpose()?;
+    let mut cmd = command(&launch, grant.as_deref())?;
     cmd.args(&launch.args)
         .current_dir(&launch.dir)
-        .env_clear()
-        .envs(
-            INHERITED
-                .iter()
-                .filter_map(|k| Some((k, std::env::var_os(k)?))),
-        )
-        .env("LINA_ENGINE_HOME", &launch.home)
-        // Engine unpacks its native add-on into $HOME unless PI_NATIVES_DIR is set.
-        .env("PI_NATIVES_DIR", launch.home.join("natives"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    if launch.contained {
+        // Container runtime client inherits host environment (e.g. DOCKER_HOST, XDG_RUNTIME_DIR);
+        // the container itself carries the isolated worker environment and resource limits.
+    } else if launch.worker {
+        isolate(&mut cmd, &launch.home);
+        cmd.envs(launch.variables.iter().map(|(key, value)| (*key, value)));
+    } else {
+        cmd.env_clear()
+            .env("LINA_ENGINE_HOME", &launch.home)
+            .env("LINA_ENGINE_NATIVES_DIR", launch.home.join("natives"))
+            .envs(
+                INHERITED
+                    .iter()
+                    .filter_map(|k| Some((k, std::env::var_os(k)?))),
+            );
+    }
     if let Some(tmp) = &launch.tmp {
         cmd.env("TMPDIR", tmp);
     }
@@ -190,11 +335,21 @@ pub fn start(
     let ruleset = if launch.held
         && let Some(tmp) = &launch.tmp
     {
-        let rs = landlock::ruleset(&[tmp.as_path()])?;
+        let root = if launch.worker { &launch.dir } else { tmp };
+        let rs = landlock::ruleset(&[root.as_path()])?;
+        if rs.is_none() && launch.worker && !cfg!(target_os = "macos") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this machine cannot confine a worker run",
+            ));
+        }
         if let Some(r) = &rs {
+            if let Some(target) = &grant {
+                r.allow_target(target)?;
+            }
             let (fd, inherit) = r.inherited();
             cmd.env("LINA_LANDLOCK_FD", fd.to_string())
-                .env("LINA_WRITE_ROOT", tmp);
+                .env("LINA_WRITE_ROOT", root);
             // SAFETY: `inherit` is one fcntl, which may run between fork and exec.
             unsafe { cmd.pre_exec(inherit) };
         }
@@ -202,6 +357,9 @@ pub fn start(
     } else {
         None
     };
+    if launch.worker && !launch.contained {
+        confine_engine(&mut cmd, &launch, grant.as_deref())?;
+    }
     // Spawn under RUNNING lock so shutdown kills this engine or rejects the start.
     let (mut child, group) = {
         let mut r = running();
@@ -217,7 +375,10 @@ pub fn start(
         }
         (child, group.map(Listed))
     };
-    #[allow(clippy::drop_non_drop)]
+    #[allow(
+        clippy::drop_non_drop,
+        reason = "ruleset holds an OwnedFd on Linux and must stay alive across spawn"
+    )]
     drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -226,14 +387,27 @@ pub fn start(
     };
     let pid = child.id();
     let tail = Arc::new(Mutex::new(Vec::new()));
-    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail)));
+    let secrets = super::servers::connector_secrets(&open.mcp_servers);
+    let mask = redact::Exact::new(secrets.iter().map(String::as_str));
+    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail), mask));
     let (writes, written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, written));
     let (commands, rx) = mpsc::unbounded_channel();
     let (reports, heard) = mpsc::unbounded_channel();
     let times = (launch.start_time, launch.stop_time);
     tokio::spawn(run_pump(
-        child, group, stdout, errors, writes, rx, reports, open, lines, times,
+        child,
+        group,
+        launch.place,
+        launch.expected_build,
+        stdout,
+        errors,
+        writes,
+        rx,
+        reports,
+        open,
+        lines,
+        times,
     ));
     Ok((
         Handle {
@@ -246,6 +420,118 @@ pub fn start(
     ))
 }
 
+/// The one path the person allowed this run to write (lina#403, `open.write`), from the core only: never from the
+/// environment, and no engine frame widens it. It must be an absolute, normal path below the root, and only a worker,
+/// which is held, takes one. Whether it exists as the same path is checked where it is applied: Landlock's rule, or
+/// [`sandboxed`], whose profile needs the real paths.
+fn granted(path: &str, launch: &Launch) -> io::Result<PathBuf> {
+    // Raw segments, not `components()`: that drops an inner `.`, so "/srv/./out" would read as "/srv/out".
+    let plain =
+        path.len() > 1 && path.starts_with('/') && !path.split('/').any(|s| s == "." || s == "..");
+    let path = PathBuf::from(path);
+    if !plain || !launch.worker || (!launch.contained && (!launch.held || launch.tmp.is_none())) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a path to write is for a held worker run, and must be absolute and have no . or .. part",
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "macos")]
+fn command(launch: &Launch, grant: Option<&Path>) -> io::Result<Command> {
+    if launch.worker && !launch.contained {
+        sandboxed(launch, grant)
+    } else {
+        Ok(Command::new(&launch.program))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn command(launch: &Launch, _: Option<&Path>) -> io::Result<Command> {
+    Ok(Command::new(&launch.program))
+}
+
+/// Where macOS has no Landlock, every worker engine runs under `sandbox-exec`, which lets it and its commands write
+/// only in its home, its scratch folder, its work folder, the terminals and the one granted path, if any. It fails
+/// closed: a worker that cannot be put under it does not start.
+#[cfg(target_os = "macos")]
+fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
+    let real = |path: &Path| std::fs::canonicalize(path);
+    let tmp = launch
+        .tmp
+        .as_deref()
+        .ok_or_else(|| io::Error::other("no scratch folder"))?;
+    let folders = [real(&launch.home)?, real(tmp)?, real(&launch.dir)?];
+    let granted = match target {
+        Some(target) if real(target)? == target => Some((target, target.is_dir())),
+        Some(target) => {
+            return Err(io::Error::other(format!(
+                "the allowed path {} is not where it was checked",
+                target.display()
+            )));
+        }
+        None => None,
+    };
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this machine has no sandbox-exec to hold the run",
+        ));
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p")
+        .arg(profile(&folders, granted, &launch.outbound_ports))
+        .arg(&launch.program);
+    Ok(cmd)
+}
+
+/// A `sandbox-exec` profile denying every write but those to `folders`, to `granted` (a path and whether it is a
+/// folder, or else one file) and to the terminals, and optionally restricting outbound network
+/// connections to `outbound_port` on loopback plus Unix sockets.
+#[cfg(any(target_os = "macos", test))]
+fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>, outbound_ports: &[u16]) -> String {
+    let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
+    let mut kept: Vec<String> = folders
+        .iter()
+        .map(|d| format!("(require-not (subpath {}))", quoted(&d.to_string_lossy())))
+        .collect();
+    if let Some((path, is_dir)) = granted {
+        let kind = if is_dir { "subpath" } else { "literal" };
+        kept.push(format!(
+            "(require-not ({kind} {}))",
+            quoted(&path.to_string_lossy())
+        ));
+    }
+    for dev in ["/dev/null", "/dev/tty", "/dev/ptmx"] {
+        kept.push(format!("(require-not (literal {}))", quoted(dev)));
+    }
+    kept.push(r##"(require-not (regex #"^/dev/ttys[0-9]+$"))"##.to_owned());
+    let mut out = format!(
+        "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
+        kept.join(" ")
+    );
+    if !outbound_ports.is_empty() {
+        out.push_str(
+            r##"(deny file-read* (regex #"/tasks/[^/]+/[^/]+/session[.]jsonl$"))
+"##,
+        );
+        out.push_str(&format!(
+            r##"(deny file-read* (require-all (require-not (subpath {})) (regex #"/(home|engine)/sessions/[^/]+/local(/|$)")))
+"##,
+            quoted(&folders[0].to_string_lossy())
+        ));
+        out.push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
+        for &port in outbound_ports {
+            out.push_str(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+            ));
+        }
+    }
+    out
+}
+
 fn redacted_tail(tail: &[u8]) -> String {
     let text = String::from_utf8_lossy(tail);
     let text = match text.split_once('\n') {
@@ -255,14 +541,22 @@ fn redacted_tail(tail: &[u8]) -> String {
     redact::file_content(&redact::cut_key_blocks(text.trim_end()), true)
 }
 
-async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
+async fn keep_tail(
+    mut stderr: impl AsyncRead + Unpin,
+    tail: Arc<Mutex<Vec<u8>>>,
+    mut mask: redact::Exact,
+) {
     let mut chunk = [0; TAIL];
-    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+    let append = |bytes: &[u8]| {
         let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
-        t.extend_from_slice(&chunk[..read]);
+        t.extend_from_slice(bytes);
         let over = t.len().saturating_sub(TAIL);
         t.drain(..over);
+    };
+    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+        append(&mask.push(&chunk[..read]));
     }
+    append(&mask.end());
 }
 
 /// Separate writer task prevents stdin backpressure from deadlocking stdout reads; drops stdin when pump drops `writes`.
@@ -306,10 +600,13 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "owns the spawned child, pipe handles, channels, and session timers for the pump task"
+)]
 #[rustfmt::skip]
 async fn run_pump(
-    child: Child, listed: Option<Listed>, stdout: ChildStdout, errors: JoinHandle<()>,
+    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, expected_build:Option<String>, stdout: ChildStdout, errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>, mut commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>, open: Open, lines: Vec<String>, (start_time, stop_time): (Duration, Duration),
 ) {
@@ -339,7 +636,12 @@ async fn run_pump(
         }
         acts = tokio::select! {
             read = async { match drained { Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)), None => lines.next().await } } => match read {
-                Ok(true) => match frame::decode(&lines.line) { Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken) },
+                Ok(true) => match frame::decode(&lines.line) {
+                    Ok(FromEngine::Hello{..}) if expected_build.as_ref().is_some_and(|build| {
+                        serde_json::from_slice::<serde_json::Value>(&lines.line).ok().and_then(|v|v["build"].as_str().map(|s|s==build))!=Some(true)
+                    }) => break 'session End::Version,
+                    Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken)
+                },
                 Ok(false) | Err(_) => session.output_closed(),
             },
             _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => { drained = Some(Instant::now() + DRAIN); Vec::new() }
@@ -350,6 +652,7 @@ async fn run_pump(
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),
                 Some(Order::Hold) => session.hold(),
+                Some(Order::Counted(id)) => session.counted(id),
                 Some(Order::ToolResult(id, text, err, note)) => session.tool_result(id, text, err, note),
                 Some(Order::Verdict(id, verdict, note)) => session.verdict(id, verdict, note),
                 Some(Order::End(end)) => session.fail(end),
@@ -362,6 +665,7 @@ async fn run_pump(
         };
     };
     reap(child, listed, writes, &end, stop_time, sigchld).await;
+    drop(place);
     drain(&mut lines, &reports).await;
     let _ = time::timeout(DRAIN, errors).await;
     let _ = reports.send(Report::End(end));
@@ -474,6 +778,16 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn connector_diagnostics_mask_values_split_across_reads() {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let mut input = vec![b'.'; TAIL - 3];
+        input.extend_from_slice(b"orchard-key visible");
+        keep_tail(&input[..], Arc::clone(&tail), redact::Exact::new(["orchard-key"])).await;
+        let kept = tail.lock().unwrap();
+        assert!(kept.ends_with(format!("{} visible", redact::SECRET).as_bytes()));
+    }
+
     #[test]
     fn redacted_tail_and_line_limit() {
         let k = redact::KEY_MASK;
@@ -490,6 +804,75 @@ mod tests {
         assert!(lines.next().await.unwrap() && lines.line == b"012345678");
         assert!(lines.next().await.unwrap() && lines.line == b"ok");
         assert!(!lines.next().await.unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_file_can_be_read_and_edited_without_exposing_neighbors() {
+        use std::fs;
+        if !landlock::net_available() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let task = root.join("tasks/task");
+        for path in ["work", "current/home", "current/tmp", "previous"] {
+            fs::create_dir_all(task.join(path)).unwrap();
+        }
+        let target = root.join("approved");
+        let sibling = root.join("sibling");
+        let journal = task.join("previous/session.jsonl");
+        fs::write(&target, "before\n").unwrap();
+        for path in [&sibling, &journal] {
+            fs::write(path, "private\n").unwrap();
+        }
+        let mut launch = Launch::worker("/bin/sh".into(), task.join("work"), task.join("current/home"), task.join("current/tmp"));
+        launch.outbound_ports.push(12345);
+        let mut cmd = Command::new(&launch.program);
+        cmd.args(["-c", r#"
+            for file in "$2" "$3"; do
+                (read -r value < "$file") && exit 2
+                (: > "$file") && exit 3
+            done
+            read -r value < "$1" || exit 4
+            printf '%s edited' "$value" > "$1"
+        "#, "worker"]).args([&target, &sibling, &journal]);
+        confine_engine(&mut cmd, &launch, Some(&target)).unwrap();
+        let result = cmd.output().await.unwrap();
+        let contents = [&target, &sibling, &journal].map(|p| fs::read_to_string(p).unwrap());
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.status.success(), "{:?}", result.status.code());
+        assert_eq!(contents, ["before edited", "private\n", "private\n"]);
+    }
+
+    #[test]
+    fn a_granted_path_is_plain_and_only_a_held_worker_takes_one() {
+        let worker = Launch::worker("e".into(), "/w".into(), "/h".into(), "/t".into());
+        let plain = Launch::new("e".into(), "/w".into(), "/h".into());
+        assert_eq!(granted("/srv/out.txt", &worker).unwrap(), Path::new("/srv/out.txt"));
+        for bad in ["", "/", "out.txt", "/srv/../etc", "/srv/./out", "./out"] {
+            assert!(granted(bad, &worker).is_err(), "{bad}");
+        }
+        assert!(granted("/srv/out.txt", &plain).is_err());
+    }
+
+    #[test]
+    fn the_sandbox_profile_names_the_folders_the_grant_and_the_terminals() {
+        let folders = [PathBuf::from("/h"), PathBuf::from("/t"), PathBuf::from("/w")];
+        let file = profile(&folders, Some((Path::new("/srv/a\"b.txt"), false)), &[]);
+        assert!(file.starts_with("(version 1)\n(allow default)\n(deny file-write* (require-all "));
+        for rule in ["(subpath \"/h\")", "(subpath \"/t\")", "(subpath \"/w\")", "(literal \"/srv/a\\\"b.txt\")", "(literal \"/dev/null\")"] {
+            assert!(file.contains(rule), "{rule}");
+        }
+        assert!(profile(&folders, Some((Path::new("/srv/d"), true)), &[]).contains("(require-not (subpath \"/srv/d\"))"));
+        assert!(!profile(&folders, None, &[]).contains("/srv"));
+        assert!(!file.contains("(deny network-outbound)"));
+        let gated = profile(&folders, None, &[43210, 43211]);
+        assert!(gated.contains(r#"/sessions/[^/]+/local(/|$)"#));
+        assert!(gated.contains(r#"(require-not (subpath "/h")) (regex"#));
+        assert!(gated.contains("(deny network-outbound)"));
+        assert!(gated.contains("(allow network-outbound (remote unix-socket))"));
+        assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43210\"))"));
+        assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43211\"))"));
     }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
@@ -523,6 +906,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_engine_starts_private_in_its_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("lina-core-pump-worker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (work, home, tmp) = (dir.join("work"), dir.join("home"), dir.join("tmp"));
+        for d in [&work, &home, &tmp] { std::fs::create_dir_all(d).unwrap(); }
+        let mut cleanup = Cleanup { dir: dir.clone(), pids: Vec::new() };
+        let script = dir.join("engine.sh");
+        std::fs::write(&script, concat!(
+            "#!/bin/sh\n",
+            "printf '{\"type\":\"hello\",\"version\":1}\\n'\n",
+            "printf '{\"type\":\"line\",\"line\":\"%s|%s|%s|%s|%s|%s\"}\\n' \"$(pwd -P)\" \"$1\" \"$HOME\" \"$LINA_ENGINE_HOME\" \"$PATH\" \"$TMPDIR${USER-}${LANG-}\"\n",
+            "IFS= read -r _\n",
+        )).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let launch = Launch::worker(script, work.clone(), home.clone(), tmp.clone());
+        let open = Open {
+            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, request_ids: false,
+        };
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
+        cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
+        let line = time::timeout(Duration::from_secs(5), async {
+            loop { if let Report::Event(Event::Line(l)) = reports.recv().await.expect("line") { return l; } }
+        }).await.expect("line timeout");
+        let (work, home, tmp) = (work.canonicalize().unwrap(), home.display(), tmp.display());
+        assert_eq!(line, format!("{}|lina|{home}|{home}|/usr/bin:/bin|{tmp}", work.display()));
+    }
+
+    #[tokio::test]
     async fn exited_engine_stays_unreaped_until_tree_cleanup_and_groups_removal() {
         let dir = std::env::temp_dir().join(format!("lina-core-pump-reap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -538,8 +953,8 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
-            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![],
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, request_ids: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

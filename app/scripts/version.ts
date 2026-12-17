@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-/** `0.0.1-alpha.N` closes milestone N; `0.0.1-alpha.N.K` is the K-th release after it (docs/versioning.md). */
+/** `0.0.1-alpha.N` closes milestone N; `0.0.1-alpha.N.K` is the K-th release after it (docs/development/versioning.md). */
 export const VERSION_PATTERN = /^0\.0\.1-alpha\.[1-9]\d*(?:\.[1-9]\d*)?$/;
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

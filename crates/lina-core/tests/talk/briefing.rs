@@ -8,6 +8,7 @@ const FILE: &str = "people/rowan-vale";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 const WHO: &str = "You are Alpha, a LINA agent.\nYour domain: Keeps the calendar.";
 const PERSONA: &str = "Alpha answers warmly.";
+const OTHERS: &str = "The other LINA agents, with the id the tools take for each:\n- beta, id beta";
 
 async fn page(own: &Client, slug: &str, agent: &str, path: Option<&str>, text: &str) {
     let (marked, person) = (path.map(|_| "owner"), path.is_none().then_some("owner"));
@@ -134,7 +135,8 @@ async fn briefing_layout_empty_and_marked_files() {
         );
         let first = &m.requests()[0];
         assert!(
-            sys(first) == [&base(), OPENING, rules, &person, &rel, WHO, PERSONA].join("\n\n")
+            sys(first)
+                == [&base(), OPENING, rules, &person, &rel, WHO, OTHERS, PERSONA].join("\n\n")
                 && !sys(first).contains(['{', '}'])
         );
         lacks! { &first.body.to_string(); "owes a stranger" };
@@ -154,7 +156,7 @@ async fn briefing_layout_empty_and_marked_files() {
         has! { card; "Rowan takes calls early." };
         lacks! { &second; "keeps bees on the roof", "rowed for a club", "## You and the person" };
     }
-    // 2. Empty briefing matches base+who+persona; one line adds opening once.
+    // 2. Empty briefing matches base+who+others+persona; one line adds opening once.
     {
         let (db, m, core) = start_agents(
             "talk_briefing_empty",
@@ -164,7 +166,7 @@ async fn briefing_layout_empty_and_marked_files() {
         alpha(&db);
         let own = owner(&db).await;
         say(&core, "hi").await;
-        assert!(sys(&m.requests()[0]) == [&base(), WHO, PERSONA].join("\n\n"));
+        assert!(sys(&m.requests()[0]) == [&base(), WHO, OTHERS, PERSONA].join("\n\n"));
         page(&own, "person:owner", "*", None, "").await;
         let id = line(
             &own,
@@ -412,7 +414,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         FILE,
         "*",
         Some("people/rowan-vale.md"),
-        "Rowan Vale keeps bees on the roof.",
+        "Rowan Vale keeps bees on the roof. Honey costs 42000 won. password: orchidDemo",
     )
     .await;
     page(&own, "person:owner", "*", None, "").await;
@@ -428,10 +430,10 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         call1(
             c,
             "goal_open",
-            json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
+            json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "how": "proceed"}),
         )
     };
-    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
+    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("app", says("Ready.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, r);
     let core = Core::start(&db, &m);
     for a in ["a", "b"] {
@@ -477,6 +479,16 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
         )
     );
     has! { &of_a; "Rowan asks a about bees." };
+    has! { &of_a; "Honey costs 42000 won" };
+    lacks! { &of_a; "orchidDemo" };
+    own.execute("UPDATE talk.conversations SET system_prompt = system_prompt || ' Fresh 82000 won. password=lilacDemo' WHERE agent_id = 'a' AND kind IN ('app', 'goal')", &[]).await.unwrap();
+    post(&core, "a", "Any news?").await;
+    let app = newest(&m);
+    has! { &app; "Fresh 82000 won" };
+    lacks! { &app; "lilacDemo", "orchidDemo" };
+    let reused = told("a").await;
+    has! { &reused; "Fresh 82000 won" };
+    lacks! { &reused; "lilacDemo", "orchidDemo" };
     let of_b = told("b").await;
     lacks! { &of_b; "## You and the person", "Rowan asks a about bees." };
     assert!(section(&of_a, "## The person") == section(&of_b, "## The person"));
@@ -493,6 +505,9 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             "SELECT system_prompt FROM talk.conversations WHERE agent_id = 'a' AND kind = 'goal'"
         )
         .await
-            == again
+        .replace(
+            "password: orchidDemo",
+            &lina_core::permissions::redact::stored("password: orchidDemo")
+        ) == again
     );
 }

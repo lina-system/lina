@@ -2,9 +2,9 @@ import type { ModelIdentity } from "./compat/types";
 import type { Effort } from "./effort";
 import type { DatedCostCard } from "./pricing";
 
-// Re-exported from @oh-my-pi/pi-utils so the whole workspace shares one
+// Re-exported from @lina-engine/utils so the whole workspace shares one
 // `fetch`-compatible signature (tls-fetch's wrappers produce/accept it).
-export type { FetchImpl } from "@oh-my-pi/pi-utils";
+export type { FetchImpl } from "@lina-engine/utils";
 
 export type KnownApi =
 	| "openai-completions"
@@ -226,7 +226,29 @@ export type Provider = string;
 /** Token budgets for each thinking level (token-based providers only) */
 export type ThinkingBudgets = { [key in Effort]?: number };
 
+export type TokenField = "input" | "output" | "cache_read" | "cache_write";
+
+/**
+ * What a gateway reported about the prompt cache for one request. An absent field was not reported;
+ * none is ever derived from counts or prices.
+ */
+export interface CacheEvidence {
+	/** The provider the gateway routed this request to. */
+	provider?: string;
+	/** Size of this request's leading context that a later request can reuse. */
+	eligiblePrefixTokens?: number;
+	/** The part of this request's cache writes that belongs to new material. */
+	newSuffixWriteTokens?: number;
+	writeMicroUsdPerMtok?: number;
+	/** Epoch milliseconds. */
+	expiresAt?: number;
+}
+
 export interface Usage {
+	cache?: CacheEvidence;
+	promptTokens?: number;
+	provided?: TokenField[];
+	measured?: boolean;
 	/** Non-cached conversation input tokens (matches the bucket the provider bills as new input). */
 	input: number;
 	/** Total conversation output tokens for the turn, including thinking, assistant text, and tool-call argument tokens. */
@@ -635,6 +657,13 @@ export interface OpenAICompat {
 	 * next request boundary.
 	 */
 	supportsSteering?: boolean;
+	/**
+	 * Whether system prompts go out as leading `developer` input items instead of
+	 * the top-level `instructions` field, which GPT-6.2 and later never
+	 * prompt-cache. Default: rule-detected (`true` for GPT-6.2+ on any host).
+	 * Set `false` for proxies that reject `developer` items.
+	 */
+	uncachedInstructions?: boolean;
 	/** Whether streamed reasoning deltas for the same field may repeat the full cumulative text snapshot. Default: false. */
 	reasoningDeltasMayBeCumulative?: boolean;
 	/** Strip leaked DeepSeek chat-template special tokens from visible content deltas. Default: auto-detected. */
@@ -1209,6 +1238,7 @@ export type ResolvedOpenAICompat = ResolvedOpenAISharedCompat &
 			| "supportsImageDetailOriginal"
 			| "supportsConfigurationUpdate"
 			| "supportsSteering"
+			| "uncachedInstructions"
 			| "stripImageInput"
 			| "whenThinking"
 		>
@@ -1257,8 +1287,9 @@ export interface ResolvedOpenAIResponsesCompat extends ResolvedOpenAISharedCompa
 	supportsSteering: boolean;
 	/**
 	 * Whether the model never prompt-caches the top-level `instructions` field,
-	 * so system prompts must ride as leading `developer` input items on every
-	 * host. Rule-owned: GPT-6.2 (openai/codex#62312).
+	 * so system prompts ride as leading `developer` input items on every host.
+	 * Rule-owned: GPT-6.2 and later (openai/codex#62312); a host that rejects
+	 * `developer` items opts out in its provider rules or `models.yml` compat.
 	 */
 	uncachedInstructions: boolean;
 	/** Inject the `# Juice: 0 !important` developer item when reasoning is forced off (gpt-5.6+). */

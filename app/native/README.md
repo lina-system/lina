@@ -1,8 +1,8 @@
 # LINA native apps
 
-> Architecture: [Runtime layout](../../ARCHITECTURE.md#runtime-layout)
+> Architecture: [Runtime layout](../../docs/ARCHITECTURE.md#runtime-layout)
 
 Skeleton workspace for the native desktop and mobile apps.
 
-- **M10 (#35)**: macOS desktop app.
-- **M11**: mobile app.
+- **M8 (#35)**: macOS desktop app.
+- **M9**: mobile app.

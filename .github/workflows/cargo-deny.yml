@@ -1,6 +1,6 @@
 name: Rust dependency policy
 
-# The Rust dependency check (docs/ci.md; rules in deny.toml). A pull request always gets the
+# The Rust dependency check (docs/development/ci.md; rules in deny.toml). A pull request always gets the
 # `Rust dependency policy` check: bans and sources when a Cargo.toml, Cargo.lock, deny.toml
 # or this file changed, advisories too when Cargo.lock or deny.toml changed. Advisories do not
 # run on every pull request: a newly published one would turn every open pull request red.

@@ -19,15 +19,20 @@ macro_rules! obj {
 }
 
 mod budget;
+mod calculate;
 mod clarify;
 mod goal_open;
 mod goal_set;
 mod goal_tell;
+mod kind;
+mod mcp;
+mod notebook;
 mod notice;
 mod open;
 mod plan;
 mod remember;
 mod report;
+mod routine_outcome;
 mod routine_set;
 mod run_note;
 mod search;
@@ -36,7 +41,9 @@ mod skill_view;
 mod skills_list;
 mod todo_close;
 mod todo_open;
+mod todo_prepare;
 mod verify;
+mod view;
 mod work_list;
 
 use std::{collections::BTreeMap, future::Future, path::PathBuf, time::Duration};
@@ -49,7 +56,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 use crate::goals::session::{self, Goal};
-use crate::goals::{Content, Decision, GoalId, Origin, TaskId};
+use crate::goals::{self, Content, Decision, GoalId, Origin, TaskId};
 use crate::permissions::ask::Question;
 use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -64,6 +71,8 @@ pub struct Entry {
     pub description: String,
     pub parameters: Value,
     pub step: Step,
+    /// For a tool whose calls differ in what they do: the step of one call, from its arguments.
+    pub step_of: Option<fn(&Value) -> Step>,
     pub preview: Box<dyn Fn(&Value) -> String + Send + Sync>,
     pub budget: Option<usize>,
     pub ask: Ask,
@@ -83,6 +92,7 @@ impl Entry {
             description: description.into(),
             parameters,
             step,
+            step_of: None,
             preview: Box::new(preview),
             budget,
             ask: Box::new(|_| None),
@@ -116,6 +126,21 @@ pub(super) fn err(msg: impl Serialize) -> Value {
 }
 pub(super) fn refuse<T>(msg: impl Serialize) -> Result<T, ToolErr> {
     Err(ToolErr::Refusal(err(msg)))
+}
+pub(super) async fn refuse_unserved<T>(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<T, ToolErr> {
+    let served = goals::agents(tx).await?;
+    let list = served
+        .into_iter()
+        .filter_map(|a| a.model.map(|_| a.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    refuse(format!(
+        "the core serves no agent '{}'; it serves: {list}",
+        agent.as_str()
+    ))
 }
 pub(super) fn parse_args<T: DeserializeOwned>(name: &str, args: Value) -> Result<T, Value> {
     serde_json::from_value(args).map_err(|e| err(format!("{name} arguments: {e}")))
@@ -182,6 +207,7 @@ pub(super) fn decision<'a>(
         todo: None,
         message,
         why,
+        turn: None,
     }
 }
 
@@ -218,6 +244,59 @@ impl Ctx {
     }
 }
 
+pub(crate) async fn worker_read(
+    services: &Services,
+    agent: &AgentId,
+    run: Uuid,
+    name: &str,
+    args: &Value,
+) -> Option<Value> {
+    let fields = args.as_object()?;
+    let answer = match name {
+        "lina_recall"
+            if fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "query" | "limit")) =>
+        {
+            if args["query"].as_str()?.trim().is_empty()
+                || fields
+                    .get("limit")
+                    .is_some_and(|v| !matches!(v.as_u64(), Some(1..=50)))
+            {
+                return None;
+            }
+            search::search(
+                &services.store,
+                &services.embed,
+                agent,
+                crate::model::SearchSource::Run(run),
+                args,
+                &crate::memory::recall::Session::default(),
+            )
+            .await
+        }
+        "lina_open" if fields.keys().all(|k| matches!(k.as_str(), "ref" | "at")) => {
+            let reference = args["ref"].as_str()?.trim();
+            if reference.is_empty()
+                || reference.starts_with("file:")
+                || fields.get("at").is_some_and(|v| v.as_u64().is_none())
+            {
+                return None;
+            }
+            open::open(
+                &services.store,
+                agent,
+                crate::memory::reads::Target::Run(run),
+                None,
+                args,
+            )
+            .await
+        }
+        _ => return None,
+    };
+    Some(answer.unwrap_or_else(|e| e))
+}
+
 pub struct Needs<'a> {
     pub agent: &'a AgentId,
     pub conversation: Uuid,
@@ -247,7 +326,7 @@ impl Tools {
 
     pub fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
-        reg!(t, needs; open, search, todo_open);
+        reg!(t, needs; calculate, open, search, todo_open);
         if needs.kind == Kind::Goal
             || needs.services.app_tools == AppTools::All
             || needs.services.secrets.is_some()
@@ -256,13 +335,19 @@ impl Tools {
         }
         match (needs.kind, needs.services.app_tools) {
             (Kind::Goal, _) => {
-                reg!(t, needs; goal_set, notice, plan, report, run_note, todo_close, verify, work_list)
+                reg!(t, needs; goal_set, notebook, notice, plan, report, run_note, todo_close, todo_prepare, verify, work_list)
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
-                reg!(t, needs; goal_open, remember);
+                reg!(t, needs; goal_open, kind, remember);
+                if needs.turn.routine {
+                    routine_outcome::register(&mut t, needs);
+                }
                 if app == AppTools::All {
-                    reg!(t, needs; goal_tell, report, routine_set, skill_view, skills_list, todo_close, work_list);
+                    if !needs.turn.routine {
+                        mcp::register(&mut t, needs);
+                    }
+                    reg!(t, needs; goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }
@@ -278,7 +363,9 @@ impl Tools {
             conversation: Uuid::nil(),
             id: Uuid::nil(),
             message: String::new(),
+            reset_for: None,
             content: String::new(),
+            routine: true,
         };
         let needs = |kind| Needs {
             agent,
@@ -298,7 +385,10 @@ impl Tools {
         self.entries.insert(name.into(), entry);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "forwards tool metadata, preview, context, and async handler into Entry::plain"
+    )]
     pub(super) fn add<C, F, Fut>(
         &mut self,
         name: &str,
@@ -324,13 +414,26 @@ impl Tools {
         );
     }
 
-    pub fn engine_tools(&self) -> Vec<crate::wire::frame::Tool> {
+    /// Names the step of each call of a registered tool from the call's arguments.
+    pub(super) fn step_by(&mut self, name: &str, of: fn(&Value) -> Step) {
+        if let Some(entry) = self.entries.get_mut(name) {
+            entry.step_of = Some(of);
+        }
+    }
+
+    pub(crate) fn engine_tools(&self, kind: Kind) -> Vec<crate::wire::frame::Tool> {
+        use crate::wire::frame::ToolPackage;
+        let package = match kind {
+            Kind::App => ToolPackage::Conversation,
+            Kind::Goal => ToolPackage::Goal,
+        };
         self.entries
             .iter()
             .map(|(n, e)| crate::wire::frame::Tool {
                 name: n.clone(),
                 description: e.description.clone(),
                 parameters: e.parameters.clone(),
+                load_mode: package.load_mode(n),
             })
             .collect()
     }
@@ -341,8 +444,10 @@ impl Tools {
         self.entries.contains_key(name)
     }
 
-    pub fn step(&self, name: &str) -> Step {
-        self.entries.get(name).map_or(Step::Other, |e| e.step)
+    pub fn step(&self, name: &str, arguments: &Value) -> Step {
+        self.entries.get(name).map_or(Step::Other, |e| {
+            e.step_of.map_or(e.step, |of| of(arguments))
+        })
     }
     pub fn preview(&self, name: &str, arguments: &Value) -> String {
         self.entries
@@ -445,20 +550,23 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, model: m(),
+            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
-        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), content: String::new() };
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut found = BTreeMap::new();
         for kind in [Kind::App, Kind::Goal] {
             let needs = Needs { agent: &agent, conversation: conv, frames: &frames, kind, role: "", services: &services, turn: &turn };
             let tools = Tools::host(&needs);
-            if kind == Kind::App { assert_eq!(tools.step("not_a_tool"), Step::Other); }
-            for tool in tools.engine_tools() {
-                let step = tools.step(&tool.name).as_str().to_owned();
+            if kind == Kind::App { assert_eq!(tools.step("not_a_tool", &Value::Null), Step::Other); }
+            assert_eq!(tools.hosts("kind"), kind == Kind::App);
+            if kind == Kind::App { assert!(tools.run("kind", &json!({"how": "mend-socks"}), "c").await["error"].as_str().unwrap().contains("mend-socks")); }
+            assert_eq!(tools.hosts("view"), kind == Kind::App, "a goal session has no tool for views");
+            for tool in tools.engine_tools(kind) {
+                let step = tools.step(&tool.name, &Value::Null).as_str().to_owned();
                 if let Some(prev) = found.insert(tool.name, step.clone()) { assert_eq!(prev, step); }
             }
         }
@@ -466,9 +574,9 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal notice=other open=memory plan=goal remember=memory report=report routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list verify=goal work_list=other";
+        let pairs = "calculate=other clarify=asking_the_person goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
-        assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open"]);
+        assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
         let mut schema = json!({"$ref": "#/components/schemas/AgentTalkEvent", "components": yaml["components"]});
         openapi_nullable(&mut schema);

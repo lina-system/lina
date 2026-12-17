@@ -20,8 +20,8 @@
  * Beyond standard MCP the tunnel carries the `omp/*` methods and `_meta` keys
  * declared here.
  */
-import { type } from "@oh-my-pi/omptype";
-import { stableStringifyJson } from "@oh-my-pi/pi-utils";
+import { type } from "@lina-engine/schema";
+import { stableStringifyJson, stringifyJsonLine } from "@lina-engine/utils";
 
 export interface UnitPolicy {
 	hold: "leases" | "persist" | "detached";
@@ -65,8 +65,8 @@ import type { JsonRpcError, MCPRequestIdFormat } from "../types";
 
 /** Daemon unit kind and `call` module name. */
 export const MCP_MODULE_KIND = "mcp";
-/** `mcp` module protocol version advertised in the daemon's caps. */
-export const MCP_MODULE_VERSION = 1;
+/** Version 2 requires per-attachment `omp/live` before a result or the exit that follows it. */
+export const MCP_MODULE_VERSION = 2;
 
 /**
  * `call("mcp", MCP_RESOLVE_METHOD, McpServerSpec)`: the server's era, probing
@@ -252,6 +252,13 @@ export const MCP_NO_STORE = "no-store";
 export const MCP_STATUS_METHOD = "omp/status";
 
 /**
+ * Host -> session notification without params, sent once per attachment right
+ * before the first response whose result the upstream itself just returned.
+ * Answers from the store, failures and subscriptions never send it.
+ */
+export const MCP_LIVE_METHOD = "omp/live";
+
+/**
  * Session → host notification: stop the upstream now and forget its crash
  * history; the next request starts a fresh one. Sent by a manual reconnect.
  */
@@ -356,7 +363,7 @@ export function decodeHostError(error: JsonRpcError): MCPTransportError | undefi
 
 /** One JSON-RPC message as a tunnel or stdio line. */
 export function encodeJsonLine(message: unknown): string {
-	return `${JSON.stringify(message)}\n`;
+	return `${stringifyJsonLine(message)}\n`;
 }
 
 /** Incremental decoder of newline-delimited JSON bytes: tunnels and subprocess pipes. */

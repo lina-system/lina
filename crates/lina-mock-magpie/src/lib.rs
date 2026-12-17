@@ -1,5 +1,7 @@
 //! Local HTTP mock for Magpie chat completions, `/models`, and `/embeddings`.
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -20,16 +22,24 @@ pub enum Reply {
     Broken(Vec<String>),
     Cut,
     Hold(Vec<String>),
+    /// [`Reply::Hold`] whose every chunk names `model`.
+    HoldNamed(String, Vec<String>),
     Gated(Vec<String>, Receiver<()>),
+    BetweenDeltas(String, Receiver<()>, String),
     Slow(Vec<String>, Duration),
     Calls(Vec<(String, String, Value)>),
     Asked(Vec<(String, String, Value)>, Value),
     Said(Vec<String>, Vec<(String, String, String)>),
     GatedCalls(Vec<(String, String, Value)>, Receiver<()>),
+    PausedCall(String, String, String, Receiver<()>),
     BrokenCalls(Vec<(String, String, Value)>),
     Headed(u16, Vec<(String, String)>, String),
     Mixed(Vec<Part>, Option<Value>),
+    /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
+    Named(String, Vec<Part>, Option<Value>),
     Raw(String),
+    /// The connection closes with no answer at all.
+    Gone,
 }
 
 pub enum Part {
@@ -68,7 +78,7 @@ pub enum Embed {
     Fail,
     Unknown,
 }
-type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
+type Embedder = Box<dyn Fn(&Value, &str) -> Embed + Send>;
 
 #[derive(Clone, Default)]
 struct Shared {
@@ -77,6 +87,7 @@ struct Shared {
     /// The `usage` object every vector reply carries; none when unset.
     embedding_usage: Arc<Mutex<Option<Value>>>,
     embedding_requests: Arc<Mutex<Vec<Request>>>,
+    background: Option<fn(&Request) -> Option<Reply>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
     held: Arc<Mutex<Vec<TcpStream>>>,
@@ -89,21 +100,44 @@ pub struct Magpie {
 
 impl Magpie {
     pub fn start(replies: Vec<Reply>) -> Self {
+        Self::start_with_background(replies, |_| None)
+    }
+
+    /// Requests answered by `background` stay out of the script and its request log.
+    pub fn start_with_background(
+        replies: Vec<Reply>,
+        background: fn(&Request) -> Option<Reply>,
+    ) -> Self {
         let script = Arc::new(Mutex::new(VecDeque::from(replies)));
         let q = Arc::clone(&script);
-        Self::listen(Some(script), false, move |_| {
+        Self::listen(Some(script), false, Some(background), move |_| {
             q.lock().unwrap().pop_front().unwrap_or_else(none_left)
         })
     }
 
     pub fn answering(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+        Self::answering_with_background(|_| None, answer)
+    }
+
+    /// Requests answered by `background` stay out of `answer` and the request log.
+    pub fn answering_with_background(
+        background: fn(&Request) -> Option<Reply>,
+        answer: impl FnMut(&Request) -> Reply + Send + 'static,
+    ) -> Self {
         let answer = Mutex::new(answer);
-        Self::listen(None, false, move |req| answer.lock().unwrap()(req))
+        Self::listen(None, false, Some(background), move |req| {
+            answer.lock().unwrap()(req)
+        })
+    }
+
+    pub fn concurrent(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+        let answer = Mutex::new(answer);
+        Self::listen(None, true, None, move |req| answer.lock().unwrap()(req))
     }
 
     pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {
         let replies = Mutex::new(replies);
-        Self::listen(None, true, move |req| {
+        Self::listen(None, true, None, move |req| {
             let mut g = replies.lock().unwrap();
             let k = key(req);
             let pos = g.iter().position(|(of, _)| *of == k);
@@ -114,11 +148,15 @@ impl Magpie {
     fn listen(
         later: Option<Arc<Mutex<VecDeque<Reply>>>>,
         concurrent: bool,
+        background: Option<fn(&Request) -> Option<Reply>>,
         respond: impl Fn(&Request) -> Reply + Send + Sync + 'static,
     ) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        let shared = Shared::default();
+        let shared = Shared {
+            background,
+            ..Shared::default()
+        };
         let (state, respond) = (shared.clone(), Arc::new(respond));
         std::thread::spawn(move || {
             for socket in listener.incoming() {
@@ -151,6 +189,10 @@ impl Magpie {
         self.embeddings_each(move |t| embedder(t).map_or(Embed::Fail, Embed::Vector));
     }
     pub fn embeddings_each(&self, embedder: impl Fn(&str) -> Embed + Send + 'static) {
+        self.embeddings_asked(move |_, t| embedder(t));
+    }
+    /// Each text's answer, knowing the request it came in (its model and `dimensions`).
+    pub fn embeddings_asked(&self, embedder: impl Fn(&Value, &str) -> Embed + Send + 'static) {
         *self.shared.embedder.lock().unwrap() = Some(Box::new(embedder));
     }
     pub fn embedding_usage(&self, usage: Value) {
@@ -190,10 +232,17 @@ fn handle_conn(
         let _ = write_reply(socket, reply);
         return;
     }
-    state.requests.lock().unwrap().push(req.clone());
-    if let Ok(open) = write_reply(socket, respond(&req)) {
+    let background = state.background.and_then(|answer| answer(&req));
+    let scripted = background.is_none();
+    let reply = background.unwrap_or_else(|| {
+        state.requests.lock().unwrap().push(req.clone());
+        respond(&req)
+    });
+    if let Ok(open) = write_reply(socket, reply) {
         state.held.lock().unwrap().extend(open);
-        state.written.fetch_add(1, Ordering::SeqCst);
+        if scripted {
+            state.written.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -256,7 +305,7 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, usage: Option<Value>, request: &
         .flatten()
         .enumerate()
     {
-        match embedder(text.as_str().unwrap_or_default()) {
+        match embedder(&request.body, text.as_str().unwrap_or_default()) {
             Embed::Vector(vector) => data.push(json!({"index": index, "embedding": vector})),
             Embed::TooLong => {
                 let b = json!({"error": {"code": "context_length_exceeded", "message": "maximum context length exceeded"}});
@@ -360,9 +409,34 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &sse_events(&deltas(&chunks), false))?;
             return Ok(Some(socket));
         }
+        Reply::HoldNamed(model, chunks) => {
+            socket.write_all(SSE_HDR)?;
+            let mut events = deltas(&chunks);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            send_parts(&mut socket, &sse_events(&events, false))?;
+            return Ok(Some(socket));
+        }
+        Reply::Gone => return Ok(None),
         Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
+        Reply::BetweenDeltas(first, gate, last) => {
+            socket.write_all(SSE_HDR)?;
+            let parts = sse_events(&text(&[first, last], None), true);
+            send_parts(&mut socket, &parts[..1])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &parts[1..])?;
+            return Ok(None);
+        }
         Reply::Slow(chunks, pause) => {
             return send_streamed(&mut socket, &chunks, Some(pause), None);
+        }
+        Reply::PausedCall(id, name, args, gate) => {
+            socket.write_all(SSE_HDR)?;
+            let events = said(Vec::new(), vec![(id, name, args)], None);
+            let parts = sse_events(&events, true);
+            send_parts(&mut socket, &parts[..2])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &parts[2..])?;
+            return Ok(None);
         }
         Reply::GatedCalls(calls, gate) => {
             let _ = gate.recv();
@@ -392,6 +466,11 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         ),
         Reply::Broken(chunks) => sse(&deltas(&chunks), false),
         Reply::Mixed(parts, usage) => sse(&mixed(parts, usage), true),
+        Reply::Named(model, parts, usage) => {
+            let mut events = mixed(parts, usage);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            sse(&events, true)
+        }
         Reply::Stream(chunks, usage) => sse(&text(&chunks, usage), true),
         Reply::Calls(calls) => sse(&asked(calls, None), true),
         Reply::Asked(calls, usage) => sse(&asked(calls, Some(usage)), true),

@@ -1,7 +1,7 @@
-export * from "@oh-my-pi/pi-catalog/effort";
-export * from "@oh-my-pi/pi-catalog/types";
+export * from "@lina-engine/catalog/effort";
+export * from "@lina-engine/catalog/types";
 
-import type { Type } from "@oh-my-pi/omptype";
+import type { Type } from "@lina-engine/schema";
 import type { ToolEffect } from "./tool-effects";
 import type { AnthropicSlowModeHooks } from "./providers/anthropic-slow-mode";
 import type {
@@ -34,10 +34,10 @@ import type {
 	ShellResult,
 	WriteArgs,
 	WriteResult,
-} from "@oh-my-pi/pi-catalog/discovery/cursor-proto";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import type { Api, FetchImpl, KnownApi, Model, Provider, ThinkingBudgets, Usage } from "@oh-my-pi/pi-catalog/types";
-import type { RichTextPart } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/catalog/discovery/cursor-proto";
+import type { Effort } from "@lina-engine/catalog/effort";
+import type { Api, FetchImpl, KnownApi, Model, Provider, ThinkingBudgets, Usage } from "@lina-engine/catalog/types";
+import type { RichTextPart } from "@lina-engine/wire";
 import type { ApiKey } from "./auth-retry";
 import type { OAuthRequestIdentity } from "./auth/types";
 import type { AnthropicOptions } from "./providers/anthropic";
@@ -541,6 +541,26 @@ export type OpenAIResponseInclude =
 
 /** Why a replay-safe retry discarded an attempt; see {@link StreamOptions.onDiscardedAttempt}. */
 export type DiscardedAttemptReason = "empty-completion" | "provider-error";
+
+/** A provider whose configured headers hold this one gets a fresh id in it on each HTTP request. */
+export const REQUEST_ID_HEADER = "x-lina-request";
+
+/** One HTTP request of a message that another request replaced: what it was, what it used and how it went. */
+export type PriorRequest = Pick<
+	AssistantMessage,
+	| "sentRequestId"
+	| "model"
+	| "usage"
+	| "stopReason"
+	| "timestamp"
+	| "duration"
+	| "responseModel"
+	| "errorStatus"
+	| "errorCode"
+	| "errorId"
+	| "gatewayStatus"
+	| "gatewayCode"
+>;
 
 export interface StreamOptions {
 	temperature?: number;
@@ -1499,6 +1519,12 @@ export interface AssistantMessage {
 	 */
 	upstreamModel?: string;
 	/**
+	 * The model id the response itself named (OpenAI `ChatCompletionChunk.model`): what the gateway says it answered
+	 * with, which may be the requested id echoed back. Undefined when no chunk named one, as on a refused request; the
+	 * requested `model` is never copied here.
+	 */
+	responseModel?: string;
+	/**
 	 * Service tier the provider reported serving this turn, when the API echoes
 	 * one (`response.service_tier`), falling back to the tier the request carried
 	 * when the response omits the echo. Absent when the provider reports no tier
@@ -1525,6 +1551,21 @@ export interface AssistantMessage {
 	toolCallAbortMessages?: Record<string, string>;
 	/** HTTP status surfaced by the provider when the request failed. Populated by every provider's catch block alongside `errorMessage` so consumers (auth retry, telemetry, UI) can branch without regex-scraping the message. */
 	errorStatus?: number;
+	/** The explicit `error.code` from a failed HTTP response. */
+	errorCode?: string;
+	/**
+	 * The provider's own HTTP status and error code, as a relay in front of it reported them beside its own answer.
+	 * For the record of the request only: retries read `errorStatus` and `errorCode`.
+	 */
+	gatewayStatus?: number;
+	gatewayCode?: string;
+	/**
+	 * The id this message's HTTP request was sent under; only when its provider's headers hold {@link REQUEST_ID_HEADER}.
+	 * Not `requestId`, the id the provider answered with.
+	 */
+	sentRequestId?: string;
+	/** Requests sent for this message before that one, whose answer made the provider send again. Oldest first. */
+	priorRequests?: PriorRequest[];
 	/** Structured machine-readable error classifier; see `utils/error-id.ts` for bit layout and helpers. */
 	errorId?: number;
 	/**

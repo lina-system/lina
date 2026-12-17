@@ -108,6 +108,31 @@ const DROP_PERSON: &str = "DELETE FROM memory.people WHERE person_id = $1";
 const LINKED: &str = "SELECT l.account_id, l.person_id FROM memory.person_links AS l
      JOIN memory.channel_accounts AS a ON a.account_id = l.account_id
      WHERE a.channel = $1 AND a.key = $2";
+/// Drops any conclusion that cited both the split account and another account of the same person,
+/// and stales the compiled truth of any page that held one.
+const DROP_CROSS_LINES: &str = "WITH other AS (
+         SELECT account_id FROM memory.person_links WHERE person_id = $2 AND account_id <> $1
+     ), cited AS (
+         SELECT s.line_id, m.sender
+         FROM memory.line_channel_sources AS s
+         JOIN memory.channel_messages AS m USING (message_id)
+         UNION ALL
+         SELECT l.line_id, m.sender
+         FROM memory.lines AS l
+         JOIN memory.channel_messages AS m ON m.message_id = l.confirmed_by_channel
+         WHERE l.confirmed_by_channel IS NOT NULL
+     ), doomed AS (
+         SELECT c1.line_id
+         FROM cited AS c1
+         WHERE c1.sender = $1
+             AND EXISTS (SELECT 1 FROM cited AS c2 JOIN other ON other.account_id = c2.sender
+                         WHERE c2.line_id = c1.line_id)
+     ), gone AS (
+         DELETE FROM memory.lines WHERE line_id IN (SELECT line_id FROM doomed)
+         RETURNING page_slug
+     )
+     SELECT memory.stale_compiled(page_slug)
+     FROM (SELECT DISTINCT page_slug FROM gone WHERE page_slug IS NOT NULL) AS pages";
 const APART: &str = "INSERT INTO memory.link_answers (account_a, account_b, answer)
      SELECT least($1, l.account_id), greatest($1, l.account_id), 'different' FROM memory.person_links AS l
      WHERE l.person_id = $2 AND l.account_id <> $1
@@ -237,6 +262,7 @@ pub async fn split(
         return Err(PeopleError::NoLink { channel, account });
     };
     let (id, person): (i64, i64) = (row.get(0), row.get(1));
+    tx.query(DROP_CROSS_LINES, &[&id, &person]).await?;
     tx.execute(APART, &[&id, &person]).await?;
     tx.execute(UNLINK, &[&id]).await?;
     if tx.execute(DROP_LONE, &[&person]).await? == 0 {

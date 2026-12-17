@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-const BUILT_IN_RUNNER: &str = "claude";
+use crate::settings::{BUILT_IN_RUNNER, PRIOR_RUNNER};
 const ACCESS: &[&str] = &["read-only", "workspace-write", "full"];
 const SECRETS: &[&str] = &["key", "token", "secret", "password"];
 
@@ -11,6 +11,7 @@ enum Shape {
     Whole(Option<i64>),
     Text,
     Filled,
+    CalendarId,
     Http,
     Word(&'static [&'static str]),
     Last,
@@ -74,8 +75,98 @@ const WORKER: Object = obj!(true, [], [
 const DEVICES: Object =
     obj!(true, [], ["nodes" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
 const TODOS: Object = obj!(true, [], ["ceiling" => Shape::Whole(Some(1)), "times" => Shape::List(&Shape::Clock, Some(24))]);
+const DND: Object = obj!(true, [], [
+    "enabled" => Shape::Bool,
+    "until" => Shape::Filled,
+    "daily_start" => Shape::Clock,
+    "daily_end" => Shape::Clock,
+    "zone" => Shape::Filled,
+    "override_until_next_window" => Shape::Filled,
+]);
+const CHOICE: Object = obj!(true, ["model", "reasoning_effort"], [
+    "model" => Shape::Filled,
+    "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
+]);
+const SUBAGENT: Object = obj!(true, [], [
+    "S" => Shape::Fields(&CHOICE), "M" => Shape::Fields(&CHOICE), "L" => Shape::Fields(&CHOICE),
+]);
+const MODEL_USES: Object = obj!(true, [], [
+    "goal" => Shape::Fields(&CHOICE), "subagent" => Shape::Fields(&SUBAGENT),
+]);
+const CHANNEL_READER: Object = obj!(true, ["item"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+]);
+const CALENDAR_READER: Object = obj!(true, ["item", "account"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "account" => Shape::CalendarId,
+]);
+const DISCORD_READER: Object = obj!(true, ["item", "account"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "account" => Shape::Filled,
+]);
+const MAIL_READER: Object = obj!(true, ["item"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "shared_mailboxes" => Shape::List(&Shape::Filled, Some(128)),
+]);
+const CHANNEL_READERS: Object = obj!(true, [], [
+    "calendar" => Shape::Fields(&CALENDAR_READER),
+    "discord" => Shape::Fields(&DISCORD_READER),
+    "mail" => Shape::Fields(&MAIL_READER),
+    "slack" => Shape::Fields(&CHANNEL_READER),
+]);
+const INTAKE_OUTSIDE_RULE: Object = obj!(true, ["name", "version", "route"], [
+    "name" => Shape::Filled,
+    "version" => Shape::Filled,
+    "channel" => Shape::Filled,
+    "sender" => Shape::Filled,
+    "contains" => Shape::Filled,
+    "route" => Shape::Word(&["new_goal", "attach_goal", "owner_todo", "idea", "aside", "pass", "observe", "routine_proposal"]),
+    "strength" => Shape::Word(&["explicit", "inferred"]),
+    "kind" => Shape::Filled,
+    "size" => Shape::Word(&["S", "M", "L"]),
+    "enabled" => Shape::Bool,
+]);
+const INTAKE_KIT_RULE: Object = obj!(true, ["name", "work_kit"], [
+    "name" => Shape::Filled,
+    "kind" => Shape::Filled,
+    "keyword" => Shape::Filled,
+    "work_kit" => Shape::Filled,
+    "size" => Shape::Word(&["S", "M", "L"]),
+]);
+const INTAKE_TODO_RULE: Object = obj!(true, ["domain", "agent", "keywords"], [
+    "domain" => Shape::Filled,
+    "agent" => Shape::Filled,
+    "keywords" => Shape::List(&Shape::Filled, Some(64)),
+]);
+const INTAKE_ACCEPT_MODE: Object = obj!(true, [], [
+    "owner" => Shape::Word(&["off", "observe", "auto"]),
+    "agent" => Shape::Word(&["off", "observe", "auto"]),
+    "outside" => Shape::Word(&["off", "observe", "auto"]),
+]);
+const INTAKE: Object = obj!(true, [], [
+    "accept_mode" => Shape::Fields(&INTAKE_ACCEPT_MODE),
+    "outside_rules" => Shape::List(&Shape::Fields(&INTAKE_OUTSIDE_RULE), Some(128)),
+    "kit_rules" => Shape::List(&Shape::Fields(&INTAKE_KIT_RULE), Some(128)),
+    "todo_domain_rules" => Shape::List(&Shape::Fields(&INTAKE_TODO_RULE), Some(64)),
+    "model_enabled" => Shape::Bool,
+    "model" => Shape::Filled,
+    "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
+]);
+const CACHE_BREAK_ALERT: Object = obj!(true, [], [
+    "enabled" => Shape::Bool, "threshold_micro_usd" => Shape::Whole(Some(0)),
+]);
 const SETTINGS: Object = obj!(true, [], [
-    "channels" => Shape::Names(&Shape::Bool, None), "devices" => Shape::Fields(&DEVICES),
+    "model_uses" => Shape::Fields(&MODEL_USES),
+    "cache_break_alert" => Shape::Fields(&CACHE_BREAK_ALERT),
+    "channels" => Shape::Names(&Shape::Bool, None),
+    "channel_readers" => Shape::Fields(&CHANNEL_READERS),
+    "devices" => Shape::Fields(&DEVICES),
+    "dnd" => Shape::Fields(&DND),
+    "intake" => Shape::Fields(&INTAKE),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);
 
@@ -84,6 +175,7 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     walk(&Shape::Fields(&SETTINGS), settings, "", &mut faults);
     runners_named(settings, &mut faults);
     times_named(settings, &mut faults);
+    dnd_named(settings, &mut faults);
     faults
 }
 
@@ -96,6 +188,7 @@ impl Shape {
             Shape::Filled => value
                 .as_str()
                 .is_some_and(|t| t.chars().any(|c| !c.is_whitespace())),
+            Shape::CalendarId => value.as_str().is_some_and(super::is_calendar_id),
             Shape::Http => value.as_str().is_some_and(http_url),
             Shape::Word(words) => value.as_str().is_some_and(|t| words.contains(&t)),
             Shape::Last => value.is_boolean() || value.is_i64() || value.is_u64(),
@@ -112,6 +205,7 @@ impl Shape {
             Shape::Whole(None) => "must be a whole number".to_owned(),
             Shape::Text => "must be a text".to_owned(),
             Shape::Filled => "must be a text that is not blank".to_owned(),
+            Shape::CalendarId => "must be an explicit calendar ID".to_owned(),
             Shape::Http => "must be an http:// or https:// URL with a host".to_owned(),
             Shape::Word(words) => format!("must be one of {}", words.join(", ")),
             Shape::Last => "must be true, false or a whole number".to_owned(),
@@ -163,17 +257,20 @@ fn walk(shape: &Shape, value: &Value, path: &str, faults: &mut Vec<(String, Stri
             }
             for (key, v) in entries {
                 let at = child(path, key);
-                if let Some(msg) = kept_out(key) {
-                    faults.push((at, msg.to_owned()));
-                    continue;
-                }
                 match object.fields.iter().find(|(name, _)| name == key) {
                     Some((_, sub)) => walk(sub, v, &at, faults),
-                    None if object.closed => {
-                        let known: Vec<&str> = object.fields.iter().map(|(n, _)| *n).collect();
-                        faults.push((at, format!("unknown key (known: {})", known.join(", "))));
+                    None => {
+                        if let Some(msg) = kept_out(key) {
+                            faults.push((at, msg.to_owned()));
+                            continue;
+                        }
+                        if object.closed {
+                            let known: Vec<&str> = object.fields.iter().map(|(n, _)| *n).collect();
+                            faults.push((at, format!("unknown key (known: {})", known.join(", "))));
+                        } else {
+                            walk(&Shape::Any, v, &at, faults);
+                        }
                     }
-                    None => walk(&Shape::Any, v, &at, faults),
                 }
             }
         }
@@ -197,8 +294,11 @@ fn runners_named(settings: &Value, faults: &mut Vec<(String, String)>) {
     let runners = settings
         .pointer("/worker/runners")
         .and_then(Value::as_object);
-    let known =
-        |name: &str| name == BUILT_IN_RUNNER || runners.is_some_and(|r| r.contains_key(name));
+    let known = |name: &str| {
+        name == BUILT_IN_RUNNER
+            || name == PRIOR_RUNNER
+            || runners.is_some_and(|r| r.contains_key(name))
+    };
     let default = settings
         .pointer("/worker/default_runner")
         .map(|n| ("worker.default_runner".to_owned(), n));
@@ -227,6 +327,17 @@ fn times_named(settings: &Value, faults: &mut Vec<(String, String)>) {
         .is_some_and(Vec::is_empty)
     {
         faults.push(("todos.times".to_owned(), "at least one time".to_owned()));
+    }
+}
+
+fn dnd_named(settings: &Value, faults: &mut Vec<(String, String)>) {
+    let Some(dnd_val) = settings.get("dnd") else {
+        return;
+    };
+    if let Ok(state) = serde_json::from_value::<crate::outgoing::DndState>(dnd_val.clone())
+        && let Err(msg) = state.validate()
+    {
+        faults.push(("dnd".to_owned(), msg));
     }
 }
 

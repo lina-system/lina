@@ -21,6 +21,7 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   if (phone) await page.getByRole("button", { name: "메뉴" }).click();
   const nav = phone ? page.getByRole("dialog", { name: "메뉴" }) : page.getByTestId("sidebar");
   await expect(nav.getByTestId("nav-settings")).toHaveCount(0);
+  await expect(page.getByTestId("dnd-toggle")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-agent-]")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-talk-]")).toHaveCount(0);
   await expect(nav.getByTestId("nav-todos")).toBeVisible();
@@ -46,7 +47,7 @@ test("work-only to-do's recommended choice is first and filled, with no word", a
   await expect(choices).toHaveText(["금요일 오후", "월요일 오전"]);
   await expect(choices.nth(0)).toHaveClass(/is-filled/);
   const fill = (index: number) => choices.nth(index).evaluate((node) => [getComputedStyle(node).backgroundColor, getComputedStyle(node).color].join(" "));
-  expect(await fill(0)).toBe("rgb(0, 113, 227) rgb(255, 255, 255)");
+  expect(await fill(0)).toBe("rgb(37, 89, 182) rgb(255, 255, 255)");
   expect(await fill(1)).not.toBe(await fill(0));
   await expect(page.getByTestId("screen-item")).not.toContainText("추천");
 });

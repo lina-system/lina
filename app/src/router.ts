@@ -2,19 +2,23 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { WORK_ONLY } from "./mode";
 import type { SideItem } from "./side";
 
-export type ListName = "settings" | "talks" | "todos" | "desk" | "nodes";
+export type ListName = "threads" | "settings" | "talks" | "todos" | "desk" | "nodes";
 export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
+export type MessageTarget = { readonly session: string; readonly id: string };
 export type Route =
-  | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos"> } | { readonly name: "todos"; readonly panel?: TodoPanel }
-  | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string }
+  | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos" | "talks"> } | { readonly name: "todos"; readonly panel?: TodoPanel; readonly first?: true }
+  | { readonly name: "talks"; readonly card?: string }
+  | { readonly name: "thread"; readonly agent: string; readonly id: string }
+  | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
-  | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string };
+  | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string }
+  | { readonly name: "view"; readonly id: string };
 
-const LISTS: readonly ListName[] = ["settings", "talks", "todos", "desk", "nodes"];
+const LISTS: readonly ListName[] = ["threads", "settings", "talks", "todos", "desk", "nodes"];
 const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
 const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
 const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "settings", "setting", "report", "desk", "file", "nodes"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["threads", "thread", "talks", "talk", "settings", "setting", "report", "desk", "file", "view", "nodes"]);
 
 export const isHiddenInWork = (name: Route["name"]) => HIDDEN_IN_WORK.has(name);
 export type Tab = "talk" | "work" | "status";
@@ -31,20 +35,26 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length === 1 && Object.hasOwn(RETIRED_LISTS, parts[0])) route = RETIRED_LISTS[parts[0]];
   else if (parts.length === 1 && parts[0] === "todos") {
     const [chat, card, detail] = [q.get("chat"), q.get("card"), q.get("detail")];
-    route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
-  } else if (parts.length === 1 && parts[0] === "talk") route = { name: "talks" };
+    route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : q.get("at") === "first" ? { name: "todos", first: true } : { name: "todos" };
+  } else if (parts.length === 1 && parts[0] === "talk") { const card = q.get("card"); route = card ? { name: "talks", card } : { name: "talks" }; }
   else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), q);
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
+  else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
+  else if (parts.length === 2 && parts[0] === "views") route = { name: "view", id: parts[1] };
   else if (parts.length === 2 && parts[0] === "reports") route = { name: "report", id: parts[1], ...versionOf(q) };
   else if (parts.length === 2 && PATHS[parts[0]] && PATHS[parts[0]] !== "home") route = { name: PATHS[parts[0]], id: parts[1] } as Route;
   return workOnly && isHiddenInWork(route.name) ? { name: "todos" } : route;
 }
 
 function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | undefined {
+  if (rest[0] === "notebook" && rest.length === 1) return { kind: "notebook" };
+  if (rest[0] === "notebook" && rest.length === 2) return { kind: "entry", id: rest[1] };
+  if (rest.length === 1 && rest[0] === "settings") return { kind: "agent-settings" };
   if (rest.length === 1 && (rest[0] === "me" || rest[0] === "activity")) return { kind: rest[0] === "me" ? "agent" : "activity" };
+  if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
   if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
   if (rest.length === 2 && rest[0] === "reports") return { kind: "report", id: rest[1], ...versionOf(query) };
   if (rest.length >= 3 && rest[0] === "runs") return { kind: "result", run: rest[1], path: rest.slice(2).join("/") };
@@ -52,11 +62,17 @@ function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | und
 }
 function talkRoute(id: string, rest: readonly string[], query: URLSearchParams): Route {
   const goal = query.get("goal"), card = query.get("card"), side = sideOf(rest, query) ?? (rest.length === 0 && goal ? ({ kind: "item", id: goal } as const) : undefined);
+  const session = query.get("session"), message = query.get("message");
+  if (session && message && !side && !card) return { name: "talk", id, message: { session, id: message } };
   return { name: "talk", id, ...(side ? { side } : {}), ...(card ? { card } : {}) };
 }
 function sidePath(side: SideItem): { path: string; query: Record<string, string> } {
   if (side.kind === "agent") return { path: "/me", query: {} };
+  if (side.kind === "notebook") return { path: "/notebook", query: {} };
+  if (side.kind === "entry") return { path: `/notebook/${encodeURIComponent(side.id)}`, query: {} };
+  if (side.kind === "agent-settings") return { path: "/settings", query: {} };
   if (side.kind === "activity") return { path: "/activity", query: {} };
+  if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "item") return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "report") return { path: `/reports/${encodeURIComponent(side.id)}`, query: side.version ? { v: String(side.version) } : {} };
   return { path: `/runs/${segs(side.run, ...side.path.split("/"))}`, query: {} };
@@ -65,20 +81,25 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
 export function href(route: Route): string {
   switch (route.name) {
     case "home": return "#/";
-    case "setting": return `#/settings/${segs(...route.page.split("/"))}`;
-    case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
+    case "thread": return `#/threads/${segs(route.agent, route.id)}`;
+    // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
+    case "setting": return route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
+    case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
+    case "view": return `#/views/${encodeURIComponent(route.id)}`;
     case "report": return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
     case "goal": case "item": return `#/${SEGMENT[route.name]}/${encodeURIComponent(route.id)}`;
-    case "todos": return !route.panel ? "#/todos" : `#/todos?${new URLSearchParams(route.panel.kind === "detail" ? { detail: route.panel.id } : route.panel.card ? { chat: route.panel.agent, card: route.panel.card } : { chat: route.panel.agent })}`;
-    case "talks": return "#/talk";
+    case "todos": return !route.panel ? (route.first ? "#/todos?at=first" : "#/todos") : `#/todos?${new URLSearchParams(route.panel.kind === "detail" ? { detail: route.panel.id } : route.panel.card ? { chat: route.panel.agent, card: route.panel.card } : { chat: route.panel.agent })}`;
+    case "talks": return route.card ? `#/talk?${new URLSearchParams({ card: route.card })}` : "#/talk";
     default: return `#/${route.name}`;
   }
 }
 
 export const isList = (route: Route) => (LISTS as readonly string[]).includes(route.name);
-export const isFrame = (route: Route) => route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result";
+export const isFrame = (route: Route) =>
+  route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view" ||
+  (route.name === "todos" && route.panel?.kind === "detail") || (route.name === "setting" && route.page.startsWith("device/"));
 export function sideOfFrame(route: Route): SideItem | undefined {
   if (route.name === "goal" || route.name === "item") return { kind: "item", id: route.id };
   if (route.name === "report") return { kind: "report", id: route.id, ...(route.version ? { version: route.version } : {}) };
@@ -97,7 +118,7 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
   return earlier ? baseOf(earlier, stack.slice(0, -1)) : defaultListFor(route);
 }
 
-const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { setting: { name: "settings" }, file: { name: "desk" }, talk: { name: "talks" } };
+const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { thread: { name: "threads" }, setting: { name: "settings" }, file: { name: "desk" }, view: { name: "desk" }, talk: { name: "talks" } };
 export const defaultListFor = (route: Route): Route => DEFAULT_LIST[route.name] ?? { name: "todos" };
 export interface NavState { readonly stack: readonly string[]; readonly scroll: Readonly<Record<string, number>>; }
 const currentHash = () => window.location.hash || href(parse(""));
@@ -130,10 +151,18 @@ let motion: Motion = instant;
 export const onStackMotion = (next: Motion | null) => { motion = next ?? instant; };
 const listeners = new Set<(direction?: Direction) => void>();
 
-export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction } = {}): void {
+let opensAgain = 0;
+export const openedAgain = () => opensAgain;
+
+/** `again`: a request to open what the address points at even when it is the address already shown, as a notice does. */
+export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean } = {}): void {
   const hash = typeof to === "string" ? to : href(to), current = readState();
   window.history.replaceState({ ...current, scroll: readScroll() }, "");
-  if (hash === currentHash() && !options.replace) return;
+  if (hash === currentHash() && (!options.replace || options.again)) {
+    if (options.again) opensAgain += 1;
+    if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");
+    return;
+  }
   const stack = options.replace ? [...current.stack.slice(0, -1), hash] : [...current.stack, hash];
   window.history[options.replace ? "replaceState" : "pushState"]({ stack, scroll: {} } satisfies NavState, "", hash);
   const direction = options.direction ?? directionOf(current.stack, stack);
@@ -146,13 +175,13 @@ export function openTodoPanel(panel: TodoPanel): void {
 export const back = () => { ownBack = true; window.history.back(); };
 
 export function useNav(): { route: Route; state: NavState; hash: string } {
-  const read = () => { rewriteRoute(); return { route: parse(currentHash()), state: readState(), hash: currentHash() }; };
+  const read = () => { rewriteRoute(); return { route: parse(currentHash()), state: readState(), hash: currentHash(), again: opensAgain }; };
   const [nav, setNav] = useState(read), shown = useRef(nav), committed = useRef(nav), settle = useRef<(() => void) | null>(null);
   useLayoutEffect(() => { committed.current = nav; settle.current?.(); settle.current = null; }, [nav]);
   useEffect(() => {
     const update = (direction?: Direction) => {
       const next = read();
-      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length) return;
+      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && next.again === shown.current.again && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
       const way = direction ?? directionOf(shown.current.state.stack, next.state.stack);
       shown.current = next;
       motion(way, () => new Promise<void>((resolve) => { if (committed.current === shown.current) return resolve(); settle.current?.(); settle.current = resolve; setNav(shown.current); }));

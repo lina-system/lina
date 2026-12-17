@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 mod data_report;
 mod read_back;
 mod storage_backup;
@@ -12,7 +14,12 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
-use lina_core::large_files::{Address, LargeFiles};
+use lina_core::forge::sync::OutsideSync;
+use lina_core::grade::{self, GradeError};
+use lina_core::judge;
+use lina_core::kits::evidence::{Evidence, Ran};
+use lina_core::kits::{self, refs::Library};
+use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
@@ -41,6 +48,12 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data lines
        lina-core data read-back --engine <lina-engine>
        lina-core data report <file> [--before <report>]
+       lina-core goals grade <set folder> <runs folder> <output folder>
+       lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
+       lina-core library impact <changed path>...
+       lina-core library offer <kind of work> [<opened skill>...]
+       lina-core library record <results file>
+       lina-core library recheck <evidence file> <conditions file>
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -51,18 +64,28 @@ const USAGE: &str = "usage: lina-core --version
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
-                                             [--state on|off]
+                                             [--check-script <filename>] [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
+       lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]
+       lina-core node remove <name>
+       lina-core node renew <name>
+       lina-core node probe <name>
        lina-core secrets check --secrets <vault>
+       lina-core goal receipt <goal-id>
+       lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core turn failure <turn-id>
+       lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
-                       [--app <web app folder>] [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
+                       [--engine-limit <count>] [--store-pool <connections>]
+                       [--app <web app folder>] [--forge <git url with {repo}>]
+                       [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
-                       [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
-                       [--ticket-life <seconds>] [--tool-limit <seconds>]
+                       [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
+                       [--tailscale <command>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
@@ -82,12 +105,24 @@ enum Error {
     Connect,
     #[error("--app {0} has no index.html")]
     NoApp(String),
+    #[error("--store-pool {0} is below the required {1}")]
+    SmallPool(usize, usize),
     #[error("no agent has the id {0}")]
     NoAgent(String),
+    #[error("no goal has the id {0}")]
+    NoGoal(Uuid),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
     NodeJoined(String),
+    #[error("no node named {0}")]
+    NodeNotFound(String),
+    #[error(transparent)]
+    NodeUpdate(#[from] nodes::UpdateError),
+    #[error(transparent)]
+    NodeProbe(#[from] nodes::ProbeError),
+    #[error("the probe of {0} did not pass")]
+    NodeUnproven(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -100,6 +135,10 @@ enum Error {
     Storage(String),
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
+    #[error("cannot offer the requested skills for work kind {0}")]
+    NoKit(String),
+    #[error("{0} results are to be checked again")]
+    Recheck(usize),
     #[error(transparent)]
     Keep(#[from] KeepError),
     #[error(transparent)]
@@ -115,11 +154,17 @@ enum Error {
     #[error(transparent)]
     Secrets(#[from] SecretsError),
     #[error(transparent)]
+    Grade(#[from] GradeError),
+    #[error(transparent)]
     Voice(#[from] VoiceError),
+    #[error(transparent)]
+    Judge(#[from] judge::CheckError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     HalfOwner(#[from] lina_core::serve::HalfOwner),
+    #[error(transparent)]
+    HalfSync(#[from] lina_core::forge::sync::HalfSync),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -204,15 +249,18 @@ fn large_files(
     address: Option<Address>,
     app: Option<Address>,
     region: &str,
-) -> Result<Option<LargeFiles>, Error> {
-    let Some(addr) = address else { return Ok(None) };
-    Ok(Some(LargeFiles::new(
+    home: &Path,
+) -> Result<LargeFiles, Error> {
+    let Some(addr) = address else {
+        return Ok(LargeFiles::built_in(home.join(large_files::FOLDER)));
+    };
+    Ok(LargeFiles::new(
         addr,
         app,
         region,
         required("LINA_LARGE_FILES_KEY_ID")?,
         required("LINA_LARGE_FILES_SECRET")?,
-    )))
+    ))
 }
 
 fn magpie() -> Result<Magpie, Error> {
@@ -220,9 +268,13 @@ fn magpie() -> Result<Magpie, Error> {
     let url = env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425/v1".into());
     let m = Magpie::new(&url, &key).map_err(|e| Error::Model(e.into_message()))?;
     Ok(match env::var("LINA_EMBEDDING_MODEL") {
-        Ok(e) => m.with_embedding_model(e),
-        Err(_) => m,
+        Ok(e) if !e.trim().is_empty() => m.with_embedding_model(e.trim().to_owned()),
+        _ => m,
     })
+}
+
+async fn recording_magpie() -> Result<Magpie, Error> {
+    Ok(magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?))
 }
 
 async fn levels() -> agent::Levels {
@@ -305,15 +357,33 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
+    let mut store_pool = None;
+    let mut preview_life = Duration::from_secs(30 * 60);
+    let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut cache_lives = Vec::new();
+    let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
             "--app" => app = Some(value),
+            "--cache-life" => {
+                let (model, life) = value.rsplit_once('=').ok_or(Error::Usage)?;
+                cache_lives.push((model, secs(life)?));
+            }
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
+            "--forge-sync" => sync_url = Some(value),
+            "--forge-sync-repos" => {
+                sync_repos = value
+                    .split(',')
+                    .map(|repo| repo.trim().to_owned())
+                    .filter(|repo| !repo.is_empty())
+                    .collect();
+            }
             "--goal-driver" => goal_driver = switch(value)?,
             "--hold" => hold = secs(value)?,
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
@@ -330,18 +400,38 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--listen" => listen = Some(value),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
+            "--preview-life" => preview_life = secs(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
+            "--stall-stop" => stall.stop = secs(value)?,
+            "--stall-wake" => stall.wake = secs(value)?,
             "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
+            "--engine-limit" => engine_limit = value.parse().map_err(|_| Error::Usage)?,
+            "--store-pool" => store_pool = Some(value.parse::<usize>().map_err(|_| Error::Usage)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    const BACKGROUND_CONNECTIONS: usize = 12;
+    const MESSAGE_ADMISSION: usize = 1;
+    let required_pool =
+        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    let pool = store_pool.unwrap_or(required_pool);
+    if pool > tokio::sync::Semaphore::MAX_PERMITS {
+        return Err(Error::Usage);
+    }
+    if pool < required_pool {
+        return Err(Error::SmallPool(pool, required_pool));
+    }
+    if stall.wake.is_zero() || stall.stop <= stall.wake {
+        return Err(Error::Usage);
+    }
     let local = owner_login.is_empty() && owner_devices.is_empty();
     let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
         && !Path::new(folder).join("index.html").is_file()
@@ -349,15 +439,22 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::NoApp(folder.to_owned()));
     }
     let dsn = required("LINA_STORE_DSN")?;
-    let large_files = large_files(lf_addr, lf_app, region)?;
+    let home = home()?;
+    if lf_addr.is_none() {
+        eprintln!(
+            "lina-core: no --large-files: large files are kept in {}",
+            home.join(large_files::FOLDER).display()
+        );
+    }
+    let large_files = large_files(lf_addr, lf_app, region, &home)?;
     for (absent, msg) in [
-        (
-            large_files.is_none(),
-            "no --large-files: a file of up to 64 MiB goes through the core into git, as before",
-        ),
         (
             forge.is_none(),
             "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
+        ),
+        (
+            forge_sync.is_none(),
+            "no --forge-sync: the Forge is copied to no outside host",
         ),
         (spool.is_none(), "no --spool: the keep job stores nothing"),
         (
@@ -372,14 +469,23 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (secrets, token, model) = (
         vault(secrets)?.map(Arc::new),
         required("LINA_APP_TOKEN")?,
-        magpie()?,
+        cache_lives
+            .into_iter()
+            .try_fold(magpie()?, |m, (id, life)| {
+                (!id.is_empty() && !life.is_zero())
+                    .then(|| m.with_cache_life(id, life))
+                    .ok_or(Error::Usage)
+            })?,
     );
-    let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
-        Store::connect(&dsn, 8).await?,
+        Store::connect(&dsn, pool).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
+    let model = {
+        let client = owner_store.client().await?;
+        lina_core::memory::reembed::serving(&client, model).await?
+    };
     // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
     // store is open, which keeps the probe's row.
     model.probe_embedding(&store).await;
@@ -394,7 +500,9 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         app: app.map(PathBuf::from),
         cors,
         engine: PathBuf::from(engine),
+        engine_limit,
         forge: forge.map(|u| Git::new(u, &home)),
+        forge_sync,
         goal_driver,
         hold,
         home,
@@ -403,8 +511,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         model,
         owner,
         owner_store,
+        preview_life,
         secrets,
         spool: spool.map(PathBuf::from),
+        stall,
         store,
         ticket_life,
         tool_limit,
@@ -431,6 +541,64 @@ async fn serve_until_stop(
         _ = terminate => end_engines().await,
         _ = interrupt => end_engines().await,
     }
+}
+
+/// Checks of the checkout's `library/`. The kits are the ones this build holds, so run it from the checkout it was
+/// built in. It prints what it found and changes nothing.
+fn library(args: &[&str]) -> Result<(), Error> {
+    fn print(found: &impl serde::Serialize) {
+        let text = serde_json::to_string_pretty(found).expect("names serialize");
+        println!("{text}");
+    }
+    fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::from)?)
+    }
+    let (library, kits) = (Library::read(Path::new("library"))?, kits::bundled());
+    match args {
+        ["impact", changed @ ..] if !changed.is_empty() => print(&library.impact(changed, kits)),
+        ["offer", kind, opened @ ..] => {
+            let opened: Vec<String> = opened.iter().map(|name| (*name).to_owned()).collect();
+            let offer = library.offer(kind, &opened, kits);
+            print(&offer.ok_or_else(|| Error::NoKit((*kind).to_owned()))?);
+        }
+        ["record", results] => print(&Evidence::of(read::<Vec<Ran>>(results)?, &library)),
+        ["recheck", evidence, conditions] => {
+            let evidence: Evidence = read(evidence)?;
+            let standing = evidence.against(&library, &read(conditions)?, kits);
+            print(&standing);
+            if !standing.again.is_empty() {
+                return Err(Error::Recheck(standing.again.len()));
+            }
+        }
+        _ => return Err(Error::Usage),
+    }
+    Ok(())
+}
+
+async fn judge_check(args: &[&str]) -> Result<(), Error> {
+    let (mut model, mut effort) = (None, "low");
+    let mut folders = Vec::new();
+    let mut it = args.iter().copied();
+    while let Some(arg) = it.next() {
+        match arg {
+            "--model" => model = Some(it.next().ok_or(Error::Usage)?),
+            "--reasoning-effort" => effort = it.next().ok_or(Error::Usage)?,
+            other => folders.push(other),
+        }
+    }
+    let ([sets, output], Some(model)) = (folders.as_slice(), model) else {
+        return Err(Error::Usage);
+    };
+    let run = judge::Run {
+        sets: PathBuf::from(sets),
+        output: PathBuf::from(output),
+        gateway: recording_magpie().await?,
+        model: judge::Model {
+            id: model.to_owned(),
+            effort: effort.to_owned(),
+        },
+    };
+    Ok(judge::check(run).await?)
 }
 
 async fn voice_check(args: &[&str]) -> Result<(), Error> {
@@ -624,12 +792,65 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+fn parse_os_only(value: &str) -> Result<bool, Error> {
+    match value {
+        "true" | "on" => Ok(true),
+        "false" | "off" => Ok(false),
+        _ => Err(Error::Usage),
+    }
+}
+
+async fn machine_set(name: &str, flags: &[&str]) -> Result<(), Error> {
+    if flags.is_empty() {
+        return Err(Error::Usage);
+    }
+    let (mut new_name, mut keeper, mut os_only) = (None, None, None);
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--name" if new_name.is_none() => new_name = Some(value),
+            "--keeper" if keeper.is_none() => keeper = Some(AgentId::new(value)),
+            "--os-only" if os_only.is_none() => os_only = Some(parse_os_only(value)?),
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let updated = store
+        .shared(async |tx| {
+            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only).await
+        })
+        .await??;
+    println!("{}", serde_json::json!(updated));
+    Ok(())
+}
+
+async fn machine_remove(name: &str, renew: bool) -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let change = store
+        .shared(async |tx| nodes::machine_remove(tx, name, renew).await)
+        .await?
+        .ok_or_else(|| Error::NodeNotFound(name.to_owned()))?;
+    println!("{}", serde_json::json!(change));
+    Ok(())
+}
+
+async fn machine_probe(name: &str) -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let outcome = nodes::probe(&store, name, nodes::PROBE_WAIT).await??;
+    println!("{}", serde_json::json!(outcome));
+    if !matches!(outcome, nodes::ProbeOutcome::Passed { .. }) {
+        return Err(Error::NodeUnproven(name.to_owned()));
+    }
+    Ok(())
+}
+
 async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Error> {
     let mut change = RoutineChange::default();
     parse_pairs(flags, |flag, value| {
         match flag {
             "--cron" => change.cron = Some(value),
             "--zone" => change.zone = Some(value),
+            "--check-script" => change.check_script = Some(value),
             "--prompt" => change.prompt = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),
@@ -664,6 +885,126 @@ async fn secrets_check(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake::{self, IntakeRequest, OutsideNotice, Source};
+
+    let mut source = Source::Owner;
+    let mut request_key: Option<String> = None;
+    let mut sender = String::new();
+    let mut text = String::new();
+    let mut file_path: Option<String> = None;
+    let mut thread_key: Option<String> = None;
+    let mut reply_to: Option<Uuid> = None;
+    let mut from_conversation = None;
+    let mut channel: Option<String> = None;
+    let mut when: Option<String> = None;
+    let mut source_id: Option<String> = None;
+
+    parse_pairs(flags, |flag, value| match flag {
+        "--source" => {
+            source = Source::parse(value).ok_or(Error::Usage)?;
+            Ok(())
+        }
+        "--key" => {
+            request_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--from-conversation" => {
+            from_conversation = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--sender" => {
+            sender = value.to_owned();
+            Ok(())
+        }
+        "--text" => {
+            text = value.to_owned();
+            Ok(())
+        }
+        "--file" => {
+            file_path = Some(value.to_owned());
+            Ok(())
+        }
+        "--thread" => {
+            thread_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--reply-to" => {
+            reply_to = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--channel" => {
+            channel = Some(value.to_owned());
+            Ok(())
+        }
+        "--when" => {
+            when = Some(value.to_owned());
+            Ok(())
+        }
+        "--source-id" => {
+            source_id = Some(value.to_owned());
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+
+    if let Some(path) = file_path {
+        let content = std::fs::read_to_string(&path)
+            .map_err(|e| Error::Storage(format!("could not read {path}: {e}")))?;
+        text = content;
+    }
+
+    let request_key = request_key.unwrap_or_else(|| format!("cli:{}", Uuid::new_v4()));
+    let outside = if source == Source::Outside {
+        Some(OutsideNotice {
+            who: sender.clone(),
+            when: when.ok_or(Error::Usage)?,
+            what: text.clone(),
+            source_id: source_id.ok_or(Error::Usage)?,
+            channel,
+            thread_key: thread_key.clone(),
+            is_bot: false,
+        })
+    } else {
+        None
+    };
+
+    let request = IntakeRequest {
+        request_key,
+        agent: agent.to_owned(),
+        source,
+        sender,
+        text,
+        outside,
+        reply_to,
+        thread_key,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let config = store
+        .shared(async |tx| intake::load_config(tx).await)
+        .await?;
+    let decision = if let Some(from) = from_conversation {
+        intake::send_from(&store, &request, &config, from).await
+    } else {
+        let model = if config.model_enabled {
+            magpie().ok().map(|m| m.recording(store.clone()))
+        } else {
+            None
+        };
+        intake::receive_with_model(&store, &request, &config, model.as_ref()).await
+    }
+    .map_err(|e| Error::Storage(e.to_string()))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&decision).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
@@ -683,6 +1024,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
         ["node", "invite", name, flags @ ..] => machine_invite(name, flags).await,
+        ["node", "set", name, flags @ ..] => machine_set(name, flags).await,
+        ["node", "remove", name] => machine_remove(name, false).await,
+        ["node", "renew", name] => machine_remove(name, true).await,
+        ["node", "probe", name] => machine_probe(name).await,
         ["migrate"] => migrate_run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {
@@ -717,11 +1062,20 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["keep", "channels", "leave-out", c, a, r] => {
             Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
         }
+        ["goals", "grade", set, runs, output] => Ok(grade::grade(grade::Grade {
+            set: PathBuf::from(set),
+            runs: PathBuf::from(runs),
+            output: PathBuf::from(output),
+            model: recording_magpie().await?,
+        })
+        .await?),
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
             keep::channels::keep(&mut owner, export).await?;
             Ok(people::propose(&mut owner).await?)
         }
+        ["judge", "check", args @ ..] => judge_check(args).await,
+        ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
@@ -731,23 +1085,65 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::answer(&mut owner_store().await?, pair, answer).await?)
         }
         ["roster", "split", c, a] => Ok(people::split(&mut owner_store().await?, c, a).await?),
+        ["reembed"] => {
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+            let model = magpie()?.recording(store.clone());
+            lina_core::memory::reembed::run(&mut owner_client().await?, &store, &model.embedding())
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))
+        }
         ["routine", "set", agent, name, flags @ ..] => routine_set(agent, name, flags).await,
         ["secrets", "check", flags @ ..] => secrets_check(flags).await,
         ["serve", flags @ ..] => serve(flags).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
+        ["goal", "receipt", id] => {
+            let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            let receipt = lina_core::serve::goal_receipt(&store, lina_core::goals::GoalId(id))
+                .await?
+                .ok_or(Error::NoGoal(id))?;
+            println!("{receipt}");
+            Ok(())
+        }
+        ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => voice_check(args).await,
         _ => Err(Error::Usage),
     }
 }
 
+// Tokio can unwind a single task while the service keeps answering requests.
+fn abort_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::abort();
+    }));
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    if !cfg!(debug_assertions) {
+        abort_on_panic();
+    }
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
         .collect();
+    if let Some([flag, name, id, deadline]) = args.as_deref()
+        && flag == "--routine-check"
+    {
+        use lina_core::scheduler::{Decision, supervised_check};
+        return match (id.parse(), deadline.parse()) {
+            (Ok(id), Ok(deadline))
+                if supervised_check(name, id, deadline).await == Decision::Skip =>
+            {
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::FAILURE,
+        };
+    }
     let res = match args {
         Some(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await,
         None => Err(Error::Usage),
@@ -779,6 +1175,24 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
+
+    #[tokio::test]
+    async fn a_panicking_task_aborts_the_core() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            super::abort_on_panic();
+            let _ = tokio::spawn(async { panic!("background task failed") }).await;
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
+        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
+    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
@@ -828,8 +1242,8 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
-            tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![],
+            tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, request_ids: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

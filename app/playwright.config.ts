@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
-const port = 4173;
+// Another checkout may hold the default port; LINA_PREVIEW_PORT moves this run elsewhere.
+const port = Number(process.env.LINA_PREVIEW_PORT ?? 4173);
 
 export default defineConfig({
   testDir: "tests",
@@ -24,6 +25,8 @@ export default defineConfig({
     timeout: 60_000,
   },
   projects: [
+    { name: "goal-webkit", testMatch: /goal-threads\.spec\.ts/, use: { browserName: "webkit", viewport: { width: 1280, height: 800 } } },
+    { name: "goal-phone-webkit", testMatch: /goal-threads\.spec\.ts/, use: { browserName: "webkit", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
     // The chat layout checks run in both engines the owner's devices use (docs/design/chat.md); they set their own sizes.
     { name: "layout-chromium", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "chromium", deviceScaleFactor: 1 } },
     { name: "layout-webkit", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "webkit", deviceScaleFactor: 1 } },
@@ -45,13 +48,20 @@ export default defineConfig({
     // The chat itself, sending and switching agents included, also runs in WebKit, the engine of the owner's phone (lina#753).
     {
       name: "wide-webkit",
-      testMatch: /talk-chat\.spec\.ts/,
+      testMatch: /(talk-chat|views)\.spec\.ts/,
       use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" },
     },
     {
       name: "phone-webkit",
-      testMatch: /talk-chat\.spec\.ts/,
+      testMatch: /(talk-chat|views|prototype)\.spec\.ts/,
       use: { browserName: "webkit", viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
+    },
+    // WebKit draws a desktop select at its own height whatever CSS asks, so a row's floor is measured there too.
+    {
+      name: "rows-webkit",
+      testMatch: /layout-design\.spec\.ts/,
+      grep: /settings row is at least/,
+      use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" },
     },
   ],
 });

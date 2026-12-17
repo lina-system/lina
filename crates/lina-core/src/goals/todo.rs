@@ -8,9 +8,10 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
-    Content, Decision, GoalId, Kind, Origin, TaskId, TodoId, decision_add, emit, event, exec,
-    exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
+    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
+use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
@@ -84,43 +85,66 @@ const RELEASE: &str = "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $
 /// Core-raised to-dos touch `changed_at` without resetting `wake_tries`, so no-op wakes still count as stuck.
 const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = $1";
 const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
+const ASSIGN: &str = "UPDATE goals.todos SET assigned_agent = $2 WHERE todo_id = $1 AND assigned_agent IS DISTINCT FROM $2";
+const PREPARE: &str = "UPDATE goals.todos
+    SET prepared = jsonb_build_object('line', $3::text, 'file', $4::jsonb, 'needs', $5::text, 'by', $2::text,
+                                      'at', floor(extract(epoch FROM now()))::bigint)
+    WHERE todo_id = $1 AND assigned_agent = $2 AND state = 'open'";
 const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
+        AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
-const DUE_DEFAULT: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1
+const DUE_DEFAULT: &str =
+    "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1 AND NOT judgement
+        AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
     ORDER BY auto_at, todo_id";
 /// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
-/// still due then, and never one that already went ahead in its goal's session.
+/// still due then, and never one that already went ahead in its goal's session. Never one with evidence: only the person
+/// ends it (lina#56), so it is not due either. Never a judgement: silence does not settle one (lina#114).
 const DEFAULTED: &str =
     "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
-    WHERE todo_id = $1 AND state = 'open' AND recommend <> ''
+    WHERE todo_id = $1 AND state = 'open' AND recommend <> '' AND NOT judgement
         AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
-    RETURNING goal_id, what, recommend, once_key, created_at, judgement";
+        AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
+    RETURNING goal_id, what, recommend, once_key, created_at";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
 const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
+        AND NOT starts_with(coalesce(once_key, ''), 'spend:')
+        AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
+        AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id";
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
+const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
+    WHERE w.todo_id = $1 AND t.state = 'planned')";
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
-    WHERE todo_id = $1 RETURNING goal_id";
+    WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD')";
+/// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id FROM goals.todos
-    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent'
+    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
         AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
         AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
-/// The last column is an approval card, as `todos_gated_wait` (0213) tells one.
-const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
+/// Read the clock after acquiring the card. A wait for the row can outlast the request.
+const STATE: &str = "WITH card AS MATERIALIZED (
+        SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
+            approval IS NOT NULL AS is_approval, approval #> '{data,valid_until}' AS deadline
+        FROM goals.todos WHERE todo_id = $1 FOR UPDATE
+    ) SELECT state, options, recommend, goal_id, judgement,
         coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
-        approval IS NOT NULL OR coalesce(once_key LIKE 'question:%:approval:%', false)
-    FROM goals.todos WHERE todo_id = $1";
+        is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
+        CASE WHEN deadline IS NULL THEN false
+             WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
+             ELSE true END
+    FROM card";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
@@ -137,9 +161,9 @@ const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
         AND cardinality(w.options) > 0 AND w.options @> $2 AND w.options <@ $2
     ORDER BY w.created_at, w.todo_id";
-const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement FROM goals.todos
+const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement, what, why, material FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
-        AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
+        AND approval IS NULL AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
     SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
     WHERE todo_id = $1
@@ -167,6 +191,13 @@ pub struct NewTodo<'a> {
     pub judgement: bool,
     pub held: bool,
     pub opened_by: OpenedBy,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Prepared<'a> {
+    pub line: &'a str,
+    pub file: Option<(RunId, &'a str)>,
+    pub needs: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -203,6 +234,7 @@ pub enum Answered {
     NoRecommendation,
     Judgement,
     NotEndable,
+    Refused(String),
 }
 
 #[derive(Debug)]
@@ -277,7 +309,9 @@ pub async fn todo_approval(
     todo: TodoId,
     approval: &Value,
 ) -> Result<(), StoreError> {
-    exec(tx, APPROVAL, &[&todo.0, approval]).await
+    exec(tx, APPROVAL, &[&todo.0, approval]).await?;
+    outgoing::mark_todo_approval(tx, todo.0).await?;
+    Ok(())
 }
 
 pub async fn todo_open(
@@ -328,6 +362,39 @@ async fn insert(
         return Ok(None);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    if new.opened_by == OpenedBy::Agent {
+        let todo_str = todo.0.to_string();
+        let once_key = format!("todo:{todo_str}");
+        let zone = super::drive::zone_in_tx(tx, keeper).await?;
+        let due_at = due_end_of_day(new.due, &zone);
+        let (purpose, attention) = outgoing_attention(new.what, new.options, new.recommend);
+        let res = outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: keeper.as_str(),
+                kind: outgoing::Kind::Question,
+                purpose: Some(purpose),
+                item_kind: Some("todo"),
+                item_id: Some(&todo_str),
+                title: new.what,
+                body: new.why,
+                attention,
+                due_at,
+                deliver_after: None,
+                once_key: Some(&once_key),
+                blocking: !new.held || new.judgement || new.goal.is_some(),
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            outgoing::now_utc(),
+            &zone,
+        )
+        .await;
+        if let Err(OutgoingError::Store(err)) = res {
+            return Err(err);
+        }
+    }
     match (goal.get::<_, Option<Uuid>>(0), new.once_key) {
         (Some(goal), None) => touch(tx, GoalId(goal)).await?,
         (Some(goal), Some(_)) => exec(tx, RAISED, &[&goal]).await?,
@@ -358,6 +425,19 @@ pub async fn goal_busy(
     task: Option<TaskId>,
 ) -> Result<bool, StoreError> {
     query_col(tx, BUSY, &[&goal.0, &task.map(|t| t.0)]).await
+}
+
+pub(crate) async fn todo_lock_reply(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    keeper: &AgentId,
+    question_prefix: &str,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let sql = "SELECT FROM goals.todos WHERE todo_id = $1 AND keeper = $2
+        AND state = 'open' AND shown_at IS NOT NULL AND approval IS NULL
+        AND starts_with(once_key, $3)";
+    exists(tx, sql, &[&todo.0, &keeper.as_str(), &question_prefix]).await
 }
 
 pub async fn todo_show(
@@ -429,11 +509,60 @@ pub async fn todo_same(
     {
         emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
+    // A question merged into a judgement loses its recommendation, its wait and the recommended choice of its push
+    // (lina#114): a judgement waits for the person's own answer.
+    if new.judgement && !row.get::<_, bool>(3) {
+        let revision = Revision {
+            what: row.get(4),
+            why: row.get(5),
+            recommend: "",
+            material: row.get(6),
+            options: new.options,
+        };
+        revise_with_outgoing(tx, same_as, revision, false, false).await?;
+    }
     Ok(Same::Merged(same_as))
 }
 
 pub async fn todo_line(tx: &Transaction<'_>, todo: TodoId, line: &str) -> Result<bool, StoreError> {
     lock_exec_event(tx, LINE, &[&todo.0, &line], Kind::Todo, todo.0).await
+}
+
+/// Names the agent that prepares `todo`. The keeper stays the agent that asked, and a record already written stays
+/// with its `by`.
+pub async fn todo_assign(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    lock_exec_event(tx, ASSIGN, &[&todo.0, &agent.as_str()], Kind::Todo, todo.0).await
+}
+
+/// Writes the record of an open to-do assigned to `by`, replacing the earlier one. It only appends the event: the
+/// to-do stays as it was (held, shown or not) and its goal is not marked changed, so nobody is woken or pushed.
+pub async fn todo_prepare(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    by: &AgentId,
+    prepared: Prepared<'_>,
+) -> Result<bool, StoreError> {
+    let file = prepared
+        .file
+        .map(|(run, name)| serde_json::json!({"run": run.0, "name": name}));
+    lock_exec_event(
+        tx,
+        PREPARE,
+        &[
+            &todo.0,
+            &by.as_str(),
+            &prepared.line,
+            &file,
+            &prepared.needs,
+        ],
+        Kind::Todo,
+        todo.0,
+    )
+    .await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -445,15 +574,32 @@ pub enum Reopened {
 
 pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened, StoreError> {
     lock(tx).await?;
-    let Some(goal) = query_opt_col::<Option<Uuid>>(tx, REOPEN, &[&todo.0]).await? else {
+    // A task asks for one write at a time (lina#403): a write card is not reopened beside another pending write.
+    if crate::permissions::write_grant::reopen_held(tx, todo.0).await? {
+        return Ok(Reopened::Refused);
+    }
+    let Some(row) = tx.query_opt(REOPEN, &[&todo.0]).await? else {
         return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused
         } else {
             Reopened::Unknown
         });
     };
-    emit(tx, Kind::Todo, todo.0, goal).await?;
+    crate::permissions::write_grant::reopened(tx, todo.0).await?;
+    if let Some(keeper) = row.get::<_, Option<String>>(1) {
+        crate::store::within(tx, &AgentId::new(keeper), async || {
+            crate::permissions::ask::grant::reopened(tx, todo.0).await
+        })
+        .await?;
+    }
+    emit(tx, Kind::Todo, todo.0, row.get(0)).await?;
     Ok(Reopened::Open)
+}
+
+enum CloseOutcome {
+    Closed,
+    NotOpen,
+    Refused(String),
 }
 
 /// Closes an open to-do. Secret question answers are never stored; goal decisions keep the agent's line beside any
@@ -465,14 +611,35 @@ pub async fn todo_close(
     ended_by: EndedBy,
     note: Option<&str>,
 ) -> Result<bool, StoreError> {
+    Ok(matches!(
+        close_checked(tx, todo, answer, ended_by, note).await?,
+        CloseOutcome::Closed
+    ))
+}
+
+async fn close_checked(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    answer: Option<&str>,
+    ended_by: EndedBy,
+    note: Option<&str>,
+) -> Result<CloseOutcome, StoreError> {
     lock(tx).await?;
-    let secret = query_opt_col::<Option<String>>(tx, ONCE_KEY, &[&todo.0])
+    let once_key = query_opt_col::<Option<String>>(tx, ONCE_KEY, &[&todo.0])
         .await?
-        .flatten()
+        .flatten();
+    let secret = once_key
         .as_deref()
         .and_then(crate::permissions::ask::todo::secret)
         .is_some();
     let stored = answer.filter(|_| !secret);
+    let is_routine_proposal = matches!(ended_by, EndedBy::Person)
+        && once_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with(crate::intake::ROUTINE_PROPOSAL_ONCE_PREFIX));
+    if is_routine_proposal {
+        tx.batch_execute("SAVEPOINT todo_close_settle").await?;
+    }
     let Some(row) = tx
         .query_opt(
             CLOSE,
@@ -486,14 +653,41 @@ pub async fn todo_close(
         )
         .await?
     else {
-        return Ok(false);
+        if is_routine_proposal {
+            tx.batch_execute("RELEASE SAVEPOINT todo_close_settle")
+                .await?;
+        }
+        return Ok(CloseOutcome::NotOpen);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
+    // A write the card asks for (lina#403) is allowed only by the person's own approve, while its task is planned.
+    let approved = matches!(ended_by, EndedBy::Person)
+        && stored == Some(crate::permissions::ask::todo::APPROVE)
+        && query_col(tx, PLANNED, &[&todo.0]).await?;
+    crate::permissions::write_grant::card_ended(tx, todo.0, approved).await?;
     if matches!(ended_by, EndedBy::Person)
         && let Some(words) = answer.filter(|w| !w.is_empty())
         && let Some(once_key) = row.get::<_, Option<&str>>(3)
     {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), words).await?;
+        super::acts::answered(tx, once_key, words).await?;
+        super::outward::answered(tx, once_key, row.get(4), words).await?;
+        if let Err(reason) =
+            crate::intake::routine_proposal_answered(tx, todo, once_key, words).await?
+        {
+            if is_routine_proposal {
+                tx.batch_execute("ROLLBACK TO SAVEPOINT todo_close_settle")
+                    .await?;
+                tx.batch_execute("RELEASE SAVEPOINT todo_close_settle")
+                    .await?;
+            }
+            return Ok(CloseOutcome::Refused(reason));
+        }
+    }
+    if is_routine_proposal {
+        tx.batch_execute("RELEASE SAVEPOINT todo_close_settle")
+            .await?;
     }
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
         crate::permissions::ask::todo::show_next(tx, once_key).await?;
@@ -524,11 +718,12 @@ pub async fn todo_close(
                 todo: Some(todo),
                 message,
                 why: corrected.as_deref(),
+                turn: None,
             };
             decision_add(tx, goal, decision).await?;
         }
     }
-    Ok(true)
+    Ok(CloseOutcome::Closed)
 }
 
 /// How long a question asked in a conversation waits for the person before it goes ahead on its recommendation, unless
@@ -579,6 +774,7 @@ pub async fn todo_default(
         return Ok(None);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), recommend).await?;
@@ -586,7 +782,7 @@ pub async fn todo_default(
     }
     let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);
     if let Some(goal) = goal {
-        went_ahead(tx, goal, todo, what, recommend, row.get(5)).await?;
+        went_ahead(tx, goal, todo, what, recommend).await?;
     }
     Ok(Some(goal))
 }
@@ -598,21 +794,53 @@ pub async fn went_ahead(
     todo: TodoId,
     what: &str,
     recommend: &str,
-    judgement: bool,
 ) -> Result<(), StoreError> {
     touch(tx, goal).await?;
     exec(tx, NO_WAIT, &[&todo.0]).await?;
+    outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let sentence = format!("{what} -> {recommend}");
     let decision = Decision {
         content: Content::Sentence(&sentence),
         origin: Origin::Default,
-        // The tier the person's answer to the same question gets (crate::goals::todo_close).
-        tier: judgement.then_some(3),
+        tier: None,
         todo: Some(todo),
         message: None,
         why: Some("nobody answered"),
+        turn: None,
     };
     decision_add(tx, goal, decision).await
+}
+
+fn due_end_of_day(due: Option<NaiveDate>, zone: &str) -> Option<DateTime<Utc>> {
+    use chrono::TimeZone as _;
+    let tz = outgoing::dispatch::parse_zone(zone);
+    due.and_then(|d| {
+        let naive = d.and_hms_opt(23, 59, 59)?;
+        tz.from_local_datetime(&naive)
+            .earliest()
+            .or_else(|| tz.from_local_datetime(&naive).latest())
+            .map(|dt| dt.with_timezone(&Utc))
+    })
+}
+
+fn outgoing_attention(
+    what: &str,
+    options: &[String],
+    recommend: &str,
+) -> (outgoing::Purpose, Option<Attention>) {
+    let has_option = options.iter().any(|o| !o.trim().is_empty());
+    if !what.trim().is_empty() && has_option && !recommend.trim().is_empty() {
+        (
+            outgoing::Purpose::Attention,
+            Some(Attention {
+                question: what.to_owned(),
+                options: options.to_vec(),
+                recommended: recommend.to_owned(),
+            }),
+        )
+    } else {
+        (outgoing::Purpose::Answer, None)
+    }
 }
 
 pub async fn todo_revise(
@@ -620,23 +848,63 @@ pub async fn todo_revise(
     todo: TodoId,
     revision: Revision<'_>,
 ) -> Result<bool, StoreError> {
+    revise_with_outgoing(tx, todo, revision, false, false).await
+}
+
+async fn revise_with_outgoing(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    revision: Revision<'_>,
+    requeue: bool,
+    promote_blocking: bool,
+) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let Some(goal) = query_opt_col(
-        tx,
-        REVISE,
-        &[
-            &todo.0,
-            &revision.what,
-            &revision.why,
-            &revision.recommend,
-            &revision.material,
-            &revision.options,
-        ],
-    )
-    .await?
+    let Some(row) = tx
+        .query_opt(
+            REVISE,
+            &[
+                &todo.0,
+                &revision.what,
+                &revision.why,
+                &revision.recommend,
+                &revision.material,
+                &revision.options,
+            ],
+        )
+        .await?
     else {
         return Ok(false);
     };
+    let goal: Option<Uuid> = row.get(0);
+    let keeper = AgentId::new(row.get::<_, String>(1));
+    let due = row
+        .get::<_, Option<String>>(2)
+        .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+    let zone = super::drive::zone_in_tx(tx, &keeper).await?;
+    let due_at = due_end_of_day(due, &zone);
+    let (purpose, attention) =
+        outgoing_attention(revision.what, revision.options, revision.recommend);
+    let todo_str = todo.0.to_string();
+    let res = outgoing::sync_for_item(
+        tx,
+        "todo",
+        &todo_str,
+        OutgoingSync {
+            title: revision.what,
+            body: revision.why,
+            purpose,
+            attention,
+            due_at,
+            requeue,
+            promote_blocking,
+        },
+        outgoing::now_utc(),
+        &zone,
+    )
+    .await;
+    if let Err(OutgoingError::Store(err)) = res {
+        return Err(err);
+    }
     emit(tx, Kind::Todo, todo.0, goal).await?;
     Ok(true)
 }
@@ -758,7 +1026,7 @@ pub async fn todo_ask_again(
         return Ok(None);
     };
     let todo = TodoId(id);
-    // The trailing revise emits the event and marks the adopted goal changed.
+    // The trailing revise emits the event, marks the adopted goal changed, and syncs outgoing.
     exec(tx, ADOPT, &[&todo.0, &goal, &task, &new.judgement]).await?;
     exec(tx, DUE, &[&todo.0, &new.due.map(|d| d.to_string())]).await?;
     let rev = Revision {
@@ -768,7 +1036,8 @@ pub async fn todo_ask_again(
         material: new.material,
         options: new.options,
     };
-    todo_revise(tx, todo, rev).await?;
+    let promote_blocking = !new.held || new.judgement || new.goal.is_some();
+    revise_with_outgoing(tx, todo, rev, true, promote_blocking).await?;
     Ok(Some(todo))
 }
 
@@ -788,6 +1057,16 @@ pub async fn todo_answer(
     let defaulted: bool = row.get(5);
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
+    }
+    if row.get::<_, bool>(7)
+        && matches!(
+            answer,
+            Answer::Option(crate::permissions::ask::todo::APPROVE)
+        )
+    {
+        return Ok(Answered::Refused(
+            "The approval request has expired.".into(),
+        ));
     }
     // An approval card ends only on its own approve or reject (lina#772): typed words are neither.
     if row.get::<_, bool>(6) && matches!(answer, Answer::Text(_)) {
@@ -818,7 +1097,9 @@ pub async fn todo_answer(
     if defaulted && !exec_hit(tx, UNDEFAULT, &[&todo.0]).await? {
         return Ok(Answered::NotOpen);
     }
-    person_close(tx, todo, closing, rest, &mut ended).await?;
+    if let Some(reason) = person_close(tx, todo, closing, rest, &mut ended).await? {
+        return Ok(Answered::Refused(reason));
+    }
     // On a goal the decision rows record the correction (crate::goals::todo_close); elsewhere the to-do does.
     if defaulted && closing != recommend {
         let note = format!("corrects the default: {recommend}");
@@ -826,7 +1107,11 @@ pub async fn todo_answer(
     }
     if let (true, Some(goal)) = (rest, row.get::<_, Option<Uuid>>(3)) {
         for other in tx.query(RECOMMENDED, &[&goal, &todo.0]).await? {
-            person_close(tx, TodoId(other.get(0)), other.get(1), rest, &mut ended).await?;
+            if let Some(reason) =
+                person_close(tx, TodoId(other.get(0)), other.get(1), rest, &mut ended).await?
+            {
+                return Ok(Answered::Refused(reason));
+            }
         }
     }
     Ok(Answered::Ended(ended))
@@ -838,12 +1123,28 @@ async fn person_close(
     answer: &str,
     rest: bool,
     ended: &mut Vec<TodoId>,
-) -> Result<(), StoreError> {
+) -> Result<Option<String>, StoreError> {
     let group = tx.query(GROUP, &[&todo.0, &rest]).await?;
     for closing in std::iter::once(todo).chain(group.iter().map(|r| TodoId(r.get(0)))) {
-        if todo_close(tx, closing, Some(answer), EndedBy::Person, None).await? {
-            ended.push(closing);
+        match close_checked(tx, closing, Some(answer), EndedBy::Person, None).await? {
+            CloseOutcome::Closed => ended.push(closing),
+            CloseOutcome::NotOpen => {}
+            CloseOutcome::Refused(reason) => return Ok(Some(reason)),
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(crate) async fn approved_mcp(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    agent: &AgentId,
+    data: &Value,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT 1 FROM goals.todos WHERE todo_id=$1 AND keeper=$2 AND answer='approve' AND state='done'
+        AND approval->>'code'='mcp_connect' AND approval->'data'=$3 FOR SHARE";
+    Ok(tx
+        .query_opt(sql, &[&id, &agent.as_str(), data])
+        .await?
+        .is_some())
 }

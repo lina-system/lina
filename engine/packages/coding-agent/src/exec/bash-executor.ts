@@ -4,7 +4,7 @@
  * Uses the embedded bash engine through native bindings for shell
  * execution.
  */
-import type { ImageContent } from "@oh-my-pi/pi-ai";
+import type { ImageContent } from "@lina-engine/ai";
 import {
 	hasSeccompTracking,
 	type HeldProcess,
@@ -17,16 +17,21 @@ import {
 	type ShellFilesystem,
 	type ShellRunResult,
 	type ShellSpeech,
-} from "@oh-my-pi/pi-natives";
-import { isShellTrace, type ShellTrace } from "@oh-my-pi/pi-wire";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/natives";
+import { isShellTrace, type ShellTrace } from "@lina-engine/wire";
+import { logger } from "@lina-engine/utils";
 import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
-import { $env } from "@oh-my-pi/pi-utils/env";
-import { isCmdShell, isExecutable, type ShellConfig } from "@oh-my-pi/pi-utils/procmgr";
+import { $env } from "@lina-engine/utils/env";
+import { isCmdShell, isExecutable, type ShellConfig } from "@lina-engine/utils/procmgr";
 import { Settings } from "../config/settings";
 import type { MinimizedMeta } from "../tools/output-meta-format";
-import { type ArtifactAllocator, OutputSink, type OutputSummary } from "../tools/streaming-output";
+import {
+	type ArtifactAllocator,
+	OutputSink,
+	type OutputSinkOptions,
+	type OutputSummary,
+} from "../tools/streaming-output";
 import {
 	resolveOutputMaxColumns,
 	resolveOutputSinkArtifactMaxBytes,
@@ -62,6 +67,21 @@ export function sessionShellEnv(session: { id?: string | null; file?: string | n
 	PI_SESSION_FILE: string;
 } {
 	return { PI_SESSION_ID: session.id ?? "", PI_SESSION_FILE: session.file ?? "" };
+}
+
+/** Lease returned by a host command-run guard around one embedded shell command execution. */
+export interface CommandRunLease {
+	release(): void;
+	runCallback<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+/** Optional host hook run around each embedded shell command execution. */
+export type CommandRunGuard = (signal?: AbortSignal) => Promise<CommandRunLease>;
+
+let commandRunGuard: CommandRunGuard | undefined;
+
+export function setCommandRunGuard(guard: CommandRunGuard | undefined): void {
+	commandRunGuard = guard;
 }
 
 export interface BashExecutorOptions {
@@ -129,6 +149,7 @@ export interface BashExecutorOptions {
 	 * user-shell paths.
 	 */
 	onStart?: (pids: () => readonly number[]) => void;
+	onProcessObserved?: ((until: number | null) => void) | undefined;
 	/**
 	 * Asked once the run settles: `false` means the agent session that owns
 	 * `sessionKey` was left (new, fork, switch, branch) while the command ran,
@@ -142,6 +163,8 @@ export interface BashExecutorOptions {
 	minimize?: boolean;
 	/** Claims the spill file for output that overflows the inline view. */
 	allocateArtifact?: ArtifactAllocator;
+	/** Saves the overflowing capture once, whole, when the run ends; see {@link OutputSinkOptions.saveArtifact}. */
+	saveArtifact?: OutputSinkOptions["saveArtifact"];
 	/** Mask captured output before previews or spill files expose it. */
 	sanitizeOutput?: (text: string) => string;
 	/**
@@ -742,6 +765,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 					}
 				: undefined,
 		allocateArtifact: options?.allocateArtifact,
+		saveArtifact: options?.saveArtifact,
 		sanitizeOutput: options?.sanitizeOutput,
 		headBytes: resolveOutputSinkHeadBytes(settings),
 		artifactMaxBytes: resolveOutputSinkArtifactMaxBytes(settings),
@@ -915,35 +939,92 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 			};
 		}
 		const runEnv = commandEnv;
-		const runPromise = executionShell.run(
-			{
-				command: finalCommand,
-				cwd: commandCwd,
-				env: runEnv,
-				timeoutMs: nativeTimeoutMs,
-				deadline: nativeTimeoutMs === undefined ? undefined : options?.deadline,
-				signal: runAbortController.signal,
-				filesystem: options?.filesystem,
-				speech: options?.speech,
-				commands: options?.commands,
-				streams: options?.streams,
-				trace: runTrace,
-			},
-			(err, chunk) => {
-				if (!err) {
-					enqueueChunk(chunk);
+		let commandGuardLease: CommandRunLease | undefined;
+		if (commandRunGuard) {
+			const guardAbort = new AbortController();
+			let guardDone = false;
+			const onRunAbort = () => {
+				if (!guardDone && !guardAbort.signal.aborted) guardAbort.abort("abort");
+			};
+			runAbortController.signal.addEventListener("abort", onRunAbort, { once: true });
+			void timeoutDeferred.promise.then(() => {
+				if (!guardDone && !guardAbort.signal.aborted) guardAbort.abort("timeout");
+			});
+			try {
+				commandGuardLease = await commandRunGuard(guardAbort.signal);
+			} catch (error) {
+				if (guardAbort.signal.aborted || userSignal?.aborted || runAbortController.signal.aborted) {
+					const timedOut = guardAbort.signal.reason === "timeout";
+					const notice =
+						timedOut && deadlineTimeoutMs !== undefined ? formatTimeoutNotice(deadlineTimeoutMs) : "cancelled";
+					return {
+						exitCode: undefined,
+						cancelled: true,
+						...(timedOut ? { timedOut: true } : {}),
+						...settleTrace(),
+						...(await dump(notice)),
+					};
 				}
-			},
-		);
-		options?.onStart?.(() => executionShell.pids());
+				throw error;
+			} finally {
+				guardDone = true;
+				runAbortController.signal.removeEventListener("abort", onRunAbort);
+			}
+		}
+		const guardedCommands: ShellCommands | undefined =
+			options?.commands && commandGuardLease
+				? {
+						...options.commands,
+						handler: request => commandGuardLease.runCallback(() => options.commands!.handler(request)),
+					}
+				: options?.commands;
+		let processCheck: NodeJS.Timeout | undefined;
+		let runPromise: Promise<ShellRunResult>;
+		let winner: { kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" };
+		try {
+			runPromise = executionShell.run(
+				{
+					command: finalCommand,
+					cwd: commandCwd,
+					env: runEnv,
+					timeoutMs: nativeTimeoutMs,
+					deadline: nativeTimeoutMs === undefined ? undefined : options?.deadline,
+					signal: runAbortController.signal,
+					filesystem: options?.filesystem,
+					speech: options?.speech,
+					commands: guardedCommands,
+					streams: options?.streams,
+					trace: runTrace,
+				},
+				(err, chunk) => {
+					if (!err) {
+						enqueueChunk(chunk);
+					}
+				},
+			);
+			options?.onStart?.(() => executionShell.pids());
+			const onProcessObserved = options?.onProcessObserved;
+			if (onProcessObserved) {
+				const remaining = options.deadline?.remainingMs() ?? deadlineTimeoutMs;
+				const until = remaining === undefined ? null : Math.floor((Date.now() + remaining) / 1000);
+				processCheck = setInterval(() => {
+					if (!executionShell.pids().length) return;
+					clearInterval(processCheck);
+					onProcessObserved(until);
+				}, 100);
+			}
 
-		const winner = await Promise.race<
-			{ kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" }
-		>([
-			runPromise.then(result => ({ kind: "result" as const, result })),
-			timeoutDeferred.promise.then(kind => ({ kind })),
-			abortDeferred.promise.then(kind => ({ kind })),
-		]);
+			winner = await Promise.race<
+				{ kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" }
+			>([
+				runPromise.then(result => ({ kind: "result" as const, result })),
+				timeoutDeferred.promise.then(kind => ({ kind })),
+				abortDeferred.promise.then(kind => ({ kind })),
+			]);
+		} finally {
+			clearInterval(processCheck);
+			commandGuardLease?.release();
+		}
 
 		if (winner.kind === "timeout" || winner.kind === "abort") {
 			acceptingChunks = false;
