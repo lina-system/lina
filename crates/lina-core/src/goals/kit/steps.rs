@@ -1,0 +1,221 @@
+//! Code kit evidence belongs to a single engine run, including on retries.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use serde_json::Value;
+
+const FEATURE: [&str; 8] = [
+    "1 trace",
+    "1 architect",
+    "1 throughput items",
+    "2 scoped edits",
+    "2 arena",
+    "3 rebase",
+    "3 debloat",
+    "3 Opening a PR",
+];
+
+pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
+    let mut rows = body.lines();
+    if rows.next().map(str::trim) != Some("Steps") {
+        return Err("missing Steps");
+    }
+    let mut steps = BTreeMap::new();
+    for row in rows {
+        let row = row.trim();
+        if row == "Not taken" || row == "Question" {
+            break;
+        }
+        if row.is_empty() {
+            continue;
+        }
+        let row = row.strip_prefix("- ").unwrap_or(row);
+        let (action, rest) = row.split_once(' ').ok_or("missing step action")?;
+        let (name, detail) = rest.split_once(':').ok_or("open or incomplete step")?;
+        if !name.split_once(' ').is_some_and(|(n, step)| {
+            n.parse::<u32>().is_ok_and(|n| n > 0) && !step.trim().is_empty()
+        }) || detail.trim().is_empty()
+        {
+            return Err("missing step or detail");
+        }
+        let ran = match action {
+            "Ran" => true,
+            "Skipped" => {
+                let reason = detail
+                    .split(',')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_end_matches('.');
+                let step = name.split_once(' ').unwrap_or_default().1;
+                let allowed = match reason {
+                    "not named" => matches!(
+                        name.split_whitespace().last(),
+                        Some("arena" | "swarm" | "interrogate")
+                    ),
+                    "outward" => {
+                        matches!(step, "Opening a PR" | "push" | "pull request" | "comment")
+                    }
+                    "absent" => {
+                        !matches!(
+                            step,
+                            "architect"
+                                | "trace"
+                                | "throughput items"
+                                | "scoped edits"
+                                | "debloat"
+                                | "arena"
+                                | "Opening a PR"
+                        ) && detail
+                            .split_once(',')
+                            .is_some_and(|(_, why)| !why.trim().is_empty())
+                    }
+                    "for a person" => matches!(
+                        step,
+                        "which-skill" | "automate-me" | "ketchup-video" | "recall" | "reflect"
+                    ),
+                    _ => false,
+                };
+                if !allowed {
+                    return Err("invalid playbook skip");
+                }
+                false
+            }
+            _ => return Err("unfinished playbook step"),
+        };
+        if steps.insert(name, ran).is_some() {
+            return Err("duplicate step");
+        }
+    }
+    if steps.is_empty() {
+        return Err("empty Steps");
+    }
+    Ok(steps)
+}
+
+/// Match calls to their returned results after journal rewrites have been applied.
+pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
+    let steps = lines(body)?;
+    let mut calls = HashMap::new();
+    let mut playbook = None;
+    let mut architect = false;
+    let mut edit = false;
+    let mut debloat = false;
+    for line in journal {
+        let entry: Value = serde_json::from_str(line).map_err(|_| "invalid journal")?;
+        let message = &entry["message"];
+        match message["role"].as_str() {
+            Some("assistant") => {
+                for call in message["content"].as_array().into_iter().flatten() {
+                    if call["type"] == "toolCall"
+                        && let Some(id) = call["id"].as_str()
+                    {
+                        calls.insert(id.to_owned(), call.clone());
+                    }
+                }
+            }
+            Some("toolResult") if message["isError"] == false => {
+                let Some(call) = message["toolCallId"]
+                    .as_str()
+                    .and_then(|id| calls.remove(id))
+                else {
+                    continue;
+                };
+                match call["name"].as_str() {
+                    Some("read") => {
+                        let path =
+                            Path::new(call["arguments"]["path"].as_str().unwrap_or_default());
+                        if path
+                            .parent()
+                            .is_some_and(|p| p.ends_with("follow-playbook/playbooks"))
+                            && playbook.is_none()
+                        {
+                            playbook = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                        }
+                        architect |= playbook.is_some() && path.ends_with("architect/SKILL.md");
+                        debloat |= playbook.is_some() && path.ends_with("debloat/SKILL.md");
+                    }
+                    Some("task") if playbook.is_some() => {
+                        edit |= message["details"]["results"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|result| result["exitCode"] == 0 && result["aborted"] == false);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let playbook = playbook.ok_or("no successful playbook read")?;
+    if playbook == "feature" {
+        if !FEATURE.iter().all(|name| steps.contains_key(name)) {
+            return Err("missing feature steps");
+        }
+        if steps["3 Opening a PR"] {
+            return Err("the node owns the pull request");
+        }
+        if !architect || !debloat {
+            return Err("missing architect or debloat read");
+        }
+    }
+    if !edit
+        && steps
+            .iter()
+            .any(|(name, ran)| *ran && name.ends_with("scoped edits"))
+    {
+        return Err("missing completed edit task");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn feature_evidence_requires_successful_reads_and_a_returned_task_on_this_attempt() {
+        let memo = "Steps\n- Ran 1 trace: inspected callers\n- Ran 1 architect: read skill\n\
+            - Ran 1 throughput items: one edit\n- Ran 2 scoped edits: task changed parser\n\
+            - Skipped 2 arena: not named.\n- Skipped 3 rebase: absent, one commit\n\
+            - Ran 3 debloat: read skill\n- Skipped 3 Opening a PR: outward.";
+        let mut journal = Vec::new();
+        for (id, name, path) in [
+            ("a", "read", "follow-playbook/playbooks/feature.md"),
+            ("b", "read", "architect/SKILL.md"),
+            ("c", "task", ""),
+            ("d", "read", "debloat/SKILL.md"),
+        ] {
+            journal.push(
+                json!({"message":{"role":"assistant","content":[
+                    {"type":"toolCall","id":id,"name":name,"arguments":{"path":path}}
+                ]}})
+                .to_string(),
+            );
+            journal.push(
+                json!({"message":{"role":"toolResult","toolCallId":id,"isError":false,
+                "details":{"results":[{"exitCode":0,"aborted":false}]}}})
+                .to_string(),
+            );
+        }
+        assert_eq!(verify(memo, &journal), Ok(()));
+        for i in 0..journal.len() {
+            let mut incomplete = journal.clone();
+            incomplete.remove(i);
+            assert!(verify(memo, &incomplete).is_err(), "missing entry {i}");
+        }
+        assert!(verify("", &journal).is_err());
+        assert!(
+            verify(
+                &memo.replace("- Ran 1 trace: inspected callers", ""),
+                &journal
+            )
+            .is_err()
+        );
+        journal[5] = journal[5].replace("\"exitCode\":0", "\"exitCode\":1");
+        assert!(verify(memo, &journal).is_err());
+    }
+}

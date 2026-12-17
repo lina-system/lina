@@ -12,6 +12,8 @@ An outward step is a push, a pull request or a comment, and the brief's `Outward
 
 ## Every step is run or skipped by name
 
+Start fresh on every attempt, including a retry with a previous patch or memo. The node checks this run's tool results against the list. Use the `read` tool itself for each playbook and skill. Shell output does not count. For a feature, read `feature.md` and `architect/SKILL.md`, delegate the edits through `task` and wait for completion, inspect the diff, then read `debloat/SKILL.md` and apply it. Keep the eight names below exactly. The runner handles the pull request, so mark that step `outward`.
+
 Before you edit anything, open the playbook's file with `read` and write `RESULT.md` with a `Steps` list: one line `Open <number> <step>` for each thing a numbered step asks for and each skill it names. For `feature.md` these are `1 trace`, `1 architect`, `1 throughput items`, `2 scoped edits`, `2 arena`, `3 rebase`, `3 debloat` and `3 Opening a PR`. Keep every line to the end and close each one as you go:
 
 - `Ran <step>: <the tool call, what it gave and each file it changed>` once that call returned in this run. A skill is run by opening its `SKILL.md` with `read` and doing what it says. A step that delegates, such as a scoped edit, a review or the subagent a skill starts, is run by a `task` call.
