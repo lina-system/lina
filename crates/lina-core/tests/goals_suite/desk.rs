@@ -484,7 +484,8 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
 }
 
 #[tokio::test]
-async fn an_earlier_revision_downloads_as_its_commit_s_blob_and_only_for_a_session_that_names_a_file_it_held() {
+async fn an_earlier_revision_downloads_as_its_commit_s_blob_and_only_for_a_session_that_names_a_file_it_held()
+ {
     let d = Desk::open("desk_revision", &["album", "inbox"], Some("album")).await;
     let draft = "lyrics/draft.md";
     let before = d.s1("album", "cover.txt", b"cover\n", "Cover");
@@ -498,7 +499,13 @@ async fn an_earlier_revision_downloads_as_its_commit_s_blob_and_only_for_a_sessi
     eq! { d.bytes(&furl("album", draft, Some(first.as_str()))).await.0, blob.as_bytes() };
     eq! { (d.log("album", "%H"), d.blob("album", draft)), (log, head) };
 
-    let anonymous = api_req(Method::GET, &d.core, &furl("album", draft, Some(first.as_str())), None, None);
+    let anonymous = api_req(
+        Method::GET,
+        &d.core,
+        &furl("album", draft, Some(first.as_str())),
+        None,
+        None,
+    );
     eq! { anonymous.send().await.unwrap().status(), StatusCode::UNAUTHORIZED };
     for (url, code) in [
         (furl("nowhere", draft, Some(first.as_str())), "unknown_repo"),
