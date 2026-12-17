@@ -330,11 +330,11 @@ fn missing(
     let Some(result) = result else {
         return vec!["the run left no RESULT.md that reads, so none of the proof is there".into()];
     };
-    let passed = match checked {
-        Some((condition @ Condition::Command { argv, .. }, observation))
+    let mut passed = match checked {
+        Some((condition @ Condition::Command { argv, then, .. }, observation))
             if evaluate(condition, observation) == Outcome::Passed =>
         {
-            Some(argv.as_slice())
+            Some(std::iter::once(argv).chain(then))
         }
         _ => None,
     };
@@ -351,11 +351,16 @@ fn missing(
     }
     for (n, (proof, given)) in named.iter().zip(&given).enumerate() {
         let item = format!("proof {} ({})", n + 1, proof.line());
+        let command = if proof.kind == ProofKind::Test {
+            passed.as_mut().and_then(Iterator::next).map(Vec::as_slice)
+        } else {
+            None
+        };
         match given.as_slice() {
             _ if proof.kind == ProofKind::Branch => {}
             [] => missing.push(format!("{item}{ABSENT}")),
             [evidence] => {
-                if let Err(why) = holds(proof.kind, evidence, uploaded, passed) {
+                if let Err(why) = holds(proof.kind, evidence, uploaded, command) {
                     missing.push(format!("{item} {why}"));
                 }
             }
@@ -617,6 +622,34 @@ mod tests {
         let lines: Vec<(&str, &str)> = lines.iter().map(|(n, e)| (n.as_str(), *e)).collect();
         assert_eq!(checked_missing(&lines), [""; 0]);
         assert_eq!(missing(&[], None, &[], None), [""; 0]);
+    }
+
+    #[test]
+    fn each_test_proves_its_own_checked_command() {
+        let spec = r#"{"command":{"argv":["python3","-B","-m","unittest","discover","-s","tests"],"then":[["python3","-B","-m","tabnanny","bundle_cua.py","tests"]],"timeout_secs":120}}"#;
+        let condition = parse_condition(spec).unwrap().unwrap();
+        let tests = [named()[0].clone(), named()[0].clone()];
+        let first = "passed 9, failed 0, by python3 -B -m unittest discover -s tests";
+        let second = "passed 1, failed 0, by python3 -B -m tabnanny bundle_cua.py tests";
+        let gaps = |proof: &[(&str, &str)], code| {
+            let reading = super::super::check::Reading::Command {
+                exit_code: Some(code),
+                stdout_matches: true,
+            };
+            missing(
+                &tests,
+                Some(&result(proof)),
+                &[],
+                Some((&condition, &Observation::Node(&reading))),
+            )
+        };
+        let both = [("1", first), ("2", second)];
+        assert!(gaps(&both, 0).is_empty());
+        assert!(!gaps(&both, 1).is_empty());
+        assert!(!gaps(&both[..1], 0).is_empty());
+        assert!(!gaps(&[("1", first), ("2", first)], 0).is_empty());
+        let combined = format!("{first} && python3 -B -m tabnanny bundle_cua.py tests");
+        assert!(!gaps(&[("1", &combined), ("2", second)], 0).is_empty());
     }
 
     #[test]

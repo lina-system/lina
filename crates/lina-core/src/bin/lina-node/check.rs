@@ -153,22 +153,34 @@ async fn observe(
 ) -> Reading {
     let result = match condition {
         Condition::Command {
-            argv, timeout_secs, ..
+            argv,
+            then,
+            timeout_secs,
+            ..
         } => {
             let limit = Duration::from_secs(timeout_secs.get().into()).min(COMMAND_LIMIT);
-            timeout(limit, command(work, kept, installed, argv))
-                .await
-                .unwrap_or(Err("the command timed out"))
-                .map(|(exit_code, stdout)| {
-                    summarize(
-                        condition,
-                        &Observation::Command {
-                            argv,
-                            exit_code,
-                            stdout: &stdout,
-                        },
-                    )
-                })
+            timeout(limit, async {
+                let (mut code, stdout) = command(work, kept, installed, argv).await?;
+                for args in then {
+                    if code != Some(0) {
+                        break;
+                    }
+                    code = command(work, kept, installed, args).await?.0;
+                }
+                Ok((code, stdout))
+            })
+            .await
+            .unwrap_or(Err("the command timed out"))
+            .map(|(exit_code, stdout)| {
+                summarize(
+                    condition,
+                    &Observation::Command {
+                        argv,
+                        exit_code,
+                        stdout: &stdout,
+                    },
+                )
+            })
         }
         Condition::File { path, .. } => {
             let root = work.to_owned();
