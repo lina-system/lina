@@ -197,7 +197,7 @@ const pictureKey = (agent: string, message: string) => `${agent}/${message}`;
 const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : part.type === "pasted" ? [{ type: "pasted", source: part.source ?? null, preview: part.text.trim().slice(0, 80) }] : []));
 interface Said { readonly message: string; readonly parts: readonly TalkPart[]; }
 
-interface TalkLane { readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
+interface TalkLane { readonly opening?: string; readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
 function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<string, V> {
   let map = store.get(scene);
   if (!map) store.set(scene, (map = new Map()));
@@ -758,9 +758,9 @@ export class SyntheticSource implements Source {
   }
   noticeArrives(notice: Omit<Notice, "read">): void { this.scene.notices.unshift({ ...notice, read: false }); this.changed(work("notice", notice.id)); }
 
-  stopAgentTalk(agent: string): Promise<WriteResult<null>> {
+  stopAgentTalk(agent: string, message?: string): Promise<WriteResult<null>> {
     const lane = sceneMap(talkLanes, this.scene).get(agent);
-    if (lane) { lane.stopped = true; lane.controller.abort(); }
+    if (lane && (message === undefined || message === lane.opening)) { lane.stopped = true; lane.controller.abort(); }
     return Promise.resolve({ ok: true, data: null });
   }
 
@@ -793,7 +793,9 @@ export class SyntheticSource implements Source {
       }
     }
     let settle!: () => void;
-    const lane: TalkLane = { controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
+    const started = waitFor?.started ?? frames[0];
+    const opening = started?.event === "talk.started" ? started.data.message_id : undefined;
+    const lane: TalkLane = { opening, controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
     sceneMap(talkLanes, this.scene).set(agent, lane);
     const seed = frames.find((f) => f.event === "run.started") ?? frames[0], data = seed?.data as { session_id?: string; run_id?: string; ts?: number } | undefined;
     const stopFrames = () => cancelledFrames(data?.session_id ?? `app-${agent}`, data?.run_id ?? `run-${agent}-stop`, typeof data?.ts === "number" ? data.ts : 0);

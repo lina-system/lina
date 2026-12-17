@@ -702,6 +702,7 @@ pub async fn run(
     turn: Turn,
     frames: UnboundedSender<Frame>,
     stop: impl Future<Output = ()>,
+    finished: impl FnOnce(),
 ) {
     let mut stop = pin!(stop);
     let started = tokio::select! {
@@ -712,7 +713,7 @@ pub async fn run(
             start(services, engine, &turn, &frames).await
         } => match started.transpose() {
             Some(start) => Some(start),
-            None => return,
+            None => return finished(),
         },
     };
     let mut stream = Stream::new(&frames, &services.running, &turn);
@@ -817,6 +818,8 @@ pub async fn run(
             ended
         }
     };
+    // Retire the stop target before publishing any terminal frames.
+    finished();
     stream.end_drafts(DraftEnd::Discarded);
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {

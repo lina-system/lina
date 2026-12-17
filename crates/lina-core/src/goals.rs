@@ -85,20 +85,22 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
+pub(crate) use goal::uncovered;
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
-    StandaloneShellRun, StandaloneShellRunAttempt, decision_add, goal_area, goal_area_by_person,
-    goal_area_kept, goal_closed, goal_done, goal_done_and_verified, goal_done_by_person,
-    goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_rename,
-    goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_wake,
-    item_has_active_run, line_set, standalone_shell_run, valid_area,
+    StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,
+    goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
+    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open,
+    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_undo_done,
+    goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use pull_request::{
-    Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
-    pull_request, pull_request_link, pull_request_record,
+    Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest, Review, Reviewer, RunCheck,
+    RunHead, code_checking, merge_ready, merge_record, pull_request, pull_request_link,
+    pull_request_record,
 };
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,

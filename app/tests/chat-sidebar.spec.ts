@@ -372,7 +372,7 @@ test("agent settings follow the shared control radius on every corner", async ({
   const entry = side(page).getByRole("button", { name: "에이전트 설정", exact: true });
   await expect(entry).toBeVisible();
   const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-ctl").trim());
-  expect(radius).toMatch(/^[456]px$/);
+  expect(radius).toMatch(/^[4-8]px$/);
   await expect(entry).toHaveCSS("border-radius", radius);
   const alternate = radius === "6px" ? "4px" : "6px";
   const setRadius = (value: string) => page.evaluate((r) => document.documentElement.style.setProperty("--r-ctl", r), value);

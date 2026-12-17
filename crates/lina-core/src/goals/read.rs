@@ -76,8 +76,6 @@ macro_rules! item_select {
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
                         'expected', g.expected,
-                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
-                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(jsonb_build_object(
                                     'sentence', ", super::drift::history_sentence!(), ", 'data', ", decision_data!(), ", 'origin', d.origin, 'tier', d.tier)
                                 || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb
@@ -101,11 +99,15 @@ macro_rules! item_select {
                         'finish', CASE WHEN g.state = 'done' THEN json_build_object(
                             'proven', coalesce((SELECT json_agg(json_build_object(
                                         'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
+                                AND EXISTS (
                                     SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')), '[]'),
                             'not_proven', coalesce((SELECT json_agg(json_build_object(
                                         'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
+                                AND EXISTS (
                                     SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'accepted')), '[]'),
                             'expected', g.expected,
                             'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,

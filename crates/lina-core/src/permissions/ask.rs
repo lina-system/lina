@@ -21,6 +21,8 @@ pub enum Question {
         choices: Vec<String>,
         recommend: Option<String>,
         judgement: bool,
+        /// The reason shown on the card, kept as its to-do's `why`; empty when none is given.
+        reason: String,
         /// Shell variable set by a secret answer (secret answers are never stored).
         secret: Option<String>,
         /// The act the question asks about, which the choice `yes` grants (lina#610).
@@ -74,6 +76,8 @@ pub fn act_key(tool: &str, target: &str) -> (String, String) {
 pub struct Asked {
     pub kind: todo::Kind,
     pub what: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
     pub options: Vec<String>,
     pub recommend: Option<String>,
     pub judgement: bool,
@@ -100,6 +104,7 @@ impl Question {
             } => Asked {
                 kind: todo::Kind::Approval,
                 what: redact::card(summary, &[]),
+                why: String::new(),
                 options: vec![todo::APPROVE.to_owned(), todo::REJECT.to_owned()],
                 recommend: None,
                 judgement: true,
@@ -114,11 +119,13 @@ impl Question {
                 choices,
                 recommend,
                 judgement,
+                reason,
                 secret,
                 act,
             } => Asked {
                 kind: todo::Kind::Clarify,
                 what: question.clone(),
+                why: reason.clone(),
                 options: choices.clone(),
                 recommend: recommend.clone(),
                 judgement: *judgement,

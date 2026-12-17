@@ -318,7 +318,7 @@ async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
         ..new_todo(Some(goal), Some(task), "Which wood?")
     };
     let todo = open_todo(&s, "alpha", asked).await.unwrap();
-    sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak", true).await };
+    sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak").await };
     let (core, _) = start_gated(&db, &magpie, "todo-prepared-held");
     let before = item_of(&core, todo).await;
     eq! { (&before["state"], &before["on_person"], &before["todo"]["went_ahead"]), (&json!("waiting"), &json!(false), &json!(true)), "{before}" };

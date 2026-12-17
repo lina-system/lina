@@ -6,6 +6,7 @@ import { storedCopy } from "./data/stored";
 import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel, cardTitle, goalCards, goalState, itemChoices, itemContext, restatesReason, stopReasonText, storedTitle, unseenAgents, wholeTitle } from "./model";
 import { cardOf, resultFile, runLink } from "./model/card";
+import { approvalOf } from "./fixtures/approvals";
 import { deskNodes } from "./model/desk";
 import { foldReason, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./model/fold";
 import { buildRecordLists, readingOf, runningAgents, todoList, type AgentGoals } from "./model/items";
@@ -268,6 +269,12 @@ describe("todos, cards, goals, and agents", () => {
   const lapsed = makeTodo({ id: "lapsed", title: "어느 색으로 할까요?", todo: { options: ["빨강", "초록"] } });
   const answeredTodo = makeTodo({ id: "answered", title: lapsed.title, state: "done", on_person: false, todo: { options: ["빨강", "초록"], answer: "빨강", answered_by: "person" } });
   const bare = makeTodo({ id: "bare", title: "서류 확인" });
+  type M = AgentTalkHistory["messages"][number];
+  const q = (state: string, answer: string | null = null) => ({ options: ["빨강", "초록"], recommend: null, state, answer, answered_by: answer ? "person" : null, answered_at: null });
+  const parts = (messages: readonly unknown[], items: readonly Item[]) => {
+    const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id));
+    return threadOf([...lines], 300).flatMap((p) => (p.kind === "card" ? [`card:${p.line.ref.id}`] : p.kind === "asked" ? [`asked:${p.asked.answer ?? p.asked.state}`] : p.kind === "group" ? p.lines.map((l) => l.text) : []));
+  };
 
   test("agent-opened vs person to-dos: marks, groups, and inline lapsed card placement", () => {
     const rows = [own, agents, lapsed, bare];
@@ -283,12 +290,6 @@ describe("todos, cards, goals, and agents", () => {
       later: [["own", "todo"]],
     });
 
-    type M = AgentTalkHistory["messages"][number];
-    const q = (state: string, answer: string | null = null) => ({ options: ["빨강", "초록"], recommend: null, state, answer, answered_by: answer ? "person" : null, answered_at: null });
-    const parts = (messages: readonly unknown[], items: readonly Item[]) => {
-      const lines = lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id));
-      return threadOf([...lines], 300).flatMap((p) => (p.kind === "card" ? [`card:${p.line.ref.id}`] : p.kind === "asked" ? [`asked:${p.asked.answer ?? p.asked.state}`] : p.kind === "group" ? p.lines.map((l) => l.text) : []));
-    };
     const m1 = [
       { role: "user", content: "색 정해줘", timestamp: 100, id: "u1", state: "complete" },
       { role: "clarify", content: lapsed.title, timestamp: 101, id: "q1", question: q("unanswered") },
@@ -306,6 +307,32 @@ describe("todos, cards, goals, and agents", () => {
     const second = { ...lapsed, id: "lapsed-2" };
     expect(parts([ask(1, "unanswered"), card(2, lapsed.id), { role: "assistant", content: "하나", timestamp: 102, id: "a1" }, ask(4, "unanswered"), { role: "assistant", content: "둘", timestamp: 104, id: "a2" }, card(6, second.id)], [lapsed, second])).toEqual([`card:${lapsed.id}`, "하나", `card:${second.id}`, "둘"]);
     expect(parts([ask(1, "unanswered"), card(2, lapsed.id), { role: "assistant", content: "하나", timestamp: 102, id: "a1" }, ask(4, "unanswered")], [lapsed])).toEqual([`card:${lapsed.id}`, "하나", "asked:unanswered"]);
+  });
+
+  // The history lists an approval's card before the call's entry (lina#312), an approval kept before that the other way
+  // round, and a question's entry before its card.
+  test("a to-do's card and the entry of the call that asked it draw as one, in each order the history lists them (lina#551)", () => {
+    const approval = makeTodo({ id: "ap", title: "find -delete", todo: { options: ["approve", "reject"], judgement: true, approval: approvalOf("find-delete") } });
+    const ended = (open: TodoItem, answer: string) => makeTodo({ ...open, state: "done", on_person: false, todo: { ...open.todo, answer, answered_by: "person" } });
+    const card = (n: number, id: string) => ({ role: "assistant", content: "", timestamp: 100 + n, id: `m_c${n}`, ref: { kind: "item", id } });
+    const entry = (n: number, role: string, of: TodoItem, answer: string | null) => ({ role, content: of.title, timestamp: 100 + n, id: `call_${n}`, question: q(answer === null ? "unanswered" : "answered", answer), ...(of.todo.approval ? { target: of.todo.approval.target, words: of.todo.approval.words } : {}) });
+    const once = (role: string, open: TodoItem, answer: string, listed: (asked: unknown) => unknown[]) => {
+      expect(parts(listed(entry(2, role, open, null)), [open])).toEqual([`card:${open.id}`]);
+      expect(parts(listed(entry(2, role, open, answer)), [ended(open, answer)])).toEqual([`asked:${answer}`]);
+    };
+    once("approval", approval, "approve", (asked) => [card(1, approval.id), asked]);
+    once("approval", approval, "approve", (asked) => [asked, card(1, approval.id)]);
+    once("clarify", lapsed, "빨강", (asked) => [asked, card(1, lapsed.id)]);
+    // Two approvals under one rule's name: each card takes the entry that follows it, so the settled one stays settled.
+    const again = makeTodo({ ...approval, id: "ap-2" });
+    const twice = [card(1, approval.id), entry(2, "approval", approval, "reject"), { role: "assistant", content: "하지 않았어요.", timestamp: 103, id: "a1" }, card(4, again.id), entry(5, "approval", again, null)] as M[];
+    expect(parts(twice, [ended(approval, "reject"), again])).toEqual(["asked:reject", "하지 않았어요.", `card:${again.id}`]);
+    // The history is read after the answer and the item list before it: the approval's own entry settles its card.
+    expect(parts([card(1, approval.id), entry(2, "approval", approval, "approve")], [approval])).toEqual(["asked:approve"]);
+    // A to-do no call asked, open or done, keeps its card when a question of the same words is answered after it.
+    for (const told of [makeTodo({ id: "told", title: lapsed.title }), makeTodo({ id: "told", title: lapsed.title, state: "done", on_person: false, todo: { answer: "", answered_by: "person" } })]) {
+      expect(parts([card(1, told.id), entry(2, "clarify", lapsed, "빨강"), card(3, answeredTodo.id)], [told, answeredTodo])).toEqual([`card:${told.id}`, "asked:빨강"]);
+    }
   });
 
   test("goal-ask codes map to app labels everywhere", () => {

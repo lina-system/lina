@@ -880,7 +880,7 @@ async fn work_search_uses_the_owner_gate_and_matches_only_visible_text() {
     hidden.options = &options;
     hidden.recommend = "Oak";
     let todo = crate::open_todo(&d.s, "alpha", hidden).await.unwrap();
-    sh! { &d.s, |tx| goals::went_ahead(tx, d.goal, todo, "Which wood?", "Oak", true).await };
+    sh! { &d.s, |tx| goals::went_ahead(tx, d.goal, todo, "Which wood?", "Oak").await };
     let shown = async || -> Value {
         q1! { &d.s, "SELECT jsonb_build_array(i.state, i.on_person, goals.went_ahead(w.todo_id), w.shown_at IS NOT NULL)
         FROM goals.todos w JOIN goals.items i ON i.item_id = w.todo_id WHERE w.todo_id = $1", todo.0 }

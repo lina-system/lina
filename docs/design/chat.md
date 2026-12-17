@@ -18,6 +18,8 @@ drawn page.
   (open and answered), task chips, approval cards (open and settled).
 - On a wide window, the agent's face hangs in the gutter left of the column, and the name sits beside it on the first row.
 - On a phone, the face and the name sit on a row above the turn, and the content below starts at the same x as the face.
+- The name row is 28 px tall and holds the name and the time of the reply. The owner's messages show no time; the day
+  label dates them.
 - A turn that continues after a card does not repeat the face and the name.
 
 ## Widths
@@ -32,22 +34,30 @@ drawn page.
 
 ## Spacing
 
-All spacing is on an 8 px scale.
+Spacing has three steps, measured from box to box: 16 px when the speaker changes, 7 px between related blocks, 2 px
+inside one answer.
 
 | Between | Space |
 | --- | --- |
-| Two turns, a day label and a turn | 32 px |
-| Blocks inside one turn (text, cards, tool steps) | 16 px |
-| A label and its item (name and first block, block and time) | 8 px |
+| The owner's message and the agent's turn, a day label and a turn | 16 px |
+| A turn and the card after it, two messages in a row from the same speaker | 7 px |
+| The name row, the tool steps and the text of one answer | 2 px |
 | Paragraphs inside a reply | 8 px |
-| A table or code block and the text around it | 16 px |
+| A table or code block and the text around it | 7 px, and 16 px between two of them |
+
+What is read, the owner's message and the agent's reply, is 16 px at every width with 25.28 px lines and letters 0.32 px
+closer (`--text-read`); code and tables keep their own spacing. From text edge to text edge that gives 34 px from a
+question to the answerer's name, 9 px from a tool step to the answer and 10 to 11 px from an answer to the card after
+it; the engines differ by under 1 px.
 
 ## Corners
 
 | Radius | Used by |
 | --- | --- |
-| `--r-card` (20 px) | Cards in the chat, the composer, the owner's bubble |
-| `--r-block` (12 px) | Blocks inside a turn: tables, code, tool steps |
+| `--r-card` (20 px) | Cards in the chat and the composer |
+| `--r-item` (16 px) | Item cards that keep their own width: goals, outputs and files |
+| `--r-bubble` (14 px) | The owner's bubble |
+| `--r-box` (12 px) | Tables and code |
 | `--r-pill` | Chips and the buttons of a card |
 
 ## Composer
@@ -137,7 +147,8 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
-  turn did. One finished step is one row: mark, name, input, time. Several make a summary row (the first step's name,
+  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name, input,
+  time. Several make a summary row (the first step's name,
   how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
   steps are done, and opens by itself.
 - **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address
