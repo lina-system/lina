@@ -2,9 +2,10 @@
 
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::Arc;
 
 use axum::Router;
@@ -210,6 +211,7 @@ struct LostRelease {
     loss: PollLoss,
     unblock: PathBuf,
     polls: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+    answer: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 struct Passage {
@@ -245,18 +247,24 @@ impl Gate {
         Self { base, passage }
     }
 
+    /// Passes on every `/poll` body. The first release answers 502, only once the returned sender fires.
     pub fn lose_release(
         &self,
         loss: PollLoss,
         unblock: PathBuf,
-    ) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         let (polls, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, answer) = tokio::sync::oneshot::channel();
         *self.passage.release.lock().unwrap() = Some(LostRelease {
             loss,
             unblock,
             polls,
+            answer: Some(answer),
         });
-        rx
+        (rx, tx)
     }
     pub async fn waiting(&self) {
         self.passage
@@ -320,8 +328,9 @@ async fn pass(
         }
     }
     let mut lost = lose(&p, uri.path());
+    let mut answer = None;
     if uri.path().ends_with("/poll")
-        && let Some(fault) = p.release.lock().unwrap().as_ref()
+        && let Some(fault) = p.release.lock().unwrap().as_mut()
     {
         let poll: serde_json::Value = serde_json::from_slice(&body).unwrap();
         if poll.get("release").is_some() && fault.unblock.is_file() {
@@ -330,10 +339,17 @@ async fn pass(
                 PollLoss::Request => 1,
                 PollLoss::Response => 2,
             };
+            answer = fault.answer.take();
         }
         let _ = fault.polls.send(poll);
     }
+    let withheld = async {
+        if let Some(answer) = answer {
+            let _ = answer.await;
+        }
+    };
     if lost == 1 {
+        withheld.await;
         return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }
     let mut request = p
@@ -347,6 +363,7 @@ async fn pass(
     }
     let resp = request.send().await.unwrap();
     if lost == 2 {
+        withheld.await;
         return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }
     let mut returned = HeaderMap::new();
@@ -376,6 +393,7 @@ pub fn home(folder: &Path) -> PathBuf {
 
 pub struct Runner {
     child: Child,
+    log: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
 
 impl Runner {
@@ -431,6 +449,10 @@ impl Runner {
             env_vars,
         )
     }
+    /// Returns once the node has written a line that contains `text`.
+    pub async fn logged(&mut self, text: &str) {
+        while !self.log.recv().await.unwrap().contains(text) {}
+    }
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }
@@ -450,7 +472,7 @@ impl Runner {
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let home = home(folder);
         fs::create_dir_all(&home).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lina-node"))
             .arg("run")
             .arg(folder)
             .args(flags)
@@ -458,9 +480,18 @@ impl Runner {
             .env("HOME", home)
             .envs(GIT)
             .envs(env_vars.iter().copied())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        Self { child }
+        let stderr = BufReader::new(child.stderr.take().unwrap());
+        let (lines, log) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                let _ = lines.send(line);
+            }
+        });
+        Self { child, log }
     }
 }
 

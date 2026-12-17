@@ -2130,8 +2130,8 @@ async fn recover_preparation(name: &str, loss: lina_node::PollLoss) {
     fs::write(&blocked, b"blocked").unwrap();
     let gate = h.gate().await;
     let request_lost = matches!(loss, lina_node::PollLoss::Request);
-    let mut polls = gate.lose_release(loss, blocked);
-    let _runner = Runner::start_at(&h.dir("slot"), &gate.base, &token, 1, &h.bin, &[]);
+    let (mut polls, answer) = gate.lose_release(loss, blocked);
+    let mut runner = Runner::start_at(&h.dir("slot"), &gate.base, &token, 1, &h.bin, &[]);
     let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
         tokio::time::timeout(Duration::from_secs(15), rx.recv())
             .await
@@ -2145,19 +2145,56 @@ async fn recover_preparation(name: &str, loss: lina_node::PollLoss) {
             break body;
         }
     };
-    assert_eq!(old["release"]["run"], json!(run.0));
+    let abandoned = &old["release"];
+    assert_eq!(abandoned["run"], json!(run.0));
+    let is_free = |body: &Value| body["claims"] == json!([]) && body["room"] == 1;
     let mut free = false;
-    let started = loop {
+    // The node still waits for the answer, so its drive has not ended. A lost request is answered after a
+    // poll renews the old claim, a lost response after the same run is held under its replacement.
+    let held = loop {
         let body = next(&mut polls).await;
-        if let Some(start) = body.get("start") {
-            break start.clone();
+        assert!(body.get("start").is_none());
+        free |= is_free(&body);
+        if let Some(claim) = body["claims"].as_array().unwrap().first()
+            && (claim == abandoned) == request_lost
+        {
+            break claim.clone();
         }
-        assert_eq!(body["claims"], json!([]));
-        assert_eq!(body["room"], 1);
-        free = true;
     };
+    answer.send(()).unwrap();
+    let line = format!("finished run {}", run.0);
+    let ended = tokio::time::timeout(Duration::from_secs(15), runner.logged(&line)).await;
+    assert!(
+        ended.is_ok(),
+        "the node never let go of the run and polled {} more times",
+        polls.len()
+    );
+    // The node polls and handles a drive's end in one loop: a poll sent before the line is already here.
+    let mut before = polls.len();
+    let started = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let body = next(&mut polls).await;
+            if let Some(start) = body.get("start") {
+                break start.clone();
+            }
+            free |= is_free(&body);
+            if before > 0 {
+                before -= 1;
+                continue;
+            }
+            let claims = body["claims"].as_array().unwrap();
+            assert!(!claims.contains(abandoned), "renewed after the drive ended");
+            assert!(
+                request_lost || claims.contains(&held),
+                "lost the replacement"
+            );
+        }
+    })
+    .await
+    .unwrap();
     assert!(free);
-    assert_ne!(started["claim"], old["release"]["claim"]);
+    assert_ne!(started["claim"], abandoned["claim"]);
+    assert_eq!(started["claim"] == held["claim"], !request_lost);
     assert_eq!(started["run"] != json!(run.0), request_lost);
     let node = h.scripted(&token);
     node.client

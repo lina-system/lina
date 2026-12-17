@@ -567,6 +567,8 @@ impl Runner {
                 tokio::select! {
                     () = &mut sleep => break,
                     Some(done) = reported.recv() => {
+                        eprintln!("lina-node: finished run {}", done.run);
+                        // A stopped run can come back under a new claim before its old drive ends.
                         if self.held.get(&done.run).is_none_or(|h| h.claim != done.claim) {
                             continue;
                         }
