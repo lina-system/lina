@@ -1200,9 +1200,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const loading = (lines === null && !shown.length) || (message && checked !== message);
   const failed = historyError && (message || !shown.length);
   const layout = !loading && !failed && shown.length ? threadLayout(shown, store, clockNow) : null;
-  const to = target && destination === "open" ? W.talkFieldGoal(goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id))) : name ? W.talkFieldTo(name) : undefined;
   const composer = (
-    <TalkField agent={agent} goal={destination === "open" ? target?.id : undefined} reading={box.readingPictures} placeholder={to}
+    <TalkField agent={agent} goal={destination === "open" ? target?.id : undefined} reading={box.readingPictures} placeholder={name ? W.talkFieldTo(name) : undefined}
       onReading={change => { box.readingPictures += change; box.window?.redraw(); }}
       className={wide ? "agent-talk-form" : "agent-talk-form glass"} text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown"} streaming={streaming} open={posting || streaming || queued || !!waiting} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
       {needsTarget ? <p class="talk-target">

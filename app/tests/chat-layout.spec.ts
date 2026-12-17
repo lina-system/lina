@@ -257,6 +257,17 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
     });
   }
 
+  test("834: in a phone layout wider than the column, the controls are as wide as the column and stand under it", async ({ page }) => {
+    await page.setViewportSize({ width: 834, height: 1112 });
+    await openLayout(page, false);
+    const m = await page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const [column, controls] = [box("ol.talk"), box(".talk-controls")];
+      return { phone: document.querySelector(".stack") !== null, column: column.width, controls: controls.width, composer: box(".agent-talk-form").width, card: box(".item-card.is-docked").width, left: Math.round((controls.left - column.left) * 10) / 10 };
+    });
+    expect(m).toEqual({ phone: true, column: 760, controls: 760, composer: 760, card: 760, left: 0 });
+  });
+
   for (const size of SIZES) {
     test(`${size.name}: the composer's top line is ruled off, and its tools, field and send button ${size.viewport.width < 900 ? "stand in two rows, the field above" : "share one row"}`, async ({ page }) => {
       await page.setViewportSize(size.viewport);

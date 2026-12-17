@@ -158,7 +158,7 @@
 .goal-source-picker, .talk-target > .text-button { max-width: 43%; min-width: 0; color: var(--accent); font-size: inherit; }
 .goal-source-picker { background: transparent; border: 0; }
 .talk-target-label { flex: none; color: var(--label-2); }
-.talk-target-name { flex: 1; min-width: 0; color: var(--label); font-weight: 700; }
+.talk-target-name { flex: 1 1 auto; min-width: 0; color: var(--label); font-weight: 700; }
 .talk-target-clear { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin-left: auto; border-radius: var(--r-round); color: var(--label-2); }
 .talk-target-clear svg { width: 14px; height: 14px; }
 .stack .talk-target-clear { width: var(--hit); height: var(--hit); }
@@ -235,7 +235,7 @@
 .stack .agent-talk-turns { overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
 .stack .talk-waiting { top: 0; }
-.stack .talk-controls { position: sticky; bottom: var(--chat-below); align-self: stretch; width: auto; margin: 0 var(--inset) var(--chat-below); }
+.stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; }
 .stack .talk-dock:has(> .kind-label) { background: linear-gradient(var(--chat-page), var(--chat-page)) top / 100% 30px no-repeat; }
 .stack .talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .stack .talk-dock > .item-card { border-radius: var(--r-card); }
