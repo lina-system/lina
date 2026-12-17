@@ -26,7 +26,6 @@ const ReportRow = ({ title, agent, line }: { title: string; agent: string | unde
   <>
     <ReportIcon />
     <span class="report-card-text"><span class="report-card-title">{title}</span><span class="report-card-line"><AgentMark id={agent} /><span class="one-line">{line}</span></span></span>
-    <ChevronIcon />
   </>
 );
 
@@ -39,6 +38,7 @@ export function ReportCard({ id, reference, known, action }: { id: string; refer
   return (
     <a class="report-card" href={href({ name: "report", id })} data-testid="report-card" data-report={id} onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); open({ kind: "report", id }); }}>
       <ReportRow title={title} agent={report?.agent} line={line} />
+      <ChevronIcon />
     </a>
   );
 }

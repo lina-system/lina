@@ -195,9 +195,9 @@ export const Box = ({ title, children, testid }: { title?: string; children: Com
   <section class="box" data-testid={testid}>{title ? <h2 class="box-head">{title}</h2> : null}{children}</section>;
 export const ErrorLine = ({ line }: { line: string | undefined }) => line ? <p class="write-error" role="alert" data-testid="write-error">{line}</p> : null;
 export const Disclosure = () => <span class="disclosure"><ChevronIcon /></span>;
-/** What an output card shows (class `output-card`, docs/design/cards.md): the folder mark, the file's name and the chevron. */
 export const CloseButton = ({ onClose, testid }: { onClose: () => void; testid: string }) =>
   <button type="button" class="tool close-button" aria-label={W.close} title={W.close} onClick={onClose} data-testid={testid}><CloseIcon /></button>;
+/** What an output card shows (class `output-card`, docs/design/cards.md): the folder mark, the file's name and the chevron. */
 export const OutputFace = ({ name, children }: { name: string; children?: ComponentChildren }) => <><FolderIcon />{children}<span class="output-name one-line">{name}</span><ChevronIcon /></>;
 export const Empty = () => {
   const { store } = useApp();
