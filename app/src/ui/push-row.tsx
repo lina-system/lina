@@ -22,11 +22,9 @@ export function PushRow() {
   const on = push.state === "on", line = LINE[push.state];
   return (
     <div class="push-row" data-testid="push-row" data-state={push.state}>
-      {push.state === "ready" || on ? (
-        <button type="button" role="switch" class="push-switch" aria-checked={on} disabled={push.busy} onClick={() => void (on ? push.turnOff() : push.turnOn())} data-testid="push-switch">
-          <span class="push-label">{W.pushRow}</span><span class="switch" aria-hidden="true" />
-        </button>
-      ) : <p class="push-switch push-label">{W.pushRow}</p>}
+      <button type="button" role="switch" class="push-switch" aria-checked={on} disabled={push.busy || !(on || push.state === "ready")} onClick={() => void (on ? push.turnOff() : push.turnOn())} data-testid="push-switch">
+        <span class="push-label">{W.pushRow}</span><span class="switch" aria-hidden="true" />
+      </button>
       {line ? <p class="push-line" data-testid="push-line">{line}</p> : null}
       {push.error ? <p class="write-error push-line" role="alert" data-testid="push-error">{push.error}</p> : null}
     </div>

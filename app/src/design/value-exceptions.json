@@ -12,6 +12,5 @@
   { "file": "src/report/mermaid.tsx", "value": "#f2f2f7", "count": 1, "reason": "Fallback when no computed style exists; in the app the diagram reads --bg-2." },
   { "file": "src/report/mermaid.tsx", "value": "#666", "count": 1, "reason": "Fallback when no computed style exists; in the app the diagram reads --label-2." },
   { "file": "src/report/mermaid.tsx", "value": "#007aff", "count": 1, "reason": "Fallback when no computed style exists; in the app the diagram reads --accent." },
-  { "file": "src/screens/agent-settings.tsx", "value": "#325680", "count": 1, "reason": "Placeholder text showing the format of an agent colour, never painted as a colour." },
   { "file": "src/screens/desk-office.tsx", "value": "#fff", "count": 1, "reason": "A Word document's page is white paper in both schemes, as the document was written." }
 ]

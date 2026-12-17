@@ -70,15 +70,17 @@ export function DndHours() {
     if (ok) setDraft(null);
   };
   return <section class="settings-group" data-testid="settings-dnd">
-    <h2 class="section-head settings-head"><span>{W.dnd}</span><span class="sub">{value?.zone ?? store.get("agentUsage")?.zone}</span></h2>
+    <h2 class="settings-head"><span>{W.dnd}</span><span class="sub">{value?.zone ?? store.get("agentUsage")?.zone}</span></h2>
     {failed ? <p class="settings-note" role="alert">{W.readFailed()} <button class="text-button" onClick={() => void store.invalidate([["dnd"]])}>{W.retry}</button></p> : null}
-    <form class="rows dnd-hours" onSubmit={(event) => { event.preventDefault(); void save(hours.start, hours.end); }}>
+    <form class="settings-form dnd-hours" onSubmit={(event) => { event.preventDefault(); void save(hours.start, hours.end); }}>
       {(["start", "end"] as const).map((key) => <label key={key}>{key === "start" ? W.dndStart : W.dndEnd}
         <input type="time" required value={hours[key]} disabled={!value || busy} onInput={(event) => value && setDraft({ ...hours, base: draft?.base ?? value, [key]: event.currentTarget.value })} />
       </label>)}
-      <button type="submit" class="text-button" disabled={!value || busy || !draft || !hours.start || !hours.end || hours.start === hours.end}>{W.save}</button>
-      {draft && <button type="button" class="text-button" disabled={busy} onClick={() => setDraft(null)}>{W.cancel}</button>}
-      {!draft && value?.daily_start && <button type="button" class="text-button" disabled={busy} onClick={() => void save("", "")}>{W.dndClear}</button>}
+      <span class="settings-controls">
+        <button type="submit" class="settings-save" disabled={!value || busy || !draft || !hours.start || !hours.end || hours.start === hours.end}>{W.save}</button>
+        {draft && <button type="button" class="text-button" disabled={busy} onClick={() => setDraft(null)}>{W.cancel}</button>}
+        {!draft && value?.daily_start && <button type="button" class="text-button" disabled={busy} onClick={() => void save("", "")}>{W.dndClear}</button>}
+      </span>
     </form>
     <ErrorLine line={edits.error("dnd")} />
   </section>;

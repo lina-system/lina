@@ -76,7 +76,7 @@ export function OAuthForm({ source, agents }: Props) {
     const result = await source.revokeOAuth(stage.id);
     if (result.ok) setStage({ kind: "ready" }); else setError(result.detail || W.writeFailed);
   };
-  return <form class="oauth-form" onSubmit={event => {
+  return <form class="settings-form oauth-form" onSubmit={event => {
     event.preventDefault();
     if (!pending) { if (ready) void run(start); return; }
     const field = event.currentTarget.elements.namedItem("callback");
@@ -90,17 +90,17 @@ export function OAuthForm({ source, agents }: Props) {
     {stage.kind === "cancelled" && <span role="status">{W.loginCancelled}</span>}
     {stage.kind === "cancelUnconfirmed" && <>
       <span role="alert">{W.cancelUnconfirmed}</span>
-      <button type="button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.retryCancel}</button>
+      <button type="button" class="text-button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.retryCancel}</button>
     </>}
-    {ready && <button disabled={busy || !route.trim() || !current}>{W.signIn}</button>}
+    {ready && <button class="settings-save" disabled={busy || !route.trim() || !current}>{W.signIn}</button>}
     {pending && <>
-      <a href={pending.authorize_url} target="_blank" rel="noopener noreferrer">{W.openLogin}</a>
+      <a class="text-button" href={pending.authorize_url} target="_blank" rel="noopener noreferrer">{W.openLogin}</a>
       <label>{W.callback}<input name="callback" type="password" autoComplete="off" placeholder={pending.redirect_uri} /></label>
-      <button disabled={busy}>{W.finishLogin}</button>
-      {pending.redirect_mode !== "deep_link" && <button type="button" disabled={busy} onClick={() => void run(start)}>{W.nextLogin}</button>}
-      <button type="button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.cancel}</button>
+      <button class="settings-save" disabled={busy}>{W.finishLogin}</button>
+      {pending.redirect_mode !== "deep_link" && <button type="button" class="text-button" disabled={busy} onClick={() => void run(start)}>{W.nextLogin}</button>}
+      <button type="button" class="text-button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.cancel}</button>
     </>}
-    {stage.kind === "connected" && <><span role="status">{W.loggedIn}</span><button type="button" disabled={busy} onClick={() => void run(revoke)}>{W.signOutMcp}</button></>}
+    {stage.kind === "connected" && <><span role="status">{W.loggedIn}</span><button type="button" class="text-button" disabled={busy} onClick={() => void run(revoke)}>{W.signOutMcp}</button></>}
     {error && <span role="alert">{error}</span>}
   </form>;
 }

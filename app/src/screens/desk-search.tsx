@@ -4,7 +4,7 @@ import { KoreanInput } from "../korean-input";
 import { href, linkClick } from "../router";
 import { NoMatch } from "../ui/no-match";
 import { useApp } from "../ui/parts";
-import { FILE_WORDS, W } from "../words";
+import { FILE_WORDS, SEP, W } from "../words";
 import "./desk-search.css";
 
 type Hit = Found["hits"][number];
@@ -49,7 +49,7 @@ export function DeskSearch() {
     <section class="desk-search" data-testid="desk-search" data-search>
       <form class="desk-search-form" role="search" onSubmit={(event) => void submit(event)}>
         <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} inline />
-        <button type="submit" class="text-button" disabled={!text.trim()}>{W.search}</button>
+        <button type="submit" class="settings-save" disabled={!text.trim()}>{W.search}</button>
         {text || search.kind !== "idle" ? <button type="button" class="text-button is-plain" onClick={clear}>{W.cancel}</button> : null}
       </form>
       <Results search={search} brain={store.get("desk")?.brain?.repo ?? null} onClear={clear} />
@@ -76,16 +76,9 @@ function HitRow({ hit, brain }: { hit: Hit; brain: boolean }) {
   return (
     <li>
       <a class="desk-search-hit" href={href({ name: "file", repo: hit.repo, path: hit.path })} onClick={linkClick} data-brain={brain ? "true" : undefined} data-testid="desk-search-hit">
-        <span class="desk-search-head">
-          <span class="desk-search-path">{hit.repo}/{hit.path}</span>
-          {brain ? <span class="desk-search-brain">{FILE_WORDS.brain}</span> : null}
-        </span>
-        {hit.text ? (
-          <span class="desk-search-excerpt">
-            {hit.line !== null ? <span class="desk-search-line">{hit.line}</span> : null}
-            <span class="desk-search-text">{hit.text}</span>
-          </span>
-        ) : null}
+        <span class="title">{hit.path.slice(hit.path.lastIndexOf("/") + 1)}</span>
+        <span class="sub">{[brain && FILE_WORDS.brain, `${hit.repo}/${hit.path}`].filter(Boolean).join(SEP)}</span>
+        {hit.text ? <span class="desk-search-excerpt">{[hit.line !== null && FILE_WORDS.line(hit.line), hit.text].filter(Boolean).join(SEP)}</span> : null}
       </a>
     </li>
   );

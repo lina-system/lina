@@ -3,14 +3,15 @@ import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../api/client";
 import type { Source, WriteResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
-import { devicesOf, joinCommand, nodeLine, nodeMeasure } from "../model/settings";
+import { capOf, devicesOf, joinCommand, nodeLine, nodeMeasure } from "../model/settings";
 import { href, navigate } from "../router";
 import { span } from "../time";
-import { ErrorLine, useApp, useDismiss } from "../ui/parts";
+import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { useSettingsEdits } from "../ui/settings-edits";
 import { CODE_WORD, SEP, W } from "../words";
-import { ChoiceRow, SettingRow } from "./settings";
+import { ChoiceRow, Group, pageHref, SettingRow } from "./settings-parts";
 import { writeError } from "./write-error";
+import "./nodes.css";
 
 type JoinStep = { readonly kind: "naming" } | { readonly kind: "invited"; readonly invite: NodeInvite } | { readonly kind: "joined"; readonly node: RecordNode };
 
@@ -21,7 +22,7 @@ export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
-// The phone's sheet style reads `.stack ~ .settings-sheet`, so the sheet is drawn beside the stack, as the rollback sheet is.
+// The phone's sheet style reads `.stack ~ .settings-sheet`, so the sheet is drawn beside the stack.
 const sheetHost = () => document.querySelector(".stack")?.parentElement ?? document.body;
 
 function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?: NodeInvite | null }) {
@@ -42,7 +43,7 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
       <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={W.nodeJoin} data-testid="node-sheet" data-step={step.kind}>
         {step.kind === "naming" ? (
           <>
-            <KoreanInput label={W.nodeName} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} inline autoFocus />
+            <KoreanInput label={W.nodeName} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} autoFocus />
             <ErrorLine line={error} />
             <button type="button" class="settings-sheet-button" disabled={!text || busy} onClick={() => void send()} data-testid="node-invite">{W.nodeInvite}</button>
           </>
@@ -65,21 +66,34 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
   );
 }
 
+function NodeRow({ name, cap, assigned = "", state, alert = false }: { name: string; cap?: number; assigned?: string; state: string; alert?: boolean }) {
+  const { selected } = useApp(), to = pageHref(`device/${name}`);
+  return (
+    <li class="row" data-testid="node-row">
+      <Link href={to} class="node-cells" current={selected === to} label={[name, cap && `${W.concurrency} ${cap}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
+        <span class="title wrap-line">{name}</span><span>{cap}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
+      </Link>
+    </li>
+  );
+}
+
 export function NodesScreen() {
   const { store } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
   if (!devices) return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !n.joined);
+  const join = (look: string) => <button type="button" class={look} onClick={() => setJoining(true)} data-testid="node-join">{W.nodeJoin}</button>;
   return (
     <div class="list settings nodes" data-testid="screen-nodes">
-      <div class="settings-actions"><button type="button" class="text-button" onClick={() => setJoining(true)} data-testid="node-join">{W.nodeJoin}</button></div>
       {rows.length || waiting.length ? (
-        <section class="settings-group">
+        <>
+          <div class="node-bar">{join("text-button")}</div>
+          <div class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.concurrency}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></div>
           <ul class="rows" aria-label={W.nodes}>
-            {rows.map((row) => <SettingRow key={row.name} to={href({ name: "setting", page: `device/${row.name}` })} title={row.name} sub={nodeLine(row)} testid="node-row" />)}
-            {waiting.map((node) => <SettingRow key={node.name} to={href({ name: "setting", page: `device/${node.name}` })} title={node.name} sub={W.nodeWaiting} testid="node-row" />)}
+            {rows.map((row) => <NodeRow key={row.name} name={row.name} cap={capOf(row)} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />)}
+            {waiting.map((node) => <NodeRow key={node.name} name={node.name} state={W.nodeWaiting} />)}
           </ul>
-        </section>
-      ) : <p class="empty">{W.empty}</p>}
+        </>
+      ) : <div class="nodes-empty"><h2>{W.nodesEmpty}</h2>{join("settings-save")}</div>}
       {joining ? <JoinSheet onClose={() => setJoining(false)} /> : null}
     </div>
   );
@@ -118,7 +132,7 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
       <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={[node.name, title].join(SEP)} data-testid="node-action-sheet" data-step={kind}>
         {kind === "rename" ? (
           <>
-            <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} inline autoFocus />
+            <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
             <button type="button" class="settings-sheet-button" disabled={!typed || typed === node.name || busy} onClick={rename} data-testid="node-save">{W.save}</button>
           </>
         ) : kind === "keeper" ? (
@@ -128,7 +142,7 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
         ) : (
           <>
             <p class="settings-sheet-text" data-testid="node-confirm-text">{[node.name, title].join(SEP)}</p>
-            <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={confirm} disabled={busy} inline autoFocus />
+            <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={confirm} disabled={busy} autoFocus />
             <button type="button" class="settings-sheet-button" disabled={typed !== node.name || busy} onClick={confirm} data-testid="node-confirm">{title}</button>
           </>
         )}
@@ -143,14 +157,17 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
 export function NodeActions({ node, locked }: { node: RecordNode; locked: boolean }) {
   const { store } = useApp(), [sheet, setSheet] = useState<Sheet | null>(null), close = () => setSheet(null);
   const keeper = store.get("agents")?.agents.find((a) => a.id === node.keeper)?.name ?? node.keeper;
-  const edit = (kind: "rename" | "keeper", sub: string, testid: string, button: string) => (
-    <SettingRow title={ACTION_TITLE[kind]} sub={sub} testid={testid} control={<button type="button" class="text-button" aria-label={`${ACTION_TITLE[kind]} ${W.edit}`} disabled={locked} onClick={() => setSheet({ kind })} data-testid={button}>{W.edit}</button>} />
+  const act = (kind: ActionKind, word: string, label: string, testid: string) => (
+    <button type="button" class={kind === "remove" ? "text-button settings-danger" : "text-button"} aria-label={label} disabled={locked} onClick={() => setSheet({ kind })} data-testid={testid}>{word}</button>
   );
-  const danger = (kind: "renew" | "remove") => <li class="row settings-row"><button type="button" class="row-button settings-danger" disabled={locked} onClick={() => setSheet({ kind })} data-testid={`node-${kind}`}>{ACTION_TITLE[kind]}</button></li>;
   return (
     <>
-      <section class="settings-group"><ul class="rows" aria-label={W.nodes}>{edit("rename", node.name, "node-name", "node-rename")}{edit("keeper", keeper, "node-keeper", "node-keeper-edit")}</ul></section>
-      <section class="settings-group"><ul class="rows" aria-label={[W.nodeRenew, W.nodeRemove].join(SEP)}>{danger("renew")}{danger("remove")}</ul></section>
+      <Group title={W.nodes}>
+        <SettingRow title={W.nodeName} sub={node.name} testid="node-name" control={act("rename", W.edit, `${W.nodeName} ${W.edit}`, "node-rename")} />
+        <SettingRow title={W.nodeKeeper} sub={keeper} testid="node-keeper" control={act("keeper", W.edit, `${W.nodeKeeper} ${W.edit}`, "node-keeper-edit")} />
+        <SettingRow title={W.nodeToken} control={act("renew", W.renew, W.nodeRenew, "node-renew")} />
+        <SettingRow title={W.nodes} control={act("remove", W.takeOut, W.nodeRemove, "node-remove")} />
+      </Group>
       {sheet?.kind === "renewed" ? <JoinSheet renewed={sheet.invite} onClose={close} /> : sheet ? <ActionSheet kind={sheet.kind} node={node} onClose={close} onRenewed={(invite) => setSheet({ kind: "renewed", invite })} /> : null}
     </>
   );

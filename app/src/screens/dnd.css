@@ -1,8 +1,4 @@
-.dnd-hours { display: flex; align-items: end; flex-wrap: wrap; gap: var(--gap); padding: var(--gap); }
-.dnd-hours label { display: grid; gap: calc(var(--gap) / 2); flex: 1 1 7em; min-width: 0; font-size: var(--text-small); color: var(--label-2); }
-.dnd-hours input {
-  width: 100%; min-width: 0; min-height: var(--touch-min);
-  border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-ctl);
-  font: inherit; font-size: var(--text-field); padding-inline: calc(var(--gap) / 2); color: var(--label); background: var(--bg);
-}
-.dnd-hours .text-button { min-height: var(--touch-min); }
+.settings .dnd-hours { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; border-block: var(--line) solid var(--separator); }
+.dnd-hours label { flex: 1 1 9.5em; }
+.dnd-hours > .settings-controls { gap: 10px; }
+.settings .dnd-hours .text-button { min-height: var(--touch-min); }

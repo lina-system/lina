@@ -1,6 +1,7 @@
 import { SEP, W } from "./words";
 
 export const usageWords = {
+  page: "사용량",
   title: "토큰 사용량",
   connections: "연결",
   total: "합계",

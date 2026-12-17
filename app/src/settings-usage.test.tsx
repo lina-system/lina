@@ -20,9 +20,9 @@ class UsageSource extends SyntheticSource {
   }
 }
 
-function settings(source: SyntheticSource) {
+function settings(source: SyntheticSource, page = "usage") {
   setWide(false);
-  window.history.replaceState(null, "", "/app/#/settings");
+  window.history.replaceState(null, "", `/app/#/settings/${page}`);
   const store = new Store(source);
   return { ...render(<App store={store} />), store };
 }
@@ -34,7 +34,8 @@ test("a failed connection read stays distinct from an empty list and leaves usag
   source.failedRoute = "connections";
   const view = settings(source);
   await view.findByTestId("usage-total");
-  await within(view.getByTestId("settings-connections")).findByText(W.readFailed());
+  navigate({ name: "setting", page: "connections" });
+  await within(await view.findByTestId("settings-connections")).findByText(W.readFailed());
 });
 
 test("settings shows reported period totals, named agents, unattributed tokens and incomplete counts", async () => {
@@ -59,7 +60,8 @@ test("settings shows reported period totals, named agents, unattributed tokens a
   for (const text of [second.name, "오늘 10", "이번 주 57", "이번 달 1,234,562"]) expect(rows[0].textContent).toContain(text);
   for (const text of [first.name, "오늘 0", "이번 주 0", "이번 달 0"]) expect(rows[1].textContent).toContain(text);
   expect(view.getByTestId("usage-unassigned").textContent).toContain("오늘 5");
-  await within(view.getByTestId("settings-connections")).findByText(W.empty);
+  navigate({ name: "setting", page: "connections" });
+  await within(await view.findByTestId("settings-connections")).findByText(W.empty);
 });
 
 test("returning to settings refreshes period totals and the agent that used tokens", async () => {
@@ -77,7 +79,7 @@ test("returning to settings refreshes period totals and the agent that used toke
   await waitFor(() => expect(view.queryByTestId("usage-total")).toBeNull());
   const updated = { ...sums, today: 37, week: 85, month: 109 };
   source.responses.agentUsage = { ...usage, total: updated, agents: [{ agent, ...updated }] };
-  navigate({ name: "settings" });
+  navigate({ name: "setting", page: "usage" });
   for (const id of ["usage-total", "usage-agent"]) {
     const row = within(await view.findByTestId(id));
     for (const value of ["37", "85", "109"]) await row.findByText(value);
@@ -91,13 +93,14 @@ test("connection rows expose only names and status and neither group offers acti
     { ...metadata, name: "Calendar", ok: true, error: null },
     { ...metadata, name: "Mail", ok: false, error: "private-detail" },
   ] };
-  const view = settings(source);
+  const view = settings(source, "connections");
   const rows = await view.findAllByTestId("connection");
   expect(rows.map((row) => row.textContent)).toEqual([`Calendar${W.connected}`, `Mail${W.needsCheck}`]);
   const connections = view.getByTestId("settings-connections");
   expect(connections.innerHTML).not.toMatch(/private-store|private-detail/);
+  expect(connections.querySelector("a, button, input, select, textarea")).toBeNull();
+  navigate({ name: "setting", page: "usage" });
+  await view.findByTestId("usage-total");
   expect(view.queryByTestId("usage-unassigned")).toBeNull();
-  for (const group of [connections, view.getByTestId("settings-usage")]) {
-    expect(group.querySelector("a, button, input, select, textarea")).toBeNull();
-  }
+  expect(view.getByTestId("settings-usage").querySelector("a, button, input, select, textarea")).toBeNull();
 });

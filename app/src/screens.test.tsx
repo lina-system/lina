@@ -14,7 +14,7 @@ import { APP_VERSION } from "./version";
 import { BANNED_WORDS } from "./words";
 
 const SCREENS = ["#/", "#/goals/G2", "#/goals/G4", "#/items/T2", "#/items/T3", "#/talk", "#/talk/ag-1"] as const;
-const SETTINGS_SCREENS = ["#/settings", "#/settings/default-runner", "#/settings/fallback", "#/settings/runner/claude", "#/settings/runner/codex", "#/settings/runner/codex/model", "#/settings/rule-new", "#/settings/models", "#/settings/history"];
+const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "models", "default-runner", "fallback", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/model"].map((page) => `#/settings/${page}`)];
 const REPLY = AGENT_REPLY_DELTAS.join("");
 
 afterEach(() => {
@@ -82,6 +82,7 @@ describe("in the default scene", () => {
     if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page]")).not.toBeNull());
     await waitFor(() => expect(view.container.textContent).not.toContain("불러오는 중"));
     const text = screenText(view.container);
+    expect(text, "an address with no screen").not.toContain("찾을 수 없음");
     expect(DENIED.filter((p) => p.test(text)).map((p) => `${p} → ${text.match(p)?.[0]}`)).toEqual([]);
     expect(BANNED_WORDS.filter((w) => text.includes(w))).toEqual([]);
     expect([...new Set((text.match(/[A-Za-z]{2,}/g) ?? []).filter((w) => !latinData.has(w) && !ALLOWED_LATIN.includes(w)))]).toEqual([]);
@@ -206,7 +207,7 @@ describe("agent talk", () => {
     expect(vWide2.getByTestId("agent-talk")).toBeTruthy();
     vWide2.unmount();
 
-    const vCore = await open("#/settings", {
+    const vCore = await open("#/settings/advanced", {
       wide: true,
       source: new (class extends SyntheticSource {
         override async read<N extends RouteName>(n: N, id?: string): Promise<ReadResult<Routes[N]>> {

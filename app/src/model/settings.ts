@@ -1,5 +1,5 @@
 import type { AgentCard, MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
-import { ago } from "../time";
+import { ago, dateClock } from "../time";
 import { serviceName, SEP, W } from "../words";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
@@ -207,12 +207,7 @@ export function changesLine(line: SettingsAuditLine, settings: Settings, models:
   return !words.length ? W.noChange : words.length > 1 ? `${words[0]} ${W.more(words.length - 1)}` : words[0];
 }
 
-export function stamp(at: number): string {
-  const d = new Date(at * 1000), pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-export const historyLine = (line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): { title: string; who: string } => ({
-  title: [stamp(line.at), line.by ? (W.byKind[line.by.kind] ?? line.by.kind) : "", changesLine(line, settings, models)].filter(Boolean).join(SEP),
-  who: !line.by || line.by.device === "local" ? "" : line.by.device,
+export const historyLine = (line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): { title: string; sub: string } => ({
+  title: changesLine(line, settings, models),
+  sub: [dateClock(line.at), line.by && (W.byKind[line.by.kind] ?? line.by.kind), line.by?.device !== "local" && line.by?.device].filter(Boolean).join(SEP),
 });

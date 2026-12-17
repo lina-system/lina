@@ -8,6 +8,7 @@ import { useActions } from "../ui/actions";
 import { ErrorLine, useApp } from "../ui/parts";
 import { settingsError } from "../ui/settings-edits";
 import { SEP, W } from "../words";
+import { Group, SettingRow } from "./settings-parts";
 import "./model-uses.css";
 
 type Uses = ModelUsesView["uses"];
@@ -62,26 +63,25 @@ export function ModelUses() {
     const inherit = use === "goal" ? M.agentDefault : M.parent;
     return (
       <li key={use} class="row settings-row" data-testid={`model-use-${use}`}>
-        <div class="model-use-fields">
-          <span>{title}</span>
-          <select aria-label={`${title} ${W.model}`} value={current.model} disabled={disabled || (!connected && !saved)}
+        <div class="settings-form model-use-fields">
+          <label>{title}<select aria-label={`${title} ${W.model}`} value={current.model} disabled={disabled || (!connected && !saved)}
             onChange={({ currentTarget }) => edit({ ...current, model: currentTarget.value, effort: currentTarget.value ? current.effort : undefined })}>
             <option value="">{inherit}</option>
             {current.model && !listed && <option value={current.model}>{current.model}</option>}
             {groups.map((group) => <optgroup key={group.service} label={group.name} disabled={!connected}>
               {group.models.map((model) => <option key={model.id} value={pickModel(model)}>{modelName(model)}</option>)}
             </optgroup>)}
-          </select>
-          <select aria-label={`${title} ${W.effort}`} value={current.effort ?? ""} disabled={disabled || !current.model || !connected}
+          </select></label>
+          <label>{W.effort}<select aria-label={`${title} ${W.effort}`} value={current.effort ?? ""} disabled={disabled || !current.model || !connected}
             onChange={({ currentTarget }) => edit({ ...current, effort: efforts.find((value) => value === currentTarget.value) })}>
             <option disabled value="">{current.model ? W.effort : W.defaultValue}</option>
             {efforts.map((value) => <option key={value} value={value}>{value === "max" ? M.max : effortWord(value)}</option>)}
-          </select>
+          </select></label>
         </div>
         {active && <>
           <div class="model-use-actions">
+            <button type="button" class="settings-save" disabled={locked || conflict || !patch || (!!current.model && !connected)} onClick={save}>{W.save}</button>
             <button type="button" class="text-button" disabled={saving} onClick={() => edit()}>{W.cancel}</button>
-            <button type="button" class="text-button" disabled={locked || conflict || !patch || (!!current.model && !connected)} onClick={save}>{W.save}</button>
           </div>
           <ErrorLine line={conflict && !saving ? [M.conflict, saved?.model ?? inherit, saved && effortWord(saved.reasoning_effort)].filter(Boolean).join(SEP) : error} />
         </>}
@@ -90,24 +90,14 @@ export function ModelUses() {
   }
 
   return (
-    <section class="settings-group model-uses" aria-label={M.title}>
-      <h2 class="section-head settings-head"><span>{M.title}</span></h2>
-      <ul class="rows" aria-label={M.title}>
-        <li class="row settings-row" data-testid="model-gateway"><span class="row-body">
-          <span class="lines">{M.gateway}</span>
-          <span class="settings-value">{connected ? W.connected : gateway === "pending" ? W.connecting : W.readFailed()}</span>
-        </span></li>
-        {view && <>
-          {rows.map((use) => row(view.uses, use))}
-          <li class="row settings-row" data-testid="model-use-embedding"><span class="row-body">
-            <span class="lines">{M.embedding}</span><span class="settings-value model-use-name">{view.uses.embedding.model}</span>
-          </span></li>
-        </>}
-        {status !== "ok" && <li class="row settings-row"><span class="row-body">
-          <span class="lines">{status === "pending" ? W.loading : [W.readFailed(), view && W.asOf(clock(view.at))].filter(Boolean).join(SEP)}</span>
-          {status !== "pending" && <button type="button" class="text-button" onClick={() => store.invalidate([["modelUses"]])}>{W.retry}</button>}
-        </span></li>}
-      </ul>
-    </section>
+    <>
+      <Group title={M.title} testid="model-uses">
+        <SettingRow title={M.gateway} value={connected ? W.connected : gateway === "pending" ? W.connecting : W.readFailed()} testid="model-gateway" />
+        {view && rows.map((use) => row(view.uses, use))}
+        {status !== "ok" && <SettingRow title={status === "pending" ? W.loading : [W.readFailed(), view && W.asOf(clock(view.at))].filter(Boolean).join(SEP)}
+          control={status !== "pending" && <button type="button" class="text-button" onClick={() => store.invalidate([["modelUses"]])}>{W.retry}</button>} />}
+      </Group>
+      {view && <Group title={M.embedding}><SettingRow title={view.uses.embedding.model} testid="model-use-embedding" /></Group>}
+    </>
   );
 }

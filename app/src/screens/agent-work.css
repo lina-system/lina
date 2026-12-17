@@ -1,8 +1,23 @@
-.agent-work .section-head { margin: 0; }
-.agent-work .rows + .section-head, .agent-work p + .section-head { margin-top: var(--gap); }
-.agent-work .rows { margin: 0 var(--inset); padding: 0; list-style: none; background: var(--bg); border-radius: var(--r-box); }
-.agent-work .row-button, .agent-work .row-body { padding-inline: var(--gap); }
-.agent-work > p, .automation-summary { margin: 0; padding: var(--gap) var(--inset); }
-.automation-actions { display: flex; flex-wrap: wrap; gap: var(--gap); margin-top: var(--gap); }
-.automation-actions .text-button { min-height: var(--hit, var(--row-dense)); padding-inline: var(--gap); background: var(--bg); color: var(--accent-fill); }
-.automation-actions .text-button:disabled { color: var(--label-2); }
+.agent-work { padding: 0 var(--inset); }
+.agent-work > section + section { margin-top: 18px; border-top: var(--line) solid var(--separator); }
+.agent-work h3 { margin: 24px 0 8px; color: var(--label-2); font-size: 14px; font-weight: 620; }
+.agent-work > section:first-child > h3 { margin-top: 18px; }
+.side-body .agent-work .rows { margin: 0; padding: 0; overflow: visible; border-radius: 0; background: none; list-style: none; }
+.side-body .agent-work .row .lines::before { content: none; }
+.side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: 12px; min-height: 0; padding: 12px 10px; border-radius: var(--r-block); }
+.agent-work .row > .row-button:hover { background: var(--hover); }
+.agent-work .title { font-size: 15px; font-weight: 580; }
+.agent-work .sub { font-size: 13px; line-height: 1.55; }
+.agent-work .row-button > :first-child:not(.lines) { flex: none; width: 18px; height: 18px; }
+.agent-work .row-button > .icon { color: var(--accent); }
+.side-body .agent-work .disclosure { color: var(--label-2); }
+.agent-work .disclosure > .icon { width: 15px; height: 15px; }
+.agent-work > p, .agent-work > section > p { margin: 0; padding: 12px 10px; }
+.automation-summary { padding: 18px 0 0; }
+.automation-summary > .sub { display: block; }
+.automation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.automation-actions button { min-height: var(--hit, 42px); padding: 0 14px; border-radius: var(--r-box); color: var(--accent); font-size: 14px; font-weight: 600; }
+.automation-actions button:hover:not(:disabled) { background: var(--hover); }
+.automation-actions .is-filled, .automation-actions .is-filled:hover:not(:disabled) { background: var(--accent-fill); color: var(--on-accent); }
+.automation-actions button:disabled { color: var(--label-2); }
+.automation-actions .is-filled:disabled { background: var(--bg-2); }

@@ -9,7 +9,7 @@ import { W } from "./words";
 
 async function openUses(settings: SettingsScript | null = null) {
   setWide(false);
-  window.history.replaceState(null, "", "/app/#/settings");
+  window.history.replaceState(null, "", "/app/#/settings/models");
   const source = new SyntheticSource({ settings });
   const write = vi.spyOn(source, "patchModelUses");
   const store = new Store(source);

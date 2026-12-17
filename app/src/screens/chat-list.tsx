@@ -9,7 +9,7 @@ import { useWorkSearch, WorkResults } from "./work-search";
 import { href, linkClick, navigate, type Route } from "../router";
 import { containsText } from "../text-match";
 import { dateClock } from "../time";
-import { BrandIcon, DoneIcon, FolderIcon, NodeIcon, SearchIcon, SlidersIcon } from "../ui/icons";
+import { BrandIcon, ChatIcon, DoneIcon, FolderIcon, NodeIcon, SearchIcon, SlidersIcon } from "../ui/icons";
 import { InstallLabel } from "../ui/install-label";
 import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
@@ -76,9 +76,9 @@ function useTalkSearch(query: string, current: Route | undefined, onClose: () =>
 
 function TalkRow({ match, name, onPick }: { match: TalkMatch; name: string; onPick: () => void }) {
   return (
-    <button type="button" class="search-row is-talk" data-testid="search-row" data-kind="talk" onClick={onPick}>
-      <AgentMark id={match.agent} />
-      <span class="search-lines"><span class="one-line">{name}</span><span class="sub one-line">{W.talk}{SEP}{dateClock(match.timestamp)}</span><span class="search-preview">{match.preview}</span></span>
+    <button type="button" class="search-row" data-testid="search-row" data-kind="talk" onClick={onPick}>
+      <ChatIcon />
+      <span class="search-lines"><span class="title search-preview"><q>{match.preview}</q></span><span class="sub one-line">{[W.talk, name, dateClock(match.timestamp)].join(SEP)}</span></span>
     </button>
   );
 }
@@ -97,9 +97,8 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         <div class="search-bar"><KoreanInput label={W.search} value={text} onValue={setText} inline autoFocus /><button type="button" class="text-button is-plain" onClick={onClose} data-testid="search-close">{W.close}</button></div>
         {rows.length || matches.length || talks.length ? (
           <ul class="search-list">
-            {rows.map((a) => <li key={a.id}><button type="button" class="search-row" data-testid="search-row" data-kind="agent" onClick={() => { onClose(); navigate({ name: "talk", id: a.id }); }}><AgentMark id={a.id} /><span class="one-line">{a.name}</span></button></li>)}
+            {rows.map((a) => <li key={a.id}><button type="button" class="search-row" data-testid="search-row" data-kind="agent" onClick={() => { onClose(); navigate({ name: "talk", id: a.id }); }}><AgentMark id={a.id} /><span class="search-lines"><span class="title one-line">{a.name}</span><span class="sub">{W.agents}</span></span></button></li>)}
             <WorkResults matches={matches} onClose={onClose} />
-            {talks.length ? <li data-testid="work-group" data-kind="talk"><h2 class="nav-head">{W.talk}</h2></li> : null}
             {talks.map((m) => <li key={`${m.agent}:${m.session_id}:${m.id}`}><TalkRow match={m} name={names.get(m.agent) ?? ""} onPick={() => void pick(m)} /></li>)}
           </ul>
         ) : null}
