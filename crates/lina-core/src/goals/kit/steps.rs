@@ -141,7 +141,7 @@ pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<()
     let steps = lines(body)?;
     let mut skill_reads = std::collections::BTreeSet::new();
     let mut calls = HashMap::new();
-    let mut playbook = None;
+    let mut playbooks = std::collections::BTreeSet::new();
     let mut edit = false;
     for line in journal {
         let entry: Value = serde_json::from_str(line).map_err(|_| "invalid journal")?;
@@ -175,14 +175,17 @@ pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<()
                             if path
                                 .parent()
                                 .is_some_and(|p| p.ends_with("follow-playbook/playbooks"))
-                                && playbook.is_none()
+                                && let Some(file) = path.file_name().and_then(|s| s.to_str())
+                                && let Some(book) = file.strip_suffix(".md")
+                                && playbooks.insert(book.to_owned())
+                                && book == "feature"
                             {
-                                playbook =
-                                    path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                                // A task from the preceding investigation cannot prove feature edits.
+                                edit = false;
                             }
                         }
                     }
-                    Some("task") if playbook.is_some() => {
+                    Some("task") if !playbooks.is_empty() => {
                         edit |= message["details"]["results"]
                             .as_array()
                             .into_iter()
@@ -195,7 +198,9 @@ pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<()
             _ => {}
         }
     }
-    let playbook = playbook.ok_or("no successful playbook read")?;
+    if playbooks.is_empty() {
+        return Err("no successful playbook read");
+    }
     for (name, ran) in &steps {
         let Some((_, skill)) = name.split_once(' ') else {
             continue;
@@ -207,7 +212,7 @@ pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<()
             }
         }
     }
-    if playbook == "feature" {
+    if playbooks.contains("feature") {
         if !FEATURE.iter().all(|name| steps.contains_key(name)) {
             return Err("missing feature steps");
         }
@@ -260,6 +265,26 @@ mod tests {
         }
         let verify = |body: &str, lines: &[String]| super::verify(body, lines, &[]);
         assert_eq!(verify(memo, &journal), Ok(()));
+        let mut choosing = journal.clone();
+        choosing.insert(
+            0,
+            journal[0]
+                .replace("feature.md", "investigation.md")
+                .replace("\"a\"", "\"choose\""),
+        );
+        choosing.insert(1, journal[1].replace("\"a\"", "\"choose\""));
+        let trace = "Steps\n- Ran 1 trace: inspected callers";
+        assert_eq!(verify(memo, &choosing), Ok(()));
+        assert!(verify(trace, &choosing).is_err());
+        let mut joint = journal.clone();
+        let mut paths: Value = serde_json::from_str(&joint[1]).unwrap();
+        paths["message"]["details"]["displayReadTargets"] = json!([
+            "follow-playbook/playbooks/investigation.md",
+            "follow-playbook/playbooks/feature.md"
+        ]);
+        joint[1] = paths.to_string();
+        assert!(verify(trace, &joint).is_err());
+        assert_eq!(verify(memo, &joint), Ok(()));
         let requested = ["arena".to_owned()];
         assert!(super::verify(memo, &journal, &requested).is_err());
         let ran = memo.replace(
