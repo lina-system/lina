@@ -37,6 +37,8 @@ button:disabled { cursor: default; }
 .install-label { flex: none; max-width: calc(20em + 16px); padding: 3px 8px; border-radius: var(--r-ctl); background: var(--fill); color: var(--label-2); font-size: var(--text-small); font-weight: 600; line-height: 16px; white-space: nowrap; }
 .install-label.is-test { background: color-mix(in srgb, var(--orange) 22%, transparent); color: var(--label); }
 .tool { position: relative; width: 32px; height: 28px; border-radius: var(--r-ctl); color: var(--label-2); transition: background-color var(--motion); }
+/* What closes a panel, a sheet or a report: the same square at the end of its head. */
+.close-button { width: var(--touch-min); height: var(--touch-min); color: var(--label); }
 .tool:hover:not(:disabled) { background: var(--fill); }
 .nav-row :is(a, button):hover { background: var(--hover); }
 .tool:disabled { color: var(--label-3); }
@@ -213,8 +215,8 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .phone-main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: calc(var(--phone-end) + 20px); scroll-padding-bottom: calc(var(--phone-end) + 8px); padding-left: var(--safe-left); padding-right: var(--safe-right); background: var(--bg-2); }
 .large-title { padding: 4px var(--inset) 10px; font-size: var(--text-title); font-weight: 700; }
 .stack :is(.list, .sidebar-list) { background: var(--bg-2); }
-/* The to-do list and the Desk are one flat page, as a detail is. */
-.stack:has(> .phone-main > :is(.todos, .desk)), .stack:has(> .phone-main > :is(.todos, .desk)) > .navbar, .phone-main:has(> :is(.todos, .desk)), .stack :is(.todos, .desk) { background: var(--bg); }
+/* A conversation, the to-do list and the Desk are one flat page, as a detail is. */
+.stack:has(> .phone-main > :is(.agent-talk, .todos, .desk)), .stack:has(> .phone-main > :is(.agent-talk, .todos, .desk)) > .navbar, .phone-main:has(> :is(.agent-talk, .todos, .desk)), .stack :is(.todos, .desk) { background: var(--bg); }
 .stack .rows, .stack .nav-group, .settings .rows { background: var(--bg); border-radius: var(--r-box); margin-left: var(--inset); margin-right: var(--inset); }
 .rows, .stack .rows, .stack .nav-group { overflow: hidden; }
 .stack .rows .row > a, .stack .rows .row > .row-body { padding-left: 12px; padding-right: 12px; }
@@ -350,7 +352,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .nav-lines { flex: 1 1 0; width: 0; gap: 1px; }
 .doing-line > .doing-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--accent); font-weight: 570; text-overflow: ellipsis; }
 .doing-line > .doing-status { flex: none; font-variant-numeric: tabular-nums; }
-.detail-head > .frame-close { justify-self: end; margin: -12px -8px -6px 0; }
+.detail-head > .close-button { justify-self: end; margin: -12px -8px -6px 0; }
 .fold-toggle { min-height: var(--hit, 28px); color: var(--label-2); font-size: var(--text-small); text-align: left; }
 .fold-toggle:focus-visible { outline: var(--ring-width) solid var(--ring); outline-offset: var(--ring-offset); border-radius: var(--r-row); }
 .detail-head .stop-reason { white-space: pre-line; }
@@ -446,7 +448,8 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .output-cards > li { min-width: 0; }
 .output-card { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 0 12px 0 16px; border: 1px solid var(--separator); border-radius: var(--r-item); background: color-mix(in srgb, var(--bg-2) 27%, var(--bg)); color: var(--label); font-size: 13px; font-weight: 600; text-align: left; }
 .output-card > .icon { flex: none; color: var(--label-2); }
-.output-card > .icon:first-child { width: 17px; height: 17px; color: var(--accent); }
+.output-card > .icon:first-child { width: 17px; height: 17px; }
+.output-card:not(.is-gone) > .icon:first-child { color: var(--accent); }
 .output-card > .result-thumb { margin-block: 6px; }
 .output-card > .sub { flex: none; font-weight: 400; }
 .output-name { flex: 1; min-width: 0; }
@@ -470,7 +473,6 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 /* Its own bar, where no frame names it: the title and the close button. Under it the tools: the text size at the left,
    the versions at the right, each a plain word that takes the flat tint while it is chosen. */
 .report-bar { display: flex; align-items: center; gap: 8px; max-width: none; min-height: var(--toolbar); margin: 0 calc(-1 * var(--report-inset)); padding: 8px 8px 8px 16px; box-sizing: border-box; border-bottom: var(--line) solid var(--separator); letter-spacing: normal; }
-.report-bar > .tool { width: var(--touch-min); height: var(--touch-min); color: var(--label); }
 .report-tools { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px; max-width: none; margin: 0 calc(-1 * var(--report-inset)); padding: 3px 12px; border-bottom: var(--line) solid var(--separator); background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(12px); letter-spacing: normal; }
 .side-panel .report-tools { top: var(--toolbar); }
 .report-sizes, .report-versions { display: flex; flex: none; align-items: center; }

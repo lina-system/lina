@@ -15,7 +15,7 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
-import { agentName, Box, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
+import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
@@ -47,7 +47,7 @@ function closeFrame() {
 export function FrameClose() {
   const { wide } = useApp(), route = parse(window.location.hash || "#/"), shown = wide && isFrame(route);
   useDismiss(shown, closeFrame, { skip: () => Boolean(document.querySelector(".popover, .settings-sheet")) });
-  return shown && route.name !== "todos" ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
+  return shown && route.name !== "todos" ? <CloseButton onClose={closeFrame} testid="frame-close" /> : null;
 }
 
 const itemHead = (model: Model, item: Item) => itemContext(model.items, item) || item.title;

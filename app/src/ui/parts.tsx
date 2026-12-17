@@ -8,7 +8,7 @@ import { restatesReason, type CardRow, type ItemLine, type Model } from "../mode
 import type { CardKind } from "../model/kind";
 import { ago, duration } from "../time";
 import { SEP, STATE_WORD, stateLabel, W } from "../words";
-import { ChevronIcon, CodeIcon, DeviceKindIcon, DocsIcon, FolderIcon, ResearchIcon } from "./icons";
+import { ChevronIcon, CloseIcon, CodeIcon, DeviceKindIcon, DocsIcon, FolderIcon, ResearchIcon } from "./icons";
 import { useLinkClick } from "./side-nav";
 
 const KIND_ICON: Record<CardKind, () => JSX.Element> = { code: CodeIcon, docs: DocsIcon, research: ResearchIcon, device: DeviceKindIcon };
@@ -196,6 +196,8 @@ export const Box = ({ title, children, testid }: { title?: string; children: Com
 export const ErrorLine = ({ line }: { line: string | undefined }) => line ? <p class="write-error" role="alert" data-testid="write-error">{line}</p> : null;
 export const Disclosure = () => <span class="disclosure"><ChevronIcon /></span>;
 /** What an output card shows (class `output-card`, docs/design/cards.md): the folder mark, the file's name and the chevron. */
+export const CloseButton = ({ onClose, testid }: { onClose: () => void; testid: string }) =>
+  <button type="button" class="tool close-button" aria-label={W.close} title={W.close} onClick={onClose} data-testid={testid}><CloseIcon /></button>;
 export const OutputFace = ({ name, children }: { name: string; children?: ComponentChildren }) => <><FolderIcon />{children}<span class="output-name one-line">{name}</span><ChevronIcon /></>;
 export const Empty = () => {
   const { store } = useApp();

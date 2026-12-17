@@ -10,7 +10,7 @@ import { CHECK_TOGETHER, useActions } from "../ui/actions";
 import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
 import { LockIcon } from "../ui/icons";
-import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
+import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
@@ -141,7 +141,7 @@ function FinishedFold({ cardFor, onOpen, actions }: { cardFor: (item: Item) => C
 
 export function TodoPanelHead({ panel, bar = false }: { panel: TodoPanel; bar?: boolean }) {
   const { model } = useApp(), agent = panel.kind === "chat" ? panel.agent : chatHolding(model, panel.id), known = agent !== null && model.agents.some((e) => e.id === agent);
-  const tools = <>{agent && known ? <button type="button" class="text-button" onClick={() => navigate({ name: "talk", id: agent })} data-testid="panel-wide">{W.panelWide}</button> : null}<button type="button" class="text-button" onClick={closePanel} data-testid="panel-close">{W.close}</button></>;
+  const tools = <>{agent && known ? <button type="button" class="text-button" onClick={() => navigate({ name: "talk", id: agent })} data-testid="panel-wide">{W.panelWide}</button> : null}<CloseButton onClose={closePanel} testid="panel-close" /></>;
   if (bar) return <><TalkHead agent={agent ?? ""} />{tools}</>;
   return <div class="todo-panel-head"><div class="talk-head">{known ? <AgentMark id={agent} /> : null}<h2 class="one-line" data-testid="panel-name">{known ? agentName(model, agent) : W.talk}</h2></div>{tools}</div>;
 }

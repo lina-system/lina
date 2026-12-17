@@ -226,7 +226,7 @@
    being cut; above the docked label the layer holds 8 px of its own page, and the label's row is the page too (22 px of
    label and 8 px to the card). Behind the composer the page fades in over the 16 px above it and covers the strip below
    it, so nothing of the thread shows there. The two panes are glass (below). */
-.stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; --chat-page: var(--bg-2); height: auto; min-height: 100%; background: var(--bg-2); }
+.stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; }
 .stack .agent-talk-turns { overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
 .stack .talk-waiting { top: 0; }
@@ -310,7 +310,7 @@ button.steps-row { position: relative; min-height: 26px; }
 .agent-talk { --glass-tint: color-mix(in srgb, var(--chat-card) 90%, transparent); --glass-blur: blur(24px) saturate(180%); }
 .glass { -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-refract,) var(--glass-blur); }
 .agent-talk-form.glass::before { border-color: var(--field-line); background: var(--glass-tint); box-shadow: var(--shadow-float), 0 8px 0 16px var(--chat-page); }
-.talk-dock > .item-card.glass { position: relative; isolation: isolate; border-color: transparent; background: var(--glass-tint); box-shadow: var(--shadow-open), 0 0 0 8px var(--chat-page); }
+.talk-dock > .item-card.glass { position: relative; isolation: isolate; background: var(--glass-tint); box-shadow: var(--shadow-open), 0 0 0 8px var(--chat-page); }
 .glass > .glass-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .glass > :is(.glass-rim, .glass-shine) { position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; }
 .glass > .glass-rim { padding: 1px; background: var(--glass-rim); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
@@ -321,5 +321,4 @@ button.steps-row { position: relative; min-height: 26px; }
   .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
   .glass > :is(.glass-rim, .glass-shine) { display: none; }
   .agent-talk-form.glass::before { border-color: var(--chat-line); }
-  .talk-dock > .item-card.glass { border-color: var(--separator); }
 }

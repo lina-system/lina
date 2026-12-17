@@ -5,8 +5,8 @@ import { readStorage, writeStorage } from "../data/storage";
 import { href, plainClick } from "../router";
 import type { SideItem } from "../side";
 import { ago, dateClock } from "../time";
-import { ChevronIcon, CloseIcon, ReportIcon } from "../ui/icons";
-import { AgentMark, agentName, Box, useApp, useDismiss, useResize } from "../ui/parts";
+import { ChevronIcon, ReportIcon } from "../ui/icons";
+import { AgentMark, agentName, Box, CloseButton, useApp, useDismiss, useResize } from "../ui/parts";
 import { useLinkClick, useOpen } from "../ui/side-nav";
 import { REPORT_WORD, SEP, W } from "../words";
 import { ReportBody } from "./body";
@@ -70,7 +70,7 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   useEscape(onEscape ?? onClose);
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };
-  const close = onClose ? <button type="button" class="tool report-close" aria-label={REPORT_WORD.close} title={REPORT_WORD.close} onClick={onClose} data-testid="report-close"><CloseIcon /></button> : null;
+  const close = onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null;
   if (!report) {
     const line = status === "missing" ? REPORT_WORD.missing : status === "failed" ? REPORT_WORD.failed : W.loading;
     return <article class="report" data-testid="report">{head ? <header class="report-bar"><h1 class="report-title one-line">{REPORT_WORD.report}</h1>{close}</header> : null}<p class="empty" data-testid="report-state">{line}</p></article>;

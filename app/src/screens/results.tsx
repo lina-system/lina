@@ -7,6 +7,7 @@ import { resultTasks, runLink } from "../model/card";
 import { previewOf } from "../model/desk";
 import { href } from "../router";
 import { ReportCard } from "../report/viewer";
+import { FolderIcon } from "../ui/icons";
 import { Box, Link, OutputFace, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import { REPORT_WORD, runWord, SEP, W } from "../words";
@@ -41,7 +42,7 @@ function ImageResult({ run, name, address }: { run: string; name: string; addres
   const content = file?.ok ? file.kind === "bytes" ? file.blob : file.url : null;
   const gone = file && (file.ok ? !content : file.status === 404 || file.status === 410);
   return <li ref={row}>{gone
-    ? <span class="output-card is-gone"><span class="output-name one-line">{name}</span><span class="sub">{W.notFound}</span></span>
+    ? <span class="output-card is-gone"><FolderIcon /><span class="output-name one-line">{name}</span><span class="sub">{W.notFound}</span></span>
     : <Link class="output-card" href={address}><OutputFace name={name}>{content ? <Thumbnail content={content} /> : file ? <span class="sub">{W.readFailed()}</span> : null}</OutputFace></Link>}
   </li>;
 }
