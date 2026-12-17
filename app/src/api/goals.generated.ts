@@ -1199,6 +1199,8 @@ export interface components {
                     missing_tokens: string[];
                     /** Format: int64 */
                     tokens: number | null;
+                    /** @description The reported tokens are a lower bound because a call or a session has no complete count. */
+                    tokens_at_least: boolean;
                 };
                 /** @description When the goal was made, in seconds since the epoch. */
                 since: number;
@@ -1434,6 +1436,11 @@ export interface components {
             /** @description Usage limit reset in Unix seconds during a wait or after the wait budget runs out. */
             limit_until?: number | null;
             line: string | null;
+            /**
+             * @description What holds a queued or running run: an open question of its task, no activity since the first stall threshold, or a usage limit that has not reset. Null when nothing does.
+             * @enum {string|null}
+             */
+            mid_state: "awaiting_input" | "progress_stalled" | "account_limit" | null;
             no_node: boolean;
             node: string | null;
             /** @description A path under /api/lina to the run's pull request on the forge; null when the run has none. */

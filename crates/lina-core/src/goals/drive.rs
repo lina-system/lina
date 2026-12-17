@@ -759,9 +759,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         if !no_wake_shell
             && goal.state == "open"
-            && goals::stall::untold(tx, goal.id, goal.conversation)
-                .await?
-                .is_some()
+            && !session::untold_stalls(tx, goal).await?.is_empty()
         {
             return Ok(Driven::Turn(
                 session::admit_wake(tx, goal, &row, STALLED_WAKE).await?,

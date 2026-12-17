@@ -10,7 +10,9 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::run::{STALLED, run_stalled};
-use super::{Claim, Content, Decision, GoalId, Origin, RunId, decision_add, lock, run_result};
+use super::{
+    Claim, Content, Decision, GoalId, Origin, RunId, decision_add, lock, query_map, run_result,
+};
 use crate::store::{StoreError, Transaction};
 
 /// How long a running run may write no activity before it counts as stalled, and before it is stopped.
@@ -147,46 +149,47 @@ pub(super) const MID_STATE: &str = concat!(
     ") THEN 'progress_stalled' END"
 );
 
-/// The marks of the goal's runs no turn of its session quoted yet. The turn that quotes a mark names it in its
-/// message, so neither the time of the mark nor what else woke the session can lose or repeat one.
-const UNTOLD: &str = concat!(
+const STANDING: &str = concat!(
     "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, (d.data->>'stop_seconds')::bigint, d.decision_id
     FROM goals.tasks t JOIN goals.runs r USING (task_id) JOIN goals.decisions d ON ",
     stalled!(),
-    " WHERE t.goal_id = $1 AND NOT EXISTS (SELECT FROM talk.messages m
-        WHERE m.conversation_id = $2 AND m.native->'stalls' @> to_jsonb(d.decision_id))
-    ORDER BY t.n, d.decision_id"
+    " WHERE t.goal_id = $1 ORDER BY t.n, d.decision_id"
 );
 const LAST: &str = "SELECT seq, kind, data::text, at FROM goals.run_activity
     WHERE run_id = $1 AND kind <> 'usage' ORDER BY seq DESC LIMIT $2";
 
-/// The stalled runs a turn of the goal's session has to quote, and the marks it quotes by doing so.
-pub(super) struct Untold {
-    pub marks: Vec<i64>,
-    pub words: String,
+/// A run of the goal that is still quiet on the `progress_stalled` decision `mark`.
+pub(super) struct Stalled {
+    run: RunId,
+    n: i32,
+    quiet: i64,
+    stop: i64,
+    pub mark: i64,
 }
 
-/// Each stalled run no turn quoted yet, with its last activity lines quoted as the run's data.
-pub(super) async fn untold(
+pub(super) async fn standing(
     tx: &Transaction<'_>,
     goal: GoalId,
-    conversation: Uuid,
-) -> Result<Option<Untold>, StoreError> {
-    let rows = tx.query(UNTOLD, &[&goal.0, &conversation]).await?;
-    let (mut marks, mut words) = (Vec::new(), Vec::new());
-    for row in &rows {
-        marks.push(row.get(4));
-        words.push(told(tx, row).await?);
-    }
-    Ok((!marks.is_empty()).then(|| Untold {
-        marks,
-        words: words.join("\n\n"),
-    }))
+) -> Result<Vec<Stalled>, StoreError> {
+    query_map(tx, STANDING, &[&goal.0], |row| Stalled {
+        run: RunId(row.get(0)),
+        n: row.get(1),
+        quiet: row.get(2),
+        stop: row.get(3),
+        mark: row.get(4),
+    })
+    .await
 }
 
-async fn told(tx: &Transaction<'_>, row: &Row) -> Result<String, StoreError> {
-    let (run, n, quiet, stop): (RunId, i32, i64, i64) =
-        (RunId(row.get(0)), row.get(1), row.get(2), row.get(3));
+/// What the goal session reads of a stalled run, with the run's last activity lines quoted as the run's data.
+pub(super) async fn told(tx: &Transaction<'_>, stalled: &Stalled) -> Result<String, StoreError> {
+    let &Stalled {
+        run,
+        n,
+        quiet,
+        stop,
+        ..
+    } = stalled;
     let lines = tx.query(LAST, &[&run.0, &LINES]).await?;
     let mut why = format!(
         "run {} of task {n} wrote no activity for {} minutes while its node kept its lease. The core stops it as \

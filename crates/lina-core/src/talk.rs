@@ -287,6 +287,18 @@ pub(crate) async fn owner_words(
         .collect())
 }
 
+/// Which of the stall marks `marks` a message of `conversation` quotes (`native.stalls`, lina#71).
+pub(crate) async fn stalls_quoted(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    marks: &[i64],
+) -> Result<Vec<i64>, StoreError> {
+    let q = "SELECT mark FROM unnest($2::bigint[]) AS mark WHERE EXISTS (SELECT FROM talk.messages
+        WHERE conversation_id = $1 AND native -> 'stalls' @> to_jsonb(mark))";
+    let rows = tx.query(q, &[&conversation, &marks]).await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
 pub(crate) async fn agent(
     tx: &Transaction<'_>,
     agent: &AgentId,
