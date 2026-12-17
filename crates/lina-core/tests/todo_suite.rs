@@ -835,9 +835,9 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
     gpu_machine(&s, "render-box", &[GPU_TOOL.to_owned()]).await;
     let sub_k = env!("CARGO_TARGET_TMPDIR");
     let home = Path::new(sub_k).join(format!("tool-row-needs-{}", process::id()));
-    let skill = home.join("skills/clip-notes");
+    let skill = home.join("skills/swarm");
     fs::create_dir_all(&skill).unwrap();
-    let md = "---\nname: clip-notes\ndescription: Note the clip.\n---\nNote it.\n";
+    let md = "---\nname: swarm\ndescription: Note the clip.\n---\nNote it.\n";
     fs::write(skill.join("SKILL.md"), md).unwrap();
     let tk = |title: &str, skills: &[&str], needs: Value| {
         json!({
@@ -846,7 +846,7 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
         })
     };
     let go = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it.", "how": "proceed"});
-    let add = json!({"add": [tk("Plain", &[], Value::Null), tk("Large", &["clip-notes"], json!({"memory": 1000}))]});
+    let add = json!({"add": [tk("Plain", &[], Value::Null), tk("Large", &["swarm"], json!({"memory": 1000}))]});
     let open_r = call("call_goal_open", "goal_open", go);
     let plan_r = call("call_plan", "plan", add);
     let rep = vec![

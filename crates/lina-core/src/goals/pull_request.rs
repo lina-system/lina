@@ -43,6 +43,37 @@ const CHECKS: &str =
 const RUN_CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";
+
+pub(super) async fn required_checks(
+    tx: &Transaction<'_>,
+    run: RunId,
+    condition: &Condition,
+) -> Result<Outcome, StoreError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT p.pull_request_id, r.head FROM goals.runs r JOIN goals.pull_requests p
+         ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text AND r.head = p.head
+         WHERE r.run_id = $1",
+            &[&run.0],
+        )
+        .await?
+    else {
+        return Ok(Outcome::Unavailable(
+            "no current Forge head for this run".into(),
+        ));
+    };
+    let id: Uuid = row.get(0);
+    let head: &str = row.get(1);
+    let checks = query_map(tx, RUN_CHECKS, &[&run.0, &id, &head], check_of).await?;
+    Ok(evaluate(
+        condition,
+        &Observation::Forge {
+            run,
+            head,
+            checks: &checks,
+        },
+    ))
+}
 /// A pull request is up for merging when the newest of its runs to change state has an approving verdict on the head
 /// the pull request is at, and that head is not merged yet. A later run, approved or not, takes its place.
 const MERGE_READY: &str = "SELECT p.pull_request_id, p.repo, p.branch, p.base, p.head, r.run_id, m.base_tip
