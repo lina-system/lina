@@ -735,7 +735,7 @@ components:
                         nullable: true
                         oneOf: [{ $ref: '#/components/schemas/DecisionVaultWrite' }, { $ref: '#/components/schemas/DecisionSecretGrounds' }, { $ref: '#/components/schemas/DecisionNodeRecovery' }, { enum: [null] }]
                       origin: { type: string, enum: [agent, default] }
-            tasks_verified: { type: integer, nullable: true }
+            tasks_verified: { type: integer, nullable: true, description: 'The tasks the core proved, each counted once. A task its agent only accepted, and a task whose proof waits for a recheck, are not in it.' }
             tasks_planned: { type: integer, nullable: true }
             spend:
               description: The goal's approved budget, present once one exists. Amounts are decimal strings in display units; reserved counts unsettled calls and left is what remains after the reservation.
@@ -771,12 +771,12 @@ components:
               description: 'The line the goal''s agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own.'
             workers:
               type: array
-              description: 'The run of each task that is running, or else the goal''s last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run''s chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run.'
+              description: 'The run of each task that is running, or else the goal''s last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run''s chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is the one the task was handed.'
               items:
                 type: object
                 additionalProperties: false
                 required: [kit, model, node]
-                properties: { kit: { type: string, nullable: true }, model: { type: string, nullable: true }, node: { type: string, nullable: true } }
+                properties: { kit: { type: string }, model: { type: string, nullable: true }, node: { type: string, nullable: true } }
             flag:
               type: string
               nullable: true

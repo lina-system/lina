@@ -134,9 +134,10 @@ macro_rules! item_select {
                             WHERE f.follows = g.goal_id ORDER BY f.created_at, f.goal_id),
                         GOAL_PROGRESS)
                     FROM goals.goals g
-                    CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
-                            count(*) FILTER (WHERE state <> 'dropped') AS planned
-                        FROM goals.tasks WHERE goal_id = g.goal_id) n
+                    CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE t.state = 'done' AND NOT t.recheck AND EXISTS (
+                                SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')) AS verified,
+                            count(*) FILTER (WHERE t.state <> 'dropped') AS planned
+                        FROM goals.tasks t WHERE t.goal_id = g.goal_id) n
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
@@ -222,8 +223,8 @@ macro_rules! item_filter {
 /// its agent wrote while the goal is under way, and a mark only when something is wrong. Time without news never
 /// sets the mark. Whether a due day passed is for the person's own calendar to say, which the transaction does not
 /// know: the read keeps the earliest due day of the goal and its open to-dos for [`Item::set_today`]. A worker's
-/// `run` and `node_id` are read here only to name it ([`Item::read`]); the kit is not in the record yet, so it reads
-/// null, and the model is the caller's to fill ([`Item::set_models`]).
+/// `run` and `node_id` are read here only to name it ([`Item::read`]); the kit is the one the task was handed
+/// (as in the run's poll package), and the model is the caller's to fill ([`Item::set_models`]).
 fn goal_progress() -> String {
     // A task's latest run that the drive takes up again by itself is not stopped: the drive's own query says which.
     let retried = super::drive::FOLLOW_UPS
@@ -233,14 +234,14 @@ fn goal_progress() -> String {
     format!(
         "'since', floor(extract(epoch FROM g.created_at))::bigint,
         'nowLine', CASE WHEN i.state IN ('running', 'waiting', 'stuck') THEN NULLIF(g.line, '') END,
-        'workers', (SELECT coalesce(json_agg(json_build_object('kit', NULL::text, 'model', NULL::text,
+        'workers', (SELECT coalesce(json_agg(json_build_object('kit', w.kit, 'model', NULL::text,
                                                                'node_id', w.node_id, 'run', w.run_id)
                                              ORDER BY w.n, w.attempt), '[]')
-            FROM (SELECT t.n, r.attempt, r.node_id, r.run_id
+            FROM (SELECT t.n, r.attempt, r.node_id, r.run_id, coalesce(t.needs->>'work_kit', g.work_kit, t.kind) AS kit
                   FROM goals.runs r JOIN goals.tasks t USING (task_id)
                   WHERE t.goal_id = g.goal_id AND r.state = 'running'
                   UNION ALL
-                  (SELECT t.n, r.attempt, r.node_id, r.run_id
+                  (SELECT t.n, r.attempt, r.node_id, r.run_id, coalesce(t.needs->>'work_kit', g.work_kit, t.kind) AS kit
                    FROM goals.runs r JOIN goals.tasks t USING (task_id)
                    WHERE t.goal_id = g.goal_id
                      AND NOT EXISTS (SELECT FROM goals.runs q JOIN goals.tasks u USING (task_id)
