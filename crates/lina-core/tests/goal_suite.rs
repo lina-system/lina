@@ -46,6 +46,8 @@ mod goal_nodes;
 mod goal_origin;
 #[path = "goal_suite/goal_owner.rs"]
 mod goal_owner;
+#[path = "goal_suite/goal_playbook.rs"]
+mod goal_playbook;
 #[path = "goal_suite/goal_read.rs"]
 mod goal_read;
 #[path = "goal_suite/goal_resend.rs"]

@@ -15,6 +15,7 @@ use crate::goals::drive::LIMITS;
 use crate::goals::run_result::{self, RunResult};
 use crate::goals::{self, GoalId, RunId, TaskId, fit};
 use crate::memory::briefing;
+use crate::playbook::Pair;
 use crate::prompt;
 use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -44,7 +45,7 @@ const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
         (SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
         (SELECT m.message_id FROM talk.messages m WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text ORDER BY m.message_id DESC LIMIT 1),
-        g.expected
+        g.expected, g.how, g.what
     FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1");
 
 static TASKS: LazyLock<String> = LazyLock::new(|| {
@@ -52,7 +53,7 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
         CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at,
-        t.purpose, t.needs->>'replaces'
+        t.purpose, t.needs->>'replaces', t.recheck
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
@@ -414,6 +415,20 @@ async fn digest(
     lines.push(format!("Stand: {reading}"));
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));
+    if let Some(pair) = record
+        .get::<_, Option<&str>>("how")
+        .and_then(|how| Pair::of(how, record.get("what")))
+    {
+        let target = pair
+            .what
+            .map_or_else(String::new, |what| format!("target {}, ", what.key));
+        let criteria: Vec<String> = pair.criteria().map(str::to_owned).collect();
+        let heading = format!(
+            "Plan by these criteria and check each result against them ({target}method {}):",
+            pair.how.key
+        );
+        section_bullets(&mut lines, &heading, &criteria);
+    }
     let decisions = record
         .get::<_, Vec<Json<(i64, String)>>>(3)
         .into_iter()
@@ -882,6 +897,11 @@ fn task_item(rows: &[Row]) -> fit::Item {
     }
     push_opt(&mut line, "; replaces task ", row.get(20));
     push_opt(&mut line, "; purpose: ", row.get(19));
+    if row.get::<_, bool>(21) {
+        line.push_str(
+            "; planned before the target or method was corrected, so its proof does not count",
+        );
+    }
     let short = format!("{n}. {} [{state}]", fit::clip(title));
     let mut lines = vec![line];
     for row in rows {

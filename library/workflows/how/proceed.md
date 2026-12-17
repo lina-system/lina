@@ -1,5 +1,6 @@
 ---
 sources: [principle-prove-it-works]
+goal: [3, 4]
 ---
 # Method: proceed
 

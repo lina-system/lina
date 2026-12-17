@@ -138,3 +138,55 @@ test("a failed reload never enables overwriting a version the editor could not r
   expect(view.getByDisplayValue("still here")).toBeTruthy();
   expect(changed).not.toHaveBeenCalled();
 });
+
+function historySource(file: (commit: string) => Response, requests: Request[]) {
+  return new HttpSource("web", { fetch: async (url, init) => {
+    const { pathname, searchParams } = new URL(String(url), location.href);
+    requests.push(new Request(new URL(String(url), location.href), init));
+    if (pathname.endsWith("/history")) return Response.json({ versions: [
+      { commit: "new", at: 120, author: { kind: "person", name: "Editor" } },
+      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } },
+    ] });
+    if (pathname.endsWith("/file")) return file(searchParams.get("commit") ?? "");
+    return saved();
+  } });
+}
+
+test("an earlier revision downloads its own bytes under a name that carries its number and changes nothing", async () => {
+  const requests: Request[] = [], names: string[] = [];
+  const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:revision");
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+  try {
+    const source = historySource((commit) => new Response(commit === "old" ? "first line" : "latest"), requests);
+    const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={vi.fn()} />);
+    fireEvent.click(view.getByRole("button", button("버전 기록")));
+    await view.findByText(/에이전트 · Writer/);
+    fireEvent.click(view.getByRole("button", button("최신과 비교")));
+    fireEvent.click(await view.findByRole("button", button("이 버전 받기")));
+    await waitFor(() => expect(names).toEqual(["song & draft-v1.md"]));
+    const [blob] = created.mock.calls[0];
+    expect("text" in blob && await blob.text()).toBe("first line");
+    expect(requests.filter((request) => request.method !== "GET")).toEqual([]);
+    expect(new URL(requests.at(-1)!.url).searchParams.get("commit")).toBe("old");
+  } finally {
+    click.mockRestore();
+    created.mockRestore();
+  }
+});
+
+test("a revision the server refuses is not saved and the reader sees the failure", async () => {
+  const names: string[] = [];
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+  try {
+    const source = historySource(() => new Response(null, { status: 403 }), []);
+    const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={vi.fn()} />);
+    fireEvent.click(view.getByRole("button", button("버전 기록")));
+    await view.findByText(/에이전트 · Writer/);
+    fireEvent.click(view.getByRole("button", button("최신과 비교")));
+    fireEvent.click(await view.findByRole("button", button("이 버전 받기")));
+    expect((await view.findByRole("alert")).textContent).toBe("읽기 실패");
+    expect(names).toEqual([]);
+  } finally {
+    click.mockRestore();
+  }
+});

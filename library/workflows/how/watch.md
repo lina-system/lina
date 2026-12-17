@@ -1,5 +1,6 @@
 ---
 sources: [re0-watch]
+goal: [1, 2, 4, 5, 7]
 ---
 # Method: watch
 

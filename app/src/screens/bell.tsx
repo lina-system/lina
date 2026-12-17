@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { NOTICE_PAGE, noticesBefore, type Notice } from "../api/client";
 import { mergeNotices, noticeLine } from "../model/notice";
+import { href, linkClick } from "../router";
 import { clockAt } from "../time";
 import { BellIcon } from "../ui/icons";
 import { useApp, useDismiss } from "../ui/parts";
@@ -39,15 +40,20 @@ export function useNotices() {
   return { shown, unreadAtOpen, onScroll };
 }
 
-export function NoticeList({ notices: { shown, unreadAtOpen } }: { notices: ReturnType<typeof useNotices> }) {
-  const { now } = useApp();
+const rowOf = (n: Notice, unreadAtOpen: ReadonlySet<string>, now: number) => (
+  <><span class={unreadAtOpen.has(n.id) || !n.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" /><span class="lines"><span class="title" data-testid="notice-line">{noticeLine(n)}</span><span class="time">{clockAt(n.at, now)}</span></span></>
+);
+
+/** With `onOpen`, a row with a target opens its chat card and leaves the list; the work-only bell has no chats and passes none. */
+export function NoticeList({ notices: { shown, unreadAtOpen }, onOpen }: { notices: ReturnType<typeof useNotices>; onOpen?: () => void }) {
+  const { now, store } = useApp();
   return (
     <>
       {shown.length ? (
         <ul class="rows" aria-label={W.bell}>
           {shown.map((n) => (
             <li key={n.id} class="row notice-row" data-testid="notice">
-              <div class="row-body"><span class={unreadAtOpen.has(n.id) || !n.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" /><span class="lines"><span class="title" data-testid="notice-line">{noticeLine(n)}</span><span class="time">{clockAt(n.at, now)}</span></span></div>
+              {onOpen && n.item_id ? <a href={href({ name: "talks", card: n.item_id })} onClick={(e) => { void store.source.markNoticesRead(n.id); onOpen(); linkClick(e); }}>{rowOf(n, unreadAtOpen, now)}</a> : <div class="row-body">{rowOf(n, unreadAtOpen, now)}</div>}
             </li>
           ))}
         </ul>

@@ -106,7 +106,7 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
     ensure!(
         missing.is_empty(),
         format!(
-            "Missing proof for {}. Plan a replacement with replaces set to the dropped task number.",
+            "Missing proof for {}. Plan a replacement with replaces set to that task number.",
             missing.join("; ")
         )
     );

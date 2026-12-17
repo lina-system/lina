@@ -46,9 +46,10 @@ listening() {
     done
 }
 
-"$bin/initdb" -U lina --auth=trust -E UTF8 --no-sync -D "$dir/data" >/dev/null
+# The C locale: initdb refuses a LANG the machine does not have, and nothing here sorts text.
+"$bin/initdb" -U lina --auth=trust --locale=C -E UTF8 --no-sync -D "$dir/data" >/dev/null
 store=1
-"$bin/pg_ctl" -w -D "$dir/data" -l "$dir/postgres.log" -o "-c listen_addresses='' -c unix_socket_directories='$dir' -c fsync=off" start >/dev/null
+LC_ALL=C "$bin/pg_ctl" -w -D "$dir/data" -l "$dir/postgres.log" -o "-c listen_addresses='' -c unix_socket_directories='$dir' -c fsync=off" start >/dev/null
 "$bin/createdb" --host "$dir" --username lina lina
 POSTGRES_USER=lina POSTGRES_DB=lina LINA_APP_PASSWORD=mock \
     PGHOST="$dir" PATH="$bin:$PATH" sh "$root/services/store/initdb/10-lina-store.sh" >/dev/null
@@ -73,10 +74,11 @@ core="http://$(listening lina-core "$core_pid" "$dir/core.out")"
 echo "core:  $core"
 echo "token: $token"
 echo "agent: mock"
+echo "store: $dir"
 
 status=0
 if [ $# -gt 0 ]; then
-    LINA_CORE_URL=$core LINA_APP_TOKEN=$token "$@" || status=$?
+    LINA_CORE_URL=$core LINA_APP_TOKEN=$token LINA_STORE=$dir "$@" || status=$?
 else
     wait "$core_pid" || status=$?
     core_pid=
