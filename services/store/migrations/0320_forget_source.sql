@@ -32,6 +32,7 @@
 --     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql,
 --         and memory.add_span(bigint, integer, integer) as in 0195_spans.sql;
 --     DROP FUNCTION memory.extraction_page(text, text, text, bigint);
+--     DROP FUNCTION memory.lock_extraction_message(text, bigint, uuid);
 --     REVOKE EXECUTE ON FUNCTION memory.name_key(text) FROM lina_app;
 --     DROP TABLE memory.pending_repo_purges, memory.forgotten.
 
@@ -1217,6 +1218,24 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.forget_rule(uuid, bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_rule(uuid, bigint, text) TO lina_app;
+
+-- Channel rows are not directly readable by the refiner. Lock only the message
+-- for its outstanding claim, without exposing any message data.
+CREATE FUNCTION memory.lock_extraction_message(job_kind text, target bigint, token uuid)
+    RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM memory.extraction_jobs
+                   WHERE kind = job_kind AND item = target AND claim = token) THEN
+        RETURN;
+    END IF;
+    IF job_kind = 'kept' THEN
+        PERFORM FROM talk.messages WHERE message_id = target AND source = 'messages' FOR SHARE;
+    ELSIF job_kind = 'channel' THEN
+        PERFORM FROM memory.channel_messages WHERE message_id = target FOR SHARE;
+    END IF;
+END $$;
+REVOKE ALL ON FUNCTION memory.lock_extraction_message(text, bigint, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.lock_extraction_message(text, bigint, uuid) TO lina_app;
 
 -- Forget an external channel message and cascade to dependent lines and decisions.
 CREATE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, actor_person text)

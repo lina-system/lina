@@ -369,6 +369,11 @@ impl Refiner for Extract {
                 .await?
                 .is_some(),
             Source::Kept | Source::Channel => {
+                tx.execute(
+                    "SELECT memory.lock_extraction_message($1, $2, $3)",
+                    &[&key, &batch.id, &batch.claim],
+                )
+                .await?;
                 let sql = if matches!(batch.source, Source::Kept) {
                     NEXT
                 } else {

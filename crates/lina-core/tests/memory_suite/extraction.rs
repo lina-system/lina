@@ -278,19 +278,110 @@ async fn an_uncited_passage_is_searchable_before_the_nightly_batch() {
     assert!(!after);
 }
 
-#[tokio::test]
-async fn kept_and_channel_messages_share_the_extraction_budget_and_queue() {
-    let db = db_init("extraction_messages", &["a"]);
-    let o = owner(&db).await;
+async fn shared_messages(o: &Client) -> i64 {
     batch!(o,"INSERT INTO talk.messages(uid,source,scope,role,content,content_sha256,conversation_id)
         VALUES('messages:trip','messages','agents','user','The ferry leaves at nine.','x','messages:room');
         INSERT INTO memory.channel_accounts(channel,key) VALUES('talk','local'),('talk','other');
         INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'port' FROM memory.channel_accounts WHERE key='local';
         INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
         SELECT room_id,'first',account_id,now(),'When does it leave?',false FROM memory.channel_rooms;");
-    let channel: i64 = q1!(o,"INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+    q1!(o,"INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
         SELECT room_id,'second',a.account_id,now(),'The train leaves at noon.',true
-        FROM memory.channel_rooms CROSS JOIN memory.channel_accounts a WHERE a.key='other' RETURNING message_id");
+        FROM memory.channel_rooms CROSS JOIN memory.channel_accounts a WHERE a.key='other' RETURNING message_id")
+}
+
+#[tokio::test]
+async fn shared_message_withdrawal_cancels_in_flight_extraction_without_deadlock() {
+    use lina_core::memory::{Extract, ExtractionOutcome, Refiner};
+    use lina_core::store::AgentId;
+
+    let db = db_init("shared_withdrawal", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let channel = shared_messages(&o).await;
+    let conv = open_conv(&o, "a", "app").await;
+    let (_, order, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:order",
+        Some("owner"),
+        "Forget both messages",
+    )
+    .await;
+    batch!(o, "SET lina.agent_id='a'");
+    for (kind, reference, lock) in [
+        (
+            "kept",
+            "msg:messages:trip".to_owned(),
+            "SELECT FROM talk.messages WHERE source='messages' FOR UPDATE",
+        ),
+        (
+            "channel",
+            format!("chan:{channel}"),
+            "SELECT FROM memory.channel_messages WHERE live FOR UPDATE",
+        ),
+    ] {
+        let job = Extract::Remaining;
+        let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+        let mock = Magpie::start(vec![Reply::Stream(
+            vec![serde_json::json!({
+            "source_id":reference,"who":"The operator","when":"2026-01-01","what":"New departure"
+        }).to_string()],
+            None,
+        )]);
+        let gateway =
+            lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+        let output = job
+            .refine(&gateway, &AgentId::new("a"), &pending)
+            .await
+            .unwrap();
+        assert!(matches!(output, ExtractionOutcome::Line(_)));
+        batch!(o, "BEGIN");
+        batch!(o, lock);
+        let forget = async {
+            wait_for(
+                &o,
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+            )
+            .await;
+            if kind == "kept" {
+                batch!(
+                    o,
+                    "UPDATE talk.messages SET forgotten_at=now() WHERE source='messages'"
+                );
+            } else {
+                let outcome: String = q1!(
+                    o,
+                    "SELECT outcome FROM memory.forget_channel($1,$2,'owner')",
+                    channel,
+                    order
+                );
+                assert_eq!(outcome, "forgotten");
+            }
+            batch!(o, "COMMIT");
+        };
+        let finish = async { sc!(&s, "a", |tx| job.store(tx, pending, output).await) };
+        tokio::join!(forget, finish);
+        assert_eq!(
+            cnt!(
+                o,
+                "memory.extraction_jobs WHERE kind=$1 AND outcome='withdrawn' AND claim IS NULL",
+                kind
+            ),
+            1
+        );
+        assert_eq!(cnt!(o, "memory.lines"), 0);
+    }
+}
+
+#[tokio::test]
+async fn kept_and_channel_messages_share_the_extraction_budget_and_queue() {
+    let db = db_init("extraction_messages", &["a"]);
+    let o = owner(&db).await;
+    let channel = shared_messages(&o).await;
     let item = |source: &str, text: &str| {
         Reply::Stream(
             vec![
