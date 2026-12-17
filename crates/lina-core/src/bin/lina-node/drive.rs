@@ -2006,15 +2006,14 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::test_support::{TempDir, handed};
+    use crate::test_support::{TempDir, handed, script};
 
     #[tokio::test]
     async fn runtime652_observes_the_engine_in_the_pinned_image() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = TempDir::new("runtime652_probe");
         let root = temp.path();
         let runtime = root.join("oci");
-        fs::write(&runtime, r#"#!/bin/sh
+        script(root, "oci", r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 case "$*" in
@@ -2026,8 +2025,7 @@ case "$*" in
   'rm '*) rm -f created;;
   *) exit 1;;
 esac
-"#).unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+"#);
         let mut cfg = ContainerConfig {
             image: "stable".into(),
             runtime: Some(runtime),
@@ -2086,14 +2084,14 @@ esac
 
     #[tokio::test]
     async fn runtime652_tag_and_branch_move_but_a_fresh_workspace_sees_the_pins() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = TempDir::new("runtime652");
         let root = temp.path();
         let runtime = root.join("oci");
         let a = format!("sha256:{}", "a".repeat(64));
         let b = format!("sha256:{}", "b".repeat(64));
-        fs::write(
-            &runtime,
+        script(
+            root,
+            "oci",
             r#"#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
@@ -2102,9 +2100,7 @@ image) test "$2" = inspect; if test "$5" = stable; then cat tag; else test -f "$
 run) cat "$2";;
 esac
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let config = || ContainerConfig {
             image: "stable".into(),
             runtime: Some(runtime.clone()),
