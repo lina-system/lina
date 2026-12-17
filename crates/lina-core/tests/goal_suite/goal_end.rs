@@ -1,3 +1,5 @@
+use tokio_postgres::NoTls;
+
 use crate::common::*;
 use crate::opening;
 
@@ -72,6 +74,53 @@ async fn setting_a_goal_done_opens_no_to_do_and_keeps_its_decisions() {
         0
     );
     assert_eq!(decisions().await, before);
+}
+
+/// The agent has no app conversation yet, so telling the end and taking the message both make it (lina#1726).
+#[tokio::test]
+async fn a_message_sent_while_a_goals_end_is_being_told_is_answered() {
+    let (db, s) = store("goal_end_message").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    assert!(
+        shared(&s, async |tx| goals::goal_done(tx, goal, None, &[], &[])
+            .await)
+        .await
+    );
+    let m = keyed(vec![("app", text("Noted."))]);
+    let core = owner_core(&db, &m, "goal-end-message", false);
+    // One connection, so its backend is the one that tells the end.
+    let teller = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let telling: i32 = q1(&teller, "SELECT pg_backend_pid()", &[]).await;
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let lock = "SELECT pg_advisory_lock(hashtextextended('public.events', 0))";
+    owner.execute(lock, &[]).await.unwrap();
+
+    let message = async {
+        let queued = "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))";
+        until("the end did not wait for the event lock", async || {
+            owner.query_one(queued, &[&telling]).await.unwrap().get(0)
+        })
+        .await;
+        talk(&core, "Buy chairs.").await
+    };
+    let release = async {
+        // The intake of a message holds the lock of its request key while it waits for the event lock.
+        let queued = "SELECT EXISTS (SELECT FROM pg_locks w JOIN pg_locks h USING (pid)
+            WHERE w.locktype = 'advisory' AND NOT w.granted AND h.locktype = 'advisory' AND h.granted
+                AND pg_backend_pid() = ANY(pg_blocking_pids(w.pid)))";
+        until("the message did not wait for the event lock", async || {
+            owner.query_one(queued, &[]).await.unwrap().get(0)
+        })
+        .await;
+        let unlock = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
+        owner.execute(unlock, &[]).await.unwrap();
+    };
+    let (told, _, ()) = tokio::join!(goals::ends(&teller, false), message, release);
+    assert_eq!(told.len(), 1, "the goal's end was not told");
+    assert_eq!(app_turns(&s).await.len(), 2);
 }
 
 #[tokio::test]
