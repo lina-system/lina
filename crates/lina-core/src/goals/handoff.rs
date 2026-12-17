@@ -17,7 +17,9 @@ use super::{GoalId, GoalTitle, RunId, TaskId, TaskKind, lock, session};
 use crate::goals::run_result::RunResult;
 use crate::store::{StoreError, Transaction};
 
-const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward, skills FROM goals.tasks WHERE task_id = $1";
+const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward, skills,
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(needs->'paths', '[]')))
+    FROM goals.tasks WHERE task_id = $1";
 const HELD: &str = "SELECT t.proof, r.result,
         ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name),
         ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), t.done_when
@@ -140,6 +142,8 @@ pub struct Handoff {
     done_when: String,
     proof: Vec<Proof>,
     outward: Vec<Outward>,
+    /// The files and folders a code task's branch may change; any when empty.
+    paths: Vec<String>,
 }
 
 impl Handoff {
@@ -169,6 +173,7 @@ impl Handoff {
             done_when: row.get(4),
             proof,
             outward,
+            paths: row.get(8),
         })
     }
 
@@ -203,6 +208,13 @@ impl Handoff {
         if let TaskKind::Code { repo, base } = &self.kind {
             let base = base.as_deref().unwrap_or("the default branch");
             let _ = write!(brief, "\nRepository: {repo}\nBase: {base}");
+            if !self.paths.is_empty() {
+                let _ = write!(
+                    brief,
+                    "\nPaths the branch may change: {}. A change to any other file, or a move into or out of them, sends the work back.",
+                    self.paths.join(", ")
+                );
+            }
         }
         brief
     }
@@ -484,6 +496,7 @@ mod tests {
             done_when: "the date tests in the branch pass".into(),
             proof: named()[..2].to_vec(),
             outward: vec![Outward::Push, Outward::PullRequest],
+            paths: vec!["src/dates/".into(), "docs/dates.md".into()],
         };
         let brief = handoff.brief();
         let parts = [
@@ -494,6 +507,7 @@ mod tests {
             "Outward steps allowed: push, pull_request.",
             "Repository: https://example.com/owner/name.git",
             "Base: dev",
+            "Paths the branch may change: src/dates/, docs/dates.md.",
         ];
         let mut from = 0;
         for part in parts {
@@ -515,6 +529,7 @@ mod tests {
             done_when: "notes.md lists five vendors".into(),
             proof: Vec::new(),
             outward: Vec::new(),
+            paths: Vec::new(),
         };
         assert_eq!(
             plain.brief(),
