@@ -36,7 +36,7 @@ struct Line {
 #[derive(Serialize, Deserialize)]
 struct Data {
     conversation: String,
-    /// The message's uid without the number of its bubble.
+    /// The uid of the bubble that shows the list, the id of its message in the history.
     message: String,
     turn: Uuid,
     title: String,
@@ -125,10 +125,10 @@ fn put(lists: &mut Vec<(String, Items)>, lead: &mut String, n: u32, text: &str) 
 /// The numbered lists of a message, each under the line before it, with the numbers the person sees: the app
 /// (`app/src/markdown.tsx`) shows the first number of a block and counts on from it, over indented items too, whatever
 /// numbers the agent wrote. A number that does not rise starts another list, and
-/// so does a line of text in between.
-fn read(message: &str) -> Vec<(String, Items)> {
+/// so does a line of text in between. `lead` is the last line before the message, in the bubble above it.
+fn read(message: &str, lead: &mut String) -> Vec<(String, Items)> {
     let mut lists = Vec::new();
-    let (mut lead, mut block, mut quoted) = (String::new(), Block::Text, false);
+    let (mut block, mut quoted) = (Block::Text, false);
     for line in message.lines() {
         let inner = line.trim_start().strip_prefix('>');
         if inner.is_some() != quoted && !matches!(block, Block::Code(_)) {
@@ -152,7 +152,7 @@ fn read(message: &str) -> Vec<(String, Items)> {
                     None => None,
                 };
                 if let Some(text) = text {
-                    put(&mut lists, &mut lead, *next, text);
+                    put(&mut lists, lead, *next, text);
                     *next += 1;
                     continue;
                 }
@@ -176,15 +176,15 @@ fn read(message: &str) -> Vec<(String, Items)> {
         } else if bullet(line) {
             block = Block::Bullets;
         } else if let Some((n, text)) = marker(line) {
-            put(&mut lists, &mut lead, n, text);
+            put(&mut lists, lead, n, text);
             block = Block::Numbers(n + 1);
         } else if line.starts_with("**")
             && let Some((n, text)) = marker(&line.replace("**", ""))
         {
             // Bold numbers are plain text to the app, so each shows as it is written.
-            put(&mut lists, &mut lead, n, text);
+            put(&mut lists, lead, n, text);
         } else {
-            lead = plain(line.trim_start_matches(['#', ' ']))
+            *lead = plain(line.trim_start_matches(['#', ' ']))
                 .trim_end_matches(':')
                 .chars()
                 .take(TITLE_CHARS)
@@ -220,16 +220,23 @@ fn named(line: &str, open: &[OpenTitle]) -> Option<Uuid> {
     }
 }
 
-/// Keeps the lists of `content`, the whole text of the message `message` the agent just sent.
+/// Keeps the lists of an answer the agent just sent, given as its bubbles, each with its uid.
 pub(crate) async fn sent(
     tx: &Transaction<'_>,
     agent: &AgentId,
     conversation: Uuid,
     turn: Uuid,
-    message: &str,
-    content: &str,
+    bubbles: Vec<(String, String)>,
 ) -> Result<(), StoreError> {
-    let lists = read(content);
+    let mut lead = String::new();
+    let mut lists = Vec::new();
+    for (message, text) in &bubbles {
+        lists.extend(
+            read(text, &mut lead)
+                .into_iter()
+                .map(|list| (message, list)),
+        );
+    }
     if lists.is_empty() {
         return Ok(());
     }
@@ -237,10 +244,10 @@ pub(crate) async fn sent(
     let place = goals::session::of_conversation(tx, conversation)
         .await?
         .map(|goal| goal.id.0);
-    for (title, items) in lists {
+    for (message, (title, items)) in lists {
         let data = json!(Data {
             conversation: conversation.to_string(),
-            message: message.to_owned(),
+            message: message.clone(),
             turn,
             title,
             items: items
@@ -256,6 +263,13 @@ pub(crate) async fn sent(
             .await?;
     }
     Ok(())
+}
+
+/// The answer a bubble is part of.
+fn answer(message: &str) -> &str {
+    message
+        .rsplit_once(':')
+        .map_or(message, |(answer, _)| answer)
 }
 
 /// Writes the person's numbered reply on the list it answers and returns what the turn is told of it, or `None` when the
@@ -288,19 +302,21 @@ pub(super) async fn heard(
         ));
     }
     let called = |list: &Kept| reply.named.as_deref().is_none_or(|name| list.called(name));
-    let in_message = |message: &str| -> Vec<usize> {
+    let in_answer = |message: &str| -> Vec<usize> {
         (0..lists.len())
-            .filter(|i| lists[*i].data.message == message && called(&lists[*i]))
+            .filter(|i| answer(&lists[*i].data.message) == answer(message) && called(&lists[*i]))
             .collect()
     };
     let mut could: Vec<usize> = match &reply.reply_to {
-        Some(message) => in_message(message.rsplit_once(':').map_or(message, |(uid, _)| uid)),
+        Some(message) => (0..lists.len())
+            .filter(|i| lists[*i].data.message == *message && called(&lists[*i]))
+            .collect(),
         None => {
             let fresh: Vec<usize> = (0..lists.len())
                 .filter(|i| lists[*i].fresh && called(&lists[*i]))
                 .collect();
             match lists.iter().find(|list| called(list)) {
-                Some(newest) if fresh.is_empty() => in_message(&newest.data.message),
+                Some(newest) if fresh.is_empty() => in_answer(&newest.data.message),
                 _ => fresh,
             }
         }
@@ -321,7 +337,7 @@ pub(super) async fn heard(
         if !fits.is_empty() {
             could = fits;
         } else if could.is_empty() {
-            could = in_message(&lists[0].data.message);
+            could = in_answer(&lists[0].data.message);
         }
         let titles: Vec<String> = could
             .iter()
@@ -487,7 +503,7 @@ mod tests {
                 vec![list("Today", &[(4, "Pay"), (6, "Water")])],
             ),
         ] {
-            assert_eq!(read(message), expected, "{message}");
+            assert_eq!(read(message, &mut String::new()), expected, "{message}");
         }
     }
 

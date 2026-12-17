@@ -240,15 +240,15 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
 }
 
 /// The first bubble of an answer carries the text of all its bubbles, as the person sees them: one message each.
-fn with_shown(rows: Vec<Derived>) -> Vec<(Derived, Option<String>)> {
-    let bubbles: Vec<&str> = rows
+fn with_shown(rows: Vec<Derived>) -> Vec<(Derived, Option<Vec<String>>)> {
+    let bubbles: Vec<String> = rows
         .iter()
         .filter_map(|row| match row {
-            Derived::Assistant { content, .. } => Some(content.as_str()),
+            Derived::Assistant { content, .. } => Some(content.clone()),
             Derived::Tool { .. } => None,
         })
         .collect();
-    let mut shown = (!bubbles.is_empty()).then(|| bubbles.join("\n\n"));
+    let mut shown = Some(bubbles);
     rows.into_iter().map(|row| (row, shown.take())).collect()
 }
 
@@ -264,8 +264,8 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
                 let (u, calls) = (row_uid(&id, bubble), (!calls.is_empty()).then_some(Json(calls)));
                 let added = tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await? == 1;
                 if added && let (Some(shown), Some(turn)) = (shown, turn) {
-                    let message = u.rsplit_once(':').map_or(u.as_str(), |(message, _)| message);
-                    lists::sent(tx, &session.agent, session.id, turn, message, &shown).await?;
+                    let shown: Vec<_> = shown.into_iter().enumerate().map(|(n, text)| (row_uid(&id, n), text)).collect();
+                    lists::sent(tx, &session.agent, session.id, turn, shown).await?;
                 }
             }
             (Derived::Tool { id, call_id, name, content, failed, found }, _) => {

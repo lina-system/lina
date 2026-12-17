@@ -67,7 +67,7 @@ async fn a_numbered_reply_is_written_on_the_list_it_answers_and_on_no_other() {
     let (m, core) = gated(
         "numbered_lists",
         &db,
-        rs! { says(&both), says("Which list?"), says(NEXT), says("list Morning tasks: done."), says("list Tomorrow: done.") },
+        rs! { says(&both), says("Which list?"), says(NEXT), says("Which list?"), says("list Morning tasks: done."), says("list Tomorrow: done.") },
     );
     let open = todos(&db).await;
     from(&core, OWNER_ADDRESS, typed("What is open?")).await;
@@ -97,15 +97,21 @@ async fn a_numbered_reply_is_written_on_the_list_it_answers_and_on_no_other() {
     );
     has!(&last_words(&m); "list Morning tasks");
 
-    // A reply to the first message binds there, though the newest list holds the same number.
+    // A reply to one message binds to its list only: not to the list sent beside it, nor to the newest one.
     let h = hist(&core).await;
-    let first = arr(&h["messages"])
-        .iter()
-        .find(|l| l["role"] == "assistant" && vs(l, "content").contains("Buy stamps"))
-        .unwrap();
-    let mut body = typed("4 done");
-    body["reply_to"] = first["id"].clone();
-    from(&core, OWNER_ADDRESS, body).await;
+    let reply = |shown: &str| {
+        let message = arr(&h["messages"])
+            .iter()
+            .find(|l| l["role"] == "assistant" && vs(l, "content").starts_with(shown))
+            .unwrap();
+        let mut body = typed("4 done");
+        body["reply_to"] = message["id"].clone();
+        body
+    };
+    let before = todos(&db).await;
+    from(&core, OWNER_ADDRESS, reply("Evening tasks")).await;
+    assert_eq!(todos(&db).await, before);
+    from(&core, OWNER_ADDRESS, reply("Morning tasks")).await;
     let after = todos(&db).await;
     assert!(after.contains(&"Buy stamps: done".to_owned()), "{after:?}");
 
