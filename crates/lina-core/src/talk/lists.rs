@@ -67,55 +67,120 @@ fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn item(line: &str) -> Option<(u32, String)> {
-    // A deeper indent is a list inside an item, whose numbers are not the list's own.
-    let flat = line.trim_start_matches(' ');
-    if line.len() - flat.len() > 2 {
-        return None;
-    }
-    let line = flat.trim_start_matches("**");
+/// `1. text` or `1) text`, whatever its indent.
+fn marker(line: &str) -> Option<(u32, &str)> {
+    let line = line.trim_start();
     let end = line.find(|c: char| !c.is_ascii_digit())?;
-    let text = line[end..]
-        .strip_prefix(['.', ')'])
-        .map(|rest| rest.trim_start_matches("**"))
-        .filter(|rest| rest.starts_with([' ', '\t']))?;
-    let text = plain(text);
-    ((1..=3).contains(&end) && !text.is_empty()).then(|| Some((line[..end].parse().ok()?, text)))?
+    let text = line[end..].strip_prefix(['.', ')'])?;
+    ((1..=9).contains(&end) && text.starts_with(char::is_whitespace))
+        .then(|| Some((line[..end].parse().ok()?, text)))?
 }
 
-/// The numbered lists of a message, each under the line before it. A number that does not rise starts another list.
-fn read(message: &str) -> Vec<(String, Vec<(u32, String)>)> {
-    let mut lists: Vec<(String, Vec<(u32, String)>)> = Vec::new();
-    let (mut lead, mut code) = (String::new(), false);
+fn bullet(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix(['-', '*', '+'])
+        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+fn fence(line: &str) -> Option<&'static str> {
+    let line = line.trim_start();
+    ["```", "~~~"]
+        .into_iter()
+        .find(|mark| line.starts_with(mark))
+}
+
+enum Block {
+    /// The number the next item shows.
+    Numbers(u32),
+    Bullets,
+    Code(&'static str),
+    Text,
+}
+
+type Items = Vec<(u32, String)>;
+
+fn put(lists: &mut Vec<(String, Items)>, lead: &mut String, n: u32, text: &str) {
+    let text = plain(text);
+    let text = ["[ ] ", "[x] ", "[X] "]
+        .iter()
+        .find_map(|task| text.strip_prefix(task))
+        .unwrap_or(&text);
+    if text.is_empty() {
+        return;
+    }
+    match lists.last_mut() {
+        Some((_, items)) if items.last().is_some_and(|(last, _)| *last < n) => {
+            items.push((n, text.to_owned()));
+        }
+        _ => {
+            let title = match std::mem::take(lead) {
+                title if title.is_empty() => text.chars().take(TITLE_CHARS).collect(),
+                title => title,
+            };
+            lists.push((title, vec![(n, text.to_owned())]));
+        }
+    }
+}
+
+/// The numbered lists of a message, each under the line before it, with the numbers the person sees: the app
+/// (`app/src/markdown.tsx`) shows the first number of a block and counts on from it, over indented items too, whatever
+/// numbers the agent wrote. A number that does not rise starts another list.
+fn read(message: &str) -> Vec<(String, Items)> {
+    let mut lists = Vec::new();
+    let (mut lead, mut block) = (String::new(), Block::Text);
     for line in message.lines() {
-        if line.trim_start().starts_with("```") {
-            code = !code;
-            continue;
-        }
-        if code || line.trim().is_empty() {
-            continue;
-        }
-        let Some((n, text)) = item(line) else {
-            if !line.starts_with([' ', '\t']) {
-                lead = plain(line.trim_start_matches(['#', ' ']))
-                    .trim_end_matches(':')
-                    .chars()
-                    .take(TITLE_CHARS)
-                    .collect();
+        let indented = line.starts_with(char::is_whitespace);
+        match &mut block {
+            Block::Code(mark) => {
+                if line.trim_start().starts_with(*mark) {
+                    block = Block::Text;
+                }
+                continue;
             }
-            continue;
-        };
-        match lists.last_mut() {
-            Some((_, items)) if items.last().is_some_and(|(last, _)| *last < n) => {
-                items.push((n, text));
-            }
-            _ => {
-                let title = match std::mem::take(&mut lead) {
-                    title if title.is_empty() => text.chars().take(TITLE_CHARS).collect(),
-                    title => title,
+            Block::Numbers(next) => {
+                let text = match marker(line) {
+                    Some((_, text)) => Some(text),
+                    None if indented && bullet(line) => Some(&line.trim_start()[1..]),
+                    None => None,
                 };
-                lists.push((title, vec![(n, text)]));
+                if let Some(text) = text {
+                    put(&mut lists, &mut lead, *next, text);
+                    *next += 1;
+                    continue;
+                }
+                if indented && !line.trim().is_empty() {
+                    continue;
+                }
             }
+            Block::Bullets => {
+                if indented && !line.trim().is_empty() {
+                    continue;
+                }
+            }
+            Block::Text => {}
+        }
+        block = Block::Text;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(mark) = fence(line) {
+            block = Block::Code(mark);
+        } else if bullet(line) {
+            block = Block::Bullets;
+        } else if let Some((n, text)) = marker(line) {
+            put(&mut lists, &mut lead, n, text);
+            block = Block::Numbers(n + 1);
+        } else if line.starts_with("**")
+            && let Some((n, text)) = marker(&line.replace("**", ""))
+        {
+            // Bold numbers are plain text to the app, so each shows as it is written.
+            put(&mut lists, &mut lead, n, text);
+        } else {
+            lead = plain(line.trim_start_matches(['#', ' ']))
+                .trim_end_matches(':')
+                .chars()
+                .take(TITLE_CHARS)
+                .collect();
         }
     }
     lists
@@ -369,20 +434,38 @@ mod tests {
     use super::{OpenTitle, TodoId, Uuid, named, read};
 
     #[test]
-    fn lists_are_told_apart_and_code_is_not_one() {
-        let message = "## **Morning**:\n1. **Call** the plumber (Friday)\n   1. by phone\n\n2) Pay\n\n```\n1. code\n```\n\
-                       Evening\n1. Water\n\nIn 2026. we moved";
-        let text = |n: u32, t: &str| (n, t.to_owned());
-        assert_eq!(
-            read(message),
-            [
-                (
-                    "Morning".to_owned(),
-                    vec![text(1, "Call the plumber (Friday)"), text(2, "Pay")]
-                ),
-                ("Evening".to_owned(), vec![text(1, "Water")]),
-            ]
-        );
+    fn a_list_keeps_the_numbers_the_person_sees() {
+        let list = |title: &str, items: &[(u32, &str)]| {
+            let items = items.iter().map(|(n, t)| (*n, (*t).to_owned()));
+            (title.to_owned(), items.collect::<Vec<_>>())
+        };
+        for (message, expected) in [
+            (
+                "## **Morning**:\n1. **Call** the plumber (Friday)\n   by phone\n\n2) Pay\n\n```\n1. code\n```\n\
+                 Evening\n1. Water\n\nIn 2026. we moved",
+                vec![
+                    list("Morning", &[(1, "Call the plumber (Friday)"), (2, "Pay")]),
+                    list("Evening", &[(1, "Water")]),
+                ],
+            ),
+            (
+                "Today:\n1. Call\n3. Pay\n4. Water",
+                vec![list("Today", &[(1, "Call"), (2, "Pay"), (3, "Water")])],
+            ),
+            (
+                "Today:\n1. Call\n1. Pay\n   - by card\n1. Water",
+                vec![list(
+                    "Today",
+                    &[(1, "Call"), (2, "Pay"), (3, "by card"), (4, "Water")],
+                )],
+            ),
+            (
+                "Today:\n- Call\n  1. first\n**4.** Pay\n**6. Water**",
+                vec![list("Today", &[(4, "Pay"), (6, "Water")])],
+            ),
+        ] {
+            assert_eq!(read(message), expected, "{message}");
+        }
     }
 
     #[test]
