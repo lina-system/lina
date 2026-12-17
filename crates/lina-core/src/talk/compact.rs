@@ -70,9 +70,23 @@ pub(super) async fn compact(
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
-        Ok(Some((system, rules)))
+        Ok(Some((system, rules, image.lines)))
     })
     .await
+    .map(|placement| {
+        placement.map(|(system, rules, lines)| {
+            compacted(services, turn, &system, &lines);
+            (system, rules)
+        })
+    })
+}
+
+fn compacted(services: &Services, turn: &Turn, system: &str, lines: &[String]) {
+    services
+        .running
+        .recall
+        .conversation(turn.conversation)
+        .compacted(system, &lines[HEAD..]);
 }
 
 pub(super) async fn cover(services: &Services, turn: &Turn, window: i64) -> Result<(), StoreError> {
@@ -127,13 +141,22 @@ pub(super) async fn place_running(
         placed.push(first.to_string());
         placed.extend_from_slice(&own[1..]);
         lines::replace(tx, &session, &placed).await?;
-        Ok(Some(Placed {
-            prompt,
-            rules,
-            base,
-        }))
+        Ok(Some((
+            Placed {
+                prompt,
+                rules,
+                base,
+            },
+            placed,
+        )))
     })
     .await
+    .map(|placement| {
+        placement.map(|(result, lines)| {
+            compacted(services, turn, &result.prompt, &lines);
+            result
+        })
+    })
 }
 
 pub(super) fn parsed_entries(lines: &[String], base: usize) -> Vec<Value> {

@@ -45,7 +45,10 @@ try {
       await page.goto(demo.href + '#' + route)
       await page.locator('#app main').waitFor()
       if (name === 'goal-menu') await page.locator('[data-g=width]').click()
-      if (name === 'goal-solo') await page.locator('[data-g="link:0"]').click()
+      if (name === 'goal-solo') {
+        await page.locator('[data-goal="0"]').hover()
+        await page.locator('[data-g="link:0"]').click()
+      }
       if (['feed-share', 'share-sheet', 'talk-ref'].includes(name))
         await page.locator('[data-do="share:feed/0"]').click()
       if (name === 'talk-ref') await page.locator('#share [data-do="sendCard:0"]').click()

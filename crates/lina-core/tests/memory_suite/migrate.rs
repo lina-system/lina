@@ -120,7 +120,7 @@ fn migrations() -> Vec<(String, String)> {
 }
 
 /// The number of the one migration whose name ends with `suffix`, so that a test names a migration by what it does.
-fn number_of(suffix: &str) -> String {
+pub(crate) fn number_of(suffix: &str) -> String {
     let named: Vec<String> = migrations()
         .into_iter()
         .filter(|(name, _)| name.ends_with(suffix))

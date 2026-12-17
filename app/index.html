@@ -8,6 +8,13 @@
     />
     <meta name="theme-color" content="#fdfefc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#171b1f" media="(prefers-color-scheme: dark)" />
+    <!-- The scheme chosen in the profile menu, on the root before the first paint (src/theme.ts keeps the key). -->
+    <script>
+      try {
+        const theme = localStorage.getItem("lina-app:theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />

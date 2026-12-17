@@ -181,6 +181,7 @@ pub(super) async fn search(
         !terms.is_empty(),
         "search requires a query with at least one word."
     );
+    let search = session.begin();
     let (hits, lines, mut origins, missing) = loop {
         let index = store
             .shared(async |tx| reembed::active(tx, embed.index()).await)
@@ -287,7 +288,7 @@ pub(super) async fn search(
         }
         Hit::Plain(hit)
     });
-    let (answer, refs) = session.pack_with_refs(records, limit, missing, super::RESULT_MAX);
+    let (answer, refs) = search.pack_with_refs(records, limit, missing, super::RESULT_MAX);
     let line_ids: Vec<i64> = refs
         .iter()
         .filter_map(|r| r.strip_prefix("line:")?.parse().ok())
@@ -349,6 +350,7 @@ async fn search_channels(
     limit: i32,
     session: &Session,
 ) -> Result<Value, Value> {
+    let search = session.begin();
     let rows = store
         .scoped(agent, async |tx| {
             Ok(tx
@@ -365,6 +367,6 @@ async fn search_channels(
             text: row.get(3),
         })
     });
-    let (answer, _) = session.pack_with_refs(records, limit, None, super::RESULT_MAX);
+    let (answer, _) = search.pack_with_refs(records, limit, None, super::RESULT_MAX);
     Ok(crate::permissions::redact::stored_json(&answer))
 }

@@ -8,11 +8,19 @@ function Icon({ children, size = 18 }: { children: ComponentChildren; size?: num
   );
 }
 
-export const DoneIcon = () => <Icon><circle cx="12" cy="12" r="8.5" /><path d="m8.5 12.3 2.4 2.4 4.6-5" /></Icon>;
-export const GearIcon = () => <Icon><circle cx="12" cy="12" r="3" /><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6" /><circle cx="12" cy="12" r="6.3" /></Icon>;
+export const BrandIcon = () => <svg class="icon" width="28" height="28" viewBox="0 0 28 28" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9" /></svg>;
+export const DoneIcon = () => <Icon><path d="M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9M8 11l4 4 9-11" /></Icon>;
+export const SlidersIcon = () => <Icon><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></Icon>;
 export const CheckIcon = () => <Icon size={18}><path d="m5.5 12.5 4 4 9-9" /></Icon>;
 export const BellIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0" /></Icon>;
 export const MenuIcon = () => <Icon size={22}><path d="M4.5 7h15M4.5 12h15M4.5 17h15" /></Icon>;
+export const DockIcon = ({ open }: { open: boolean }) => <Icon><path d={`M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18${open ? "m7-12-3 3 3 3" : "m4-12 3 3-3 3"}`} /></Icon>;
+export const TargetIcon = () => <Icon><path d="M21 12a9 9 0 1 1-9-9M16 12a4 4 0 1 1-4-4M12 12l9-9m-4 0v4h4" /></Icon>;
+export const PeopleIcon = () => <Icon><path d="M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1" /></Icon>;
+export const PinIcon = () => <Icon><path d="M15 3l6 6-2 1-4 4-1 5-9-9 5-1 4-4zM9 15l-6 6" /></Icon>;
+export const CloseIcon = () => <Icon><path d="M6 6l12 12M6 18 18 6" /></Icon>;
+export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)" d="M9.5 16.5H7a4.5 4.5 0 0 1 0-9h2.5M14.5 7.5H17a4.5 4.5 0 0 1 0 9h-2.5M8.5 12h7" /></Icon>;
+export const QuietIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0M4 3.5l16 17" /></Icon>;
 export const PanelIcon = () => <Icon size={20}><rect x="3.5" y="5" width="17" height="14" rx="3" /><path d="M14.5 5v14" /></Icon>;
 export const SearchIcon = () => <Icon><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></Icon>;
 export const BackIcon = () => <Icon size={22}><path d="M14.5 5.5 8 12l6.5 6.5" /></Icon>;
@@ -21,7 +29,7 @@ export const CodeIcon = () => <Icon size={16}><path d="m8.5 7.5-4.5 4.5 4.5 4.5M
 export const DocsIcon = () => <Icon size={16}><path d="M6.5 3.5h7l4 4v13h-11z" /><path d="M13.5 3.5v4h4M9 12h6M9 15.5h6" /></Icon>;
 export const ResearchIcon = () => <Icon size={16}><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /></Icon>;
 export const DeviceKindIcon = () => <Icon size={16}><rect x="3.5" y="5" width="17" height="11" rx="2" /><path d="M9 19.5h6M12 16v3.5" /></Icon>;
-export const NodeIcon = () => <Icon><rect x="3.5" y="4.5" width="17" height="6" rx="2" /><rect x="3.5" y="13.5" width="17" height="6" rx="2" /><path d="M7 7.5h.01M7 16.5h.01" /></Icon>;
+export const NodeIcon = () => <Icon><path d="M2 4h20v12H2zM12 16v4m-5 0h10" /></Icon>;
 export const ReportIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4M9.5 12h5.5M9.5 15h5.5M9.5 18h3.5" /></Icon>;
 export const FolderIcon = () => <Icon><path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z" /></Icon>;
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;

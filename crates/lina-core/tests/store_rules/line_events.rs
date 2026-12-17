@@ -23,7 +23,7 @@ async fn ch_msg(o: &Client, key: &str) -> i64 {
 }
 
 async fn page(a: &Client) -> String {
-    one(a, "SELECT memory.person_page('soren', false)", &[]).await
+    one(a, "SELECT memory.page_of('person:soren', false)", &[]).await
 }
 
 async fn add(a: &Client, p: &str, t: &str, s: &[i64]) -> Option<i64> {
