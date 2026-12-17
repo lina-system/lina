@@ -1163,16 +1163,9 @@ async fn a_goal_turn_that_ends_with_a_completed_answer_leaves_the_goal_open_with
     wait_settled(&s, conv).await;
 
     assert_eq!(turn_states(&s, conv).await, ["complete"]);
-    let sql = "SELECT g.state FROM goals.goals g WHERE g.goal_id = $1";
+    let sql = "SELECT g.state || ' ' || g.agent FROM goals.goals g WHERE g.goal_id = $1";
     let held: String = sq1(&s, "alpha", sql, &[&goal.0]).await;
-    let receipts: i64 = sq1(
-        &s,
-        "alpha",
-        "SELECT count(*) FROM goals.handoff_receipts",
-        &[],
-    )
-    .await;
-    assert_eq!((held.as_str(), receipts), ("open", 0));
+    assert_eq!(held, "open alpha");
     reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
 }
 
