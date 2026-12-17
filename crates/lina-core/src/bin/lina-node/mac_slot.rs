@@ -691,6 +691,21 @@ impl MacAccountSlot {
         granted.map(drop)
     }
 
+    /// Whether the run account, with the access it has now, can read and run every one of `files`.
+    pub fn can_use(&self, workdir: &Path, files: &[PathBuf]) -> bool {
+        const PROBE: &str = r#"for f; do [ -r "$f" ] && [ -x "$f" ] || exit 1; done"#;
+        let mut command: Vec<String> = ["/bin/sh", "-c", PROBE, "sh"].map(str::to_owned).into();
+        command.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
+        let (program, args) = self.engine_launch(&AccountSpec {
+            workdir: workdir.to_path_buf(),
+            env: Vec::new(),
+            secret_env: Vec::new(),
+            command,
+            outbound_port: None,
+        });
+        run_checked(Command::new(program).args(args), "can_use").is_ok()
+    }
+
     pub fn account(&self) -> &str {
         &self.account
     }
@@ -2076,6 +2091,41 @@ esac
             log_text.contains(&format!("revoke {acct} {}", abs_tmp.display())),
             "missing tmp revoke in log:\n{log_text}"
         );
+    }
+
+    #[test]
+    fn a_run_account_is_offered_only_files_it_can_already_use() {
+        let dir = TestDir::new("can_use");
+        let [node, homes, shared, private] =
+            ["node", "homes", "shared/lib", "private/lib"].map(|d| dir.path().join(d));
+        for d in [&node, &homes, &shared, &private] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let helper = fake_mac_helper(
+            dir.path(),
+            &dir.path().join("helper_state"),
+            &dir.path().join("helper.log"),
+        );
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        let owner = Owner::for_run(
+            Uuid::new_v4(),
+            Some(Uuid::new_v4()),
+            Duration::from_secs(300),
+        )
+        .unwrap()
+        .with_node(node_id_for_folder(&node));
+        prepare_run_temp(&node, &owner).unwrap();
+        let slot = MacAccountSlot::create(&node, &config, &owner).unwrap();
+        let closed = private.parent().unwrap();
+        fs::set_permissions(closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let shared_only = slot.can_use(dir.path(), std::slice::from_ref(&shared));
+        let with_private = slot.can_use(dir.path(), &[shared, private.clone()]);
+        fs::set_permissions(closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(shared_only);
+        assert!(!with_private);
     }
 
     #[test]

@@ -1050,6 +1050,76 @@ async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
     assert_eq!(attempts_of(&owner, run).await, [(None, None, None, false)]);
 }
 
+/// The runtime lives outside the system folders and needs its own `lib`, as a Node.js under `/opt/node` does (lina#1788).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_and_its_check_run_a_runtime_installed_outside_the_system_folders_by_name() {
+    let name = ["node", "bun", "npm", "npx", "python3"]
+        .into_iter()
+        .find(|n| {
+            !["/usr/bin", "/bin"]
+                .iter()
+                .any(|d| Path::new(d).join(n).exists())
+        })
+        .expect("an approved runtime the system folders lack");
+    let work = format!(
+        "{name} --test > report.md; command -v orchard-tool > leaked; printf 'result: done\\nstands: The tests pass.\\nnext: Nothing.\\nartifacts: report.md\\n' > RESULT.md"
+    );
+    let steps = vec![
+        at_once(Reply::Asked(
+            vec![call("c1", "bash", json!({"command": work}))],
+            usage(140, 18),
+        )),
+        at_once(Reply::Stream(
+            vec!["Tests run.".into()],
+            Some(usage(170, 4)),
+        )),
+    ];
+    let (h, _gate) = start("live_runtime", steps).await;
+    let installed = h.scratch.0.join("opt/runtime");
+    fs::create_dir_all(installed.join("bin")).unwrap();
+    fs::create_dir_all(installed.join("lib")).unwrap();
+    fs::write(installed.join("lib/summary"), "pass 1\n").unwrap();
+    super::write_executable(
+        &installed.join("bin").join(name),
+        "#!/bin/sh\n[ \"$1\" = --test ] && cat \"$(dirname \"$(readlink -f \"$0\")\")/../lib/summary\"\n",
+    );
+    std::os::unix::fs::symlink(installed.join("bin").join(name), h.bin.join(name)).unwrap();
+    let done_when =
+        json!({"command": {"argv": [name, "--test"], "timeout_secs": 30, "stdout": "^pass 1"}})
+            .to_string();
+    super::write_executable(&h.bin.join("orchard-tool"), "#!/bin/sh\n");
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Run the tests.",
+            done_when: &done_when,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the run never finished", async || {
+        (!matches!(
+            h.run_state(run).await.as_str(),
+            "queued" | "running" | "checking"
+        ))
+        .then_some(())
+    })
+    .await;
+    let work = h.task_dir("machine", task).join("work");
+    assert_eq!(
+        fs::read_to_string(work.join("report.md")).unwrap(),
+        "pass 1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("leaked")).unwrap(),
+        "",
+        "only approved runtimes reach the worker"
+    );
+    assert_eq!(h.run_state(run).await, "proven");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resumed_worker_keeps_the_result_it_wrote_before_the_limit() {
     let wrote = at_once(Reply::Asked(

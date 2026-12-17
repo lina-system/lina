@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -17,7 +18,7 @@ async fn check(work: &Path, spec: Value) -> Reading {
 
 async fn check_kept(work: &Path, kept: &[PathBuf], spec: Value) -> Reading {
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
-    observe(work, kept, &condition).await
+    observe(work, kept, &Runtimes::default(), &condition).await
 }
 
 fn unsealed() -> bool {
@@ -270,6 +271,59 @@ async fn a_command_reads_neither_the_node_folder_nor_other_processes() {
             "{path}: {reading:?}"
         );
     }
+}
+
+/// The runtime sits in the private home, as one a version manager installed does (lina#1788).
+#[tokio::test]
+async fn a_command_starts_an_installed_runtime_by_name_and_reads_nothing_beside_it() {
+    let home = TempDir::new("check-runtime");
+    let root = fs::canonicalize(home.path()).unwrap();
+    let (work, install) = (root.join("work"), root.join("versions/bun"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(install.join("bin")).unwrap();
+    write(&install.join("lib/summary"), "pass 1\n");
+    write(&root.join("key"), "home-secret\n");
+    script(
+        &install.join("bin"),
+        "bun",
+        "#!/bin/sh\nexec cat \"$(dirname \"$(readlink -f \"$0\")\")/$1\"\n",
+    );
+    let kept = [root.clone()];
+    let run = async |path: &Path, file: &str, pattern: &str| {
+        let spec =
+            json!({"command": {"argv": ["bun", file], "timeout_secs": 5, "stdout": pattern}});
+        let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+        observe(
+            &work,
+            &kept,
+            &Runtimes::on(OsStr::new(""), path.as_os_str(), &kept),
+            &condition,
+        )
+        .await
+    };
+    let reading = run(&install.join("bin"), "../lib/summary", "^pass 1").await;
+    if unsealed() {
+        assert!(matches!(reading, Reading::Unavailable { .. }));
+        return;
+    }
+    assert_eq!(
+        reading,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+    let reading = run(&install.join("bin"), "../../../key", "home-secret").await;
+    assert!(
+        matches!(reading, Reading::Command { exit_code: Some(code), stdout_matches: false } if code != 0),
+        "{reading:?}"
+    );
+    assert_eq!(
+        run(&root.join("absent"), "../lib/summary", "^pass 1").await,
+        Reading::Unavailable {
+            reason: "the command program is unavailable".into(),
+        }
+    );
 }
 
 #[tokio::test]

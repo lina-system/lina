@@ -1913,7 +1913,7 @@ fn status_code(status: std::process::ExitStatus) -> u8 {
         .unwrap_or(1)
 }
 
-fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> Option<PathBuf> {
+pub fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> Option<PathBuf> {
     let skip = fs::canonicalize(skip_dir).unwrap_or_else(|_| skip_dir.to_path_buf());
     for dir in env::split_paths(path_var) {
         let resolved_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
