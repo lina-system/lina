@@ -60,10 +60,16 @@ async fn stop_targets_the_original_message_during_the_reply() {
     )
     .await;
     drop(core);
+    let changes = "SELECT count(*) FROM public.events WHERE source = 'talk' AND kind = 'message' AND id = 'alpha'";
+    let before: i64 = db_one(&db, changes).await;
     db_batch(&db, DUE).await;
     let core = Core::start(&db, &m);
     until_requests(&m, 2).await;
     let id = vs(&first[0].data, "message_id");
+    assert_eq!(db_one::<i64>(&db, changes).await, before + 1);
+    let history = hist(&core).await;
+    assert_eq!(history["messages"][0]["id"], id);
+    assert_eq!(history["messages"][0]["state"], "running");
     let response = client()
         .post(format!("{}/alpha/talk/stop", core.agents))
         .query(&[("message_id", id)])

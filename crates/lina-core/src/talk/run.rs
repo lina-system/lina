@@ -913,6 +913,10 @@ async fn start(
             if !super::begin(tx, turn).await? {
                 return Ok(None);
             }
+            // No client owns the quiet reply's stream. Publish its running state with the opener.
+            if turn.reset_for.is_some() {
+                events::append(tx, &turn.agent).await?;
+            }
             setup(tx, services, turn).await.map(Some)
         })
         .await
