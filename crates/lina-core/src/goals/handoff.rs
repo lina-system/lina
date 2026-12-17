@@ -183,6 +183,10 @@ impl Handoff {
         })
     }
 
+    pub(crate) fn requires_proof(&self) -> bool {
+        !self.proof.is_empty()
+    }
+
     pub fn brief(&self) -> String {
         let kind = match self.kind {
             TaskKind::Code { .. } => "code",

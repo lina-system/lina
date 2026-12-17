@@ -342,10 +342,10 @@ async fn give(
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
     let preview = super::preview::asked(tx, claimed.task.0).await?;
     let agent: String = tx.query_one(AGENT, &[&claimed.run.0]).await?.get(0);
-    let (brief, rule_receipts) = if let Some(script) = shell_script {
-        (script.to_owned(), Vec::new())
+    let (brief, rule_receipts, requires_proof) = if let Some(script) = shell_script {
+        (script.to_owned(), Vec::new(), false)
     } else {
-        let handoff = Handoff::of(tx, claimed.task).await?.brief();
+        let handoff = Handoff::of(tx, claimed.task).await?;
         let agent_id = AgentId::new(agent.clone());
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
@@ -366,13 +366,13 @@ async fn give(
         };
         let resumed = resumed.map(|note| note + "\n\n").unwrap_or_default();
         let brief = resumed
-            + &handoff
+            + &handoff.brief()
             + "\n\n"
             + &claimed.brief
             + &rules_block
             + &guidance::rules(task, engine)
             + &after_note(&after_rows);
-        (brief, rule_receipts)
+        (brief, rule_receipts, handoff.requires_proof())
     };
     let (skills, worker) = if shell || (!engine && claimed.skills.is_empty()) {
         (None, None)
@@ -388,8 +388,19 @@ async fn give(
                     skills::role_may_start(text, role)
                 })
                 .map(|s| (Some(s), None)),
-            None => worker::kit(folder, task, &claimed.skills)
-                .map(|kit| (None, Some(Worker::new(brief.clone(), kit)))),
+            None => worker::kit(folder, task, &claimed.skills).map(|kit| {
+                let mut worker = Worker::new(brief.clone(), kit);
+                // A review-only handoff or a custom kit with no playbooks has no step proof to check.
+                worker.verify_steps = task == guidance::Task::Code
+                    && requires_proof
+                    && worker.kit.skills.iter().any(|skill| {
+                        skill.name == "follow-playbook"
+                            && skill.files.iter().any(|file| {
+                                file.path.starts_with("playbooks/") && file.path.ends_with(".md")
+                            })
+                    });
+                (None, Some(worker))
+            }),
         };
         let gathered = match folder {
             Some(f) => gather(f),

@@ -71,6 +71,7 @@ enum Sent {
 }
 
 pub(super) struct Updates {
+    pub(super) step_skills: Option<Vec<String>>,
     pub(super) before: Option<std::collections::BTreeSet<String>>,
     reducer: Reducer,
     outbox: Outbox,
@@ -469,6 +470,15 @@ impl Session {
             slot,
             mac_slot,
             updates: Updates {
+                step_skills: package.verify_steps.then(|| {
+                    package
+                        .kit
+                        .skills
+                        .iter()
+                        .filter(|s| lina_core::skills::GATED.contains(&s.name.as_str()))
+                        .map(|s| s.name.clone())
+                        .collect()
+                }),
                 before: Default::default(),
                 reducer,
                 outbox: Outbox::default(),

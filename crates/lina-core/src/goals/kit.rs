@@ -5,6 +5,7 @@ pub mod image;
 pub mod operations;
 mod rerun;
 pub mod research;
+pub mod steps;
 
 use std::sync::LazyLock;
 

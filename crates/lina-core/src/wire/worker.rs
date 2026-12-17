@@ -266,7 +266,17 @@ impl Journal {
     }
 
     fn replay(&mut self) -> io::Result<Vec<String>> {
-        self.state.replay(BufReader::new(self.file.try_clone()?))
+        self.state
+            .replay(BufReader::new(self.file.try_clone()?), false)
+    }
+
+    pub fn completed_lines(root: &Path, run: Uuid) -> io::Result<Vec<String>> {
+        let path = root.join(run.to_string()).join("session.jsonl");
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        Records::new(Vec::new()).replay(BufReader::new(file), true)
     }
 
     pub fn validate_snapshot(text: &str) -> io::Result<Vec<Uuid>> {
@@ -274,7 +284,7 @@ impl Journal {
             return Err(invalid());
         }
         let mut state = Records::new(Vec::new());
-        state.replay(text.as_bytes())?;
+        state.replay(text.as_bytes(), false)?;
         Ok(state.pending.into_iter().map(|r| r.request_id).collect())
     }
 }
@@ -287,8 +297,9 @@ impl Records {
             pending: VecDeque::new(),
         }
     }
-    fn replay(&mut self, reader: impl BufRead) -> io::Result<Vec<String>> {
+    fn replay(&mut self, reader: impl BufRead, completed: bool) -> io::Result<Vec<String>> {
         let mut lines = Vec::new();
+        let mut settled = false;
         for row in reader.lines() {
             let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
             self.apply(&change)?;
@@ -300,11 +311,11 @@ impl Records {
                     lines.truncate(from);
                     lines.extend(rest);
                 }
-                Change::Completed => return Err(invalid()),
+                Change::Completed => settled = true,
                 Change::Usage(_) | Change::Recorded(_) => {}
             }
         }
-        if lines.is_empty() {
+        if lines.is_empty() || settled != completed {
             return Err(invalid());
         }
         Ok(lines)

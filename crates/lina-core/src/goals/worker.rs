@@ -31,6 +31,8 @@ pub struct Worker {
     pub tools: Vec<Tool>,
     pub kit: Skills,
     #[serde(default)]
+    pub verify_steps: bool,
+    #[serde(default)]
     pub agents: Vec<Agent>,
     /// [`EDIT_TOOLS`], which the node passes to the engine in `open`.
     #[serde(default)]
@@ -124,6 +126,7 @@ impl Worker {
             ),
             brief,
             kit: kit.skills,
+            verify_steps: false,
             tools: vec![
                 Tool {
                     name: "lina_recall".into(),

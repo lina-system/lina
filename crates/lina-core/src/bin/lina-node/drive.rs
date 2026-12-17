@@ -1535,6 +1535,21 @@ async fn watch(
     }
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
+    } else if checkout.is_some()
+        && let Some(requested) = updates.as_ref().and_then(|u| u.step_skills.as_deref())
+        && report.exit_code == Some(0)
+        && let Some(memo) = report.result.as_deref().and_then(RunResult::parse)
+        && memo.result == Outcome::Done
+        && let Err(reason) =
+            lina_core::wire::worker::Journal::completed_lines(&folder.root, gate.held.run)
+                .map_err(|_| "missing completed journal")
+                .and_then(|lines| {
+                    lina_core::goals::kit::steps::verify(&memo.body, &lines, requested)
+                })
+    {
+        note(&folder.log, reason);
+        report.line = Some(reason.into());
+        report.cause = Cause::Stopped;
     } else if let Some(checkout) = checkout
         && report.cause == Cause::Exit
         && report.exit_code == Some(0)
