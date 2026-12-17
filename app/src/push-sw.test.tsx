@@ -63,8 +63,7 @@ async function openPush(source: SyntheticSource, host: PushHost) {
 describe("push notifications and bell notices", () => {
   test("push row states across platform/permission/core and toggle lifecycle + validation", async () => {
     const offOut = await openPush(new SyntheticSource({ pushOff: true }), browser().host);
-    expect(offOut.row().dataset.state).toBe("off");
-    expect(within(offOut.row()).queryByTestId("push-line")).toBeNull();
+    expect([offOut.row().dataset.state, within(offOut.row()).getByTestId("push-line").textContent]).toEqual(["off", "코어에서 꺼짐"]);
     expect([offOut.toggle().disabled, offOut.toggle().getAttribute("aria-checked")]).toEqual([true, "false"]);
     offOut.view.unmount();
     const iosSrc = new SyntheticSource();

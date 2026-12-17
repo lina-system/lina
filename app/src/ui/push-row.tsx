@@ -14,15 +14,16 @@ export function usePushFor(source: Source, host: PushHost, ready: Promise<void>,
   return push;
 }
 
-const LINE: Partial<Record<PushState, string>> = { unknown: W.pushUnknown, home: W.pushAddToHome, unsupported: W.pushUnsupported, blocked: W.pushBlocked };
+// Why the switch cannot be turned on, for every state that disables it.
+const LINE: Record<Exclude<PushState, "loading" | "ready" | "on">, string> = { off: W.pushCoreOff, unknown: W.pushUnknown, home: W.pushAddToHome, unsupported: W.pushUnsupported, blocked: W.pushBlocked };
 
 export function PushRow() {
   const push = useContext(PushCtx);
   if (!push || push.state === "loading") return null;
-  const on = push.state === "on", line = LINE[push.state];
+  const on = push.state === "on", line = push.state === "on" || push.state === "ready" ? null : LINE[push.state];
   return (
     <div class="push-row" data-testid="push-row" data-state={push.state}>
-      <button type="button" role="switch" class="push-switch" aria-checked={on} disabled={push.busy || !(on || push.state === "ready")} onClick={() => void (on ? push.turnOff() : push.turnOn())} data-testid="push-switch">
+      <button type="button" role="switch" class="push-switch" aria-checked={on} disabled={push.busy || line !== null} onClick={() => void (on ? push.turnOff() : push.turnOn())} data-testid="push-switch">
         <span class="push-label">{W.pushRow}</span><span class="switch" aria-hidden="true" />
       </button>
       {line ? <p class="push-line" data-testid="push-line">{line}</p> : null}
