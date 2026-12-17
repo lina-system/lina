@@ -42,10 +42,10 @@ pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
         let ran = match action {
             "Ran" => true,
             "Skipped" => {
-                let reason = detail
-                    .split(',')
-                    .next()
-                    .unwrap_or_default()
+                let sentence = detail.split_once(". ").map_or(detail, |(first, _)| first);
+                let reason = sentence
+                    .split_once(',')
+                    .map_or(sentence, |(first, _)| first)
                     .trim()
                     .trim_end_matches('.');
                 let step = name.split_once(' ').unwrap_or_default().1;
@@ -66,6 +66,7 @@ pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
                                 | "Opening a PR"
                         ) && detail
                             .split_once(',')
+                            .or_else(|| detail.split_once(". "))
                             .is_some_and(|(_, why)| !why.trim().is_empty())
                     }
                     "for a person" => matches!(
@@ -265,6 +266,21 @@ mod tests {
         }
         let verify = |body: &str, lines: &[String]| super::verify(body, lines, &[]);
         assert_eq!(verify(memo, &journal), Ok(()));
+        let explained = memo.replace("outward.", "outward. The runner pushes and opens the PR.");
+        assert_eq!(verify(&explained, &journal), Ok(()));
+        for reason in ["outwardly", "outward.extra", "small diff", "blocked"] {
+            assert!(verify(&explained.replace("outward", reason), &journal).is_err());
+        }
+        assert!(
+            verify(
+                &explained.replace(
+                    "Ran 3 debloat: read skill",
+                    "Skipped 3 debloat: outward. Small diff"
+                ),
+                &journal
+            )
+            .is_err()
+        );
         let mut choosing = journal.clone();
         choosing.insert(
             0,
