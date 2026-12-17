@@ -51,9 +51,9 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
   if (!list) {
     const next = nextMorning(scene.now), fired = (slot: number, n: number) => ({ at: slot, missed: 0, slot, turn: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
     list = agent === AUTOMATION_AGENT ? [
-      { id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
+      { id: AUTOMATION_ID, revision: 1, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
       {
-        id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
+        id: "00000000-0000-4000-8000-0000000a0002", revision: 1, kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
         fires: [
           { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
           { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
@@ -197,7 +197,7 @@ const pictureKey = (agent: string, message: string) => `${agent}/${message}`;
 const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : part.type === "pasted" ? [{ type: "pasted", source: part.source ?? null, preview: part.text.trim().slice(0, 80) }] : []));
 interface Said { readonly message: string; readonly parts: readonly TalkPart[]; }
 
-interface TalkLane { readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
+interface TalkLane { readonly opening?: string; readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
 function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<string, V> {
   let map = store.get(scene);
   if (!map) store.set(scene, (map = new Map()));
@@ -563,11 +563,19 @@ export class SyntheticSource implements Source {
     const routine = list.find((e) => e.id === id);
     if (!routine) return fail(404, `no routine ${id}`);
     const now = Math.floor(nowSeconds());
-    if (action === "pause") Object.assign(routine, { state: "off", next_run: null });
-    else if (action === "resume") Object.assign(routine, { state: "on", next_run: nextMorning(now) });
-    else routine.fires = [{ at: now, missed: 0, slot: now, turn: newMessageId() }, ...routine.fires].slice(0, AUTOMATION_FIRES);
+    if (action === "pause") {
+      if (routine.state === "off") return okData(routine);
+      Object.assign(routine, { state: "off", next_run: null, revision: routine.revision + 1 });
+    } else if (action === "resume") {
+      if (routine.state === "on") return okData(routine);
+      Object.assign(routine, { state: "on", next_run: nextMorning(now), revision: routine.revision + 1 });
+    } else routine.fires = [{ at: now, missed: 0, slot: now, turn: newMessageId() }, ...routine.fires].slice(0, AUTOMATION_FIRES);
     this.changed(work("routine", id));
     return okData(routine);
+  }
+
+  async freshGoals(agent: string): Promise<Items["items"]> {
+    return this.tokenRefused ? [] : this.scene.rows.filter(row => row.kind === "goal" && row.agent === agent && !closedItem(row));
   }
 
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
@@ -667,7 +675,7 @@ export class SyntheticSource implements Source {
       { id: "goal-G1-reply", role: "assistant", content: "변경 목록은 모았고, 항목별 설명을 쓰고 있어요.", timestamp: row.since + 60 },
       { id: "goal-G1-more", role: "user", content: "깨지는 변경은 맨 위에 올려 주세요.", timestamp: row.since + 120 },
     ] : [];
-    return { kind: "data", data: { agent: row?.agent ?? "", session_id: messages.length ? `goal-${id}` : null, messages }, at: nowSeconds() };
+    return { kind: "data", data: { agent: row?.agent ?? "", session_id: row?.conversation_id ?? null, messages }, at: nowSeconds() };
   }
 
   async reopen(id: string): Promise<WriteResult<Item>> {
@@ -750,9 +758,9 @@ export class SyntheticSource implements Source {
   }
   noticeArrives(notice: Omit<Notice, "read">): void { this.scene.notices.unshift({ ...notice, read: false }); this.changed(work("notice", notice.id)); }
 
-  stopAgentTalk(agent: string): Promise<WriteResult<null>> {
+  stopAgentTalk(agent: string, message?: string): Promise<WriteResult<null>> {
     const lane = sceneMap(talkLanes, this.scene).get(agent);
-    if (lane) { lane.stopped = true; lane.controller.abort(); }
+    if (lane && (message === undefined || message === lane.opening)) { lane.stopped = true; lane.controller.abort(); }
     return Promise.resolve({ ok: true, data: null });
   }
 
@@ -785,7 +793,9 @@ export class SyntheticSource implements Source {
       }
     }
     let settle!: () => void;
-    const lane: TalkLane = { controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
+    const started = waitFor?.started ?? frames[0];
+    const opening = started?.event === "talk.started" ? started.data.message_id : undefined;
+    const lane: TalkLane = { opening, controller: new AbortController(), done: new Promise<void>((r) => { settle = r; }), settle, stopped: false, closed: false };
     sceneMap(talkLanes, this.scene).set(agent, lane);
     const seed = frames.find((f) => f.event === "run.started") ?? frames[0], data = seed?.data as { session_id?: string; run_id?: string; ts?: number } | undefined;
     const stopFrames = () => cancelledFrames(data?.session_id ?? `app-${agent}`, data?.run_id ?? `run-${agent}-stop`, typeof data?.ts === "number" ? data.ts : 0);

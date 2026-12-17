@@ -22,7 +22,10 @@ pub enum Reply {
     Broken(Vec<String>),
     Cut,
     Hold(Vec<String>),
+    /// [`Reply::Hold`] whose every chunk names `model`.
+    HoldNamed(String, Vec<String>),
     Gated(Vec<String>, Receiver<()>),
+    BetweenDeltas(String, Receiver<()>, String),
     Slow(Vec<String>, Duration),
     Calls(Vec<(String, String, Value)>),
     Asked(Vec<(String, String, Value)>, Value),
@@ -32,7 +35,11 @@ pub enum Reply {
     BrokenCalls(Vec<(String, String, Value)>),
     Headed(u16, Vec<(String, String)>, String),
     Mixed(Vec<Part>, Option<Value>),
+    /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
+    Named(String, Vec<Part>, Option<Value>),
     Raw(String),
+    /// The connection closes with no answer at all.
+    Gone,
 }
 
 pub enum Part {
@@ -71,7 +78,7 @@ pub enum Embed {
     Fail,
     Unknown,
 }
-type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
+type Embedder = Box<dyn Fn(&Value, &str) -> Embed + Send>;
 
 #[derive(Clone, Default)]
 struct Shared {
@@ -121,6 +128,11 @@ impl Magpie {
         Self::listen(None, false, Some(background), move |req| {
             answer.lock().unwrap()(req)
         })
+    }
+
+    pub fn concurrent(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+        let answer = Mutex::new(answer);
+        Self::listen(None, true, None, move |req| answer.lock().unwrap()(req))
     }
 
     pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {
@@ -177,6 +189,10 @@ impl Magpie {
         self.embeddings_each(move |t| embedder(t).map_or(Embed::Fail, Embed::Vector));
     }
     pub fn embeddings_each(&self, embedder: impl Fn(&str) -> Embed + Send + 'static) {
+        self.embeddings_asked(move |_, t| embedder(t));
+    }
+    /// Each text's answer, knowing the request it came in (its model and `dimensions`).
+    pub fn embeddings_asked(&self, embedder: impl Fn(&Value, &str) -> Embed + Send + 'static) {
         *self.shared.embedder.lock().unwrap() = Some(Box::new(embedder));
     }
     pub fn embedding_usage(&self, usage: Value) {
@@ -289,7 +305,7 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, usage: Option<Value>, request: &
         .flatten()
         .enumerate()
     {
-        match embedder(text.as_str().unwrap_or_default()) {
+        match embedder(&request.body, text.as_str().unwrap_or_default()) {
             Embed::Vector(vector) => data.push(json!({"index": index, "embedding": vector})),
             Embed::TooLong => {
                 let b = json!({"error": {"code": "context_length_exceeded", "message": "maximum context length exceeded"}});
@@ -393,7 +409,23 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &sse_events(&deltas(&chunks), false))?;
             return Ok(Some(socket));
         }
+        Reply::HoldNamed(model, chunks) => {
+            socket.write_all(SSE_HDR)?;
+            let mut events = deltas(&chunks);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            send_parts(&mut socket, &sse_events(&events, false))?;
+            return Ok(Some(socket));
+        }
+        Reply::Gone => return Ok(None),
         Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
+        Reply::BetweenDeltas(first, gate, last) => {
+            socket.write_all(SSE_HDR)?;
+            let parts = sse_events(&text(&[first, last], None), true);
+            send_parts(&mut socket, &parts[..1])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &parts[1..])?;
+            return Ok(None);
+        }
         Reply::Slow(chunks, pause) => {
             return send_streamed(&mut socket, &chunks, Some(pause), None);
         }
@@ -434,6 +466,11 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         ),
         Reply::Broken(chunks) => sse(&deltas(&chunks), false),
         Reply::Mixed(parts, usage) => sse(&mixed(parts, usage), true),
+        Reply::Named(model, parts, usage) => {
+            let mut events = mixed(parts, usage);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            sse(&events, true)
+        }
         Reply::Stream(chunks, usage) => sse(&text(&chunks, usage), true),
         Reply::Calls(calls) => sse(&asked(calls, None), true),
         Reply::Asked(calls, usage) => sse(&asked(calls, Some(usage)), true),

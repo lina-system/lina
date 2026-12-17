@@ -92,6 +92,8 @@ pub struct Given {
     pub setup: Option<String>,
     pub kit: Option<String>,
     pub pinned: Option<lina_core::goals::runtime::Runtime>,
+    #[serde(default)]
+    pub supports_end_report: bool,
     pub checkpoint: Option<lina_core::goals::resume::Assignment>,
     #[serde(default)]
     pub supports_command_until: bool,
@@ -229,6 +231,8 @@ pub struct Joined {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
+    #[error("end report storage unavailable")]
+    Storage(#[from] io::Error),
     #[error("the core could not be reached: {0}")]
     Unreachable(#[from] reqwest::Error),
     #[error("the core answered {0}")]
@@ -248,7 +252,7 @@ pub enum Posted {
 impl CallError {
     pub fn away(&self) -> bool {
         match self {
-            Self::Unreachable(_) => true,
+            Self::Unreachable(_) | Self::Storage(_) => true,
             Self::Status(status) => status.is_server_error(),
             Self::Address(_) => false,
         }
@@ -390,6 +394,24 @@ impl Core {
         Ok(url)
     }
 
+    pub async fn retention(
+        &self,
+        inventory: &lina_core::permissions::keep::remote::Inventory,
+    ) -> Result<lina_core::permissions::keep::remote::Retention, CallError> {
+        let url = Url::parse(&format!("{}/snapshots/retention", self.base))?;
+        let req = self.req(Method::POST, url).json(inventory);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn snapshot(
+        &self,
+        reply: &Option<lina_core::nodes::copies::Reply>,
+    ) -> Result<Option<lina_core::nodes::copies::Request>, CallError> {
+        let url = Url::parse(&format!("{}/snapshots/next", self.base))?;
+        let req = self.req(Method::POST, url).json(reply);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn poll(
         &self,
         facts: &Facts,
@@ -515,12 +537,7 @@ impl Core {
         }
     }
 
-    pub async fn end(
-        &self,
-        held: Held,
-        report: &Report,
-        checks: bool,
-    ) -> Result<Option<Request>, CallError> {
+    pub fn end_body(held: Held, report: &Report, checks: bool) -> Vec<u8> {
         #[derive(Serialize)]
         struct End<'a> {
             claim: Uuid,
@@ -528,32 +545,80 @@ impl Core {
             #[serde(flatten)]
             report: &'a Report,
         }
-        let url = Url::parse(&format!("{}/runs/{}/end", self.base, held.run))?;
         let end = End {
             claim: held.claim,
             checks,
             report,
         };
-        let req = self.req(Method::POST, url);
-        let req = if report.checkpoint.is_some() {
-            let bytes = serde_json::to_vec(&end).expect("serializable worker end report");
-            if bytes.len() > lina_core::goals::resume::REPORT_LIMIT {
-                req.json(&json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot}))
-            } else {
-                req.header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .body(bytes)
-            }
+        let bytes = serde_json::to_vec(&end).expect("serializable worker end report");
+        if report.checkpoint.is_some() && bytes.len() > lina_core::goals::resume::REPORT_LIMIT {
+            return serde_json::to_vec(&json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot})).unwrap();
+        }
+        bytes
+    }
+
+    pub async fn send_end(
+        &self,
+        held: Held,
+        body: &[u8],
+        checks: bool,
+        durable: bool,
+    ) -> Result<Option<Request>, CallError> {
+        use lina_core::goals::delivery::{DIGEST, OUTCOME};
+        let digest = lina_core::goals::resume::hash(body);
+        let routes: &[&str] = if durable {
+            &["end-report", "end"]
         } else {
-            req.json(&end)
+            &["end"]
         };
-        let response = check_status(req, true).await?;
-        if response.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            return Err(CallError::Status(response.status()));
+        for route in routes {
+            let url = Url::parse(&format!("{}/runs/{}/{route}", self.base, held.run))?;
+            let mut req = self
+                .req(Method::POST, url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_vec());
+            if durable {
+                req = req.header("x-lina-claim", held.claim.to_string());
+            }
+            let response = check_status(req, true).await?;
+            let status = response.status();
+            if durable {
+                if status == StatusCode::CONFLICT {
+                    return if response.json::<Value>().await?["error"]["code"] == "stale_claim" {
+                        Ok(None)
+                    } else {
+                        Err(CallError::Status(status))
+                    };
+                }
+                if response.headers().get(DIGEST).and_then(|v| v.to_str().ok())
+                    != Some(digest.as_str())
+                {
+                    return Err(CallError::Status(status));
+                }
+                match (
+                    status,
+                    response
+                        .headers()
+                        .get(OUTCOME)
+                        .and_then(|v| v.to_str().ok()),
+                ) {
+                    (StatusCode::ACCEPTED, Some("pending")) if *route == "end-report" => continue,
+                    (StatusCode::NO_CONTENT, Some("unknown" | "recorded")) => return Ok(None),
+                    (StatusCode::OK, Some("recorded")) if checks => {
+                        return Ok(Some(response.json().await?));
+                    }
+                    _ => return Err(CallError::Status(status)),
+                }
+            }
+            if status == StatusCode::UNPROCESSABLE_ENTITY {
+                return Err(CallError::Status(status));
+            }
+            if status == StatusCode::OK && checks {
+                return Ok(Some(response.json().await?));
+            }
+            return Ok(None);
         }
-        if response.status() == StatusCode::OK && checks {
-            return Ok(Some(response.json().await?));
-        }
-        Ok(None)
+        unreachable!()
     }
 
     pub async fn submit_check(&self, run: Uuid, result: &Submission) -> Result<(), CallError> {

@@ -23,9 +23,18 @@ const POST: &str = "POST /notices/{id}/mail-recovery";
 pub(super) const OPERATIONS: [(&str, &str); 2] = [("talk", GET), ("talk", POST)];
 
 struct Source {
+    routine_now: Option<SystemTime>,
+    list_error: Option<StatusCode>,
     account: &'static str,
     readable: bool,
     lists: usize,
+    profiles: usize,
+    partial: Option<i64>,
+    fail_profile_after: Option<usize>,
+    bulk: bool,
+    range_calls: Vec<String>,
+    gate: Option<Arc<tokio::sync::Barrier>>,
+    gate_query: String,
 }
 
 const CREDENTIAL: &str = "fixture-mail-recovery-value";
@@ -61,6 +70,16 @@ async fn launch(
     account: &'static str,
     initialize: bool,
 ) -> Fixture {
+    launch_with_model(db, home, account, initialize, None).await
+}
+
+async fn launch_with_model(
+    db: &support::Database,
+    home: std::path::PathBuf,
+    account: &'static str,
+    initialize: bool,
+    model: Option<Magpie>,
+) -> Fixture {
     use lina_core::serve;
     let s = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
@@ -73,28 +92,53 @@ async fn launch(
         c.execute("INSERT INTO public.settings (rev,at,by,base,settings) VALUES (1,now(),'{\"kind\":\"cli\"}',0,$1)",&[&settings]).await.unwrap();
         db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
-        db.lina_core(&[
-            "keep",
-            "channels",
-            "failed",
-            "mail",
-            "other",
-            "2026-01-01T00:00:00Z",
-            "grant_refused",
-        ]);
+        if model.is_none() {
+            db.lina_core(&[
+                "keep",
+                "channels",
+                "failed",
+                "mail",
+                "other",
+                "2026-01-01T00:00:00Z",
+                "grant_refused",
+            ]);
+        }
     }
+    let period = account.ends_with("period@example.test");
     let source = Arc::new(Mutex::new(Source {
+        routine_now: None,
+        list_error: None,
         account,
-        readable: false,
+        readable: period,
         lists: 0,
+        profiles: 0,
+        partial: None,
+        fail_profile_after: None,
+        bulk: false,
+        range_calls: Vec::new(),
+        gate: None,
+        gate_query: String::new(),
     }));
     let app = Router::new()
         .fallback(get(
-            async |State(source): State<Arc<Mutex<Source>>>, method: Method, uri: Uri| {
+            async |State(source): State<Arc<Mutex<Source>>>, method: Method, uri: Uri, headers:axum::http::HeaderMap| {
+                assert_eq!(headers["Authorization"],format!("Bearer {CREDENTIAL}"));
                 assert_eq!(method, Method::GET);
+                if uri.query().is_some_and(|q|q.contains("after%3A") && q.contains("INBOX")) {
+                    let gate={
+                        let mut s=source.lock().unwrap();
+                        if uri.query().unwrap_or_default().contains(&s.gate_query) {s.gate.take()} else {None}
+                    };
+                    if let Some(gate)=gate {gate.wait().await;gate.wait().await;}
+                }
                 let mut state = source.lock().unwrap();
                 match uri.path() {
                     "/gmail/v1/users/me/profile" => {
+                        state.profiles += 1;
+                        if let Some(left) = state.fail_profile_after.take() {
+                            if left == 0 {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+                            state.fail_profile_after=Some(left-1);
+                        }
                         if state.account.is_empty() {
                             return refused();
                         }
@@ -102,6 +146,18 @@ async fn launch(
                     }
                     "/gmail/v1/users/me/messages" => {
                         state.lists += 1;
+                        if state.account.ends_with("period@example.test") {
+                            if let Some(error)=state.list_error {return error.into_response();}
+                            if !state.readable {return refused();}
+                            let query=uri.query().unwrap_or_default();
+                            if query.contains("after%3A") && query.contains("INBOX") {
+                                state.range_calls.push(query.to_owned());
+                                if state.bulk {return axum::Json(json!({"messages":(0..47).map(|i|json!({"id":format!("bulk{i}")})).collect::<Vec<_>>()})).into_response();}
+                                if let Some(after)=state.partial && query.contains(&format!("after%3A{after}")) {return axum::Json(json!({"nextPageToken":"missing"})).into_response();}
+                            }
+                            if query.contains("SENT") {return axum::Json(json!({"resultSizeEstimate":0})).into_response();}
+                            return axum::Json(json!({"messages":[{"id":"daily"}]})).into_response();
+                        }
                         if state.lists > 1 {
                             let mut params = uri.query().unwrap().split('&');
                             assert!(params.any(|param| param == "maxResults=1"));
@@ -112,6 +168,11 @@ async fn launch(
                             refused()
                         }
                     }
+                    path if path=="/gmail/v1/users/me/messages/daily" || path.starts_with("/gmail/v1/users/me/messages/bulk") => {
+                        let id=path.rsplit('/').next().unwrap();
+                        let yesterday=DateTime::<chrono::Utc>::from(SystemTime::now()).date_naive().and_hms_opt(0,0,0).unwrap().and_utc()-chrono::Duration::hours(12);
+                        axum::Json(json!({"id":id,"threadId":"thread","labelIds":["INBOX"],"internalDate":yesterday.timestamp_millis().to_string(),"payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"Sender <sender@example.test>"},{"name":"Subject","value":"Daily"}],"body":{"data":"SGVsbG8"}}})).into_response()
+                    }
                     _ => StatusCode::NOT_FOUND.into_response(),
                 }
             },
@@ -121,7 +182,7 @@ async fn launch(
     let mail = format!("http://{}", mock.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
     let args = server::owner_args(&home);
-    let model = Magpie::start(vec![]);
+    let model = model.unwrap_or_else(|| Magpie::start(replies(account, period)));
     let items = StandIn::default();
     items
         .add(
@@ -164,18 +225,34 @@ async fn launch(
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}/api/lina/notices", listener.local_addr().unwrap());
-    tokio::spawn(serve::serve_with_readers(
+    let clock_source = source.clone();
+    tokio::spawn(serve::serve_with_routine_clock(
         listener,
         core,
         Endpoints {
             mail,
             ..Default::default()
         },
+        move || {
+            clock_source
+                .lock()
+                .unwrap()
+                .routine_now
+                .unwrap_or_else(SystemTime::now)
+        },
     ));
     let notice = "SELECT notice_id::text FROM talk.notices
         WHERE kind = 'channel_failing' AND data->>'machine' = 'core'";
     let id = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            if period
+                && c.query_one("SELECT EXISTS(SELECT FROM memory.channel_messages JOIN memory.channel_rooms USING(room_id) JOIN memory.channel_accounts a USING(account_id) WHERE a.channel='mail' AND a.key=$1)", &[&account])
+                    .await
+                    .unwrap()
+                    .get::<_, bool>(0)
+            {
+                break String::new();
+            }
             lina_core::memory::channel_notices(&s, DateTime::from(SystemTime::now())).await;
             if let Some(row) = c.query_opt(notice, &[]).await.unwrap() {
                 break row.get::<_, String>(0);
@@ -191,6 +268,85 @@ async fn launch(
         store: owner_store,
         root,
         id,
+    }
+}
+
+fn replies(account: &str, period: bool) -> Vec<crate::Reply> {
+    if account == "report-period@example.test" {
+        let mut replies = Vec::new();
+        for n in 1..=9 {
+            if n == 6 {
+                replies.push(crate::Reply::Stream(
+                    vec!["Recovered one mail message".into()],
+                    None,
+                ));
+                continue;
+            }
+            let args = match n {
+                4 => json!({"reason":"grant_refused","source":"mail_count"}),
+                5 => json!({"reason":"sign_in_refused"}),
+                _ => json!({"reason":"sign_in_refused","source":"mail_count"}),
+            };
+            replies.push(crate::Reply::Calls(vec![(
+                format!("fail-{n}"),
+                "routine_report_failure".into(),
+                args,
+            )]));
+            replies.push(crate::Reply::Stream(
+                vec!["Mail access refused".into()],
+                None,
+            ));
+        }
+        replies.push(crate::Reply::Calls(vec![(
+            "quiet".into(),
+            "routine_no_update".into(),
+            json!({}),
+        )]));
+        replies.push(crate::Reply::Stream(
+            vec!["Quiet draft must stay hidden".into()],
+            None,
+        ));
+        replies.push(crate::Reply::Calls(vec![
+            (
+                "mail-side".into(),
+                "routine_report_failure".into(),
+                json!({"source":"mail_count","reason":"sign_in_refused"}),
+            ),
+            (
+                "other-side".into(),
+                "routine_report_failure".into(),
+                json!({"reason":"Other check failed"}),
+            ),
+        ]));
+        replies.push(crate::Reply::Stream(
+            vec!["Mail access refused".into()],
+            None,
+        ));
+        replies.push(crate::Reply::Calls(vec![(
+            "other-routine".into(),
+            "routine_report_failure".into(),
+            json!({"source":"mail_count","reason":"sign_in_refused"}),
+        )]));
+        replies.push(crate::Reply::Stream(
+            vec!["Mail access refused".into()],
+            None,
+        ));
+        replies.push(crate::Reply::Calls(vec![(
+            "other-account".into(),
+            "routine_report_failure".into(),
+            json!({"source":"mail_count","reason":"sign_in_refused"}),
+        )]));
+        replies.push(crate::Reply::Stream(
+            vec!["Mail access refused".into()],
+            None,
+        ));
+        replies
+    } else if period {
+        (0..8)
+            .map(|_| crate::Reply::Stream(vec!["Checked".to_owned()], None))
+            .collect()
+    } else {
+        vec![]
     }
 }
 
@@ -408,4 +564,194 @@ fn unverified_reconfigured_and_restarted_mail_stays_held() {
         assert_eq!(f.source.lock().unwrap().lists,1);
         f.check_hold().await;
     });
+}
+
+pub(super) const COUNT_OPERATIONS: [&str; 2] = [
+    "PUT /agents/{agent}/automations/{id}/mail-count",
+    "DELETE /agents/{agent}/automations/{id}/mail-count",
+];
+
+impl Fixture {
+    async fn revision(&self, id: uuid::Uuid) -> i64 {
+        let url = format!(
+            "{}/agents/alpha/automations",
+            self.root.strip_suffix("/notices").unwrap()
+        );
+        let response = send(
+            reqwest::Client::new()
+                .get(url)
+                .header("x-lina-token", server::TOKEN),
+        )
+        .await;
+        response.conforms("platform", "GET /agents/{agent}/automations");
+        assert!(!response.body.contains("@example.test"));
+        response.json()["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == id.to_string())
+            .unwrap()["revision"]
+            .as_i64()
+            .unwrap()
+    }
+    async fn declaration(
+        &self,
+        agent: &str,
+        id: uuid::Uuid,
+        owner: bool,
+        method: Method,
+        body: Value,
+    ) -> u16 {
+        let op = COUNT_OPERATIONS[usize::from(method == Method::DELETE)];
+        let url = format!(
+            "{}/agents/{agent}/automations/{id}/mail-count",
+            self.root.strip_suffix("/notices").unwrap()
+        );
+        let req = reqwest::Client::new()
+            .request(method, url)
+            .header("x-lina-token", server::TOKEN)
+            .json(&body);
+        let response = send(if owner {
+            req.header("x-forwarded-for", server::OWNER_ADDRESS)
+        } else {
+            req
+        })
+        .await;
+        response.conforms("platform", op);
+        assert!(!response.body.contains("@example.test"));
+        response.status
+    }
+}
+
+#[path = "mail_check.rs"]
+mod mail_check;
+#[path = "owner_report.rs"]
+mod owner_report;
+#[path = "period_restart.rs"]
+mod period_restart;
+#[path = "scheduled_report.rs"]
+mod scheduled_report;
+
+#[tokio::test]
+async fn scheduled_mail_output_requires_live_account_and_turn() {
+    use lina_core::{
+        scheduler::{RoutineChange, cron},
+        store::AgentId,
+    };
+    let db = support::database("scheduled_mail_output");
+    let mut f = launch(&db, home(), "period@example.test", true).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let client = f.store.client().await.unwrap();
+    let start = DateTime::<chrono::Utc>::from(SystemTime::now()) - chrono::Duration::days(3);
+    let set = async |name: &str| {
+        cron::set(
+            &store,
+            &AgentId::new("alpha"),
+            name,
+            RoutineChange {
+                cron: Some("0 0 * * *"),
+                zone: Some("UTC"),
+                prompt: Some("Read the daily count."),
+                ..Default::default()
+            },
+            start,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+    };
+    let bind = async |f: &Fixture, agent: &str, id: uuid::Uuid, owner: bool| {
+        let status = f
+            .declaration(
+                agent,
+                id,
+                owner,
+                Method::PUT,
+                json!({"revision":f.revision(id).await,"account":"period@example.test"}),
+            )
+            .await;
+        if !owner {
+            assert_eq!(status, 403);
+        }
+        status == 204
+    };
+    let wait = async |id: uuid::Uuid| {
+        tokio::time::timeout(Duration::from_secs(24),async{
+        loop {
+            if let Some(row)=client.query_opt("SELECT t.state FROM talk.turns t JOIN public.fires f USING(turn_id) WHERE f.routine_id=$1 AND f.dispatch='ended'",&[&id]).await.unwrap(){assert_eq!(row.get::<_,String>(0),"complete"); break;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap()
+    };
+    let id = set("daily").await;
+    assert!(!bind(&f, "alpha", id, false).await);
+    assert!(!bind(&f, "beta", id, true).await);
+    assert!(bind(&f, "alpha", id, true).await);
+    wait(id).await;
+    let inspect = "SELECT count(*),count(o.id),count(*) FILTER(WHERE p.gap='missing_value'),count(*) FILTER (WHERE o.value=1 AND o.turn_id=t.turn_id AND o.source_id=s.source_id AND memory.source_is_live(s.source_id) AND s.body='1' AND f.routine_revision=b.revision AND f.slot=p.ends_at AND m.turn_id=t.turn_id AND m.agent_id=t.agent_id) FROM memory.routine_bindings b JOIN memory.routine_periods p ON p.binding_id=b.id LEFT JOIN memory.routine_records o ON o.period_id=p.id LEFT JOIN memory.sources s ON s.source_id=o.source_id LEFT JOIN talk.messages m ON m.message_id=s.message_id LEFT JOIN talk.turns t ON t.turn_id=s.turn_id LEFT JOIN public.fires f ON f.turn_id=t.turn_id WHERE b.routine_id=$1";
+    let summary = async |id: uuid::Uuid| {
+        let row = client.query_one(inspect, &[&id]).await.unwrap();
+        [0, 1, 2, 3].map(|i| row.get::<_, i64>(i))
+    };
+    let counts = summary(id).await;
+    println!("PERIOD scheduled {counts:?}");
+    assert_eq!(counts, [3, 1, 2, 1]);
+    let advance = async |secs| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        tokio::time::resume();
+    };
+    let replay = async || {
+        let row=client.query_one("SELECT count(*),count(*) FILTER (WHERE o.backfilled AND o.value=0 AND s.body='0' AND memory.source_is_live(o.source_id) AND t.state='complete' AND m.native->>'mail_period'=p.id::text),count(DISTINCT o.turn_id) FROM memory.routine_records o JOIN memory.routine_periods p ON p.id=o.period_id JOIN memory.routine_bindings b ON b.id=p.binding_id JOIN memory.sources s ON s.source_id=o.source_id JOIN talk.messages m ON m.message_id=s.message_id JOIN talk.turns t ON t.turn_id=o.turn_id WHERE b.routine_id=$1",&[&id]).await.unwrap();
+        [0, 1, 2].map(|n| row.get::<_, i64>(n))
+    };
+    f.source.lock().unwrap().readable = false;
+    advance(605).await;
+    f.id=tokio::time::timeout(Duration::from_secs(8),async {
+        loop {
+            lina_core::memory::channel_notices(&store,DateTime::from(SystemTime::now())).await;
+            if let Some(r)=client.query_opt("SELECT notice_id::text FROM talk.notices WHERE kind='channel_failing' AND data->>'machine'='core'",&[]).await.unwrap(){break r.get(0);}
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }).await.unwrap();
+    let answer = f.call(None).await.json();
+    let retry = json!({"attempt":answer["attempt"],"retry":true});
+    assert_eq!(replay().await, [1, 0, 1]);
+    f.source.lock().unwrap().readable = true;
+    let (one, two) = tokio::join!(f.call(Some(&retry)), f.call(Some(&retry)));
+    assert!(matches!((one.status, two.status), (200, 409) | (409, 200)));
+    assert_eq!(replay().await, [1, 0, 1]);
+    println!("PERIOD provider refused, concurrent owner retry 200/409, immediate +0");
+    advance(605).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while replay().await[0] != 3 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let filled = replay().await;
+    println!("PERIOD backfilled {filled:?}");
+    assert_eq!(filled, [3, 2, 3]);
+    let before = f.source.lock().unwrap().lists;
+    advance(605).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while f.source.lock().unwrap().lists < before + 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.source.lock().unwrap().lists, before + 2);
+    assert_eq!(replay().await, filled);
+    println!("PERIOD second pass +0 records, +0 range calls");
+    let changed = set("switch").await;
+    assert!(bind(&f, "alpha", changed, true).await);
+    f.source.lock().unwrap().account = "different-period@example.test";
+    wait(changed).await;
+    let counts = summary(changed).await;
+    println!("PERIOD wrong account {counts:?}");
+    assert_eq!(counts, [0; 4]);
 }

@@ -276,3 +276,75 @@ async fn a_background_summary_counts_only_for_the_goal_it_summarizes() {
     assert_eq!(result["cost"], json!(0.14));
     assert_eq!(receipt(&db, other)["tokens"], Value::Null);
 }
+
+#[tokio::test]
+async fn reassignment_during_receipts_keeps_other_goals_and_their_own_costs() {
+    let db = db_init("receipt_move", &["alpha", "beta", "gamma"]);
+    let s = store(&db, 3).await;
+    let stable = open_goal(&s, "alpha", "unchanged", None).await;
+    let moved = open_goal(&s, "beta", "moving", None).await;
+    let peer = open_goal(&s, "beta", "also unchanged", None).await;
+    let mut o = owner(&db).await;
+    let call = "WITH t AS (INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort,ended_at)
+        SELECT gen_random_uuid(),agent,conversation_id,'complete','test','medium',now() FROM goals.goals WHERE goal_id=$1 RETURNING agent_id,turn_id)
+        INSERT INTO public.model_calls(agent_id,purpose,turn_id,model,usage,started_at,duration_ms,failed)
+        SELECT agent_id,'goal_turn',turn_id,'test',jsonb_build_object('total_tokens',$2::int,'cost',$2::int),now(),1,false FROM t";
+    for (goal, cost) in [(stable, 11), (moved, 22), (peer, 33)] {
+        assert_eq!(o.execute(call, &[&goal.0, &cost]).await.unwrap(), 1);
+    }
+    let model = Magpie::start(vec![]);
+    let core = Core::start(&db, &model);
+    let tx = o.transaction().await.unwrap();
+    tx.batch_execute("LOCK TABLE public.model_calls IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    // The first group waits on the cost table while the second group's keeper changes.
+    let change = async {
+        let waiting = "SELECT EXISTS(SELECT FROM pg_locks
+            WHERE relation = 'public.model_calls'::regclass AND NOT granted
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !tx.query_one(waiting, &[]).await.unwrap().get::<_, bool>(0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let reassign = "WITH c AS (
+            INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'gamma', 'goal', 'Test') RETURNING conversation_id)
+            UPDATE goals.goals SET agent = 'gamma', conversation_id = c.conversation_id
+            FROM c WHERE goal_id = $1";
+        assert_eq!(tx.execute(reassign, &[&moved.0]).await.unwrap(), 1);
+        assert_eq!(tx.execute(call, &[&moved.0, &44i32]).await.unwrap(), 1);
+        tx.commit().await.unwrap();
+    };
+    let path = "/goals/items?kind=goal";
+    let (first, ()) = tokio::join!(api_get(&core, path), change);
+    for (response, after) in [(first, false), (api_get(&core, path).await, true)] {
+        assert_eq!(response.status(), 200);
+        let list: Value = response.json().await.unwrap();
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        let item = |g: GoalId| {
+            items
+                .iter()
+                .find(|row| row["id"] == g.0.to_string())
+                .unwrap()
+        };
+        for (g, cost) in [(stable, 11), (peer, 33)] {
+            assert_eq!(
+                item(g)["goal"]["receipt"]["cost"].as_f64(),
+                Some(f64::from(cost))
+            );
+        }
+        let target = item(moved);
+        if after {
+            assert_eq!(target["agent"], "gamma");
+            assert_eq!(target["goal"]["receipt"]["cost"].as_f64(), Some(44.0));
+        } else {
+            assert_eq!(target["agent"], "beta");
+            assert!(target["goal"].get("receipt").is_none());
+        }
+    }
+}

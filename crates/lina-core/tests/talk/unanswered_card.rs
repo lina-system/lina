@@ -93,12 +93,14 @@ async fn unanswered_cards_and_clarify_flows() {
         );
     }
     {
-        let a = json!({"question": "Pay the deposit?", "recommend": "Pay it", "judgement": true});
+        let why = "The hall holds the date only with it.\nIf it does not, the deposit is lost.";
+        let a = json!({"question": "Pay the deposit?", "judgement": true, "reason": why});
         let (_db, _m, core) = start_alpha(
             "unanswered_card_judgement",
             rs! { call1("call_clarify", "clarify", a), says("I asked.") },
         );
-        assert!(left_unanswered(&core).await.1["todo"]["judgement"] == true);
+        let todo = &left_unanswered(&core).await.1["todo"];
+        assert!(todo["judgement"] == true && todo["reason"] == why, "{todo}");
     }
     // 2. Answering as_recommended answers the todo and opens a turn; typing something else lets it go ahead.
     {
@@ -509,7 +511,7 @@ async fn approval_cards_for_commands_and_secrets_mask_sensitive_data() {
         let (_db, _m, core) = core_with_vault(
             db,
             json!({"mail": {"password": PASSWORD}}),
-            rs! { call1("call_secret", "secrets", call_args), says("I asked.") },
+            rs! { rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), call1("call_secret", "secrets", call_args), says("I asked.") },
             &["--secrets", VAULT],
         );
         say_ok(&core, "Secret action.").await;

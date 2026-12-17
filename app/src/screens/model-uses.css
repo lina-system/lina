@@ -3,6 +3,8 @@
   display: grid;
   grid-template-columns: 8em minmax(0, 1fr) 7em;
   align-items: center;
+  /* WebKit draws a desktop select at its own height, so the row holds the settings floor itself. */
+  min-height: var(--row-tall);
   padding: calc(var(--gap) / 2) var(--gap);
   gap: calc(var(--gap) / 2);
 }
@@ -11,6 +13,7 @@
   min-height: var(--touch-min);
   padding-inline: calc(var(--gap) / 2);
   font: inherit;
+  font-size: var(--text-field);
   text-overflow: ellipsis;
   background: var(--bg);
   color: var(--label);

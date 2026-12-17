@@ -36,6 +36,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/automations/{id}/mail-count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** @description An owner device requests one mail count per scheduled period for the current routine revision. The server verifies the mailbox with a read. */
+        put: operations["declareMailCount"];
+        post?: never;
+        /** @description Stop counting and filling missed periods for the bound mailbox. The routine remains scheduled. */
+        delete: operations["releaseMailCount"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/automations/{id}/pause": {
         parameters: {
             query?: never;
@@ -91,7 +109,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description An owner device can check the enabled mail reader without starting a read. An empty pass cannot establish that a period contained no messages. */
+        /** @description An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages. */
         get: operations["getChannelCoverage"];
         put?: never;
         post?: never;
@@ -695,6 +713,8 @@ export interface components {
             kind: "routine" | "monitor";
             name: string;
             next_run: number | null;
+            /** Format: int64 */
+            revision: number;
             /** @enum {string} */
             state: "on" | "off";
             /** @description Cron and time zone for a routine, or the condition checked by a monitor. */
@@ -747,6 +767,32 @@ export interface components {
             version: number;
             zone: string;
         };
+        CalendarCoverage: {
+            /** @description Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number;
+                before: number;
+                /** @enum {string} */
+                kind: "unknown_history";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /**
+             * @description A failed read can retain the previous verified progress for the same calendar.
+             * @enum {string}
+             */
+            status: "read" | "failed";
+        };
+        CalendarReader: {
+            /** @description Explicit calendar ID. The primary alias can change after sign-in. */
+            account: string;
+            field?: string;
+            item: string;
+        };
         Change: {
             from: unknown;
             path: string;
@@ -779,6 +825,7 @@ export interface components {
         };
         ChannelCoverage: {
             channels: {
+                calendar?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["CalendarCoverage"];
                 mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
             };
         };
@@ -1064,6 +1111,11 @@ export interface components {
                 domain: string;
                 keywords: string[];
             }[];
+        };
+        MailCountDeclaration: {
+            account: string;
+            /** Format: int64 */
+            revision: number;
         };
         MailCoverage: {
             /** @description Upper bound of the last completed mailbox scan in Unix seconds. */
@@ -1408,6 +1460,7 @@ export interface components {
                 threshold_micro_usd: number;
             };
             channel_readers?: {
+                calendar?: components["schemas"]["CalendarReader"];
                 discord?: components["schemas"]["DiscordReader"];
                 mail?: components["schemas"]["MailReader"];
                 slack?: components["schemas"]["ChannelReader"];
@@ -1725,6 +1778,66 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+        };
+    };
+    declareMailCount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailCountDeclaration"];
+            };
+        };
+        responses: {
+            /** @description The current binding is active. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    releaseMailCount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailCountDeclaration"];
+            };
+        };
+        responses: {
+            /** @description The specified declaration has been released. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
         };
     };
     pauseAutomation: {

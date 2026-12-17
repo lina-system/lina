@@ -28,13 +28,13 @@ use crate::{
     goals::{
         self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
         NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
-        TaskNeeds, TodoId, TodosChecked, drive,
+        TaskNeeds, TodoId, TodosChecked, Undone, drive,
         handoff::{self, Handed},
         node_tools,
     },
     permissions::ask::{
         grant,
-        todo::{APPROVE, KEEP, Key, Kind, Setting},
+        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -107,6 +107,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
+        .route("/goals/items/{id}/undo", post(undo))
         .route("/goals/items/{id}/take-over", post(take_over))
         .route("/goals/items/{id}/hand-back", post(hand_back))
         .route("/runs/{run}/activity", get(activity))
@@ -257,8 +258,9 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         hold: app.hold,
         desk: app.services.forge.is_some(),
     };
+    let contacts = app.reports.lock().await.timestamps();
     let mut items = app
-        .shared(async |tx| goals::items(tx, &filter).await)
+        .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
     for_the_person(&app, &mut items).await?;
     super::receipt::attach(&app.services.store, &mut items)
@@ -270,10 +272,17 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let id_str = id.to_string();
+    let contacts = app.reports.lock().await.timestamps();
     let mut item = app
         .shared(async |tx| {
-            let found =
-                goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await?;
+            let found = goals::item_for_board(
+                tx,
+                id,
+                app.hold,
+                app.services.forge.is_some(),
+                Some(&contacts),
+            )
+            .await?;
             if found.is_some() {
                 crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
                 crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
@@ -679,6 +688,33 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     Ok(Json(item))
 }
 
+/// Undoes the person's own done mark on a goal within ten minutes of it (lina#54).
+async fn undo(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let mut item = app
+        .shared(async |tx| {
+            Ok(match goals::goal_undo_done(tx, GoalId(id)).await? {
+                Undone::Open => Ok(load_item(tx, id, app.hold).await?),
+                Undone::Unknown => Err(unknown("goal")),
+                Undone::NotTheirs => Err(Refusal::conflict(
+                    "not_undoable",
+                    "the goal's last end is not the owner's done mark",
+                )),
+                Undone::WentOn => Err(Refusal::conflict(
+                    "not_undoable",
+                    "its result already went on: a goal follows it, or it was handed back to the goal it is a part of",
+                )),
+                Undone::Expired => Err(Refusal::conflict(
+                    "undo_expired",
+                    "more than 10 minutes have passed since it was marked done",
+                )),
+            })
+        })
+        .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
 /// The person takes a code task's branch to work on it on their own Mac, or hands it back (lina#600).
 /// `handed` is the commit a hand-back says the person pushed their branch at; `None` takes the branch over.
 async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item> {
@@ -855,6 +891,98 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+const SAVED: &str = "The MCP registration was saved. The owner still needs to sign in.";
+const CLOSE_RESULT: &str = "UPDATE permissions.mcp_results SET pending=false WHERE registration_id=$1 AND pending RETURNING answer_id,client";
+
+// A completed or stale delivery must never be reconstructed from missing conversation history.
+async fn deliver_registration(
+    tx: &Transaction<'_>,
+    app: &App,
+    keeper: &AgentId,
+    card: Uuid,
+) -> Result<Option<chat::Turn>, StoreError> {
+    let Some(pending) = tx.query_opt(CLOSE_RESULT, &[&card]).await? else {
+        return Ok(None);
+    };
+    let answer: i64 = pending.get(0);
+    let Some(client) = Client::parse(pending.get(1)) else {
+        return Ok(None);
+    };
+    let sql="SELECT d.conversation_id, d.evidence, w.approval->'data'
+        FROM permissions.decisions d
+        JOIN permissions.mcp_registrations r ON r.registration_id=$1 AND r.agent_id=d.agent_id AND r.revoked_at IS NULL
+        JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
+        JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
+        JOIN talk.conversations c ON c.conversation_id=d.conversation_id AND c.agent_id=d.agent_id
+        WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
+          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
+          AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
+          AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
+          AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
+          AND w.approval#>>'{data,url}'=r.url AND w.approval#>'{data,oauth}'=r.oauth
+          AND (c.kind='app' OR (c.kind='goal' AND EXISTS (SELECT FROM goals.goals g WHERE g.conversation_id=c.conversation_id AND g.agent=d.agent_id)))
+          AND EXISTS (SELECT FROM talk.messages m WHERE m.session_id=d.conversation_id::text AND m.source='core'
+            AND m.native#>>'{ref,kind}'='item' AND m.native#>>'{ref,id}'=$1::uuid::text AND m.native->'asked_in'=d.evidence->'request_turn')";
+    let Some(origin) = tx
+        .query_opt(sql, &[&card, &answer, &keeper.as_str()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let evidence: Value = origin.get(1);
+    let data: Value = origin.get(2);
+    let by = &evidence["by"];
+    let (Some(login), Some(device)) = (by["principal"].as_str(), by["device"].as_str()) else {
+        return Ok(None);
+    };
+    if !app.owner.admits(login, device)
+        || evidence["version"]
+            != crate::permissions::ask::todo::content_version("mcp_connection", &data)
+    {
+        return Ok(None);
+    }
+    let Some(row) = chat::agent(tx, keeper).await? else {
+        return Ok(None);
+    };
+    let input = Input::from_words(
+        client,
+        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
+    );
+    let native = json!({"answers":card,"approval_answer_id":answer});
+    queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
+        .await
+        .map(Some)
+}
+
+pub(super) async fn recover_registrations(app: &Arc<App>) {
+    let store = &app.services.store;
+    let pending=store.shared(async |tx|Ok(tx.query("SELECT p.registration_id,d.agent_id FROM permissions.mcp_results p
+        JOIN permissions.decisions d ON d.decision_id=p.answer_id AND d.evidence->>'card'=p.registration_id::text
+        WHERE p.pending AND d.kind='approval_answer' AND d.choice='approve' ORDER BY p.answer_id",&[]).await?)).await;
+    let rows = match pending {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::store::report(&error);
+            return;
+        }
+    };
+    let mut waiting = app.waiting.lock().await;
+    for row in rows {
+        let keeper = AgentId::new(row.get::<_, String>(1));
+        match store
+            .scoped(&keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                deliver_registration(tx, app, &keeper, row.get(0)).await
+            })
+            .await
+        {
+            Ok(Some(turn)) => talk::push_quiet(app, &mut waiting, turn),
+            Ok(None) => {}
+            Err(error) => crate::store::report(&error),
+        }
+    }
+}
+
 async fn queue_answer(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -940,29 +1068,41 @@ async fn answer_todo(
                 {
                     continue;
                 }
-                let native = Some(json!({"answers": ended.0}));
+                let mut reply = json!({"answers": ended.0});
                 if let (
                     true,
                     Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
-                    Answer::Option(APPROVE),
+                    Answer::Option(choice @ (APPROVE | REJECT)),
                 ) = (ended == todo, &key, answer)
                 {
-                    if let Some(p) = &proposal {
-                        let data: Value = p.get(0);
-                        if *content_version != crate::permissions::ask::todo::content_version("mcp_connection", &data) {
-                            return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
-                        }
-                        registration = Some((data, *conversation, native, told.answer));
+                    let connection = proposal.as_ref().filter(|_| choice == APPROVE).map(|p| p.get::<_, Value>(0));
+                    if let Some(data) = &connection
+                        && *content_version != crate::permissions::ask::todo::content_version("mcp_connection", data)
+                    {
+                        return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
+                    }
+                    let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
+                    let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
+                    let id = grant::record(tx, *conversation, choice, json!({
+                        "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
+                        "method": "button", "request_turn": request_turn, "forget": forget
+                    })).await?;
+                    reply["approval_answer_id"] = json!(id);
+                    if let Some(data) = connection {
+                        registration = Some((data, *conversation, Some(reply), told.answer, id));
                         continue;
                     }
-                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    if choice == APPROVE {
+                        grant::grant(tx, keeper, *conversation, content_version, &told.what, Some(id)).await?;
+                    }
                 }
+                let native = Some(reply);
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
                     && let Some(act) = grant::act_of(tx, *conversation, content_version).await?
                     && act.approves(&told.answer)
                 {
-                    grant::grant(tx, keeper, *conversation, &act.key, &act.what).await?;
+                    grant::grant(tx, keeper, *conversation, &act.key, &act.what, None).await?;
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
@@ -998,17 +1138,35 @@ async fn answer_todo(
             Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
-    let installed = if let Some((data, conversation, native, said)) = registration {
-        let result = super::oauth::install(app, keeper, todo.0, data).await;
-        let status = if result.is_ok() {
-            "The MCP registration was saved. The owner still needs to sign in."
-        } else {
-            "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying."
+    let installed = if let Some((data, conversation, native, said, answer_id)) = registration {
+        let result = super::oauth::install(app, keeper, todo.0, answer_id, client, data).await;
+        use crate::services::mcp::Installation;
+        let saved = matches!(result, Ok(Installation::Saved));
+        let (status, result) = match result {
+            Ok(Installation::Saved) => (SAVED, Ok(())),
+            Ok(Installation::Unconfirmed) => {
+                let message = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
+                (
+                    message,
+                    Err(Refusal::conflict("connection_unconfirmed", message)),
+                )
+            }
+            Err(error) => (
+                "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying.",
+                Err(error),
+            ),
         };
         let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
         let input = Input::from_words(client, &words);
         if let Some(turn) = app
             .scoped(keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                if saved {
+                    return deliver_registration(tx, app, keeper, todo.0).await;
+                }
+                if matches!(&result, Err(error) if error.code == "connection_unconfirmed") {
+                    tx.execute(CLOSE_RESULT, &[&todo.0]).await?;
+                }
                 let Some(row) = chat::agent(tx, keeper).await? else {
                     return Ok(None);
                 };

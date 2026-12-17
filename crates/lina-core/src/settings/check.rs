@@ -11,6 +11,7 @@ enum Shape {
     Whole(Option<i64>),
     Text,
     Filled,
+    CalendarId,
     Http,
     Word(&'static [&'static str]),
     Last,
@@ -96,6 +97,11 @@ const CHANNEL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,
     "field" => Shape::Filled,
 ]);
+const CALENDAR_READER: Object = obj!(true, ["item", "account"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "account" => Shape::CalendarId,
+]);
 const DISCORD_READER: Object = obj!(true, ["item", "account"], [
     "item" => Shape::Filled,
     "field" => Shape::Filled,
@@ -107,6 +113,7 @@ const MAIL_READER: Object = obj!(true, ["item"], [
     "shared_mailboxes" => Shape::List(&Shape::Filled, Some(128)),
 ]);
 const CHANNEL_READERS: Object = obj!(true, [], [
+    "calendar" => Shape::Fields(&CALENDAR_READER),
     "discord" => Shape::Fields(&DISCORD_READER),
     "mail" => Shape::Fields(&MAIL_READER),
     "slack" => Shape::Fields(&CHANNEL_READER),
@@ -181,6 +188,7 @@ impl Shape {
             Shape::Filled => value
                 .as_str()
                 .is_some_and(|t| t.chars().any(|c| !c.is_whitespace())),
+            Shape::CalendarId => value.as_str().is_some_and(super::is_calendar_id),
             Shape::Http => value.as_str().is_some_and(http_url),
             Shape::Word(words) => value.as_str().is_some_and(|t| words.contains(&t)),
             Shape::Last => value.is_boolean() || value.is_i64() || value.is_u64(),
@@ -197,6 +205,7 @@ impl Shape {
             Shape::Whole(None) => "must be a whole number".to_owned(),
             Shape::Text => "must be a text".to_owned(),
             Shape::Filled => "must be a text that is not blank".to_owned(),
+            Shape::CalendarId => "must be an explicit calendar ID".to_owned(),
             Shape::Http => "must be an http:// or https:// URL with a host".to_owned(),
             Shape::Word(words) => format!("must be one of {}", words.join(", ")),
             Shape::Last => "must be true, false or a whole number".to_owned(),

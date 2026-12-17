@@ -19,7 +19,10 @@ pub(crate) const PLAIN: &str = "  Plan the week.\n\n한국어도 그대로, let 
 pub(crate) fn plain_request(body: &Value) -> Value {
     let day = Regex::new(r"\d{4}-\d{2}-\d{2}").unwrap();
     let clock = Regex::new(r"\d{2}:\d{2}").unwrap();
-    let weekday = Regex::new(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(day|sday|nesday|urday)?\b").unwrap();
+    let weekday = Regex::new(
+        r"\b(Mon(day)?|Tue(sday)?|Wed(nesday)?|Thu(rsday)?|Fri(day)?|Sat(urday)?|Sun(day)?)\b",
+    )
+    .unwrap();
     let roles: Vec<&str> = body["messages"]
         .as_array()
         .unwrap()
@@ -542,7 +545,7 @@ async fn a_message_in_a_goals_conversation_keeps_its_client() {
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "how": "proceed"}),
     );
     let replies = rs! { ("app", open), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, replies);
@@ -921,7 +924,7 @@ async fn a_message_in_a_goals_conversation_gives_the_model_its_forwarded_text_as
     let open = call1(
         "open",
         "goal_open",
-        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey."}),
+        json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "how": "proceed"}),
     );
     let replies = rs! { ("app", open), ("app", says("Opened.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, replies);

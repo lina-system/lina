@@ -29,6 +29,8 @@ use super::{
     plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
 
+#[path = "calendar_coverage.rs"]
+mod calendar_coverage;
 #[path = "channel_coverage.rs"]
 mod channel_coverage;
 #[path = "mail_recovery.rs"]
@@ -532,6 +534,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
+        "goals" "POST /goals/items/{id}/undo" => to(format!("/goals/items/{p}/undo")), to(format!("/goals/items/{g}/undo"));
         "goals" "POST /goals/items/check" => with("/goals/items/check", json!({"items": [lease.0]})), with("/goals/items/check", json!({"items": [z]}));
         "goals" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
         "goals" "POST /goals/items/{id}/take-over" => to(format!("/goals/items/{code}/take-over")), to(format!("/goals/items/{plain}/take-over"));
@@ -616,6 +619,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .map(|(f, o, _)| ((*f).to_owned(), (*o).to_owned())),
     );
     named.extend(mail_recovery::OPERATIONS.map(|(file, op)| (file.to_owned(), op.to_owned())));
+    named.extend(mail_recovery::COUNT_OPERATIONS.map(|op| ("platform".to_owned(), op.to_owned())));
     let unique: BTreeSet<_> = named.iter().cloned().collect();
     let mut answers = Vec::new();
     seq! {

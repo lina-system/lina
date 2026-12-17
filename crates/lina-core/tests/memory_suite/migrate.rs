@@ -458,6 +458,32 @@ async fn the_withdrawn_migration_leaves_the_decision_rows_a_store_holds_as_they_
 }
 
 #[tokio::test]
+async fn approval_answers_preserve_existing_grants_and_decision_access() {
+    let (store, c) = store_below(&number_of("_approval_answers.sql")).await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary)
+            SELECT agent_id, conversation_id, 'old', 'original' FROM talk.conversations WHERE agent_id='alpha';
+        INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('alpha','refused','fixture','refused')" };
+    let snapshot = "SELECT jsonb_build_array(
+        (SELECT to_jsonb(g)-'answer_id'-'revoked_at' FROM permissions.call_grants g WHERE content_version='old'),
+        (SELECT to_jsonb(d) FROM permissions.standing_decisions d WHERE what='fixture'),
+        (SELECT jsonb_agg(jsonb_build_array(relname,relacl,relrowsecurity,reloptions) ORDER BY relname)
+         FROM pg_class WHERE relnamespace='permissions'::regnamespace
+           AND relname IN ('decisions','standing_decisions','call_grants')))";
+    let before: Value = q1! { c, snapshot };
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: Value = q1! { c, snapshot };
+        assert_eq!(after, before);
+        let unbound: bool = q1! { c, "SELECT answer_id IS NULL AND revoked_at IS NULL FROM permissions.call_grants WHERE content_version='old'" };
+        assert!(unbound);
+    }
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
@@ -877,6 +903,11 @@ async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_p
     let cmp = &read_json(&compared)["compared"];
     eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
 
+    let keepers: Vec<(String, bool)> = rows! { c, "SELECT g.agent, s.scope IS NOT NULL AND r.recipient_turn IS NULL
+        FROM goals.goals g LEFT JOIN goals.transfer_scopes s USING(goal_id)
+        LEFT JOIN goals.handoff_receipts r USING(goal_id) WHERE g.title='Chairs'"
+    => |r| (r.get(0), r.get(1)) };
+    eq! { keepers, [("alpha".to_owned(), true)] };
     let tasks: Vec<(String, String, String, String)> = rows! { c, "SELECT title, state, proof::text, outward::text FROM goals.tasks ORDER BY n"
     => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
     let task = |title: &str, state: &str| {
@@ -1061,8 +1092,8 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
         FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
             'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
     // Later migrations add columns of their own, null on these rows.
-    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' ORDER BY call_id)
-        FROM public.model_calls c";
+    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' - 'response_model'
+        - 'failure' - 'status' ORDER BY call_id) FROM public.model_calls c";
     let before: Value = q1! { c, rows };
     eq! { before.as_array().unwrap().len(), 15 };
     store.migrate("lina");
@@ -1091,7 +1122,10 @@ async fn the_cache_evidence_migration_keeps_every_call_and_only_conversation_row
         SELECT p, CASE WHEN p IN ('turn', 'goal_turn', 'subagent') THEN gen_random_uuid() END, 'test-model',
             '{"total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 3}}', now(), 10, false
         FROM unnest(ARRAY['turn', 'goal_turn', 'subagent', 'summary', 'judge']) p"# };
-    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    // Later migrations add columns of their own, null on these rows.
+    let rows =
+        "SELECT jsonb_agg(to_jsonb(c) - 'response_model' - 'failure' - 'status' ORDER BY call_id)
+        FROM public.model_calls c";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -1288,4 +1322,88 @@ async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_
     let events: Vec<String> =
         rows! { c, "SELECT id FROM public.events WHERE id <> 'before'" => |r| r.get(0) };
     eq! { events, ["00000000-0000-0000-0000-000000000f01"] };
+}
+
+#[tokio::test]
+async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_takes_a_kind() {
+    let (store, c) = store_below(&number_of("_model_call_attempts.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls (purpose, turn_id, model, started_at, duration_ms, failed, run_id, request_id)
+        SELECT p, CASE WHEN p = 'turn' THEN gen_random_uuid() END, 'test-model', now(), 10, p = 'worker',
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END, CASE WHEN p = 'worker' THEN gen_random_uuid() END
+        FROM unnest(ARRAY['turn', 'worker', 'summary', 'judge']) p"# };
+    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    let kept: Vec<Value> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut row = row.as_object().unwrap().clone();
+            let added = ["response_model", "failure", "status"].map(|k| row.remove(k));
+            eq! { added, [Some(Value::Null), Some(Value::Null), Some(Value::Null)] };
+            Value::Object(row)
+        })
+        .collect();
+    eq! { Value::Array(kept), before };
+
+    let insert = "INSERT INTO public.model_calls (purpose, model, started_at, duration_ms, failed, run_id, request_id,
+            response_model, failure, status)
+        VALUES ('worker', 'test-model', now(), 10, $1, $2, $3, $4, $5, $6)";
+    let run = Some(Uuid::new_v4());
+    let none: Option<Uuid> = None;
+    let good = [
+        (false, Some("test-model-2026"), None, None),
+        (true, None, Some("transient"), Some(529_i16)),
+        (true, None, Some("unknown"), None),
+    ];
+    for (failed, model, kind, status) in good {
+        let request = Some(Uuid::new_v4());
+        eq! { c.execute(insert, &[&failed, &run, &request, &model, &kind, &status]).await.unwrap(), 1 };
+    }
+    for (failed, run, model, kind, status) in [
+        (false, run, None, Some("transient"), None),
+        (true, run, None, Some("cheaper"), None),
+        (false, run, None, None, Some(529_i16)),
+        (true, run, None, Some("transient"), Some(42)),
+        (false, run, Some(""), None, None),
+        (true, none, None, Some("transient"), None),
+    ] {
+        let request = run.map(|_| Uuid::new_v4());
+        let error = c
+            .execute(insert, &[&failed, &run, &request, &model, &kind, &status])
+            .await
+            .unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_attempt_check") };
+    }
+}
+
+#[tokio::test]
+async fn the_wider_vectors_migration_keeps_every_stored_vector_and_goes_on_serving_it() {
+    let (store, c) = store_below(&number_of("_embeddings_2048.sql")).await;
+    batch! { c, &format!("INSERT INTO talk.messages (uid, source, agent_id, scope, role, content, content_sha256)
+            VALUES ('a:peach', 'agent', 'a', 'agent', 'user', 'a peach', 'x');
+        INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+            SELECT 'msg', message_id, 'a', 'm', 1024, {VECTOR} FROM talk.messages;
+        INSERT INTO memory.embedding_model (model) VALUES ('m')") };
+    let rows = "SELECT (SELECT md5(string_agg(m::text, '')) FROM talk.messages AS m) || (SELECT md5(string_agg(e::text, '')) FROM memory.embeddings AS e)";
+    let before: String = q1! { c, rows };
+    store.migrate("lina");
+    let after: String = q1! { c, rows };
+    eq! { after, before };
+    let serving: (String, Option<String>) = {
+        let row = c
+            .query_one("SELECT model, model_2048 FROM memory.embedding_model", &[])
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq! { serving, ("m".to_owned(), None) };
+    batch! { c, "SET lina.agent_id = 'a'" };
+    let found: Vec<String> =
+        rows! { c, &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {VECTOR}, 'm', 5)") };
+    eq! { found, ["msg:a:peach"] };
 }

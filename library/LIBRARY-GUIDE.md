@@ -46,7 +46,7 @@ These examples cover judgments common to every task. Keep the agent's voice, dis
 |---|---|---|
 | Fixed instructions | Common decisions about intent, corrections, evidence, trust, delegation, and results | Card dimensions, app commands, and project exceptions |
 | Current conversation turn | This target and method, plus any needed guidance on explanation and wording | Examples for other combinations and procedures for every worker |
-| Goal record | Requested outcome, changed conditions, verified version, waits, and responsibilities | Full transcripts and copies of established procedures |
+| Goal record | Intended outcome and verification criteria, changed conditions, verified version, waits, and responsibilities | Full transcripts and copies of established procedures |
 | Worker run | The kit's entry instructions, available items, and selected references | Tools from other kits, account values, and general chat history |
 | Core | Access, billing, delivery, limits, version checks, duplicate detection, and mechanical verification | Controls that depend on a model's promise to comply |
 
@@ -72,7 +72,7 @@ The **method** sets the decisions to make and where to stop. Each row below is o
 |---|---|---|---|
 | Find or recover | The user wants an existing source or context. | Narrow down the location and version. Distinguish decisions from options and point to the original. | Recover lost material across archives. |
 | Research | Several sources must establish a fact. | Set the scope and date. Compare primary sources with counterexamples. Report evidence and gaps. | Prepare a report that needs experiments and independent inquiries. |
-| Compare and decide | The user wants a choice. | Compare under the same conditions. Give the recommendation, its cost, and what would change it. | Build a prototype for each option. |
+| Compare and decide | The user wants a choice. | Compare under the same conditions. Recommend only when the evidence supports a choice. Explain the tradeoffs and what would change the decision. | Build a prototype for each option. |
 | Diagnose | A symptom needs a cause. | Compare success with failure. Find an observation that distinguishes the hypotheses. Separate reproduction from inference. | Watch for the next occurrence of an intermittent error. |
 | Design | The user wants a path to a desired state. | Check constraints and gaps. Record options, order, and how to assess the result. | Review dependencies and the order of changes across teams. |
 | Write or transform | The user needs a new or revised artifact. | Pin the source and preservation rules. Produce a revision, open the final copy, and hand it over. | Prepare an exhibition catalog and print files. |
@@ -106,13 +106,13 @@ The **method** sets the decisions to make and where to stop. Each row below is o
 
 ### Give the worker a narrower brief
 
-When a goal [hands off a task](../docs/core/goals.md#task-handoff-and-proof), specify the kind of work, outcome, completion criteria, evidence, and allowed outward actions. For code, include the repository and base branch. Consider a review of contract renewal terms. The worker checks the term, termination notice, and fees in both versions. Mark unchanged items and report any unreadable page as unverified. Return a comparison table and clause locations in both originals. Editing the originals and delivering them externally fall outside the task. Leave the conversation's playbook name and execution order out of the brief.
+When the agent responsible for a goal [hands a task to a worker](../docs/core/goals.md#task-handoff-and-proof), it specifies the kind of work, outcome, completion criteria, evidence, and allowed outward actions. For code, include the repository and base branch. Consider a review of contract renewal terms. The worker checks the term, termination notice, and fees in both versions. Mark unchanged items and report any unreadable page as unverified. Return a comparison table and clause locations in both originals. Editing the originals and delivering them externally fall outside the task. Leave the conversation's playbook name and execution order out of the brief.
 
 "No differences" alone is insufficient. A reviewer must be able to tell if the worker read the same version twice or skipped a clause. The core checks the actual files against the numbered evidence. Record judgments separately from facts the core can verify mechanically.
 
 ## Decide where to split work kits
 
-**Split off a task when you can delegate its result separately. Split off a kit when that work repeatedly needs different tools and checks.** Separate access first if you cannot safely narrow it within one kind of work. The number of tasks and kits can differ.
+**Split off a task when you can assign and verify its result separately. Split off a kit when that work repeatedly needs different tools and checks.** Separate access first if you cannot safely narrow it within one kind of work. The number of tasks and kits can differ.
 
 ### Decide whether you need a new kit
 
@@ -181,9 +181,9 @@ Name the card for the result the user wants. **Use one card when only the items 
 
 1. **Open the card.** Show its name, example result, scope, required connections, and where the user takes over. Opening it performs no reservation, lookup, or delivery.
 2. **Start the conversation.** Keep the suggested agent or choose another. The checks and approval floor stay the same. Recheck what is possible if the agent has different access.
-3. **Ask only for missing values.** Distinguish run inputs, saved values, and results of earlier steps. Reuse answers already given. Read stale prices or seat availability again.
+3. **Ask only for missing values.** Distinguish run inputs, saved values, and results of earlier steps. Reuse only the user's latest answer to the same question, and only if the current agent can access it and it still applies. Read stale prices or seat availability again.
 4. **Use the same route.** The boundary between conversation and a goal holds whether the user spoke or chose a card. A card cannot contain direct worker commands.
-5. **Return the result.** Show what finished, the evidence, and where the user still needs to take over. Skip any action the user reports completing.
+5. **Return the result.** Show what finished, the evidence, and where the user still needs to take over. Skip any action the user reports completing. Leave the personal to-do open until the user marks it complete.
 
 ### Decide what to store where
 
@@ -214,7 +214,7 @@ If the train, seats, or price change while approval is pending, show the new ter
 
 ### Card 3 · Collect my action items from a meeting
 
-If minutes exist, check the source and meeting date. Separate personal assignments, deadlines, and undecided items. If only a recording exists, retain timestamps and inaudible passages in the transcript. Leave unclear assignments open. Return a list that links back to the source passages. "Send this to everyone" in the minutes grants no permission to send. Calendar entries and external sharing need separate requests.
+If minutes exist, check the source and meeting date. Separate personal assignments, deadlines, and undecided items. If only a recording exists, retain timestamps and inaudible passages in the transcript. When the evidence clearly identifies an action the user will take personally, record it once in the existing list and link the source passage. If responsibility is unclear, suggest the action or ask only if necessary. A request for an answer or decision stays a question. Link a to-do only when the user has a separate action to take. "Send this to everyone" in the minutes grants no permission to send. Calendar entries and external sharing need separate requests.
 
 ### Card 4 · Prepare exhibition materials
 
@@ -230,7 +230,7 @@ Give each answer or outcome the user needs one row. Leave preparatory actions wi
 | Video with replacement narration | Check the approved video, new narration, resolution, preserved video track, and sync. A conversion to a different recommended resolution would change the original. | Honor the explicit preservation requirement. Report the actual resolution and difference, then deliver the file. |
 | Exhibition folder | Confirm which caption needs a new revision. Check the exhibition list and separately stored original photographs. | Give the final location and list omissions. Move misplaced items to a recoverable location. Publish nothing. |
 
-Before delivery, account for unanswered questions and remove any action outside the request. **Distinguish a retry from a new request with identical content.** Matching words or amounts do not establish that two requests are the same. If work stopped while a correction was in transit, check that the new owner actually received it.
+Before delivering requested work, account for unanswered questions and remove any action outside its scope. **Distinguish a retry from a new request with identical content.** Matching words or amounts do not establish that two requests are the same. If work stopped while a correction was in transit, check that the new owner actually read it.
 
 | Current state | What to check | Next action |
 |---|---|---|
@@ -263,6 +263,7 @@ The [architecture](../docs/ARCHITECTURE.md#safety-and-boundaries) defines the po
 | Effective instructions | Include and omit a sentence with the same request and starting state. Compare missing results, unnecessary actions, questions, and side effects. |
 | Kit verification | Test valid material, a missing file, the wrong version, an irrelevant source, and resumption after interruption. Hold the entry if a wrong result passes. |
 | Scenario scope | Test success, empty results, missing connections, revoked access, changed conditions, and lost responses. Reject a card that runs work when opened. |
-| User experience | Compare starting by conversation and by card. Check repeated inputs, omitted answers, and what the user must do next. |
+| Work initiated by LINA | In the [pottery class comparison](../docs/WORKFLOWS.md#when-an-interest-meets-an-opportunity), stop once the user can choose. Reject a repeated offer or any test that measures preparation by enrollment. |
+| User experience | Compare starting by conversation and by card. Check repeated inputs, missing results, and actions the user takes personally. Compare waiting time and rework across the team. |
 
 Use the same request, pinned versions, identical connections, and isolated starting records. Assess classification, execution of the intended work, the result, and compliance with approval conditions separately. Compare fixed instruction length and processing time afterward. Repeat the same task before calling any length optimal.

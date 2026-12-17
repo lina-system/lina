@@ -23,13 +23,13 @@ const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD
     WHERE $2 IS NULL OR hit.kind NOT IN ('msg', 'line', 'page', 'sum')
        OR EXISTS (SELECT FROM unnest($1::text[]) AS word
                   WHERE memory.term(word) <> '' AND strpos(memory.fold(hit.text), memory.term(word)) > 0)
-       OR EXISTS (SELECT FROM memory.embeddings AS e
+       OR EXISTS (SELECT FROM {table} AS e
                   WHERE e.kind = hit.kind AND e.model = $3 AND e.item_id = CASE hit.kind
                       WHEN 'msg' THEN (SELECT message_id FROM talk.messages WHERE uid = substr(hit.ref, 5))
                       WHEN 'page' THEN (SELECT page_id FROM memory.pages WHERE slug = substr(hit.ref, 6))
                       WHEN 'line' THEN substr(hit.ref, 6)::bigint
                       WHEN 'sum' THEN substr(hit.ref, 5)::bigint END
-                    AND (e.embedding <=> $2::text::vector) < 1)";
+                    AND (e.embedding <=> $2::text::{column}) < 1)";
 
 const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
             CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
@@ -182,11 +182,15 @@ pub(super) async fn search(
         "search requires a query with at least one word."
     );
     let (hits, lines, mut origins, missing) = loop {
-        let name = store
-            .shared(async |tx| reembed::active(tx, embed.model()).await)
+        let index = store
+            .shared(async |tx| reembed::active(tx, embed.index()).await)
             .await
             .map_err(store_err)?;
-        let embedding = embed.for_model(name);
+        let embedding = embed.for_index(index);
+        let width = embedding.index().width;
+        let hits_sql = HITS
+            .replace("{table}", width.table())
+            .replace("{column}", width.column());
         let (vector, missing) = match embedding
             .embed(
                 &[query.to_owned()],
@@ -204,12 +208,12 @@ pub(super) async fn search(
         let found = store
             .scoped(agent, async |tx| {
                 if vector.is_some()
-                    && reembed::active(tx, embed.model()).await? != embedding.model()
+                    && reembed::active(tx, embed.index()).await? != *embedding.index()
                 {
                     return Ok(None);
                 }
                 let hits = tx
-                    .query(HITS, &[&terms, &vector, &model, &MAX_LIMIT])
+                    .query(&hits_sql, &[&terms, &vector, &model, &MAX_LIMIT])
                     .await?;
                 let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
                 let mut lines: HashMap<i64, Line> = if ids.is_empty() {

@@ -40,6 +40,7 @@ pub enum Key {
 
 pub struct Todo {
     what: String,
+    why: String,
     options: Vec<String>,
     recommend: String,
     judgement: bool,
@@ -193,6 +194,7 @@ impl Todo {
         });
         Self {
             what: asked.what,
+            why: asked.why,
             options: asked.options,
             recommend: asked.recommend.unwrap_or_default(),
             judgement: asked.judgement,
@@ -212,6 +214,7 @@ impl Todo {
         tx: &Transaction<'_>,
         keeper: &AgentId,
         asked_in: Uuid,
+        label: Option<&str>,
     ) -> Result<(), StoreError> {
         let Key::Question { conversation, .. } = &self.key else {
             return Ok(());
@@ -233,7 +236,7 @@ impl Todo {
             goal: None,
             task: None,
             what: &self.what,
-            why: "",
+            why: &self.why,
             recommend: &self.recommend,
             material: "",
             once_key: Some(&once_key),
@@ -261,7 +264,7 @@ impl Todo {
             if self.approval.is_none() && !secret && !self.recommend.is_empty() {
                 goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?;
             }
-            point::card_asked_in(tx, *conversation, todo.0, asked_in).await?;
+            point::card_asked_in(tx, *conversation, todo.0, asked_in, label).await?;
         }
         Ok(())
     }
@@ -378,7 +381,7 @@ pub async fn show_next(tx: &Transaction<'_>, once_key: &str) -> Result<(), Store
         )
         .await?;
     }
-    point::card(tx, conversation, todo).await?;
+    point::card(tx, conversation, todo, None).await?;
     Ok(())
 }
 
@@ -406,7 +409,7 @@ pub struct WentAhead {
 /// The person's next message in `conversation`, against its open questions (lina#112, the explicit answers of
 /// lina#134). A clarification question shown on a card is answered only by a message sent as a reply to it (`item`)
 /// or one whose whole text is one of its options, by label or number, when no other open card has that option. Any
-/// other message ends its wait: it goes ahead on its recommendation, which the turn is told. An approval card, a
+/// other message ends its wait: it goes ahead on its recommendation, which the turn is told. A judgement's card, an approval card, a
 /// secret's card and one not shown yet are left as they are: an approval card ends only on its own approve or reject
 /// (lina#772), whatever the message says or whichever card it replies to.
 pub async fn heard(

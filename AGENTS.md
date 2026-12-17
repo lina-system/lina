@@ -4,6 +4,7 @@ Start with the [documentation map](docs/README.md) for the design rules and the 
 Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill for your change.
 
 - Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
+- [Review documentation changes offline](docs/development/docs-viewer.md)
 - PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
 - OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
 - Web app browser verification: `app/.agents/skills/verify-lina-app/SKILL.md`
@@ -29,8 +30,9 @@ Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill 
   name the boundary that fails with a repro on `dev`.
 - **Manifesto and architecture:** every change follows `docs/MANIFESTO.md` and `docs/ARCHITECTURE.md`.
   Keep `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE.ko.md` in sync, track
-  gaps as issues, and never write "not yet" in architecture docs. PR authors never add
-  `manifesto-approved` or `architecture-approved`; each requires the owner's explicit approval.
+  gaps as issues, and never write "not yet" in architecture docs. Only the owner can approve the
+  exact text. A designated delegate may [record that decision](docs/development/ci.md#protected-document-review)
+  and handle the PR, even from the submitting account. Never infer approval from authorship.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge

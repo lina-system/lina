@@ -1,0 +1,590 @@
+use super::*;
+use std::time::Duration;
+
+async fn send(node: &ScriptedRunner, run: RunId, body: &Value) -> reqwest::Response {
+    node.client
+        .post(format!("{}/runs/{}/end-report", node.base, run.0))
+        .bearer_auth(&node.token)
+        .header("x-lina-claim", body["claim"].as_str().unwrap())
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn durable_end_survives_lost_replies_expiry_and_restart() {
+    let mut h = Harness::with_args("receipts", &["--lease", "90"]).await;
+    let (_, token) = h.join("worker").await;
+    let (_, other) = h.join("other").await;
+    for checks in [false, true] {
+        let node = h.scripted(&token);
+        let (_, task, run) = h.queue_one("result", TaskOpts::default()).await;
+        let given = node.poll(1, &[]).await;
+        let marker = Uuid::new_v4().to_string();
+        let body = json!({"claim":given["run"]["claim"],"checks":checks,"cause":"future_cause","exit_code":0,"checkpoint":{"journal":marker}});
+        let digest = format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&body).unwrap())
+        );
+        let first = send(&node, run, &body).await;
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        assert_eq!(first.headers()["x-lina-end-digest"], digest);
+        let row = h
+            .shared(async |tx| {
+                Ok(tx
+                    .query_one(
+                        "SELECT state, payload, digest FROM goals.end_reports WHERE run_id=$1",
+                        &[&run.0],
+                    )
+                    .await?)
+            })
+            .await;
+        assert_eq!(row.get::<_, String>(0), "pending");
+        assert!(
+            !row.get::<_, Vec<u8>>(1)
+                .windows(marker.len())
+                .any(|w| w == marker.as_bytes())
+        );
+        assert_eq!(row.get::<_, String>(2), digest);
+        let mut changed = body.clone();
+        changed["exit_code"] = json!(5);
+        assert_eq!(
+            send(&node, run, &changed).await.status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            send(&h.scripted(&other), run, &body).await.status(),
+            StatusCode::CONFLICT
+        );
+        h.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET lease_until=now()-interval '2 days' WHERE run_id=$1",
+                &[&run.0],
+            )
+            .await?;
+            assert!(!goals::run_cancel_silent(tx, run, Duration::from_secs(1)).await?);
+            Ok(())
+        })
+        .await;
+        h.core.terminate();
+        h.core = Core::start(&h.db, &h.magpie);
+        let node = h.scripted(&token);
+        let (a, b) = tokio::join!(send(&node, run, &body), send(&node, run, &body));
+        for response in [a, b] {
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            assert_eq!(response.headers()["x-lina-end-digest"], digest);
+            assert_eq!(response.headers()["x-lina-end-outcome"], "unknown");
+        }
+        let state = run_info(&h.store, run).await;
+        assert_eq!(state.0, "unverified");
+        assert_eq!(state.1, "end report: outcome unknown");
+        assert!(state.3.is_none());
+        h.shared(async |tx| {
+            assert!(!goals::run_verdict(tx,run,&AgentId::new("alpha"),goals::Verdict::Accepted,"ok").await?);
+            assert_eq!(tx.query_one("SELECT count(*) FROM goals.runs WHERE task_id=$1",&[&task.0]).await?.get::<_,i64>(0),1);
+            assert_eq!(tx.query_one("SELECT count(*) FROM goals.end_reports WHERE run_id=$1 AND state='unknown' AND reason IS NOT NULL AND payload IS NOT NULL",&[&run.0]).await?.get::<_,i64>(0),1);
+            Ok(())
+        }).await;
+    }
+}
+
+#[tokio::test]
+async fn end_registration_separates_lease_recovery_from_explicit_stop() {
+    let h = Harness::with_args("receipt_cancel", &["--lease", "90"]).await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    for checks in [false, true] {
+        for stage in [true, false] {
+            let (_, task, run) = h.queue_one("cancel", TaskOpts::default()).await;
+            let given = node.poll(1, &[]).await;
+            let body =
+                json!({"claim":given["run"]["claim"],"checks":checks,"cause":"exit","exit_code":0});
+            if stage {
+                assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+            }
+            h.shared(async |tx| {
+                if stage {
+                    assert!(goals::run_cancel(tx, run).await?);
+                } else {
+                    tx.execute(
+                        "UPDATE goals.runs SET lease_until=now()-interval '2 days' WHERE run_id=$1",
+                        &[&run.0],
+                    )
+                    .await?;
+                    assert!(goals::run_cancel_silent(tx, run, Duration::from_secs(1)).await?);
+                    assert!(!goals::run_cancel_silent(tx, run, Duration::from_secs(1)).await?);
+                }
+                let rows = tx
+                    .query(
+                        "SELECT run_id FROM goals.runs WHERE task_id=$1 AND run_id<>$2",
+                        &[&task.0, &run.0],
+                    )
+                    .await?;
+                assert_eq!(rows.len(), usize::from(!stage));
+                Ok(())
+            })
+            .await;
+            assert_eq!(send(&node, run, &body).await.status(), StatusCode::CONFLICT);
+            assert_eq!(run_state(&h.store, run).await, "cancelled");
+            if !stage {
+                let next = node.poll(1, &[]).await;
+                let id: Uuid = serde_json::from_value(next["run"]["run"].clone()).unwrap();
+                h.shared(async |tx| goals::run_cancel(tx, RunId(id)).await)
+                    .await;
+            }
+        }
+    }
+}
+use sha2::Digest;
+
+#[tokio::test]
+async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
+    for (checks, stage, name) in [
+        (false, true, "plainstage"),
+        (true, true, "checkstage"),
+        (false, false, "plainfinal"),
+        (true, false, "checkfinal"),
+    ] {
+        let mut h = Harness::with_args(name, &["--lease", "90"]).await;
+        let (_, token) = h.join("test").await;
+        let gate = h.gate().await;
+        gate.open();
+        let lost = gate.lose_reply(if stage { "/end-report" } else { "/end" });
+        let brief = if checks {
+            "echo once >> work-count; printf 'test:\\n\\t@echo checked >> check-count\\n\\t@echo ok\\n' > Makefile; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md"
+        } else {
+            "echo once >> work-count"
+        };
+        let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":12,"stdout":"ok"}}"#;
+        let (_, task, run) = h
+            .queue_one(
+                "work",
+                TaskOpts {
+                    brief,
+                    done_when: if checks { condition } else { "done" },
+                    ..Default::default()
+                },
+            )
+            .await;
+        let root = h.dir("slot");
+        let mut runner = lina_node::Runner::start_at(&root, &gate.base, &token, 1, &h.bin, &[]);
+        tokio::time::timeout(Duration::from_secs(30), lost)
+            .await
+            .unwrap()
+            .unwrap();
+        runner.kill();
+        let before=h.shared(async |tx| Ok(tx.query_one("SELECT node_id,claim,digest,state,payload FROM goals.end_reports WHERE run_id=$1",&[&run.0]).await?)).await;
+        let claim = goals::resume::hash(before.get::<_, Uuid>(1).as_bytes());
+        let name_on_disk = format!("{}.{}.{claim}", run.0, task.0);
+        let dir = root.join("end-reports");
+        let pending = dir.join(&name_on_disk);
+        let key = goals::delivery::Key::open(&dir).unwrap();
+        let original = key
+            .read(&name_on_disk, &fs::read(&pending).unwrap())
+            .unwrap();
+        let digest = goals::resume::hash(&original);
+        let envelope: Value = serde_json::from_slice(&original).unwrap();
+        assert_eq!(envelope["checks"], checks);
+        assert!(before.get::<_, String>(2) == digest);
+        if stage {
+            assert_eq!(before.get::<_, String>(3), "pending");
+            let binding = format!(
+                "{}:{}:{}:{}",
+                run.0,
+                before.get::<_, Uuid>(0),
+                before.get::<_, Uuid>(1),
+                digest
+            );
+            let key = goals::delivery::Key::open(&h.core.home).unwrap();
+            assert!(key.read(&binding, before.get(4)).unwrap() == original);
+        } else {
+            assert_eq!(before.get::<_, String>(3), "recorded");
+        }
+        h.core.terminate();
+        h.core = Core::start(&h.db, &h.magpie);
+        let _runner = h.runner("slot", &token, 1, &[]);
+        eventually("receipt was not confirmed", async || {
+            (!pending.exists()).then_some(())
+        })
+        .await;
+        let work = h.task_dir("slot", task).join("work");
+        if checks {
+            eventually("check was not observed",async ||h.shared(async |tx| Ok(tx.query_opt("SELECT 1 FROM goals.run_checks WHERE run_id=$1 AND observation IS NOT NULL",&[&run.0]).await?.map(|_|()))).await).await;
+        }
+        assert_eq!(
+            fs::read_to_string(work.join("work-count")).unwrap(),
+            "once\n"
+        );
+        if checks {
+            assert_eq!(
+                fs::read_to_string(work.join("check-count")).unwrap(),
+                "checked\n"
+            );
+        } else {
+            assert!(!work.join("check-count").exists());
+        }
+        let counts=h.shared(async |tx| Ok(tx.query_one("SELECT (SELECT count(*) FROM goals.runs WHERE task_id=$1), (SELECT count(*) FROM goals.end_reports WHERE run_id=$2 AND digest=$3 AND state='recorded' AND payload IS NULL), (SELECT count(*) FROM goals.run_checks WHERE run_id=$2)",&[&task.0,&run.0,&digest]).await?)).await;
+        assert_eq!(
+            (
+                counts.get::<_, i64>(0),
+                counts.get::<_, i64>(1),
+                counts.get::<_, i64>(2)
+            ),
+            (1, 1, i64::from(checks))
+        );
+        println!(
+            "delivery checks={checks} stage_loss={stage} bytes_match=true runs=1 receipts=1 observations={} duplicates=0",
+            i64::from(checks)
+        );
+    }
+}
+
+#[tokio::test]
+async fn registered_sample_and_receipt_rollback_together() {
+    let h = Harness::with_args("delivery_sample", &["--lease", "90"]).await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (_, _, run) = h.queue_one("usage", TaskOpts::default()).await;
+    let claim = node.poll(1, &[]).await["run"]["claim"].clone();
+    let mut body = json!({"claim":claim,"cause":"exit","checks":false,"exit_code":0,"result":null,"head":null,"resources":{"class_key":"make test","peak_anon_mib":123,"cpu_secs":1.0,"wall_secs":4.25}});
+    let (owner, conn) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    owner
+        .batch_execute("REVOKE INSERT ON goals.end_reports FROM lina_app")
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&node, run, &body).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(
+        owner
+            .query_opt("SELECT 1 FROM goals.end_reports WHERE run_id=$1", &[&run.0])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    owner.batch_execute("GRANT INSERT ON goals.end_reports TO lina_app; REVOKE INSERT ON goals.run_usage FROM lina_app").await.unwrap();
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        send(&node, run, &body).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(h.run_state(run).await, "running");
+    assert!(owner.query_opt("SELECT 1 FROM goals.end_reports WHERE run_id=$1 AND state='pending' AND payload IS NOT NULL",&[&run.0]).await.unwrap().is_some());
+    owner
+        .batch_execute("GRANT INSERT ON goals.run_usage TO lina_app")
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            send(&node, run, &body).await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    body["resources"]["peak_anon_mib"] = json!(9876);
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        owner
+            .query_one(
+                "SELECT peak_anon_mib FROM goals.run_usage WHERE run_id=$1",
+                &[&run.0]
+            )
+            .await
+            .unwrap()
+            .get::<_, i32>(0),
+        123
+    );
+}
+
+#[tokio::test]
+async fn only_unregistered_work_is_reassigned_after_the_hold() {
+    for checks in [false, true] {
+        let name = if checks {
+            "quiet_checked"
+        } else {
+            "quiet_plain"
+        };
+        let mut h = Harness::with_args(name, &["--lease", "90"]).await;
+        let (id, token) = h.join("quiet").await;
+        let node = h.scripted(&token);
+        let mut cases = Vec::new();
+        for stage in [true, false] {
+            let (_, task, run) = h.queue_one("work", TaskOpts::default()).await;
+            let given = node.poll(1, &[]).await;
+            assert_eq!(given["run"]["run"], json!(run.0));
+            let body = json!({"claim":given["run"]["claim"],"checks":checks,"cause":"future_cause","exit_code":0});
+            if stage {
+                assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+            }
+            cases.push((run, task, body, stage));
+        }
+        h.core.terminate();
+        h.shared(async |tx| {
+            tx.execute("UPDATE public.nodes SET seen_at=now()-interval '2000 seconds' WHERE node_id=$1",&[&id.0]).await?;
+            tx.execute("UPDATE goals.runs SET state_at=now()-interval '3 hours',lease_until=now()-interval '2000 seconds' WHERE node_id=$1",&[&id.0]).await?;
+            goals::runs_recover_quiet(tx,SystemTime::now(),Duration::from_secs(1800)).await?;
+            goals::runs_recover_quiet(tx,SystemTime::now(),Duration::from_secs(1800)).await?;
+            tx.execute("UPDATE goals.end_reports SET registered_at=now()-interval '120 seconds' WHERE node_id=$1",&[&id.0]).await?;
+            Ok(())
+        }).await;
+        assert_eq!(h.run_state(cases[0].0).await, "running");
+        assert_eq!(h.run_state(cases[1].0).await, "cancelled");
+        let home = h.core.home.clone();
+        let restarted = Core::launch(
+            &h.db,
+            &h.magpie,
+            &[("LINA_HOME", home.to_str().unwrap())],
+            server::GOAL_DRIVER_ON,
+        );
+        let node = ScriptedRunner::of(&restarted, &token);
+        h.reaches(cases[0].0, "unverified").await;
+        for (run, task, body, stage) in cases {
+            let response = send(&node, run, &body).await;
+            if stage {
+                assert_eq!(response.status(), StatusCode::NO_CONTENT);
+                assert_eq!(response.headers()["x-lina-end-outcome"], "unknown");
+                assert!(
+                    response.headers()["x-lina-end-digest"]
+                        == goals::resume::hash(&serde_json::to_vec(&body).unwrap())
+                );
+            } else {
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+            }
+            let count = h
+                .shared(async |tx| {
+                    Ok(tx
+                        .query_one(
+                            "SELECT count(*) FROM goals.runs WHERE task_id=$1 AND run_id<>$2",
+                            &[&task.0, &run.0],
+                        )
+                        .await?
+                        .get::<_, i64>(0))
+                })
+                .await;
+            assert_eq!(count, i64::from(!stage));
+            println!(
+                "hold checks={checks} registered={stage} replacements={count} duplicate_followups=0"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_an_approved_claim_can_register_and_replay_an_end() {
+    let h = Harness::with_args("approved_end", &["--lease", "90"]).await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let poll = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (_, task, run) = h.queue_one("approval", TaskOpts::default()).await;
+    let offer = poll(json!({"build":lina_core::VERSION,"room":1,"claims":[],"facts":super::facts(),"tools":["claude"]})).await;
+    let p = &offer["prepare"];
+    assert_eq!(p["run"], json!(run.0));
+    assert!(p.get("supports_end_report").is_none());
+    let mut body = json!({"claim":p["claim"],"cause":"exit","exit_code":0,"checks":false});
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::CONFLICT);
+    poll(json!({"release":{"run":p["run"],"claim":p["claim"]}})).await;
+    assert_eq!(h.run_state(run).await, "queued");
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::CONFLICT);
+    let answer = node.poll(1, &[]).await;
+    let given = &answer["run"];
+    assert_eq!(given["run"], p["run"]);
+    assert_ne!(given["claim"], p["claim"]);
+    assert_eq!(given["supports_end_report"], true);
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::CONFLICT);
+    body["claim"] = given["claim"].clone();
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+    for _ in 0..2 {
+        let reply = send(&node, run, &body).await;
+        assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+        assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
+    }
+    h.shared(async |tx| {
+        let row=tx.query_one("SELECT NOT start_accepted AND claim IS NULL, (SELECT count(*) FROM goals.end_reports WHERE run_id=$1), (SELECT count(*) FROM goals.runs WHERE task_id=$2) FROM goals.runs WHERE run_id=$1",&[&run.0,&task.0]).await?;
+        assert!(row.get::<_,bool>(0));
+        assert_eq!((row.get::<_,i64>(1),row.get::<_,i64>(2)),(1,1));
+        Ok(())
+    }).await;
+}
+
+#[tokio::test]
+async fn a_live_node_recovers_a_check_after_the_claim_and_two_replies_are_lost() {
+    use axum::{
+        Router,
+        body::Bytes,
+        http::{HeaderMap, Uri},
+        response::IntoResponse,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::Notify;
+    for (name, checks, cancel) in [
+        ("after_release", true, false),
+        ("taken_check", true, true),
+        ("no_check", false, false),
+    ] {
+        let h = Harness::with_args(name, &["--lease", LEASE]).await;
+        let (_, token) = h.join("worker").await;
+        let kind = if cancel {
+            TaskKind::Code {
+                repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+                base: None,
+            }
+        } else {
+            TaskKind::Other { doer: None }
+        };
+        let brief = "echo once >> work-count; printf 'test:\\n\\t@echo checked >> check-count\\n\\t@echo ok\\n' > Makefile; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md";
+        let code = format!("{brief}; git add .; git commit -qm done");
+        let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":20,"stdout":"ok"}}"#;
+        let (_, task, run) = h
+            .queue_one(
+                "work",
+                TaskOpts {
+                    kind,
+                    brief: if cancel { &code } else { brief },
+                    done_when: if checks { condition } else { "done" },
+                    ..Default::default()
+                },
+            )
+            .await;
+        let base = lina_node::base(&h.core).to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let released = Arc::new(Notify::new());
+        let failed = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let client = reqwest::Client::new();
+        let router = Router::new().fallback({
+            let (failed, resume, attempts) = (failed.clone(), resume.clone(), attempts.clone());
+            let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            move |uri: Uri, headers: HeaderMap, body: Bytes| {
+                let (failed, resume, attempts, released, stopped) = (
+                    failed.clone(),
+                    resume.clone(),
+                    attempts.clone(),
+                    released.clone(),
+                    stopped.clone(),
+                );
+                let (client, base) = (client.clone(), base.clone());
+                async move {
+                    let path = uri.path();
+                    let retired = path.ends_with("/poll")
+                        && stopped.load(Ordering::SeqCst)
+                        && serde_json::from_slice::<Value>(&body).unwrap()["claims"] == json!([]);
+                    if path.ends_with("/end-report") && attempts.fetch_add(1, Ordering::SeqCst) == 1
+                    {
+                        failed.notify_one();
+                        resume.notified().await;
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    let mut response = client
+                        .post(format!("{base}{path}"))
+                        .headers(headers)
+                        .body(body)
+                        .send()
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let headers = std::mem::take(response.headers_mut());
+                    let bytes = response.bytes().await.unwrap();
+                    if path.ends_with("/poll")
+                        && status.is_success()
+                        && serde_json::from_slice::<Value>(&bytes).unwrap()["stop"]
+                            == json!([run.0])
+                    {
+                        stopped.store(true, Ordering::SeqCst);
+                    }
+                    if retired && status.is_success() {
+                        released.notify_one();
+                    }
+                    if path.ends_with("/end") {
+                        assert!(status.is_success());
+                        released.notified().await;
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    (status, headers, bytes).into_response()
+                }
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = h.dir("worker");
+        let _runner = lina_node::Runner::start_at(&root, &url, &token, 1, &h.bin, &[]);
+        tokio::time::timeout(Duration::from_secs(30), failed.notified())
+            .await
+            .expect("no retry after release");
+        let check = async || {
+            h.shared(async |tx| Ok(tx.query_opt("SELECT check_id,deadline,observation IS NOT NULL FROM goals.run_checks WHERE run_id=$1",&[&run.0]).await?.map(|r|(r.get::<_,Uuid>(0),r.get::<_,std::time::SystemTime>(1),r.get::<_,bool>(2))))).await
+        };
+        let initial = check().await;
+        assert_eq!(initial.map(|x| x.2), checks.then_some(false));
+        if cancel {
+            assert_eq!(
+                h.shared(async |tx| goals::branch_take_over(tx, task).await)
+                    .await,
+                goals::Moved::Moved
+            );
+            h.reaches(run, "cancelled").await;
+        }
+        resume.notify_one();
+        tokio::time::timeout(Duration::from_secs(18), async {
+            while attempts.load(Ordering::SeqCst) < 3
+                || fs::read_dir(root.join("end-reports"))
+                    .unwrap()
+                    .any(|e| !e.unwrap().file_name().as_encoded_bytes().starts_with(b"."))
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the live node abandoned the recorded end");
+        let work = h.task_dir("worker", task).join("work");
+        assert_eq!(
+            fs::read_to_string(work.join("work-count")).unwrap(),
+            "once\n"
+        );
+        assert_eq!(
+            check().await,
+            initial.map(|(id, deadline, _)| (id, deadline, !cancel))
+        );
+        if checks && !cancel {
+            assert_eq!(
+                fs::read_to_string(work.join("check-count")).unwrap(),
+                "checked\n"
+            );
+        } else {
+            assert!(!work.join("check-count").exists());
+        }
+        let runs: i64 = h
+            .shared(async |tx| {
+                Ok(tx
+                    .query_one(
+                        "SELECT count(*) FROM goals.runs WHERE task_id=$1",
+                        &[&task.0],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await;
+        assert_eq!(runs, 1);
+        server.abort();
+    }
+}

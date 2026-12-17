@@ -4,6 +4,8 @@
 //! [`IntakeDecision`] keyed by `request_key`, writes a one-line timeline record, and routes
 //! work without changing any session's system prompt, toolset, or earlier context.
 
+mod exchange;
+pub use exchange::send_from;
 mod model;
 mod rules;
 mod store;
@@ -156,8 +158,23 @@ pub(crate) struct Received {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PassDelivery {
+    From(exchange::Exchange),
     Deliver,
     CallerDelivers,
+}
+
+impl PassDelivery {
+    fn exchange(self) -> Option<exchange::Exchange> {
+        match self {
+            Self::From(message) => Some(message),
+            Self::Deliver | Self::CallerDelivers => None,
+        }
+    }
+
+    fn matches(self, stored: &store::StoredDecision, agent: &AgentId) -> bool {
+        self.exchange() == stored.exchange
+            && (stored.exchange.is_none() || stored.decision.agent == agent.as_str())
+    }
 }
 
 /// Check whether a completed non-`pass` intake decision already exists for `request_key`.
@@ -304,6 +321,9 @@ async fn prepare_inner(
             if let Some(mut stored) =
                 store::find_by_request_key(tx, request.request_key.trim()).await?
             {
+                if !pass_delivery.matches(&stored, &agent) {
+                    return Ok(PreCheck::WrongExchange);
+                }
                 stored.decision.deduplicated = true;
                 return Ok(if stored.pending.is_some() {
                     PreCheck::Pending(Box::new(stored))
@@ -385,6 +405,11 @@ async fn prepare_inner(
                 })),
             ))));
         }
+        PreCheck::WrongExchange => {
+            return Err(IntakeError::Invalid(
+                "message belongs to another exchange".into(),
+            ));
+        }
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
         PreCheck::Ready(ctx) => ctx,
     };
@@ -392,14 +417,27 @@ async fn prepare_inner(
     let is_bot = request.is_bot || request.outside.as_ref().is_some_and(|n| n.is_bot);
 
     // 2. Evaluate deterministic rules first (zero model calls).
-    let mut rule_outcome = rules::evaluate_rules(
-        request.source,
-        &text,
-        request.outside.as_ref(),
-        ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
-        ctx.open_thread_goal,
-        config,
-    );
+    let mut rule_outcome =
+        if matches!(pass_delivery, PassDelivery::From(_)) && request.reply_to.is_some() {
+            RuleOutcome::Decided {
+                route: Route::Pass,
+                decided_by: "rule:agent_answer".into(),
+                target_id: None,
+                reason: "reply to an agent question".into(),
+                matched_outside_rule: None,
+                kind: None,
+                size: None,
+            }
+        } else {
+            rules::evaluate_rules(
+                request.source,
+                &text,
+                request.outside.as_ref(),
+                ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
+                ctx.open_thread_goal,
+                config,
+            )
+        };
 
     // Verify explicit goal/todo IDs actually exist in the store; if not, do not falsely attach.
     if let RuleOutcome::Decided {
@@ -680,6 +718,9 @@ pub(crate) async fn commit_prepared(
             store::lock_request_key(tx, key).await?;
             // Re-check idempotency inside the serialized write transaction.
             if let Some(mut existing) = store::find_by_request_key(tx, key).await? {
+                if !pass_delivery.matches(&existing, &agent) {
+                    return Ok(Err(IntakeError::Invalid("message belongs to another exchange".into())));
+                }
                 existing.decision.deduplicated = true;
                 return Ok(Ok((existing, None)));
             }
@@ -1040,8 +1081,18 @@ pub(crate) async fn commit_prepared(
                     let Some(row) = talk::agent(tx, &agent).await? else {
                         return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                     };
-                    let conv = talk::app_conversation(tx, &agent, &row).await?;
-                    if pass_delivery == PassDelivery::Deliver {
+                    let conv = if let Some(question) = pass_delivery.exchange().and_then(|e| e.answer_to) {
+                        match exchange::destination(tx, question, &agent, &sender).await? {
+                            exchange::Destination::Original(conv) => conv,
+                            exchange::Destination::Answered(existing) => return Ok(Ok((*existing, None))),
+                            exchange::Destination::Unknown => {
+                                return Ok(Err(IntakeError::Invalid("unknown agent question".into())));
+                            }
+                        }
+                    } else {
+                        talk::app_conversation(tx, &agent, &row).await?
+                    };
+                    if pass_delivery != PassDelivery::CallerDelivers {
                         let payload = session_payload.as_deref().unwrap_or(text.as_str());
                         queued_turn = Some(
                             deliver_to_conversation(
@@ -1075,6 +1126,7 @@ pub(crate) async fn commit_prepared(
                 &reason,
             );
             let new = store::NewDecision {
+                exchange: pass_delivery.exchange(),
                 request_key: key,
                 agent: &agent,
                 source,
@@ -1611,6 +1663,7 @@ fn summarize_title(text: &str) -> String {
 }
 
 enum PreCheck {
+    WrongExchange,
     Existing(Box<IntakeDecision>),
     Pending(Box<store::StoredDecision>),
     UnknownAgent,

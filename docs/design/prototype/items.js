@@ -118,7 +118,7 @@ function sheet(key) {
   if (options.get('shareOrder') === 'commenters')
     order.sort((a, b) => Number(authors.has(b)) - Number(authors.has(a)))
   const x = item(key)
-  const thumb = x.thumb ? `<img src="${x.thumb}" alt="">` : icon(key.split('/')[0])
+  const thumb = x.thumb ? `<img src="${demoAsset(x.thumb)}" alt="">` : icon(key.split('/')[0])
   return `<div class="handle"></div><div class="sharePreview">${thumb}<strong class="cut">${esc(x.title)}</strong><small>${esc(x.source)}</small></div>${faces('sendCard', order)}<div class="shareActions">${btn('copy:' + key, icon('copy') + '링크 복사')}${btn('store:' + key, icon('desk') + '데스크에 저장')}${btn('todoLink:' + key, icon('todo') + '할 일로')}</div>${btn('dismiss', '취소', 'cancel')}`
 }
 function savedLinks() {
@@ -133,12 +133,14 @@ function card(id) {
   return btn(
     'returnTo:' + id,
     `<span class="grow"><small>${x.source}</small><strong>${esc(x.title)}</strong>${compact ? '' : `<span>${esc(x.line)}</span>`}</span>` +
-      (!compact && x.thumb ? `<img src="${x.thumb}" alt="">` : ''),
+      (!compact && x.thumb ? `<img src="${demoAsset(x.thumb)}" alt="">` : ''),
     'refcard ' + (compact ? 'compact' : ''),
   )
 }
 function message(m) {
   if (m.card != null) return card(m.card)
+  if (m.goal != null)
+    return `<div class="mine">${esc(m.text)}<br>${btn('goal:' + m.goal, goals[m.goal].title, 'subtle')}</div>`
   return m.incoming
     ? `<div class="turn"><div class="by">${by(agent)}</div><p>${esc(m.text)}</p></div>`
     : `<div class="mine">${esc(m.text)}</div>`

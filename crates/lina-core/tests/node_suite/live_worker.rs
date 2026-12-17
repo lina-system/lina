@@ -197,6 +197,24 @@ async fn calls_of(owner: &Client, run: RunId) -> Vec<(String, String, Option<Uui
         .collect()
 }
 
+type Attempt = (Option<String>, Option<String>, Option<i16>, bool);
+
+/// What each model request of `run` says of its own attempt: the model its response named, its failure, the status,
+/// and whether it failed.
+async fn attempts_of(owner: &Client, run: RunId) -> Vec<Attempt> {
+    owner
+        .query(
+            "SELECT response_model, failure, status, failed FROM public.model_calls
+             WHERE run_id = $1 AND purpose IN ('worker', 'subagent') ORDER BY call_id",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
 async fn activity(h: &Harness, run: RunId) -> Vec<Value> {
     let url = format!(
         "{}/api/lina/runs/{}/activity",
@@ -882,6 +900,10 @@ async fn a_refused_credential_ends_a_live_worker_as_authentication_and_never_wai
         "{line}"
     );
     assert_eq!(asks(&h).len(), 1, "the run asked again");
+    assert_eq!(
+        attempts_of(&db, run).await,
+        [(None, Some("sign_in".into()), Some(429), true)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -934,6 +956,68 @@ async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     assert_eq!(h.run_state(run).await, "proven");
     let models: Vec<Value> = asks(&h).iter().map(|r| r.body["model"].clone()).collect();
     assert_eq!(models, [json!(MODEL), json!(MODEL), json!(MODEL)]);
+    assert_eq!(calls_of(&db, run).await.len(), 3);
+    let left = "SELECT requests FROM goals.runs WHERE run_id = $1";
+    let left: Value = db.query_one(left, &[&run.0]).await.unwrap().get(0);
+    assert_eq!(left, json!({}), "a resumed run reported each request");
+}
+
+/// The node reports nothing once the run is cancelled: the core writes the row of the request the stop broke off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_from_the_app_keeps_the_rows_before_it_and_writes_the_request_it_breaks_off_once()
+{
+    let steps = vec![
+        at_once(Reply::Asked(
+            vec![call("c1", "bash", json!({"command": "true"}))],
+            usage(120, 30),
+        )),
+        at_once(Reply::Hold(vec!["Counting the lemons".into()])),
+    ];
+    let (h, _gate) = start("live_cancel_rows", steps).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let db = owner(&h).await;
+    wait("the second request did not come", async || {
+        (asks(&h).len() == 2).then_some(())
+    })
+    .await;
+    let before = calls_of(&db, run).await;
+    assert_eq!(before.len(), 1);
+    let groups = engine_groups(&h.dir("machine"));
+    assert!(!groups.is_empty());
+    assert_eq!(cancel(&h, run).await, StatusCode::NO_CONTENT);
+    h.reaches(run, "cancelled").await;
+    wait("the engine is still there", async || {
+        groups.iter().all(|g| group_gone(*g)).then_some(())
+    })
+    .await;
+    let rows = wait("the broken-off request has no row", async || {
+        Some(calls_of(&db, run).await).filter(|rows| rows.len() > 1)
+    })
+    .await;
+    assert_eq!((rows.len(), &rows[..1]), (2, &before[..]));
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), (MODEL, "worker"));
+    assert!(rows[1].2.is_some_and(|id| Some(id) != before[0].2));
+    let want = [(None, None, None, false), (None, None, None, true)];
+    assert_eq!(attempts_of(&db, run).await, want);
+    let left: Value = db
+        .query_one(
+            "SELECT requests FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, json!({}));
+    assert_eq!(asks(&h).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -963,6 +1047,7 @@ async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
     let rows = calls_of(&owner, run).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+    assert_eq!(attempts_of(&owner, run).await, [(None, None, None, false)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

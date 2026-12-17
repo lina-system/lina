@@ -470,6 +470,7 @@ async function turnControls(page, step, where) {
     check((await stopped.innerText()).trim() === "중단됨", "the stopped line reads " + (await stopped.innerText()));
     check((await box.getByTestId("write-error").count()) === 0, "a stopped turn reads 답을 받지 못함");
     check((await box.getByTestId("talk-live").count()) === 0, "the typing dots stayed");
+    check((await box.getByTestId("talk-stop").count()) === 0, "the stopped message still offers Stop");
     await field().fill("다시");
     await field().press("Enter");
     await waitCheck(box.getByTestId("talk-live").waitFor({ timeout: 5_000 }), "the next message did not start a turn");
@@ -565,6 +566,39 @@ const drivers = {
       const said = lines.map((line) => line.replace(clock, ""));
       check(lines.every((line) => clock.test(line)) && JSON.stringify(said) === JSON.stringify(["이사 날짜 결정 필요 · 다음 달 첫 주", "병합 승인 · 검사 통과 후 병합", "완료 · 새 집 체크리스트를 공유 폴더에 올림"]), "기록 reads " + JSON.stringify(lines));
       return lines.join(" | ");
+    });
+    await step("a done goal's card opens its report: the result beside the expected line, the tasks by who checked them, and back to the chat by keyboard (lina#125)", async () => {
+      await openApp(page, "#/talk/ag-1", "&cards=demo");
+      const card = page.locator('[data-testid=item-card][data-item="G9"]'), title = card.getByRole("button", { name: "이사 체크리스트", exact: true });
+      await title.waitFor();
+      const line = (await card.locator(".item-card-status .one-line").innerText()).trim();
+      await title.focus();
+      await page.keyboard.press("Enter");
+      const goal = page.getByTestId("screen-goal");
+      const read = async () => {
+        await goal.getByTestId("finish-not_proven").waitFor();
+        return goal.locator("section.box:not([data-testid=item-results])").evaluateAll((all) => Object.fromEntries(all.map((box) => [box.dataset.testid, box.innerText.split("\n").map((text) => text.trim()).filter(Boolean)])));
+      };
+      const told = await read(), order = Object.keys(told);
+      check(JSON.stringify(order) === JSON.stringify(["item-why", "item-expected", "finish-result", "finish-proven", "finish-not_proven", "item-decided", "item-history"]), "the report's boxes are " + JSON.stringify(order));
+      const wanted = {
+        "item-expected": ["기대 결과", "이사 전날까지 할 일 14개가 날짜순으로 한 장에 있음"], "finish-result": ["실제 결과", line],
+        "finish-proven": ["자동 검증", "업체 연락처 모으기", "업체 세 곳의 전화번호가 표에 있음", "공유 폴더 열어 보기", "공유 폴더에서 체크리스트가 열림"],
+        "finish-not_proven": ["에이전트 판단", "체크리스트 쓰기", "할 일이 날짜순으로 한 장에 있음"],
+      };
+      for (const [id, lines] of Object.entries(wanted)) check(JSON.stringify(told[id]) === JSON.stringify(lines), `${id} reads ${JSON.stringify(told[id])}`);
+      const task = goal.getByTestId("finish-proven").getByRole("link").first();
+      await task.focus();
+      await page.keyboard.press("Enter");
+      await page.getByTestId("screen-item").locator(".detail-title").filter({ hasText: "업체 연락처 모으기" }).waitFor();
+      await page.getByTestId("side-back").click();
+      check(JSON.stringify(await read()) === JSON.stringify(told), "the report reads otherwise after its task");
+      await goal.getByTestId("finish-result").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(evidenceRoot, "item-detail", `goal-finish-${page.viewportSize().width}.png`) });
+      await page.keyboard.press("Escape");
+      await waitHash(page, "#/talk/ag-1", "Escape does not return to the chat");
+      check(await page.getByTestId("side-panel").count() === 0 && await title.isVisible(), "the chat is not back at the goal's card");
+      return told;
     });
     await step("a running task: why, then three runs", async () => {
       await openApp(page, "#/items/k-101");
@@ -1324,6 +1358,28 @@ const drivers = {
   },
 
   async talk(page, step) {
+    await step("open a goal conversation, then switch to the keeper's ordinary conversation", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const phone = page.viewportSize().width <= 900;
+      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
+      const list = page.getByTestId("goal-list");
+      await list.getByLabel("Pesk 목표만 보기").click();
+      const row = list.locator('[data-goal="G1"] a'), before = page.url();
+      await row.focus();
+      await page.keyboard.down("Space");
+      await list.getByTestId("goal-solo").getByText("릴리스 노트 정리", { exact: true }).waitFor();
+      await page.keyboard.up("Space");
+      await list.getByTestId("goal-solo").waitFor({ state: "detached" });
+      check(page.url() === before, "releasing the goal preview navigated away");
+      await row.click();
+      const thread = page.getByTestId("goal-thread");
+      await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
+      check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
+      await thread.locator("textarea").fill("Release draft");
+      await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
+      check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
+      return new URL(page.url()).hash;
+    });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
       const goal = page.getByTestId("screen-goal");
@@ -1659,6 +1715,11 @@ const drivers = {
       await rows.first().waitFor();
       check((await rows.count()) === 3, "the agents listed: " + (await rows.count()));
       const row = (index) => page.getByTestId("nav-talk-" + index);
+      if (wide) {
+        const menu = page.getByRole("button", { name: "메뉴 펼치기", exact: true });
+        await menu.click();
+        check(await page.getByTestId("goal-list").isVisible(), "expanding the menu hid the goal list");
+      }
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
@@ -1722,7 +1783,7 @@ const drivers = {
       const groups = await box()
         .getByTestId("talk-group")
         .evaluateAll((all) => all.map((group) => ({ agent: group.classList.contains("is-agent"), marks: group.querySelectorAll(".mark").length, names: group.querySelectorAll("[data-testid=talk-name]").length, times: group.querySelectorAll("[data-testid=talk-time]").length })));
-      check(groups.every((group) => group.times === 1 && group.marks === (group.agent ? 1 : 0) && group.names === (group.agent ? 1 : 0)), "the groups read " + JSON.stringify(groups));
+      check(groups.every((group) => [group.times, group.marks, group.names].every((count) => count === (group.agent ? 1 : 0))), "the groups read " + JSON.stringify(groups));
       const turns = await box().locator(".agent-talk-turns").innerText();
       for (const word of ["글 입력 대기", "보내는 중", "답하는 중"]) check(!turns.includes(word), "the window reads " + word);
       const send = box().getByRole("button", { name: "보내기", exact: true });
@@ -2058,7 +2119,7 @@ const drivers = {
           title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, face: `${Math.round(face.width)}x${Math.round(face.height)}`, faceFirst: status.firstElementChild.classList.contains("mark"),
         };
       });
-      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "7px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
+      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "16px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
       check(look.padding === "13px 14px" && look.gap === 12 && look.title === "17px 600" && look.status === "14px" && look.face === "18x18" && look.faceFirst, "the row reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });

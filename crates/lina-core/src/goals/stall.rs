@@ -54,6 +54,7 @@ const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
                   AND e.kind = 'step' AND e.data->>'phase' = 'end' AND e.data->>'id' = s.data->>'id'
                   AND e.data->>'claim_at_us' = s.data->>'claim_at_us'))) AS since) q
     WHERE r.state = 'running' AND r.lease_until > $1
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND (r.activity_at IS NOT NULL OR r.tool = 'lina-engine')
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id))

@@ -825,7 +825,7 @@ async fn each_to_do_the_person_s_answer_ends_is_one_decision_of_the_person_on_it
         let read = item(&core, goal.0).await;
         let q = "SELECT todo_id FROM goals.decisions WHERE goal_id = $1 ORDER BY decision_id";
         let named: Vec<Uuid> = sh! { &store, |tx| Ok(mapv(&tx.query(q, &[&goal.0]).await?, |r| r.get(0))) };
-        eq! { read["goal"]["decisions"] => json!([dec("Which day? -> Tuesday", None), dec("Which colour? -> Red", None), dec("Which size? -> Large", None)]); read["goal"]["decided"] => json!(["Which day? -> Tuesday", "Which colour? -> Red", "Which size? -> Large"]); named => [day.0, cs.0, ss.0]; }
+        eq! { read["goal"]["decisions"] => json!([dec("Which day? -> Tuesday", None), dec("Which colour? -> Red", None), dec("Which size? -> Large", None)]); named => [day.0, cs.0, ss.0]; }
     }
 }
 
@@ -864,7 +864,8 @@ async fn a_to_do_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as
 
 #[tokio::test]
 async fn a_to_do_the_agent_opens_as_a_judgement_reads_as_one_and_the_person_s_own_does_not() {
-    let args = json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "recommend": "Pay it.", "judgement": true});
+    let args =
+        json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "judgement": true});
     let replies = vec![
         call_reply("call_todo", "todo_open", args),
         stream_reply("Asked."),
@@ -959,7 +960,7 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
     let data = json!({"action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"});
     let notices = get_ok(&core, "GET /notices", "/notices").await;
     seq! {
-        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"}, "origin": "agent", "tier": 2}]); read["goal"]["decided"] => json!([]); }
+        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"}, "origin": "agent", "tier": 2}]); }
         check!(notices["notices"][0]; "kind" => "secret_write", "agent" => "alpha", "data" => data, "item_id" => json!(goal.0));
     }
 }

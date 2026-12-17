@@ -1,5 +1,6 @@
 //! Reads of the forge's pull requests and branches (lina#649). Both only read: the core opens a pull request by
-//! itself when a code run ends (`crate::forge::pulls`), and never from a caller's request.
+//! itself when a code run ends and merges it once a verdict approves it (`crate::forge::pulls`), never from a
+//! caller's request.
 
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use uuid::Uuid;
 
 use super::desk::{desk_repo, forge, refused};
 use super::{AppState, JsonRes, Refusal};
-use crate::goals::{self, PullRequest, Review, Reviewer, RunCheck, RunHead};
+use crate::goals::{self, Merge, Merged, PullRequest, Review, Reviewer, RunCheck, RunHead};
 
 pub(super) fn routes() -> Router<Arc<super::App>> {
     Router::new()
@@ -32,7 +33,15 @@ fn run_json(r: &RunHead) -> Value {
 }
 
 fn check_json(c: &RunCheck) -> Value {
-    json!({"run": c.run.0, "name": c.name, "head": c.head, "passed": c.passed, "detail": c.detail, "at": c.at})
+    json!({"run": c.run.0, "name": c.name, "head": c.head, "base_tip": c.base_tip, "passed": c.passed, "detail": c.detail, "at": c.at})
+}
+
+fn merge_json(m: &Merge) -> Value {
+    let (merged, refused) = match &m.outcome {
+        Merged::Into(tip) => (Some(tip), None),
+        Merged::Refused(why) => (None, Some(why)),
+    };
+    json!({"run": m.run.0, "head": m.head, "base_tip": m.base_tip, "merged": merged, "refused": refused, "at": m.at})
 }
 
 fn review_json(r: &Review) -> Value {
@@ -50,6 +59,7 @@ fn pull_request_json(p: &PullRequest) -> Value {
         "runs": p.runs.iter().map(run_json).collect::<Vec<_>>(),
         "checks": p.checks.iter().map(check_json).collect::<Vec<_>>(),
         "reviews": p.reviews.iter().map(review_json).collect::<Vec<_>>(),
+        "merges": p.merges.iter().map(merge_json).collect::<Vec<_>>(),
     })
 }
 

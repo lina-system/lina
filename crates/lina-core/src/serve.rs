@@ -15,6 +15,7 @@ mod intake;
 mod items;
 mod large_files;
 mod magpie;
+mod mail_period;
 mod mail_recovery;
 mod node;
 mod notebook;
@@ -125,6 +126,8 @@ struct App {
     activity: Arc<Notify>,
     night: Notify,
     mail_recovery: Mutex<Option<mail_recovery::Hold>>,
+    mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
+    mail_endpoint: String,
     owner: Owner,
     owner_store: OwnerStore,
     previews: preview::Previews,
@@ -136,8 +139,10 @@ struct App {
     stall: crate::goals::Stall,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
+    reports: Mutex<node::live::Reports>,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     stops: broadcast::Sender<AgentId>,
+    replies: talk::Replies,
     tickets: Tickets,
     token: String,
     driving: Mutex<()>,
@@ -252,8 +257,17 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
 
 pub async fn serve_with_readers(
     listener: TcpListener,
+    core: Core,
+    endpoints: crate::memory::readers::Endpoints,
+) -> io::Result<()> {
+    serve_with_routine_clock(listener, core, endpoints, SystemTime::now).await
+}
+
+pub async fn serve_with_routine_clock(
+    listener: TcpListener,
     mut core: Core,
     endpoints: crate::memory::readers::Endpoints,
+    routine_now: impl Fn() -> SystemTime + Send + Sync + 'static,
 ) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
@@ -301,6 +315,8 @@ pub async fn serve_with_readers(
         activity: Arc::default(),
         night: Notify::new(),
         mail_recovery: Mutex::default(),
+        mail_periods: Mutex::default(),
+        mail_endpoint: endpoints.mail.clone(),
         owner: core.owner,
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
@@ -324,12 +340,15 @@ pub async fn serve_with_readers(
         spool: core.spool,
         stall: core.stall,
         started: Instant::now(),
+        reports: Mutex::new(node::live::Reports::new(core.hold)),
         stops: broadcast::Sender::new(talk::STOPS),
+        replies: talk::Replies::default(),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,
         driving: Mutex::default(),
         waiting: Mutex::default(),
     });
+    items::recover_registrations(&app).await;
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(channels::routes())
@@ -401,6 +420,7 @@ pub async fn serve_with_readers(
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
+    tokio::spawn(node::requests_settling(Arc::clone(&app)));
     tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
@@ -432,6 +452,13 @@ pub async fn serve_with_readers(
             {
                 eprintln!("lina-core: saving channel reader state failed: {error}");
             }
+            if reports
+                .iter()
+                .any(|r| r.channel == "mail" && !r.skipped_held && r.error_code.is_none())
+                && let Err(error) = mail_period::recover(&reading).await
+            {
+                crate::store::report(&error);
+            }
             if reports.iter().any(|r| r.written > 0) {
                 reading.services.refine.notify_one();
             }
@@ -446,7 +473,7 @@ pub async fn serve_with_readers(
         app.services.store.clone(),
         app.activity.clone(),
     ));
-    tokio::spawn(talk::routines(app));
+    tokio::spawn(talk::routines(app, routine_now));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
         listener,

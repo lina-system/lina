@@ -344,9 +344,9 @@ async fn a_slow_check_neither_blocks_another_routine_nor_stacks_and_an_edit_stop
     wait_state(&owner, "complete").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     owner
-        .execute(
-            "UPDATE public.routines SET next_due = now(), cron = '* * * * *' WHERE name = 'slow'",
-            &[],
+        .batch_execute(
+            "UPDATE public.routines SET state = 'off' WHERE name = 'other';
+             UPDATE public.routines SET next_due = now(), cron = '* * * * *' WHERE name = 'slow'",
         )
         .await
         .unwrap();

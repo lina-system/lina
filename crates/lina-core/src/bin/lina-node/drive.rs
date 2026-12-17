@@ -1565,7 +1565,7 @@ pub async fn drive(
     limits: Limits,
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
-) -> Option<Report> {
+) -> Option<crate::outbox::Pending> {
     let mut pinned_container = ties.container.cloned();
     let mac_account = ties.mac_account;
     let build_cache = ties.build_cache;
@@ -1688,16 +1688,29 @@ pub async fn drive(
         }
     };
     given = delivery;
+    let durable = given.supports_end_report;
+    let prepare = async |stop: &mut oneshot::Receiver<()>, checks, report: Report| {
+        tokio::select! {
+            biased;
+            _ = stop => None,
+            saved = crate::outbox::Pending::prepare(&node_root, task, held, &report, checks, durable) => Some(saved),
+        }
+    };
     let container = pinned_container.as_ref();
     let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
         Ok(server) => server,
         Err(error) => {
             let line = format!("could not start run ledger server: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
         }
     };
     let fetch_server = if container.is_some() {
@@ -1706,10 +1719,15 @@ pub async fn drive(
             Err(error) => {
                 let line = format!("could not start run fetch server: {error}");
                 note(&folder.log, &line);
-                return Some(Report {
-                    line: Some(line),
-                    ..failed(Cause::Exit)
-                });
+                return prepare(
+                    stop,
+                    false,
+                    Report {
+                        line: Some(line),
+                        ..failed(Cause::Exit)
+                    },
+                )
+                .await;
             }
         }
     } else {
@@ -1720,10 +1738,15 @@ pub async fn drive(
         Err(error) => {
             let line = format!("invalid outbound destination list: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
         }
     };
     let outbound_gate = match OutboundGate::start(
@@ -1743,20 +1766,30 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not start run outbound gate: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
         }
     };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
         note(&folder.log, &line);
-        return Some(Report {
-            line: Some(line),
-            ..failed(Cause::Exit)
-        });
+        return prepare(
+            stop,
+            false,
+            Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            },
+        )
+        .await;
     }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
     let brief = given
@@ -1781,7 +1814,7 @@ pub async fn drive(
         _ = &mut *stop => return None,
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
-            return Some(failed(Cause::Timeout));
+            return prepare(stop, false, failed(Cause::Timeout)).await;
         }
         res = start(
             core,
@@ -1808,8 +1841,8 @@ pub async fn drive(
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                if let SetUp::Restore(error)=e {return Some(Report{resume_error:Some(error),..failed(Cause::Exit)})}
-                return Some(failed(Cause::Exit));
+                if let SetUp::Restore(error)=e {return prepare(stop,false,Report{resume_error:Some(error),..failed(Cause::Exit)}).await}
+                return prepare(stop, false, failed(Cause::Exit)).await;
             }
         },
     };
@@ -1892,7 +1925,7 @@ pub async fn drive(
             );
             return match error {
                 engine::Failure::Stale => None,
-                _ => Some(failed(Cause::Exit)),
+                _ => prepare(stop, false, failed(Cause::Exit)).await,
             };
         }
     }
@@ -1911,15 +1944,20 @@ pub async fn drive(
         || report.result.is_none()
         || report.leak.is_some()
     {
-        return Some(report);
+        return prepare(stop, false, report).await;
     }
+    let pending = prepare(stop, true, report).await?;
     let mut last_attempt = false;
     loop {
-        match core.end(held, &report, true).await {
+        match pending.deliver(core).await {
             Ok(request) => {
                 // Poll drops the old claim on entry to checking. Only the check deadline applies now.
-                if let Some(request) = request {
-                    check::finish(core, held.run, &folder, request).await;
+                if let Some(request) = request
+                    && let Err(e) =
+                        check::finish(core, held.run, &folder, request, pending.file.as_deref())
+                            .await
+                {
+                    note(&folder.log, e);
                 }
                 let _ = reported.send(held.run);
                 return None;
@@ -1927,6 +1965,9 @@ pub async fn drive(
             Err(error) => note(&folder.log, error),
         }
         if last_attempt {
+            if let Some(file) = pending.file {
+                crate::outbox::retry(&node_root, core, file);
+            }
             return None;
         }
         // A lost end response can race a stop for the released claim. Ask once for the pending request.

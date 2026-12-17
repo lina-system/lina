@@ -8,6 +8,8 @@
 //! No send, draft, modify, mark-read, trash, delete, or attachment download call exists.
 //! Mailboxes marked as shared by a group are left out. Attachments keep only name and kind.
 
+pub(crate) mod period;
+
 use std::collections::{HashSet, VecDeque};
 
 use base64::Engine as _;
@@ -194,7 +196,7 @@ impl MessageList {
 pub struct MailAccount([u8; 32]);
 
 impl MailAccount {
-    fn of(normalized: &str) -> Self {
+    pub(crate) fn of(normalized: &str) -> Self {
         Self(Sha256::digest(normalized.as_bytes()).into())
     }
 }

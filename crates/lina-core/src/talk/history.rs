@@ -31,9 +31,10 @@ use crate::tools::Tools;
 /// after the card. Any other row of no turn sorts after the reply stored last before it: turns of a conversation run
 /// one at a time and their replies are stored while they run, so replies are in `seq` order by `message_id`, while the
 /// owner's message of a waiting turn is stored early and does not count. A turn's notes, its skills note
-/// (crate::skills::note) and what the core's former hooks told the model (a `hook` row), are for the model only and
-/// stay out, as does the material that opens the turn of a goal's end (crate::goals::end) and the opener of the turn that
-/// follows messages no reply has followed (crate::talk::awaiting).
+/// (crate::skills::note), its note of sorting corrections (crate::talk::kinds::note) and what the core's former hooks
+/// told the model (a `hook` row), are for the model only and stay out, as does the material that opens the turn of a
+/// goal's end (crate::goals::end) and the opener of the turn that follows messages no reply has followed
+/// (crate::talk::awaiting).
 /// The messages the history shows, and each question a call put to the person (`talk.tool_calls`), after the message that
 /// carries its call: its words and options, and its answer, `open` while its turn runs and `unanswered` once the turn
 /// ended without one. Only the person answers a question, in the app or in words on the talk route. The owner's message
@@ -44,34 +45,40 @@ use crate::tools::Tools;
 const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.role, m.content,
         extract(epoch FROM m.ts)::float8 AS ts, m.native -> 'ref' AS pointer, NULL::jsonb AS question,
         NULL::text AS state, NULL::text AS target, NULL::text AS code, NULL::jsonb AS data, NULL::text AS answers,
-        NULL::text AS cause, NULL::bigint AS resets_at, NULL::jsonb AS forwarded, m.native -> 'input' AS input
+        NULL::text AS cause, NULL::bigint AS resets_at, NULL::jsonb AS forwarded, m.native -> 'input' AS input,
+        NULL::text AS kind_label, false AS awaiting_reset
     FROM talk.messages AS m JOIN talk.conversations AS c ON c.conversation_id::text = m.session_id
     WHERE m.agent_id = $1 AND c.agent_id = $1 AND c.kind = 'goal' AND m.role = 'user' AND m.speaker = 'owner'
         AND m.native -> 'ref' ->> 'kind' = 'item'
     ORDER BY m.message_id";
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at, forwarded, input
+        cause, resets_at, forwarded, input, kind_label, awaiting_reset
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
             NULL::jsonb AS data, answers,
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
-            forwarded, input
+            forwarded, input, kind_label, awaiting_reset
         FROM (
-            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
-                turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
+            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id,
+                CASE WHEN messages.native ? 'reset_stopped' THEN 'interrupted' ELSE coalesce(reply.state, turns.state) END AS state,
+                CASE WHEN messages.native ? 'reset_stopped' THEN NULL WHEN reply.turn_id IS NULL THEN turns.cause ELSE reply.cause END AS cause,
+                floor(extract(epoch FROM CASE WHEN messages.native ? 'reset_stopped' THEN NULL
+                    WHEN reply.turn_id IS NULL THEN turns.resets_at ELSE reply.resets_at END))::bigint AS resets_at,
+                coalesce(messages.native ? 'await_reset' AND NOT messages.native ?| array['carried','reset_turn'], false) AS awaiting_reset,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
                 messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
-                messages.native -> 'input' AS input,
+                messages.native -> 'input' AS input, messages.native ->> 'kind_label' AS kind_label,
                 coalesce(messages.native ? 'note', false) AS note,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
             FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
+                LEFT JOIN talk.turns AS reply ON reply.turn_id = (messages.native ->> 'reset_turn')::uuid
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.speaker = 'owner' OR talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE)
-                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'awaiting']) IS NOT TRUE
+                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'kinds', 'awaiting']) IS NOT TRUE
                 AND NOT (coalesce(messages.native ? 'pasted', false) AND NOT coalesce(messages.native ? 'forwarded', false))) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
@@ -88,7 +95,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 'answered_by', CASE WHEN calls.answered_at IS NOT NULL THEN 'person' END,
                 'answered_at', extract(epoch FROM calls.answered_at)::float8),
             NULL, calls.question ->> 'target', calls.question ->> 'code', calls.question -> 'data', NULL,
-            NULL, NULL, NULL, NULL
+            NULL, NULL, NULL, NULL, NULL, false
         FROM talk.tool_calls AS calls JOIN talk.turns ON turns.turn_id = calls.turn_id
             CROSS JOIN LATERAL (SELECT message_id FROM talk.messages
                 WHERE messages.turn_id = calls.turn_id AND messages.role = 'assistant'
@@ -137,6 +144,8 @@ struct Draft {
 pub struct History {
     agent: String,
     session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    awaiting_reset: Option<String>,
     messages: Vec<Entry>,
     /// Absent when the running turn has said nothing `messages` does not already show.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,6 +231,8 @@ impl Sent {
 #[derive(Serialize)]
 pub(crate) struct Entry {
     #[serde(skip)]
+    awaiting_reset: bool,
+    #[serde(skip)]
     message_id: i64,
     #[serde(skip)]
     turn_id: Option<Uuid>,
@@ -266,6 +277,9 @@ pub(crate) struct Entry {
     /// With `text`: the pictures, files and references of the message in the order sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     parts: Option<Vec<Part>>,
+    /// On the reply or card of a commitment only: the phrase of the request's kind, shown above it (lina#522).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind_label: Option<String>,
     /// On an assistant message only: the tool calls its turn made before it, which the history shows as steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Vec<Used>>,
@@ -314,6 +328,12 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
             Ok(Some(History {
                 agent: agent.as_str().to_owned(),
                 session_id,
+                awaiting_reset: messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user" && m.turn_id.is_some())
+                    .filter(|m| m.awaiting_reset)
+                    .map(|m| m.id.clone()),
                 messages,
                 reply,
             }))
@@ -335,6 +355,7 @@ pub async fn history_of(
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
+                awaiting_reset: None,
                 messages,
                 reply,
             })
@@ -479,6 +500,7 @@ fn entry(row: &Row) -> Entry {
             )
         });
     Entry {
+        awaiting_reset: row.get("awaiting_reset"),
         message_id: row.get("message_id"),
         turn_id: row.get("turn_id"),
         id: row.get("uid"),
@@ -504,6 +526,7 @@ fn entry(row: &Row) -> Entry {
             .map(|Json(forwarded)| forwarded),
         text: sent.as_ref().map(|sent| sent.text.clone()),
         parts: sent.map(|sent| sent.parts),
+        kind_label: row.get("kind_label"),
         tools: None,
         to_goal: false,
         outcome: None,

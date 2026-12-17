@@ -25,7 +25,7 @@ const RESOLVE: &str = "WITH decision AS MATERIALIZED (
         turn_id = CASE WHEN NOT d.skip THEN gen_random_uuid() END
     FROM decision d, public.routines r
     WHERE f.check_id = d.check_id AND f.dispatch = 'checking' AND r.routine_id = f.routine_id
-    RETURNING f.routine_id, f.turn_id, r.conversation_id, r.prompt";
+    RETURNING f.routine_id, f.turn_id, r.conversation_id, r.prompt, f.routine_revision";
 
 #[derive(Clone)]
 pub struct Check {
@@ -33,6 +33,7 @@ pub struct Check {
     keeper: AgentId,
     routine: Uuid,
     name: String,
+    mail: Option<super::period::CheckedMail>,
 }
 
 impl Check {
@@ -60,6 +61,7 @@ impl Check {
             keeper: due.keeper.clone(),
             routine: due.routine.0,
             name: name.to_owned(),
+            mail: super::period::CheckedMail::at_claim(tx, due, fire).await?,
         })
     }
 
@@ -102,7 +104,7 @@ impl Check {
         store: &Store,
         decision: Decision,
     ) -> Result<Option<Turn>, StoreError> {
-        resolve(store, &self.keeper, self.id, decision).await
+        resolve(store, &self.keeper, self.id, decision, self.mail.as_ref()).await
     }
 }
 
@@ -111,6 +113,7 @@ async fn resolve(
     keeper: &AgentId,
     id: Uuid,
     decision: Decision,
+    mail: Option<&super::period::CheckedMail>,
 ) -> Result<Option<Turn>, StoreError> {
     store
         .scoped(keeper, async |tx| {
@@ -129,6 +132,9 @@ async fn resolve(
             };
             event(tx, row.get(0)).await?;
             let Some(turn) = row.get(1) else {
+                if let Some(mail) = mail {
+                    mail.skipped(tx, row.get(4)).await?;
+                }
                 return Ok(None);
             };
             let prompt = routine::instruction(row.get(3));
@@ -154,7 +160,7 @@ pub async fn recover(store: &Store) -> Result<Vec<Turn>, StoreError> {
     let mut turns = Vec::new();
     for row in expired {
         let keeper = AgentId::new(row.get::<_, String>(1));
-        match resolve(store, &keeper, row.get(0), Decision::Wake).await {
+        match resolve(store, &keeper, row.get(0), Decision::Wake, None).await {
             Ok(turn) => turns.extend(turn),
             Err(error) => crate::store::report(&error),
         }

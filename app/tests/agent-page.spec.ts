@@ -8,13 +8,13 @@ async function checkCorners(root: Locator) {
     return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
   }));
   const before = await corners();
-  expect(before).toContain("7px");
+  expect(before).toContain("12px");
   await root.evaluate((node) => {
     node.style.setProperty("--r-box", "6px");
     node.style.setProperty("--r-ctl", "4px");
     node.style.setProperty("--r-row", "2px");
   });
-  expect(await corners()).toEqual(before.map((radius) => radius === "7px" ? "6px" : radius === "5px" ? "4px" : radius === "3px" ? "2px" : "0px"));
+  expect(await corners()).toEqual(before.map((radius) => radius === "12px" ? "6px" : radius === "8px" ? "4px" : radius === "6px" ? "2px" : "0px"));
 }
 
 test("the agent page keeps running goals ahead of recent completions and opens the shared item", async ({ page }) => {

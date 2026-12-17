@@ -44,8 +44,9 @@ pub fn start_fresh(
     rows: Rows,
     open: Open,
     launch: Launch,
+    lines: Vec<String>,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
-    let (handle, inner) = pump::start(open, Vec::new(), launch)?;
+    let (handle, inner) = pump::start(open, lines, launch)?;
     Ok(relay(store, session, Some(rows), true, handle, inner))
 }
 
@@ -105,6 +106,13 @@ fn relay(
                         }
                         (_, event) => event,
                     };
+                    // The stream flushed its pending text at the stop, before it knew about calls.
+                    let rows = rows.map(|mut rows| {
+                        if after == Stop::ToSent {
+                            rows.cut = rows.cut.stopped();
+                        }
+                        rows
+                    });
                     let kept = tokio::select! {
                         kept = keep(&store, &session, rows, fresh, &event) => kept,
                         // Dropping the write cancels it with its connection; drop trailing events so kept lines stay a prefix.

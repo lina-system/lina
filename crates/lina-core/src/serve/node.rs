@@ -2,11 +2,15 @@
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
 mod act;
-mod check;
+pub(super) mod check;
 mod kept;
+pub(super) mod live;
 mod model;
+mod named;
 mod probe;
 mod usage;
+
+pub(super) use model::settling as requests_settling;
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
@@ -91,7 +95,9 @@ struct Poll {
     accepts_sign_in: bool,
     #[serde(default)]
     accepts_device_sign_in: bool,
-    room: u32,
+    room: Option<u32>,
+    #[serde(default, deserialize_with = "present_live")]
+    live: Option<live::Live>,
     #[serde(default)]
     free_gpus: Vec<u32>,
     tools: Vec<String>,
@@ -99,6 +105,10 @@ struct Poll {
     facts: nodes::Facts,
     #[serde(default)]
     failing: Vec<nodes::FailingTool>,
+}
+
+fn present_live<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<live::Live>, D::Error> {
+    live::Live::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -148,6 +158,7 @@ struct Given {
     run: Uuid,
     claim: Uuid,
     supports_command_until: bool,
+    supports_end_report: bool,
     activity_after: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     activity_usage: Option<serde_json::Value>,
@@ -442,6 +453,7 @@ async fn give(
         run: claimed.run.0,
         claim: claimed.claim.0,
         supports_command_until: true,
+        supports_end_report: true,
         activity_after,
         activity_usage: if activity_after > 0 {
             Some(activity::usage(tx, claimed.run).await?)
@@ -746,6 +758,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/join", post(join))
         .route("/poll", post(poll))
         .merge(kept::routes())
+        .route("/snapshots/next", post(next_snapshot))
+        .route("/snapshots/retention", post(snapshot_retention))
         .route("/runs/{run}/activity", post(append_activity))
         .merge(check::routes())
         .route("/runs/{run}/read", post(worker_read))
@@ -794,8 +808,39 @@ where
     }
 }
 
+async fn snapshot_retention(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Json(inventory): Json<crate::permissions::keep::remote::Inventory>,
+) -> JsonRes<crate::permissions::keep::remote::Retention> {
+    app.shared(async |tx| {
+        crate::permissions::decision::retain_on_node(tx, machine.0, &inventory).await
+    })
+    .await
+    .map(Json)
+}
+
+async fn next_snapshot(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(reply): Json<Option<nodes::copies::Reply>>,
+) -> JsonRes<Option<nodes::copies::Request>> {
+    let token = bearer(&headers)?;
+    let next = app.services.store.copies.next(machine, reply).await;
+    if next.is_some()
+        && !app
+            .shared(async |tx| nodes::poll_authorized(tx, machine, token).await)
+            .await?
+    {
+        return Err(unauthorized());
+    }
+    Ok(Json(next))
+}
+
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     let token = mint();
+    let mut reports = app.reports.lock().await;
     let machine = app
         .shared(async |tx| nodes::machine_join(tx, &join.code, &token).await)
         .await?
@@ -806,6 +851,7 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
                 "the join code is unknown, used or past its time",
             )
         })?;
+    reports.forget(machine);
     Ok(Json(Joined {
         node: machine.0,
         token,
@@ -894,6 +940,22 @@ async fn poll(
     Json(request): Json<RequestPoll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
+    if let RequestPoll::Regular(poll) = &request {
+        match &poll.live {
+            Some(live) => live.validate()?,
+            None if poll.room.is_none() => {
+                return Err(Refusal::unprocessable(
+                    "missing_capacity",
+                    "Expected live or room.",
+                ));
+            }
+            None => (),
+        }
+    }
+    let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
+    let mut selection = None;
+    let mut reports = app.reports.lock().await;
+    let received = SystemTime::now();
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
@@ -958,7 +1020,8 @@ async fn poll(
             let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
-            nodes::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
+            nodes::machine_report(tx, machine, &poll.tools, &poll.facts, poll.live.is_none())
+                .await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
@@ -984,7 +1047,11 @@ async fn poll(
                 .collect();
             let (mut claimed, mut folder) = (None, None);
             let build = poll.build.as_deref().unwrap_or_default();
-            if poll.room > 0 && !poll.tools.is_empty() && !build.is_empty() {
+            if poll.live.is_none()
+                && poll.room.unwrap_or_default() > 0
+                && !poll.tools.is_empty()
+                && !build.is_empty()
+            {
                 let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
                 let read = rejoin(tx, &app.services.home).await?;
                 let allows_take = read.allows_take();
@@ -1014,7 +1081,18 @@ async fn poll(
                         app.lease,
                     )
                 {
-                    claimed = goals::run_take(tx, machine, tools, free, app.hold, lease).await?;
+                    let mut contacts = reports.contacts();
+                    contacts.insert(machine.0, (received, false));
+                    claimed = goals::take_with_contacts(
+                        tx,
+                        machine,
+                        tools,
+                        free,
+                        app.hold,
+                        lease,
+                        Some(&contacts),
+                    )
+                    .await?;
                 }
             }
             let prepare = if let Some(ref c) = claimed
@@ -1042,22 +1120,16 @@ async fn poll(
             } else {
                 None
             };
-            let mut sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
+            let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
             let mut active = nodes::active_sign_ins(tx, machine).await?;
-            if sign_in.is_none()
-                && let Some(ask) = app.prompts.dispatch(&active)
+            if sign_in.is_none() {
+                selection = app.prompts.select(&active);
+            }
+            if let Some(selected) = &selection
+                && !supports_device
             {
-                if poll.accepts_sign_in && poll.accepts_device_sign_in {
-                    sign_in = Some(nodes::SignIn {
-                        ask,
-                        tool: "codex".into(),
-                        device: true,
-                    });
-                } else {
-                    nodes::sign_in_end(tx, machine, ask, nodes::SignInOutcome::Failed).await?;
-                    app.prompts.remove(ask);
-                    active.retain(|id| *id != ask);
-                }
+                nodes::sign_in_end(tx, machine, selected.id, nodes::SignInOutcome::Failed).await?;
+                active.retain(|id| *id != selected.id);
             }
             let active_sign_ins = poll.accepts_sign_in.then_some(active);
             Ok(Some((
@@ -1072,6 +1144,13 @@ async fn poll(
         })
         .await?
         .ok_or_else(unauthorized)?;
+    if let RequestPoll::Regular(poll) = request {
+        reports.record(machine, received, poll.live);
+    }
+    drop(reports);
+    if !supports_device && let Some(selected) = selection.take() {
+        app.prompts.remove(selected.id);
+    }
     let run = match run {
         Some((given, entries)) => match fill(&app, given).await? {
             Some(given) => handed(&app, given, &entries).await?,
@@ -1155,6 +1234,14 @@ async fn poll(
         .shared(async |tx| goals::runtime::protected(tx).await)
         .await
         .unwrap_or_default();
+    let sign_in = match selection {
+        Some(selected) => selected.dispatch().map(|ask| nodes::SignIn {
+            ask,
+            tool: "codex".into(),
+            device: true,
+        }),
+        None => sign_in,
+    };
     Ok(Json(Answer {
         prepare,
         protected,

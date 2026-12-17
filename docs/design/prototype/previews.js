@@ -1,3 +1,4 @@
+const demoAsset = (name) => globalThis.demoAssets?.get(name) ?? name
 const paths = {
   search: 'M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
   todo: 'M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9 M8 11l4 4 9-11',
@@ -73,7 +74,7 @@ function preview(f, v = latest(f), against = '') {
         )
         .join('')}</table>`
     case 'page':
-      return `<img class="paper" alt="${v} · 첫 페이지" src="snow${f.versions.indexOf(v)}.png">`
+      return `<img class="paper" alt="${v} · 첫 페이지" src="${demoAsset(`snow${f.versions.indexOf(v)}.png`)}">`
     case 'images':
       return `<div class="covers2">${['WINTER', 'DECEMBER'].map((name, i) => `<svg viewBox="0 0 165 240" role="img" aria-label="표지 ${i + 1}"><rect width="165" height="240" fill="${i ? '#183855' : '#becedc'}"/><g fill="${i ? '#eff6fd' : '#17304a'}"><path d="M0 95Q35 70 85 114T165 114V135Q123 160 80 126T0 120Z"/><text x="12" y="${v === '상단 정렬' ? 44 : 198}" font-size="25" font-weight="700">겨울 바다</text><text x="14" y="${v === '상단 정렬' ? 65 : 220}" font-size="10" letter-spacing="2">${name} / 26</text></g></svg>`).join('')}</div>`
     case 'app':

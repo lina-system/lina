@@ -60,7 +60,7 @@ impl Owner {
         !self.login.is_empty()
     }
 
-    fn admits(&self, login: &str, device: &str) -> bool {
+    pub(super) fn admits(&self, login: &str, device: &str) -> bool {
         self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
     }
 }

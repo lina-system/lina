@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { talkText, type AgentTalkEvent, type AgentTalkHistory } from "./api/client";
+import { sentMessageId, talkText, type AgentTalkEvent, type AgentTalkHistory } from "./api/client";
 import { APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { bubbleFrames, FAKE_TIMERS, openFakeApp, openGate, talkFrame, typeText } from "./test/helpers";
@@ -44,15 +44,110 @@ const flush = async (ms = 6_000) => {
 const bubbleTexts = (root: ParentNode) => [...root.querySelectorAll("[data-testid=talk-mine] .talk-bubble, [data-testid=talk-reply] .talk-bubble, [data-testid=talk-answered]")].map((n) => n.textContent ?? "");
 
 describe("stop, steer and after-this queue", () => {
+  test("a restored reset wait can be stopped before generation", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const source = new SyntheticSource(), stop = vi.spyOn(source, "stopAgentTalk");
+    const history = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const result = await history(agent);
+      if (result.kind === "data") {
+        result.data.awaiting_reset = "waiting";
+        result.data.messages = [
+          { id: "waiting", role: "user", content: "다음 일정은?", timestamp: 1, state: "failed", cause: "limit", resets_at: Date.now() / 1000 + 3600 },
+        ];
+      }
+      return result;
+    });
+    const { b } = await openTalk(source);
+    expect(b.queryByTestId("talk-live")).toBeNull();
+    expect(b.getByTestId("write-error").textContent).toContain("사용 한도");
+    fireEvent.click(b.getByTestId("talk-stop"));
+    expect(stop).toHaveBeenCalledWith("ag-1", "waiting");
+  });
+
+  test("the sending window can stop a reset reply on the failed opener", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const source = new SyntheticSource(), stop = vi.spyOn(source, "stopAgentTalk");
+    vi.spyOn(source, "agentTalk").mockImplementation(async () => stream(async function* () {
+      yield started("opening");
+      yield talkFrame("error", { ...session, cause: "limit", resets_at: Date.now() / 1000 + 1 });
+      yield talkFrame("done", session);
+    }));
+    const { v, b } = await openTalk(source);
+    sendMsg(b, "다음 일정은?");
+    await tickZero();
+    expect(b.getByTestId("write-error").textContent).toContain("사용 한도");
+    expect(b.queryByTestId("talk-stop")).toBeNull();
+    const history = source.agentTalkHistory.bind(source);
+    let waiting = true;
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const result = await history(agent);
+      if (result.kind === "data" && waiting) {
+        result.data.awaiting_reset = "opening";
+        result.data.messages = [{ id: "opening", role: "user", content: "다음 일정은?", timestamp: 1, state: "failed", cause: "limit", resets_at: Date.now() / 1000 + 1 }];
+        return result;
+      }
+      if (result.kind === "data") result.data.messages = [
+        { id: "opening", role: "user", content: "다음 일정은?", timestamp: 1, state: "running" },
+      ];
+      return result;
+    });
+    await act(async () => { v.store.talkChanged(["ag-1"]); });
+    await tickZero();
+    expect(b.getByTestId("talk-stop")).toBeTruthy();
+    expect(b.queryByTestId("talk-live")).toBeNull();
+    await flush(1000);
+    waiting = false;
+    await act(async () => { v.store.talkChanged(["ag-1"]); });
+    await tickZero();
+    fireEvent.click(b.getByTestId("talk-stop"));
+    expect(stop).toHaveBeenCalledWith("ag-1", "opening");
+    expect(b.queryByTestId("write-error")).toBeNull();
+    expect(b.getAllByTestId("talk-mine")).toHaveLength(1);
+  });
+
+  test("delivering a stop twice after reconnect leaves the next reply streaming", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const source = new SyntheticSource(), delay = openGate(), deliver = source.stopAgentTalk.bind(source);
+    const history = source.agentTalkHistory.bind(source);
+    const reload = vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const result = await history(agent);
+      if (result.kind === "data") result.data.messages = [
+        { id: "opening", role: "user", content: "먼저", timestamp: 1, state: "running" },
+        { id: "steer", role: "user", content: "추가", timestamp: 2, state: "running" },
+      ];
+      return result;
+    });
+    const pending = vi.spyOn(source, "stopAgentTalk").mockImplementation(async (...args) => {
+      await delay.promise;
+      await deliver(...args);
+      return deliver(...args);
+    });
+    const { v, b } = await openTalk(source);
+    await tickZero();
+    fireEvent.click(b.getByTestId("talk-stop"));
+    v.unmount();
+    reload.mockRestore();
+    const { b: next } = await openTalk(source);
+    sendMsg(next, "다음");
+    await live(next);
+    delay.open();
+    await flush();
+    expect(next.queryByTestId("talk-stopped-turn")).toBeNull();
+    expect(next.getAllByTestId("talk-reply").at(-1)?.textContent).toContain("알려 드릴게요.");
+    expect(pending).toHaveBeenCalledWith("ag-1", "opening");
+  });
+
   test("stop ends turn so next message runs cleanly; sending while running steers and after_this queues", async () => {
     vi.useFakeTimers(FAKE_TIMERS);
     const s1 = new SyntheticSource(), stopSpy = vi.spyOn(s1, "stopAgentTalk");
+    const sent = vi.spyOn(s1, "agentTalk");
     const { v: v1, b: b1 } = await openTalk(s1);
     sendMsg(b1, "멈춰 주세요");
     await live(b1);
     fireEvent.click(b1.getByRole("button", { name: "중단" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(TALK_FRAME_MS); });
-    expect(stopSpy).toHaveBeenCalledWith(s1.scene.agents.agents[0].id);
+    expect(stopSpy).toHaveBeenCalledWith("ag-1", sentMessageId("ag-1", sent.mock.calls[0][1].id!));
     expect(b1.getByTestId("talk-stopped-turn").textContent).toBe("중단됨");
     expect([b1.queryByTestId("write-error"), b1.queryByTestId("talk-live")]).toEqual([null, null]);
     sendMsg(b1, "다시");
@@ -103,7 +198,7 @@ describe("stop, steer and after-this queue", () => {
     expect(bFin.getByTestId("after-this").textContent).toBe("이 다음에");
     fireEvent.click(bFin.getByRole("button", { name: "중단" }));
     await flush();
-    expect(stopSpy).toHaveBeenCalledWith("ag-1");
+    expect(stopSpy).toHaveBeenCalledWith("ag-1", "u-second");
     expect(bFin.getByTestId("talk-stopped-turn").textContent).toBe("중단됨");
     expect([bFin.queryByTestId("talk-live"), bFin.queryByTestId("write-error")]).toEqual([null, null]);
     vFin.unmount();

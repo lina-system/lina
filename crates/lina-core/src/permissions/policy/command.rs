@@ -86,10 +86,101 @@ pub fn why(code: &str) -> Option<&'static str> {
         .map(|r| r.why)
 }
 
+pub fn remote_paths(inner: &str) -> Option<Vec<String>> {
+    if inner.bytes().any(|c| c.is_ascii_control() && c != b'\t')
+        || matches!(verdict(inner, &[]), Verdict::Refused(_))
+        || asked_codes(inner).iter().any(|code| !kept(code))
+    {
+        return None;
+    }
+    let words: Vec<_> = inner.split_ascii_whitespace().collect();
+    let simple = |word: &str| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"./_+-:@%".contains(&c))
+    };
+    let paths = match words.as_slice() {
+        ["rm", rest @ ..] => {
+            let mut options = true;
+            let mut paths = Vec::new();
+            for &word in rest {
+                if options && !paths.is_empty() && word.starts_with('-') {
+                    return None;
+                }
+                if options && word == "--" {
+                    options = false;
+                    continue;
+                }
+                if options && word != "-" && word.starts_with('-') {
+                    if !matches!(word, "--recursive" | "--force")
+                        && !word[1..].chars().all(|c| "frRv".contains(c))
+                    {
+                        return None;
+                    }
+                } else {
+                    paths.push(word);
+                }
+            }
+            paths
+        }
+        ["echo" | "printf", args @ .., ">" | ">>", path] if args.iter().all(|s| simple(s)) => {
+            vec![*path]
+        }
+        ["cp" | "mv", from, to] if !from.starts_with('-') && !to.starts_with('-') => {
+            vec![*from, *to]
+        }
+        _ => return None,
+    };
+    if paths.is_empty()
+        || !paths.iter().all(|p| {
+            simple(
+                p.strip_prefix("~/")
+                    .or_else(|| p.strip_prefix("$HOME/"))
+                    .unwrap_or(p),
+            )
+        })
+    {
+        return None;
+    }
+    Some(paths.into_iter().map(str::to_owned).collect())
+}
+
+pub fn ssh(command: &str) -> Option<(&str, &str)> {
+    let parts = patterns::SSH_ONLY.captures(command.trim())?;
+    Some((parts.name("host")?.as_str(), parts.name("inner")?.as_str()))
+}
+
+pub(super) fn may_read_node_store(inner: &str) -> bool {
+    let text = inner.replace("${HOME}/", "~/").replace("$HOME/", "~/");
+    let literal = scan::strip_word_syntax(&text);
+    if literal.contains(".lina-node") || super::KEPT_WORD.is_match(&literal) {
+        return true;
+    }
+    if !scope::read_only(inner) {
+        return false;
+    }
+    let expands = scan::scan(&text, 0, text.len(), 0).any(|step| {
+        step.kind == scan::Kind::Char
+            && match text.as_bytes()[step.i] {
+                b'$' => true,
+                b'*' | b'?' | b'[' | b'{' => step.quote.is_none(),
+                _ => false,
+            }
+    });
+    expands
+        || words::command_words(&literal)
+            .into_iter()
+            .any(|(start, end)| {
+                let program = literal[start..end].rsplit('/').next().unwrap();
+                super::RECURSIVE
+                    .find(&literal[end - program.len()..])
+                    .is_some_and(|m| m.start() == 0)
+            })
+}
+
 pub fn ssh_host(command: &str) -> Option<String> {
-    patterns::SSH_ONLY
-        .captures(command.trim())
-        .map(|c| c["host"].to_owned())
+    ssh(command).map(|(host, _)| host.to_owned())
 }
 
 /// Whether the host of an `ssh` target (`user@host`, or a host alone) is one of `own`, the names of the person's own
@@ -326,6 +417,14 @@ mod tests {
 
     fn asks_code(cmd: &str, declared: &[&str], code: &str) -> bool {
         matches!(verdict(cmd, declared), Verdict::Asks(hit) if hit.code == code)
+    }
+
+    #[test]
+    fn a_remote_copy_covers_every_operand_or_asks() {
+        assert_eq!(remote_paths("rm -rf -- ~/old -name").unwrap(),["~/old","-name"]);
+        for inner in ["rm -rf *.tmp", "rm file -rf", "rm -rf ~/a && echo x > ~/b", "echo x > $target", "rm -rf ~/a\nrm ~/b"] {
+            assert!(remote_paths(inner).is_none(),"{inner}");
+        }
     }
 
     #[test]

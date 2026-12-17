@@ -143,6 +143,21 @@ pub fn worker_index(home: &Path, role: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Only explicit multi-model requests belong in the goal's index. The kit supplies the rest.
+pub const GATED: [&str; 3] = ["arena", "swarm", "interrogate"];
+
+pub fn goal_index(home: &Path, _role: &str) -> BTreeMap<String, String> {
+    let mut index = BTreeMap::new();
+    for (name, skills) in read_tier(&home.join("skills"), true) {
+        if GATED.contains(&name.as_str())
+            && let Ok([skill]) = <[Skill; 1]>::try_from(skills)
+        {
+            index.insert(name, one_line(&skill.description));
+        }
+    }
+    index
+}
+
 pub fn missing(home: &Path, role: &str, names: &[&str]) -> Option<String> {
     if names.is_empty() {
         return None;
@@ -350,7 +365,7 @@ pub async fn library_note(
     turn: &Turn,
     role: &str,
 ) -> Result<(), StoreError> {
-    let mut lines: Vec<String> = worker_index(home, role)
+    let mut lines: Vec<String> = goal_index(home, role)
         .into_iter()
         .map(|(name, desc)| format!("- {name}: {desc}"))
         .collect();

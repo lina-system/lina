@@ -3,48 +3,54 @@
 
   /* BEGIN tokens.json: written by `node scripts/design-tokens.mjs` from docs/design/tokens.json; edit the JSON. */
   --nav-width: 248px; /* layoutTrial.nav-width */
-  --soft: #edf4ff; /* light.accent-soft */
-  --hover: #f2f6f9; /* light.hover-bg */
-  --heading: 21px; /* type.heading-size */
-  --label: #1e3039; /* light.text */
-  --bg: #ffffff; /* light.surface */
-  --bg-2: #f5f6f7; /* light.canvas */
-  --separator: #dde3e5; /* light.divider */
-  --accent: #2559b6; /* light.accent */
-  --accent-fill: #2559b6; /* light.accent */
+  --soft: #d6eae2; /* light.accent-soft */
+  --hover: #e5eeea; /* light.hover-bg */
+  --heading: 19px; /* type.heading-size */
+  --label: #1d2927; /* light.text */
+  --label-2: #52615d; /* light.muted */
+  --bg: #fdfefc; /* light.surface */
+  --bg-2: #eff4f1; /* light.canvas */
+  --raised: #ffffff; /* light.raised */
+  --separator: #d5dfda; /* light.divider */
+  --accent: #0c6856; /* light.accent */
+  --accent-fill: #136859; /* light.accent-fill */
   --on-accent: #ffffff; /* light.on-accent */
-  --placeholder: #687782; /* light.placeholder */
-  --field-line: #7c8b95; /* light.field-line */
-  --ring: #568ad7; /* light.ring */
-  --error-text: #8e431d; /* light.error-text */
+  --placeholder: #566460; /* light.placeholder */
+  --field-line: #81847c; /* light.field-line */
+  --ring: #237162; /* light.ring */
+  --error-text: #8a3418; /* light.error-text */
   --field-line-width: 1px; /* shape.divider-width */
   --ring-width: 3px; /* interaction.ring-width */
   --ring-offset: 2px; /* interaction.ring-offset */
-  --focus-inner: #ffffff; /* interaction.focus-inner */
+  --focus-inner: #fdfefc; /* interaction.focus-inner */
   --touch-min: 44px; /* interaction.touch-min */
   --motion-duration: 140ms; /* interaction.duration */
   /* END tokens.json */
 
-  /* The app's own light values, each kept for a measured reason (docs/design/web-app.md#app-adoption). The muted grey
-     stays the app's: tokens.json's muted reaches 4.31:1 on a chip fill over the sidebar, under 4.5:1. */
-  --label-2: rgba(60, 60, 67, 0.78);
+  /* The app's own light values (docs/design/web-app.md#app-adoption). The rail sits on the mat, the bar on the page. */
   --label-3: rgba(60, 60, 67, 0.3);
   --fill: rgba(120, 120, 128, 0.12);
-  --sidebar: rgba(236, 236, 241, 0.82);
-  --bar: rgba(249, 249, 251, 0.86);
+  --sidebar: #dfe9e5;
+  --bar: #fdfefc;
+  /* The current item: a flat tint with its own ink, no box and no ring. The goal tree's guide line. */
+  --flat-select: #d6eae2;
+  --flat-ink: #0c5c4a;
+  --flat-rule: rgba(45, 79, 65, 0.14);
   /* State colours keep their hue. As words they take the -text shade, which reaches 4.5:1 on the page, the sidebar
      and a chip fill in both schemes; the state colour itself marks shapes. */
   --red: #ff3b30;
-  --red-text: #d51010;
-  --orange-text: #aa5200;
+  --red-text: #8f2c1c;
+  --orange-text: #884a0c;
   --green: #34c759;
   --grey: #8e8e93;
   /* Red behind white words (the bell's count, the stopped pills): the state red's hue, dark enough for 4.5:1, the
-     same in dark. */
+     same in dark. --on-fill is those words and an agent mark's letter: white in both schemes, where --on-accent
+     turns dark on the dark scheme's light accent. */
   --red-fill: #e0201b;
+  --on-fill: #ffffff;
   --orange: #ff9500;
   /* The owner's chat bubble, the dim layer under a sheet, and the toast, which is dark in both schemes. */
-  --bubble-mine: #e9e9eb;
+  --bubble-mine: #ecf1ee;
   --scrim: rgba(0, 0, 0, 0.3);
   --toast-bg: rgba(30, 30, 32, 0.94);
   --on-toast: #ffffff;
@@ -56,39 +62,44 @@
   /* Agent marks: a white letter on each, at least 4.5:1, the same in dark; none reads as the accent, red, orange or the
      nodes' green: 30 or more CIE76 units and 30 or more degrees of OKLCH hue from each. */
   --agent-0: #7a45c8;
-  --agent-1: #0f5950;
+  --agent-1: #2559b6;
   --agent-2: #a8327a;
   --agent-3: #62682a;
-  --agent-4: #2f7990;
+  --agent-4: #2a7592;
   --agent-5: #6b3873;
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --text-title: 26px;
-  --text-body: 15px;
+  --text-title: 23px;
+  --text-body: 14.5px;
   --text-small: 12px;
+  /* What is read: conversation text, 16 px on every layout. What is typed takes the interface size, and on a phone the
+     reading size, since a phone zooms into a field under 16 px when it takes focus. */
+  --text-read: 16px;
+  --text-field: var(--text-body);
 
   --row: 44px;
   --row-dense: 32px;
+  --row-tall: 52px; /* a settings row: a label and a second line */
   --face-list: 40px;
   --inset: 16px;
   --gap: 12px;
-  --r-row: 3px; /* list rows, Desk rows, tree rows, small labels and tags */
-  --r-ctl: 5px; /* buttons, inputs, chips, switches, segmented controls */
-  --r-box: 7px; /* cards, panels, sheets, popovers, menus, the search palette, toasts */
-  --r-bubble: 9px; /* chat bubbles, the same on every corner */
+  --r-row: 6px; /* list rows, Desk rows, tree rows, small labels and tags */
+  --r-ctl: 8px; /* buttons, inputs, chips, segmented controls */
+  --r-block: 10px; /* rail items, thumbnails, small blocks */
+  --r-box: 12px; /* panels, sheets, the search palette, toasts, tables and code */
+  --r-bubble: 14px; /* chat bubbles, popovers and menus, the same on every corner */
+  --r-item: 16px; /* item cards outside a turn: goals, outputs and files */
+  --r-card: 20px; /* cards in the chat and the composer (docs/design/chat.md) */
   --r-round: 50%; /* faces, count badges, dots, spinners, ring marks */
-  /* The chat (docs/design/chat.md): cards, the composer and the owner's bubble; blocks inside a turn; chips and buttons. */
-  --r-card: 20px;
-  --r-block: 12px;
-  --r-pill: 999px;
+  --r-pill: 999px; /* chips, switches and the buttons of a card */
   --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.12); /* the selected segment of a segmented control */
   --shadow-knob: 0 1px 3px rgb(0 0 0 / 0.25); /* a switch's knob */
   --sidebar-width: 240px;
   --list-width: 380px;
-  --toolbar: 52px;
-  --line: 0.5px;
+  --toolbar: 60px;
+  --line: 1px;
 
   --motion: var(--motion-duration) ease-out;
 
@@ -98,21 +109,24 @@
   --safe-left: env(safe-area-inset-left, 0px);
 }
 
-/* Phone: iOS text at its default Dynamic Type size (Body 17 pt, Footnote 13 pt); the large title keeps its size. */
+/* Phone: interface text one step up and small text at 13 px, the least a phone shows; the large title keeps its size. */
 [data-layout="phone"], [data-layout="phone"] ~ .toast-slot, [data-layout="phone"] ~ .settings-sheet {
-  --text-body: 17px; --text-small: 13px; --hit: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --text-body: 15px; --text-small: 13px; --text-field: var(--text-read); --hit: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --soft: #20344a; --hover: #303034;
-    --label: #ffffff; --label-2: rgba(235, 235, 245, 0.64); --label-3: rgba(235, 235, 245, 0.3); --separator: rgba(84, 84, 88, 0.6);
-    --fill: rgba(120, 120, 128, 0.24); --bg: #1c1c1e; --bg-2: #000000; --sidebar: rgba(44, 44, 46, 0.82); --bar: rgba(30, 30, 32, 0.86);
-    --accent: #0a84ff; --accent-fill: #0071e3; --red: #ff453a; --red-text: #ff6961; --orange: #ff9f0a;
-    --tab-track: rgba(120, 120, 128, 0.12); --tab-current: #737377;
-    /* tokens.json holds no dark values: dark keeps the app's colours, and each role it adds gets the same contrast. */
-    --placeholder: rgba(235, 235, 245, 0.64);
-    --field-line: rgba(235, 235, 245, 0.45); --ring: #0a84ff; --error-text: #ff6961; --orange-text: #ff9f0a; --bubble-mine: #3a3a3c;
+    --soft: #27443c; --hover: #293137;
+    --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
+    --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
+    --flat-select: #28463e; --flat-ink: #a4e8d6; --flat-rule: rgba(223, 240, 239, 0.13);
+    /* The dark accent is a light mint, so the words on it are dark. */
+    --accent: #85d8c1; --accent-fill: #8ce0c8; --on-accent: #10251f; --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
+    /* The track is darker than either dark surface, so the selected tab keeps 3:1 against it and 4.5:1 under its words. */
+    --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
+    /* tokens.json holds no dark values: each role it adds gets the same contrast here. */
+    --placeholder: #adb6b7;
+    --field-line: #787e81; --ring: #8ce0c8; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
   }
 }
 

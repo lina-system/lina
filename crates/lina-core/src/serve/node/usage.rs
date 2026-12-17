@@ -8,10 +8,11 @@ use uuid::Uuid;
 
 use super::{AGENT, Machine, stale_claim};
 use crate::events;
-use crate::model::{self, Course, Purpose, Recorded, WorkerCall};
+use crate::goals::requests;
+use crate::model::{self, Attempt, Course, Purpose, Recorded, WorkerCall};
 use crate::serve::{AppState, Refusal, Res};
 use crate::store::AgentId;
-use crate::wire::frame::{TokenField, Usage};
+use crate::wire::frame::{FailureKind, TokenField, Usage};
 
 const HELD: &str = concat!(
     "SELECT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
@@ -47,6 +48,20 @@ pub(super) struct Payload {
     measured: bool,
     provided: Vec<TokenField>,
     cost: Option<f64>,
+    #[serde(default)]
+    response_model: Option<String>,
+    #[serde(default)]
+    failure: Option<FailureKind>,
+    #[serde(default)]
+    status: Option<u16>,
+}
+
+/// A model id as the core keeps it: 1 to 128 bytes of letters, digits and `._:/@+-`.
+pub(super) fn model_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
 }
 
 fn invalid() -> Refusal {
@@ -78,11 +93,14 @@ impl Payload {
     }
 
     fn check(&self) -> Result<Course, Refusal> {
-        if !(1..=128).contains(&self.model.len())
-            || !self
-                .model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+        if !model_id(&self.model)
+            || self
+                .response_model
+                .as_deref()
+                .is_some_and(|id| !model_id(id))
+            || self.failure.is_some() && !self.failed
+            || self.status.is_some() && self.failure.is_none()
+            || self.status.is_some_and(|s| !(100..=599).contains(&s))
             || self.request_id.is_nil()
             || self.prompt_tokens.is_some() != self.provided.contains(&TokenField::Input)
             || self.prompt_tokens.is_some_and(|n| n > (1 << 53) - 1)
@@ -129,6 +147,10 @@ impl Payload {
             subagent: self.subagent,
             compaction: self.compaction,
             cache: None,
+            request: None,
+            response_model: self.response_model.as_deref().map(Into::into),
+            failure: self.failure,
+            status: self.status,
             reasoning_effort: self.reasoning_effort.clone(),
             selection: self.selection.clone(),
             cost: self.cost,
@@ -183,15 +205,27 @@ pub(super) async fn record(
             {
                 return Ok(None);
             }
+            let sent_for = requests::model_of(tx, run, call.request_id).await?;
+            if sent_for.is_some_and(|model| model != call.model) {
+                return Ok(Some(Recorded::Differs));
+            }
             let purpose = Purpose::Worker {
                 agent: &owner,
                 run,
                 request: call.request_id,
                 call: kind,
             };
-            model::record(tx, purpose, &call.model, &course, choice, None)
-                .await
-                .map(Some)
+            let attempt = Attempt {
+                response_model: call.response_model.as_deref(),
+                failure: call.failure,
+                status: call.status,
+            };
+            let recorded =
+                model::record_worker(tx, purpose, &call.model, &course, choice, attempt).await?;
+            if !matches!(recorded, Recorded::Differs) {
+                requests::take_off(tx, run, call.request_id).await?;
+            }
+            Ok(Some(recorded))
         })
         .await?;
     match recorded {

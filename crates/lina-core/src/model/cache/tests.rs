@@ -280,6 +280,10 @@ fn usage(counts: &[u64], measured: bool, provided: &[TokenField], prompt: Option
         subagent: false,
         compaction: false,
         cache: None,
+        request: None,
+        response_model: None,
+        failure: None,
+        status: None,
     }
 }
 
