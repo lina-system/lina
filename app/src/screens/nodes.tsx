@@ -66,12 +66,12 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
   );
 }
 
-function NodeRow({ name, cap, assigned = "", state, alert = false }: { name: string; cap?: number; assigned?: string; state: string; alert?: boolean }) {
+function NodeRow({ name, load, assigned = "", state, alert = false }: { name: string; load?: string; assigned?: string; state: string; alert?: boolean }) {
   const { selected } = useApp(), to = pageHref(`device/${name}`);
   return (
     <li class="row" data-testid="node-row">
-      <Link href={to} class="node-cells" current={selected === to} label={[name, cap && `${W.concurrency} ${cap}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
-        <span class="title wrap-line">{name}</span><span>{cap}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
+      <Link href={to} class="node-cells" current={selected === to} label={[name, load && `${W.nodeLoad} ${load}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
+        <span class="title wrap-line">{name}</span><span>{load}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
       </Link>
     </li>
   );
@@ -87,9 +87,9 @@ export function NodesScreen() {
       {rows.length || waiting.length ? (
         <>
           <div class="node-bar">{join("text-button")}</div>
-          <div class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.concurrency}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></div>
+          <div class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></div>
           <ul class="rows" aria-label={W.nodes}>
-            {rows.map((row) => <NodeRow key={row.name} name={row.name} cap={capOf(row)} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />)}
+            {rows.map((row) => <NodeRow key={row.name} name={row.name} load={`${row.running} / ${capOf(row)}`} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />)}
             {waiting.map((node) => <NodeRow key={node.name} name={node.name} state={W.nodeWaiting} />)}
           </ul>
         </>

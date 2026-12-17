@@ -1,7 +1,7 @@
 .settings .model-use-fields { grid-template-columns: minmax(0, 1.65fr) minmax(112px, 1fr); }
 .settings .row:has(> .model-use-fields) { border-bottom: 0; }
-/* Each use saves on its own, but the uses stand 14px apart like the lines of one form. */
+/* The uses are the lines of one form, 14px apart, with one save under them. */
 .settings .row:has(> .model-use-fields) + .row > .model-use-fields { padding-top: 2px; }
 .model-use-fields select { text-overflow: ellipsis; }
-.model-use-actions { display: flex; gap: var(--gap); padding: 0 4px 12px; }
+.model-use-actions { display: flex; gap: var(--gap); padding: 2px 4px 12px; }
 .settings .model-use-actions > .text-button { min-height: var(--touch-min); }

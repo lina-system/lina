@@ -120,7 +120,7 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   const selected = await model.inputValue();
   if (selected) await goal.locator("select").last().selectOption("medium");
   const patched = page.waitForResponse((r) => r.url().endsWith("/settings/models/uses") && r.request().method() === "PATCH");
-  await goal.getByRole("button", { name: "저장" }).click();
+  await page.getByTestId("model-uses").getByRole("button", { name: "저장" }).click();
   expect((await patched).status()).toBe(200);
   expect((await read<ModelUsesView>(`${api}/models/uses`)).uses.goal?.model ?? "").toBe(selected);
   const usagePath = "/api/lina/usage/agents";

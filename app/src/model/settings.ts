@@ -47,13 +47,13 @@ export const workKinds = (settings: Settings) => WORK_KINDS.map((kind) => [kind,
 export const runnerOn = (runner: SettingsRunner | undefined) => runner?.on !== false;
 
 export type DeviceRole = "work" | "files" | "person";
-export interface DeviceRow { readonly name: string; readonly device: SettingsDevice; readonly role: DeviceRole; readonly connected: boolean | null; readonly tools: readonly MachineTool[]; }
+export interface DeviceRow { readonly name: string; readonly device: SettingsDevice; readonly role: DeviceRole; readonly connected: boolean | null; readonly running: number; readonly tools: readonly MachineTool[]; }
 
 export function devicesOf(settings: Settings, machines: NodesView | undefined): DeviceRow[] {
   const listed = settings.devices?.nodes ?? {}, read = machines?.nodes ?? [], at = machines?.at ?? 0;
-  const seen = (name: string): Pick<DeviceRow, "connected" | "tools"> => {
+  const seen = (name: string): Pick<DeviceRow, "connected" | "running" | "tools"> => {
     const m = read.find((e) => e.name === name);
-    return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, tools: m.tools } : { connected: null, tools: [] };
+    return m ? { connected: m.seenAt !== null && at - m.seenAt <= CONNECTED_WITHIN, running: m.running, tools: m.tools } : { connected: null, running: 0, tools: [] };
   };
   const work = read.filter((m) => m.joined).map((m) => m.name).filter((n) => (listed[n]?.role ?? "work") === "work").map((name): DeviceRow => ({ name, device: listed[name] ?? {}, role: "work", ...seen(name) }));
   const rest = Object.entries(listed).filter(([, d]) => d.role === "files" || d.role === "person").map(([name, d]): DeviceRow => ({ name, device: d, role: d.role === "person" ? "person" : "files", ...seen(name) }));

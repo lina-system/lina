@@ -1,7 +1,8 @@
 const machines = [
-  { name: '편집실', cap: 2, on: true, line: '연결됨', keeper: 0, tools: [['탐색', '정상 · 로그인됨', '로그인']] },
+  { name: '편집실', running: 1, cap: 2, on: true, line: '연결됨', keeper: 0, tools: [['탐색', '정상 · 로그인됨', '로그인']] },
   {
     name: '조판실',
+    running: 1,
     cap: 1,
     on: true,
     line: '연결됨 · 탐색 로그인 필요',
@@ -9,7 +10,7 @@ const machines = [
     keeper: 1,
     tools: [['탐색', '로그인 필요 · 2시간 전', '로그인']],
   },
-  { name: '녹음실', cap: 1, on: false, line: '연결 끊김', alert: true, keeper: 3, tools: [] },
+  { name: '녹음실', running: 0, cap: 1, on: false, line: '연결 끊김', alert: true, keeper: 3, tools: [] },
 ]
 const modelNames = ['모델 가', '모델 나', '모델 다']
 const depths = ['낮음', '보통', '높음']
@@ -118,11 +119,11 @@ function nodesView(id) {
   const rows = machines.map((m, i) =>
     btn(
       'go:nodes/' + i,
-      `<b>${m.name}</b><span>${m.cap}</span><span>${m.on ? '켜짐' : '꺼짐'}</span><small class="${m.alert ? 'is-alert' : ''}">${m.line}</small>`,
+      `<b>${m.name}</b><span>${m.running} / ${m.cap}</span><span>${m.on ? '켜짐' : '꺼짐'}</span><small class="${m.alert ? 'is-alert' : ''}">${m.line}</small>`,
       'node-row',
     ),
   )
-  return `<div class="page settings is-index"><div class="node-bar">${btn('add', '노드 추가')}</div><div class="node-table"><div class="node-row node-head" aria-hidden="true"><span>기기</span><span>동시 작업</span><span>배정</span><span>상태</span></div>${rows.join('')}</div></div>`
+  return `<div class="page settings is-index"><div class="node-bar">${btn('add', '노드 추가')}</div><div class="node-table"><div class="node-row node-head" aria-hidden="true"><span>기기</span><span>작업 / 한도</span><span>배정</span><span>상태</span></div>${rows.join('')}</div></div>`
 }
 function nodePage(m) {
   const flag = (title, on) => setRow(title, '', btn('flag:', on ? '켜짐' : '꺼짐'))

@@ -51,8 +51,8 @@ describe("nodes screen", () => {
   test("lists the work nodes with their connection and each failing tool's failure, and a row opens the node's page", async () => {
     const view = await openApp("#/nodes");
     await waitFor(() => expect(view.getAllByTestId("node-row")).toHaveLength(3));
-    expect(nodeRows(view)).toEqual(["모래톱|2|켜짐|연결됨", "솔방울|1|켜짐|연결됨 · 탐색 로그인 필요", "물레방아|1|켜짐|연결 끊김 · 글결 시간 초과"]);
-    expect(view.getAllByTestId("node-row")[0].querySelector("a")!.getAttribute("aria-label")).toBe(`모래톱 · ${W.concurrency} 2 · ${W.nodeAssigned} 켜짐 · 연결됨`);
+    expect(nodeRows(view)).toEqual(["모래톱|2 / 2|켜짐|연결됨", "솔방울|1 / 1|켜짐|연결됨 · 탐색 로그인 필요", "물레방아|0 / 1|켜짐|연결 끊김 · 글결 시간 초과"]);
+    expect(view.getAllByTestId("node-row")[0].querySelector("a")!.getAttribute("aria-label")).toBe(`모래톱 · ${W.nodeLoad} 2 / 2 · ${W.nodeAssigned} 켜짐 · 연결됨`);
     fireEvent.click(view.getAllByTestId("node-row")[1].querySelector("a")!);
     expect(window.location.hash).toBe("#/settings/device/%EC%86%94%EB%B0%A9%EC%9A%B8");
   });
@@ -74,7 +74,7 @@ describe("join a node", () => {
     await act(async () => source.nodeJoins("새 노드"));
     await waitFor(() => expect(view.getByTestId("node-sheet").dataset.step).toBe("joined"), { timeout: 3000 });
     expect([view.getByTestId("node-joined").textContent, view.getByTestId("node-measured").textContent]).toEqual([`새 노드 · ${W.nodeJoined}`, "리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개"]);
-    expect(nodeRows(view)).toContain("새 노드|1|켜짐|연결됨");
+    expect(nodeRows(view)).toContain("새 노드|0 / 1|켜짐|연결됨");
   });
 
   test("the route's refusal is shown in words and the sheet stays on the name", async () => {

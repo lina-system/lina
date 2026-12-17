@@ -149,7 +149,7 @@ export const W = {
   edit: "편집", ruleAdd: "규칙 추가", ruleLabel: "라벨", ruleSize: "크기", anySize: "모두", add: "추가", up: "위로", delete: "삭제",
   remove: (what: string) => `${what} 삭제`, moveUp: (what: string) => `${what} 위로`,
   machine: "기기", workMachines: "일하는 컴퓨터", fileMachines: "파일 보관", myDevices: "내 기기",
-  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeAssigned: "배정", nodeState: "상태",
+  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeLoad: "작업 / 한도", nodeAssigned: "배정", nodeState: "상태",
   nodes: "노드", nodeJoin: "노드 추가", nodeName: "노드 이름", nodeInvite: "코드 받기", nodeWaiting: "참여 대기", nodeJoined: "참여함",
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
   osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,

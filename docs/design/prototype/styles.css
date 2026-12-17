@@ -554,7 +554,7 @@ button:is(.set-row, .node-row):hover {
     display: none;
   }
   .node-row {
-    grid-template-columns: minmax(0, 1.4fr) 52px 44px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.2fr) 64px 36px minmax(0, 1fr);
     gap: 6px;
     padding-inline: 2px;
   }
