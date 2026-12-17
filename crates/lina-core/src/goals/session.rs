@@ -55,8 +55,11 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
         CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at,
-        t.purpose, t.needs->>'replaces', t.recheck
+        t.purpose, t.needs->>'replaces', t.recheck, r.head, r.pull_request, p.head,
+        (SELECT string_agg(c.name || CASE WHEN c.passed THEN ' passed' ELSE ' failed' END, ', ' ORDER BY c.name)
+            FROM goals.pull_request_checks c WHERE c.run_id = r.run_id AND c.head = r.head)
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
+        LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
         LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
         crate::goals::no_node(),
@@ -969,6 +972,21 @@ pub(super) async fn run_facts(
     Ok((runs, files))
 }
 
+/// The branch a run pushed as the Forge record has it. The runner pushes after the memo is written, so the memo may say
+/// that the push is still to come.
+fn pushed(row: &Row) -> Option<String> {
+    let (head, link, now): (Option<&str>, Option<&str>, Option<&str>) =
+        (row.get(22), row.get(23), row.get(24));
+    let (head, link, now) = (head?, link?, now?);
+    let mut line =
+        format!("     Forge record after the memo: branch at {head}, pull request {link}");
+    if now != head {
+        let _ = write!(line, ", which is now at {now}");
+    }
+    push_opt(&mut line, ", checks: ", row.get(25));
+    Some(line)
+}
+
 fn task_item(rows: &[Row]) -> fit::Item {
     let row = &rows[0];
     let n: i32 = row.get(0);
@@ -1016,6 +1034,7 @@ fn task_item(rows: &[Row]) -> fit::Item {
             let _ = write!(line, ". {g}");
         }
         lines.push(line);
+        lines.extend(pushed(row));
         for name in run.files {
             lines.push(format!("     open file:{}/{name}", run.id));
         }

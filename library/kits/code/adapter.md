@@ -27,7 +27,7 @@ End every run by writing `RESULT.md` in the work folder. The core reads its head
 - `result`: `done` or `blocked`.
 - `stands`: what holds now.
 - `next`: the next step.
-- `proof <n>`: one line for each proof the brief numbers, with its evidence: the command and its result for a test; `read <date>, at <where>` for a source, with the day you read it and one or more places separated by spaces, each a web address (`http` or `https`) or the name of a file this run uploaded; the uploaded file name for a picture or a file. A proof the run did not bring says `not run` and why.
+- `proof <n>`: one line for each proof the brief numbers, with its evidence: the command and its result for a test; `read <date>, at <where>` for a source, with the day you read it and one or more places separated by spaces, each a web address (`http` or `https`) or the name of a file this run uploaded; the uploaded file name for a picture or a file. A proof the run did not bring says `not run` and why. A `branch` proof gets no line: the core checks the branch itself once the runner has pushed it.
 - `title`, `artifacts` (file names, comma separated) and `needs` (what would unblock the run), when they apply.
 
 After the blank line come, only when they apply: `Question` when blocked, with your recommendation; `Not taken` with each outward step not taken; and the skipped-skill lines.

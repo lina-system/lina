@@ -16,6 +16,8 @@ mod answer_retry;
 mod common;
 #[path = "goal_suite/driver.rs"]
 mod driver;
+#[path = "goal_suite/forge_branch.rs"]
+mod forge_branch;
 #[path = "goal_suite/goal.rs"]
 mod goal;
 #[path = "goal_suite/goal_area.rs"]

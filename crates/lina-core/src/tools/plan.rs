@@ -12,6 +12,7 @@ use super::{
     refuse, refuse_unserved,
 };
 use crate::events;
+use crate::forge::Git;
 use crate::goals::guidance::Task;
 use crate::goals::handoff::{self, Taker};
 use crate::goals::node_tools;
@@ -175,6 +176,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.home.clone(),
         needs.role.to_owned(),
         needs.services.secrets.clone(),
+        needs.services.forge.clone(),
     );
     tools.add(
         "plan",
@@ -192,7 +194,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         "minItems": 1,
                         "description": "What the result must bring, numbered in this order; the worker answers each number in its result, and accept is refused without it",
                         "items": obj!({
-                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: use a command check in done_when. Report passed N, failed 0, by COMMAND with N > 0. The core must observe that exact command pass on this run. source: where and when the values were read. picture: an uploaded image. file: another uploaded file."},
+                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file", "branch"], "description": "test: use a command check in done_when. Report passed N, failed 0, by COMMAND with N > 0. The core must observe that exact command pass on this run. source: where and when values from the web or a file were read, never a push, a commit or a diff. picture: an uploaded image. file: another uploaded file. branch: the pushed branch of a code task on a repository of the person's Forge. The node pushes after the worker's report, so the core itself checks the head, changes and pull request in its Forge record and the worker reports nothing for it."},
                             "what": {"type": "string", "description": "Which one, in a sentence, e.g. 'the date tests of the parser pass' or 'each price with the page it was read on'"}
                         }, "kind", "what")
                     },
@@ -260,7 +262,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Some(BUDGET),
         |args| format!("+{} -{}", args["add"].as_array().map_or(0, Vec::len), args["drop"].as_array().map_or(0, Vec::len)),
         ctx,
-        |(ctx, home, role, vault), args, _| async move {
+        |(ctx, home, role, vault, forge), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
             let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some();
             if let Some(n) = arguments.read {
@@ -299,7 +301,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let v = vault.as_deref().ok_or_else(|| err(SecretsError::Off.to_string()))?;
                 v.list(Some(&entry.item)).await.map_err(|e| err(e.to_string()))?;
             }
-            Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, playbook).await).await)
+            Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, playbook, forge.as_deref()).await).await)
         },
     );
 }
@@ -310,6 +312,7 @@ async fn change(
     args: &Arguments,
     add: &[NewTask],
     playbook: Option<(Pair, &[i32])>,
+    forge: Option<&Git>,
 ) -> Result<Value, ToolErr> {
     let goal = conv_goal(tx, ctx.conv).await?;
     let gstate = &goal.state;
@@ -325,6 +328,23 @@ async fn change(
         goal_task(tx, goal.id, *n).await?;
     }
     // Validate everything before mutating so a refused call commits no partial plan changes.
+
+    if add.iter().any(|t| names_branch(&t.proof)) {
+        let areas = goals::area_repos(tx).await?;
+        for task in add.iter().filter(|t| names_branch(&t.proof)) {
+            let TaskKind::Code { repo, .. } = &task.kind else {
+                continue;
+            };
+            let held = forge.and_then(|git| git.repo_named(repo));
+            ensure!(
+                held.is_some_and(|name| areas.contains(&name)),
+                format!(
+                    "the repository of '{}' is not one of the person's Forge, so the core keeps no record of its push: leave the branch proof out",
+                    task.title
+                )
+            );
+        }
+    }
 
     let named: Vec<_> = args
         .add
@@ -639,8 +659,9 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             && let Some(i) = task.proof.iter().position(|p| p.kind == goals::ProofKind::Test) {
             return Err(err(format!("task '{}' proof {} needs a command in done_when to check the test", task.title, i + 1)));
         }
-        ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture or a file", task.title));
-        ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture or file", task.title));
+        ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture, a file or a branch", task.title));
+        ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture, file or branch", task.title));
+        ensure!(matches!(task.kind, AddKind::Code) || !names_branch(&task.proof), format!("only a code task pushes a branch to prove, and '{}' is not one", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
         let needs = match &task.needs {
@@ -700,6 +721,10 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             proof: task.proof.clone(), outward: task.outward.clone(),
         })
     }).collect()
+}
+
+fn names_branch(proof: &[Proof]) -> bool {
+    proof.iter().any(|p| p.kind == goals::ProofKind::Branch)
 }
 
 /// A relative path inside the repository, with no empty, `.` or `..` part.

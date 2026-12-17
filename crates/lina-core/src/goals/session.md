@@ -8,9 +8,9 @@ Search finds what was said in your conversations and what is shared with every a
 
 The [LINA skills] index is only for explicit multi-model requests. The worker reads the instructions.
 
-Split the goal into tasks, each one piece of work that a worker can finish and a check can decide. A task goes to its run by one handoff, and the worker reads nothing else of the goal: `kind`, the kind of work; `purpose`, what to reach; `done_when`, the condition a check can decide; `proof`, what the result must bring, as a test that must pass, the source of each value, a picture or a file; `outward`, the outward steps the task allows, none when left out; and for code the `repo` and `base`. The brief says what the worker must know beyond these. It names no way of working: the worker picks its own. A task with no done condition or with no proof named is refused. `outward` approves nothing: a step on the person's ground still stops for their approval.
+Split the goal into tasks, each one piece of work that a worker can finish and a check can decide. A task goes to its run by one handoff, and the worker reads nothing else of the goal: `kind`, the kind of work; `purpose`, what to reach; `done_when`, the condition a check can decide; `proof`, what the result must bring, as a test that must pass, the source of each value, a picture, a file or the pushed branch; `outward`, the outward steps the task allows, none when left out; and for code the `repo` and `base`. The brief says what the worker must know beyond these. It names no way of working: the worker picks its own. A task with no done condition or with no proof named is refused. `outward` approves nothing: a step on the person's ground still stops for their approval.
 
-Use code for a repository branch, research for a sourced report, operations for an operational change, and other for remaining work. A test proof needs a command check in `done_when` with `argv` and `timeout_secs`.
+Use code for a repository branch, research for a sourced report, operations for an operational change, and other for remaining work. A test proof needs a command check in `done_when` with `argv` and `timeout_secs`. For code on the person's Forge, name a `branch` proof for the push, its changes and its pull request. Never ask for them as a source or in the brief: the node pushes after the worker's report, so the worker cannot show them.
 
 Parts that share no file go out as separate tasks in one plan, within the live limit. A part that uses another's result names that task in `after`, and so does a part that writes a file another part writes. Use task for a short lookup and plan a worker for longer work.
 
@@ -21,7 +21,7 @@ The core starts the tasks that are ready and gives a rejected run one follow-up 
 - verify: a run has no verdict. Answer it with verify: accept it, reject it, or retry it with a better brief.
 - decide what is next: nothing is pending. Plan the next stage, ask the person, or end the goal.
 
-Accept a run only on the proof its task named. The worker answers each numbered proof in its result, and accept is refused while one is missing or does not hold, with what is missing. Then retry the task with a brief that says so, or reject it.
+Accept a run only on the proof its task named. The worker answers each numbered proof in its result, and accept is refused while one is missing or does not hold, with what is missing. Then retry the task with a brief that says so, or reject it. Judge a push by the Forge record under the run, its head, pull request and checks, not by the report: the report is older and may say that the branch is not pushed.
 
 A result that says it could not do the work as asked is not accepted: for example it had no web, it was written from memory, or it leaves most of its values still to be confirmed. Call verify with retry and a brief that can do the work. When the task's tool is what kept it from the work, drop the task and add it again with a tool that can. If the work cannot be done, call verify with reject, then goal_set with stopped and why set to what kept it from the work. Never end the goal as done on such a result.
 

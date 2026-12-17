@@ -431,6 +431,37 @@ async fn green_branch_checks_do_not_supply_a_missing_test_result() {
 }
 
 #[tokio::test]
+async fn a_branch_proof_holds_only_while_the_forge_record_is_at_the_head_of_the_run() {
+    let mut c = Ctx::setup("branch_proof").await;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let proof = serde_json::json!([{"kind": "branch", "what": "the change"}]);
+    let named = "UPDATE goals.tasks SET proof = $2 WHERE task_id = $1";
+    c.shared(async |tx| Ok(tx.execute(named, &[&task.0, &proof]).await?))
+        .await;
+    let branch = format!("lina/{}", task.0);
+    let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+    let run = c.run_ended(task, &head, Some(RESULT)).await;
+    let missing = async |c: &Ctx| {
+        c.shared(async |tx| goals::proof_missing(tx, run).await)
+            .await
+    };
+    let unconfirmed = [
+        "the Forge does not confirm the pushed branch: no current Forge head for this run"
+            .to_owned(),
+    ];
+    assert_eq!(missing(&c).await, unconfirmed);
+
+    c.drive().await;
+    assert_eq!(missing(&c).await, [""; 0]);
+
+    let moved = "UPDATE goals.pull_requests SET head = $2 WHERE task_id = $1";
+    let newer = "b".repeat(40);
+    c.shared(async |tx| Ok(tx.execute(moved, &[&task.0, &newer]).await?))
+        .await;
+    assert_eq!(missing(&c).await, unconfirmed);
+}
+
+#[tokio::test]
 async fn a_repository_that_names_its_commits_by_sha_256_is_checked_like_any_other() {
     let mut c = Ctx::setup_hashed("sha256", "sha256").await;
     let task = c.code_task(&c.repo_url("album"), None).await;
