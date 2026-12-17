@@ -612,6 +612,10 @@ components:
       required: [system_prompt, brief, tools, kit]
       properties:
         system_prompt: {type: string}
+        verify_steps:
+          type: boolean
+          default: false
+          description: Check the code worker's playbook steps against this run's journal when the handoff requires proof and the kit supplies playbooks.
         brief: {type: string}
         tools:
           type: array

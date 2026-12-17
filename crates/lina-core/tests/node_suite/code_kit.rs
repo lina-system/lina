@@ -378,6 +378,57 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_handoff_with_proof_rejects_a_pushed_edit_without_steps() {
+    use lina_core::goals::{Proof, ProofKind};
+
+    let commit = "printf '3\\n' >> lemons.txt && git add lemons.txt && \
+        git -c user.name=Worker -c user.email=worker@example.com commit -qm Count && \
+        printf 'result: done\\nstands: Counted\\nnext: Review\\n' > RESULT.md";
+    let lead = vec![
+        Reply::Asked(
+            vec![call("edit", "bash", json!({"command": commit}))],
+            usage(100, 20),
+        ),
+        Reply::Stream(vec!["Committed.".into()], Some(usage(120, 5))),
+    ];
+    let (h, _gate) = start_on("live_code_steps", kit_model(lead, Vec::new())).await;
+    install_library(&h);
+    let origin = origin_with_agents(&h.scratch.0);
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: origin.display().to_string(),
+                base: None,
+            },
+            proof: vec![Proof {
+                kind: ProofKind::Test,
+                what: "the count".into(),
+            }],
+            done_when: r#"{"command":{"argv":["grep","3","lemons.txt"],"timeout_secs":5}}"#,
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let (state, _, exit, _, head) = wait("the run did not end", async || {
+        let info = run_info(&h.store, run).await;
+        ended(&info.0).then_some(info)
+    })
+    .await;
+    assert_eq!(exit, Some(0));
+    assert!(head.is_some());
+    assert_eq!(state, "rejected");
+    assert!(
+        fs::read_to_string(h.task_dir("machine", task).join("log.txt"))
+            .unwrap()
+            .contains("missing Steps")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_code_run_whose_task_names_arena_gets_arena_and_no_other_gated_skill() {
     let lead = vec![Reply::Stream(
         vec!["Nothing to report.".into()],

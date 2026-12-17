@@ -1536,7 +1536,7 @@ async fn watch(
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
     } else if checkout.is_some()
-        && updates.is_some()
+        && updates.as_ref().is_some_and(|updates| updates.verify_steps)
         && report.exit_code == Some(0)
         && let Some(memo) = report.result.as_deref().and_then(RunResult::parse)
         && memo.result == Outcome::Done
