@@ -8,6 +8,9 @@
 --     DROP TRIGGER withdraw_reviews ON learning.evidence;
 --     DROP TRIGGER withdraw_goal_reads ON memory.reads;
 --     DROP FUNCTION learning.withdraw_goal_reads();
+--     DROP TRIGGER skip_withdrawn_goal ON learning.evidence;
+--     DROP FUNCTION learning.skip_withdrawn_goal();
+--     DROP TABLE learning.withdrawn_goals;
 --     DROP TRIGGER link_extracted_fact ON learning.evidence;
 --     DROP FUNCTION learning.link_extracted_fact(), learning.extracted_line(text, text, text);
 --     ALTER TABLE learning.evidence DROP COLUMN line_id;
@@ -774,10 +777,44 @@ REVOKE ALL ON FUNCTION learning.withdraw_reviews() FROM PUBLIC;
 CREATE TRIGGER withdraw_reviews AFTER DELETE ON learning.evidence
     REFERENCING OLD TABLE AS removed FOR EACH STATEMENT EXECUTE FUNCTION learning.withdraw_reviews();
 
+-- Keep only the goal id when its input disappears before its end summary exists.
+CREATE TABLE learning.withdrawn_goals (
+    goal_id uuid PRIMARY KEY REFERENCES goals.goals(goal_id) ON DELETE CASCADE
+);
+REVOKE ALL ON learning.withdrawn_goals FROM PUBLIC, lina_app;
+
+CREATE FUNCTION learning.skip_withdrawn_goal() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT FROM learning.withdrawn_goals w WHERE w.goal_id = NEW.goal_id) THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION learning.skip_withdrawn_goal() FROM PUBLIC, lina_app;
+CREATE TRIGGER skip_withdrawn_goal BEFORE INSERT ON learning.evidence
+    FOR EACH ROW WHEN (NEW.kind = 'goal_end') EXECUTE FUNCTION learning.skip_withdrawn_goal();
+
 -- Goal summaries have no single line. Follow the same turn and run receipts as learning.on_goal_end.
 CREATE FUNCTION learning.withdraw_goal_reads() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    -- Serialize with the state update that emits goal_end before removing existing evidence.
+    INSERT INTO learning.withdrawn_goals(goal_id)
+    SELECT g.goal_id FROM goals.goals g
+    WHERE g.state = 'open' AND EXISTS (
+        SELECT FROM lost r
+        WHERE r.agent_id = g.agent AND (r.span_id IS NOT NULL OR r.line_id IS NOT NULL)
+            AND (EXISTS (
+                SELECT FROM talk.turns t WHERE t.turn_id = r.turn_id AND t.conversation_id = g.conversation_id
+            ) OR EXISTS (
+                SELECT FROM goals.runs run JOIN goals.tasks task USING (task_id)
+                WHERE run.run_id = r.run_id AND task.goal_id = g.goal_id
+            ))
+    )
+    ORDER BY g.goal_id FOR NO KEY UPDATE OF g
+    ON CONFLICT DO NOTHING;
+
     DELETE FROM learning.evidence e USING lost r
     WHERE e.kind = 'goal_end' AND e.agent_id = r.agent_id
         AND (r.span_id IS NOT NULL OR r.line_id IS NOT NULL)
@@ -798,6 +835,15 @@ CREATE TRIGGER withdraw_goal_reads AFTER DELETE ON memory.reads
 CREATE FUNCTION learning.withdraw_source_evidence() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    INSERT INTO learning.withdrawn_goals(goal_id)
+    SELECT g.goal_id FROM goals.goals g
+    WHERE g.state = 'open' AND EXISTS (
+        SELECT FROM gone s JOIN talk.turns t USING (turn_id, agent_id)
+        WHERE t.conversation_id = g.conversation_id AND s.agent_id = g.agent
+    )
+    ORDER BY g.goal_id FOR NO KEY UPDATE OF g
+    ON CONFLICT DO NOTHING;
+
     DELETE FROM learning.evidence e USING gone s
     WHERE e.agent_id = s.agent_id AND (
         (e.kind = 'page_change' AND starts_with(e.event_key, 'extract:source:' || s.source_id || ':'))

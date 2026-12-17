@@ -1092,7 +1092,12 @@ async fn span_forget_withdraws_only_goals_that_read_the_passage() {
     let source = crate::turn_extraction::seed_report(&o, REPORT).await;
     let span: i64 = q1!(o, "SELECT memory.add_span($1, 21, 30)", source);
     let sibling: i64 = q1!(o, "SELECT memory.add_span($1, 32, 52)", source);
-    for (id, title) in [(span, "72 crates"), (sibling, "Payday")] {
+    for (id, title, later) in [
+        (span, "72 crates", false),
+        (sibling, "Payday", false),
+        (span, "Late 72 crates", true),
+        (sibling, "Late independent", true),
+    ] {
         let conv = open_conv(&o, "a", "goal").await;
         let goal = Uuid::new_v4();
         ex!(
@@ -1115,6 +1120,17 @@ async fn span_forget_withdraws_only_goals_that_read_the_passage() {
             turn,
             id
         );
+        if later {
+            if id == span {
+                ex!(
+                    o,
+                    "INSERT INTO memory.reads (agent_id, turn_id, via, span_id) VALUES ('a', $1, 'open', $2)",
+                    turn,
+                    sibling
+                );
+            }
+            continue;
+        }
         ex!(
             o,
             "UPDATE goals.goals SET state = 'done', state_at = now() WHERE goal_id = $1",
@@ -1146,6 +1162,17 @@ async fn span_forget_withdraws_only_goals_that_read_the_passage() {
     )
     .await
     .unwrap();
+    batch!(
+        o,
+        "UPDATE goals.goals SET state='done', state_at=now() WHERE state='open'"
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.evidence WHERE summary LIKE '%Late independent%'"
+        ),
+        1
+    );
     assert_eq!(
         cnt!(o, "learning.evidence WHERE summary LIKE '%72 crates%'"),
         0
@@ -1154,7 +1181,7 @@ async fn span_forget_withdraws_only_goals_that_read_the_passage() {
         cnt!(o, "learning.evidence WHERE summary LIKE '%Payday%'"),
         1
     );
-    assert_eq!(cnt!(o, "goals.goals WHERE state='done'"), 2);
+    assert_eq!(cnt!(o, "goals.goals WHERE state='done'"), 4);
 }
 
 #[tokio::test]
