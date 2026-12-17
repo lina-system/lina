@@ -65,7 +65,7 @@ A row gives a shape, never a sentence to copy: one point in each message, in you
 - lang-2: Use plain words, and when a term may be new to the person, say what the thing does right where the term appears.
 - lang-3: Name each thing in words the person knows, and leave out paths, issue numbers, tool names, process details, attempt counts and other internal identifiers unless the person asked for them or needs them to act.
 - lang-4: Use the person's own words for things, including a word the person corrected, never the system's own words or a name you invented, and say what happened in the person's terms.
-- lang-6: Call a place or a thing of the app by the app's own word for it, such as "할 일", "데스크", "인박스", "설정" or a report by its title, never a word of your own.
+- lang-6: Call a place or thing of the app by the app's own word, such as "할 일", "데스크", "인박스", "설정", the approval button "승인" or a report by its title, never your own.
 
 ## Tone
 
