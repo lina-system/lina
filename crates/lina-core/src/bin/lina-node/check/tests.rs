@@ -550,6 +550,20 @@ async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
     let work = TempDir::new("check-denied-unshare");
     let spec = json!({"command": {"argv": ["python3", "-c", DENIED_SOCKETS], "timeout_secs": 5}});
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    refuse_unshare();
+    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    let submitted = reading.with_network_failure(failure);
+    assert_eq!(
+        evaluate(&condition, &Observation::Node(&submitted)),
+        Outcome::Failed(
+            "the checked command exited with code 23. sockets denied: unshare failed (errno 1)"
+                .into()
+        )
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn refuse_unshare() {
     // Apply only to this test thread and its children, including on userns-capable CI.
     let filter = [
         libc::sock_filter {
@@ -583,15 +597,63 @@ async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
         0
     );
     deny(&filter).unwrap();
-    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
-    let submitted = reading.with_network_failure(failure);
-    assert_eq!(
-        evaluate(&condition, &Observation::Node(&submitted)),
-        Outcome::Failed(
-            "the checked command exited with code 23. sockets denied: unshare failed (errno 1)"
-                .into()
-        )
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn offline_check_cannot_trace_parent_or_peer() {
+    let work = TempDir::new("check-process-isolation");
+    let scope = fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+        .unwrap_or_else(|error| error.to_string());
+    // PID 0 names no tracee. A policy rejection before PID lookup is independent of Yama.
+    // SAFETY: the invalid PID cannot name a process and both pointer arguments are null.
+    let control = unsafe { libc::syscall(libc::SYS_ptrace, libc::PTRACE_ATTACH, 0, 0, 0) };
+    let errno = std::io::Error::last_os_error().raw_os_error();
+    println!(
+        "ptrace_scope={} outside PID 0 errno={errno:?}",
+        scope.trim()
     );
+    assert_eq!(control, -1);
+    let mut peer = Command::new("cat")
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let probe = r#"
+import ctypes, os, sys
+lib = ctypes.CDLL(None, use_errno=True)
+assert os.getppid() == int(sys.argv[1])
+with open('results', 'w') as out:
+    for pid in (os.getppid(), int(sys.argv[2]), 0):
+        assert lib.ptrace(16, pid, None, None) == -1
+        print(ctypes.get_errno(), file=out)
+    for operation in (lib.process_vm_readv, lib.process_vm_writev):
+        assert operation(0, None, 0, None, 0, 0) == -1
+        print(ctypes.get_errno(), file=out)
+"#;
+    let spec = json!({"command": {
+        "argv": ["python3", "-c", probe, std::process::id().to_string(), peer.id().unwrap().to_string()],
+        "timeout_secs": 5
+    }});
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    refuse_unshare();
+    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    assert!(peer.try_wait().unwrap().is_none());
+    peer.kill().await.unwrap();
+    assert_eq!(
+        failure.as_deref(),
+        Some("sockets denied: unshare failed (errno 1)")
+    );
+    assert_eq!(
+        reading,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+    let results = fs::read_to_string(work.path().join("results")).unwrap();
+    println!("parent, peer, PID 0, VM read, VM write errno: {results:?}");
+    assert_eq!(results, "1\n1\n1\n1\n1\n");
 }
 
 #[tokio::test]
