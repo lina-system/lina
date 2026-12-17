@@ -69,6 +69,8 @@ mod learn;
 mod linking;
 #[path = "memory_suite/migrate.rs"]
 mod migrate;
+#[path = "memory_suite/milestones.rs"]
+mod milestones;
 #[path = "memory_suite/pages.rs"]
 mod pages;
 #[path = "memory_suite/routine_outputs.rs"]
