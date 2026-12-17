@@ -477,6 +477,12 @@ async fn wake_turn(
     let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
     let system: String = tx.query_one(STORED, &[&goal.conversation]).await?.get(0);
     let timezone: &str = row.get("timezone");
+    // Every turn quotes the stalls, whatever it was opened for: none would be told after it otherwise.
+    let stalled = super::stall::untold(tx, goal.id, goal.conversation).await?;
+    let (marks, why) = match stalled {
+        Some(s) => (s.marks, format!("{why}\n\n{}", s.words)),
+        None => (Vec::new(), why.to_owned()),
+    };
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
@@ -495,7 +501,7 @@ async fn wake_turn(
         uid,
         timezone,
         Said::Relayed(Opener::Goal, &body, &carried.images),
-        Some(json!({"note": {}, "digest": sizes})),
+        Some(json!({"note": {}, "digest": sizes, "stalls": marks})),
     )
     .await?;
     talk::insert_carried(tx, &turn, &carried).await?;

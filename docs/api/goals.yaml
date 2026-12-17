@@ -684,9 +684,10 @@ components:
               type: object
               description: Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure.
               additionalProperties: false
-              required: [tokens, cost, at_least, failed_calls, missing_price, missing_tokens, missing_sessions]
+              required: [tokens, tokens_at_least, cost, at_least, failed_calls, missing_price, missing_tokens, missing_sessions]
               properties:
                 tokens: { type: integer, format: int64, nullable: true }
+                tokens_at_least: { type: boolean, description: The reported tokens are a lower bound because a call or a session has no complete count. }
                 cost: { type: number, nullable: true }
                 at_least: { type: boolean, description: The reported cost is a lower bound because a price or session is missing. }
                 failed_calls: { type: integer, format: int64 }
@@ -921,11 +922,12 @@ components:
     Run:
       type: object
       additionalProperties: false
-      required: [run, attempt, state, no_node, silent_since, line, node, at, pull_request, branch, artifacts]
+      required: [run, attempt, state, mid_state, no_node, silent_since, line, node, at, pull_request, branch, artifacts]
       properties:
         run: {type: string, format: uuid}
         attempt: {type: integer}
         state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
+        mid_state: {type: string, nullable: true, enum: [awaiting_input, progress_stalled, account_limit, null], description: 'What holds a queued or running run: an open question of its task, no activity since the first stall threshold, or a usage limit that has not reset. Null when nothing does.'}
         no_node: {type: boolean}
         silent_since: {type: integer, nullable: true}
         started_runtime:

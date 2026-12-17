@@ -538,6 +538,20 @@ describe("what a run and a goal's count say", () => {
     expect(runs("unverified").at(-1)).toBe("검증 안 됨");
   });
 
+  test("what holds a run reads in the task's state and in its history in place of 진행 중", () => {
+    const task = (state: Run["state"], mid_state: Run["mid_state"], fields: Partial<Omit<TaskItem, "task">> = {}) => makeTask({ ...fields, task: { runs: [makeRun({ state, mid_state })] } });
+    for (const [item, state, word] of [
+      [task("running", "awaiting_input", { state: "waiting", detail: ["보낼까요?"] }), "waiting", "결정 필요"],
+      [task("running", "progress_stalled"), "in_progress", "응답 없음"],
+      [task("queued", "account_limit"), "waiting", "한도 도달"],
+    ] as const) {
+      const reading = readingOf(item);
+      expect([reading.state, stateLabel(reading.state, reading.reason)]).toEqual([state, word]);
+      expect(story(item, []).history.filter((l) => l.kind === "run").map((l) => l.text)).toEqual([word]);
+    }
+    expect(readingOf(task("running", null))).toEqual({ state: "in_progress", reason: null });
+  });
+
   test("a goal with no count shows no part, and a counted 0 shows an empty ring", () => {
     const ring = (tasks_verified: number | null, tasks_planned: number | null) => cardOf(makeGoal({ goal: { tasks_verified, tasks_planned } }), ctx([])).mark;
     expect(ring(null, null)).toEqual({ kind: "ring", part: null });

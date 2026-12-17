@@ -629,3 +629,113 @@ async fn only_a_declared_bash_start_of_the_current_claim_holds_the_clock() {
         assert_eq!(marked, !holds, "{name}");
     }
 }
+
+/// Two runs that stall in one sweep are both quoted, each once, also when the turn that follows was owed to an answer.
+#[tokio::test]
+async fn runs_that_stall_together_are_each_quoted_once_whatever_wakes_the_session() {
+    for (name, answered) in [("stall_pair", false), ("stall_pair_answer", true)] {
+        let (db, s) = store(name).await;
+        let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+        let specs = [new_task("Fix A", other()), new_task("Fix B", other())];
+        let (goal, conv, tasks) = open_goal(&s, "alpha", "Fix the build", "Fix it.", &specs).await;
+        let todo = open_todo(&s, "alpha", new_todo(Some(goal), "Which branch?")).await;
+        let m = keyed(
+            (0..20)
+                .map(|_| ("goal", text("I keep watching the runs.")))
+                .collect(),
+        );
+        let _core = driver(&db, &m);
+        for task in &tasks {
+            wait_runs(&s, *task, 1).await;
+        }
+        let mut runs = Vec::new();
+        for _ in &tasks {
+            let claimed = shared(&s, async |tx| {
+                claim_started(tx, machine, &["claude".into()], LEASE).await
+            })
+            .await
+            .expect("the driver's run is claimed");
+            let mut rows: Vec<Value> = (1..=6)
+                .map(|n| {
+                    json!({"seq": n, "kind": "command", "data": {"command": format!("step-{n}-{}", claimed.run.0),
+                        "exit_code": 0, "tail": []}})
+                })
+                .collect();
+            rows.push(
+                json!({"seq": 7, "kind": "usage", "data": {"model": "usage-model", "tokens": 5}}),
+            );
+            let sql = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
+                SELECT $1, seq, kind, data, now() FROM jsonb_to_recordset($2) AS r(seq bigint, kind text, data jsonb)";
+            exec(&s, sql, &[&claimed.run.0, &Value::from(rows)]).await;
+            runs.push(claimed.run.0);
+        }
+        let at: SystemTime = q1(&s, "SELECT now()", &[]).await;
+        exec(
+            &s,
+            "UPDATE goals.runs SET activity_at = $1 WHERE run_id = ANY($2)",
+            &[&at, &runs],
+        )
+        .await;
+        wait_settled(&s, conv).await;
+        let before = asked(&m, "goal").len();
+
+        shared(&s, async |tx| {
+            goals::runs_stall(tx, at + MIN * 21, STALL).await?;
+            if answered {
+                assert!(goals::todo_close(tx, todo, Some("main"), EndedBy::Person, None).await?);
+            }
+            Ok(())
+        })
+        .await;
+        let quoted = |words: &str| {
+            asked(&m, "goal")[before..]
+                .iter()
+                .filter(|r| opened_with(r).contains(words))
+                .count()
+        };
+        until("both stalled runs were not quoted", async || {
+            runs.iter().all(|run| quoted(&format!("step-6-{run}")) > 0)
+        })
+        .await;
+        wait_settled(&s, conv).await;
+        for run in &runs {
+            for n in 2..=6 {
+                assert_eq!(quoted(&format!("step-{n}-{run}")), 1, "{name} line {n}");
+            }
+            assert_eq!(
+                quoted(&format!("step-1-{run}")),
+                0,
+                "only the last five lines"
+            );
+        }
+        assert_eq!(quoted("usage-model"), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_run_names_what_holds_it_while_it_is_under_way() {
+    let mut q = Quiet::new("stall_mid_state").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let task = q.task.0;
+    let mid = async || item(&core, task).await["task"]["runs"][0]["mid_state"].clone();
+    assert_eq!(mid().await, Value::Null);
+    q.sweep(21).await;
+    assert_eq!(mid().await, "progress_stalled");
+    q.wrote().await;
+    assert_eq!(mid().await, Value::Null, "new activity ends the stall");
+    let card = NewTodo {
+        task: Some(q.task),
+        ..new_todo(Some(q.goal), "Send the vendor the order?")
+    };
+    open_todo(&q.s, "alpha", card).await;
+    assert_eq!(mid().await, "awaiting_input");
+    let until = SystemTime::now() + MIN * 60;
+    assert!(
+        shared(&q.s, async |tx| {
+            goals::run_waits(tx, q.run, q.claim, until, Wait::Limit).await
+        })
+        .await
+    );
+    assert_eq!(mid().await, "account_limit");
+}

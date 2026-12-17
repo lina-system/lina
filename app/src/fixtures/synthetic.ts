@@ -65,7 +65,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   }));
   const agentId = (i: number) => agents[i].id, weekOffset = Math.min(2, daysToNextWeek(now) - 1), delegate = options.delegatedTodos ? agentId(3) : undefined;
   let runs = 0;
-  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, branch: null, artifacts });
+  const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, mid_state: null, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, branch: null, artifacts });
 
   const goals: GoalItem[] = [
     goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", expected: "변경 17건이 기능별로 한 줄씩 노트에 있음", line: "릴리스마다 바뀐 점을 한곳에 모으는 중", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),

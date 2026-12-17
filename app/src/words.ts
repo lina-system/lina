@@ -1,4 +1,4 @@
-import type { ToolStep, WorkState } from "./api/client";
+import type { Run, ToolStep, WorkState } from "./api/client";
 
 export const STATE_WORD: Record<WorkState, string> = { planned: "예정", in_progress: "진행 중", waiting: "대기", stopped: "중단됨", done: "완료" };
 
@@ -9,7 +9,8 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   no_response: "응답 없음", unresponsive: "응답 없음", failed: "실패", rejected: "실패", result_missing: "결과 누락",
 };
 
-export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", unchecked: "검증 안 됨", ceiling: "결정 대기" } as const;
+export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", unchecked: "검증 안 됨", ceiling: "결정 대기",
+  awaiting_input: "결정 필요", progress_stalled: "응답 없음", account_limit: "한도 도달" } as const;
 const wordIn = (map: Readonly<Record<string, string>>, key: string | null | undefined): string | null =>
   key && Object.hasOwn(map, key) ? map[key] : null;
 export const reasonWord = (reason: string | null | undefined) => wordIn(REASON_WORD, reason);
@@ -183,6 +184,7 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued, running: STATE_WORD.in_progress, checking: READING_WORD.verifying,
   unverified: READING_WORD.unchecked, proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
+export const runWord = (run: Pick<Run, "state" | "mid_state">) => (run.mid_state ? READING_WORD[run.mid_state] : RUN_STATE_WORD[run.state]);
 // The parts of `goal.finish`: what the core checked by itself reads apart from what the goal's agent judged (lina#109).
 export const FINISH_WORD = { result: "실제 결과", proven: "자동 검증", not_proven: "에이전트 판단" } as const;
 

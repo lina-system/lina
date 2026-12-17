@@ -722,3 +722,68 @@ async fn the_operations_kits_health_check_decides_an_operations_run_the_upload_c
         "{cause}"
     );
 }
+
+/// A report that claims success says nothing on a run its proof did not prove: the line is the core's own reason.
+#[tokio::test]
+async fn an_unverified_run_shows_the_proof_that_is_missing_and_never_the_worker_s_claim() {
+    let (db, s) = store("unverified_line").await;
+    let home = temp_dir("unverified-line");
+    let (machine, _) = invite_join(&s, "box").await;
+    let m = keyed(Vec::new());
+    let mut core = Core::start(&db, &m);
+    let both = "proof 1: notes.md\nproof 2: read 2026-12-01, at https://example.org/totals\n";
+    for (given, said, line) in [
+        ("proof 1: notes.md\n", "", "Proof 2 is missing."),
+        (
+            "proof 1: notes.md\n",
+            "Everything passed.",
+            "Proof 2 is missing.",
+        ),
+        (
+            &format!("{both}proof 9: notes.md\n") as &str,
+            "Everything passed.",
+            "The report names a proof the task does not have.",
+        ),
+    ] {
+        let mut spec = new_task("Check totals", other());
+        spec.done_when = r#"{"nonempty_files":["notes.md"]}"#.into();
+        spec.proof = [
+            (goals::ProofKind::File, "the notes"),
+            (goals::ProofKind::Source, "published totals"),
+        ]
+        .map(|(kind, what)| goals::Proof {
+            kind,
+            what: what.into(),
+        })
+        .into();
+        let (goal, task, run) = queue_spec(&s, spec).await;
+        let cl = claim(&s, machine).await;
+        assert!(
+            artifacts::keep(&s, &home, run, cl.claim, "notes.md", "totals".into())
+                .await
+                .unwrap()
+        );
+        let sql = "UPDATE goals.runs SET line = $2 WHERE run_id = $1";
+        exec(&s, sql, &[&run.0, &said]).await;
+        end(
+            &s,
+            &cl,
+            &format!("artifacts: notes.md\n{given}{RUN_RESULT}"),
+        )
+        .await;
+        verify::one(&s, &home, run, None).await.unwrap();
+
+        let read = item(&core, task.0).await;
+        let shown = &read["task"]["runs"][0];
+        assert_eq!(
+            (&shown["state"], &shown["line"]),
+            (&json!("unverified"), &json!(line)),
+            "{read}"
+        );
+        assert!(shown.get("cause").is_none(), "{read}");
+        assert_eq!(counts(&core, goal.0).await, (Some(0), Some(1)));
+        drop(core);
+        core = Core::start(&db, &m);
+        assert_eq!(item(&core, task.0).await["task"]["runs"][0]["line"], line);
+    }
+}
