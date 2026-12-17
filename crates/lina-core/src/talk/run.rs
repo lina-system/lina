@@ -65,8 +65,7 @@ const SETUP: &str =
         (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
          FROM talk.messages m CROSS JOIN LATERAL
             jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
-        WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text'),
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'reset_reply')
+        WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -1243,7 +1242,7 @@ async fn setup(
         talk,
         cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
-        reset_reply: row.get(14),
+        reset_reply: turn.reset_for.is_some(),
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         mcp: row.get(10),

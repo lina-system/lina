@@ -60,10 +60,8 @@ pub(crate) async fn reset(
         return Ok(None);
     };
     let conversation: Uuid = c.get(0);
-    let due = "SELECT m.uid FROM talk.turns t JOIN talk.messages m USING (turn_id)
-        JOIN world.agents a ON a.agent_id = t.agent_id
+    let due = "SELECT m.uid, t.model, t.reasoning_effort FROM talk.turns t JOIN talk.messages m USING (turn_id)
         WHERE t.conversation_id = $1 AND t.state = 'failed' AND t.resets_at <= $2
-          AND t.model = a.model AND t.reasoning_effort = a.reasoning_effort
           AND m.native ? 'await_reset' AND NOT m.native ?| array['carried','reset_turn']
           AND NOT EXISTS (SELECT FROM talk.turns n WHERE n.conversation_id = $1 AND n.seq > t.seq
               AND (n.state IN ('queued','running') OR NOT talk.routine_turn(n.turn_id)))";
@@ -78,6 +76,11 @@ pub(crate) async fn reset(
     let Some(owner) = tx.query_opt(due, &[&conversation, &now]).await? else {
         return Ok(None);
     };
+    if owner.get::<_, &str>("model") != row.get::<_, &str>("model")
+        || owner.get::<_, &str>("reasoning_effort") != row.get::<_, &str>("reasoning_effort")
+    {
+        return Ok(None);
+    }
     let id = Uuid::new_v4();
     let uid: &str = owner.get(0);
     if tx
@@ -91,17 +94,18 @@ pub(crate) async fn reset(
     {
         return Ok(None);
     }
-    queue(
+    let mut turn = queue(
         tx,
         agent,
         &row,
         conversation,
         id,
         Said::Core(Opener::Note, RESET),
-        Some(json!({"awaiting": {}, "reset_reply": true})),
+        Some(json!({"awaiting": {}})),
     )
-    .await
-    .map(Some)
+    .await?;
+    turn.reset_for = Some(uid.to_owned());
+    Ok(Some(turn))
 }
 
 /// Owner messages `m` of ended turns `t` of conversation `$1` that the person is still owed a reply to. A turn replied

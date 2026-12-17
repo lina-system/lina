@@ -539,7 +539,8 @@ impl Replies {
         let mut replies = self.0.lock().unwrap();
         let reply = replies.get_mut(&turn.conversation).unwrap();
         if stops.conversation.is_empty() {
-            reply.opening = Some((turn.agent.clone(), turn.message.clone()));
+            let visible = turn.reset_for.as_ref().unwrap_or(&turn.message);
+            reply.opening = Some((turn.agent.clone(), visible.clone()));
         }
     }
 

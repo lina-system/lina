@@ -52,6 +52,33 @@ async fn stop_during_limit_survives_restart_and_cancels_carry() {
 const DUE: &str = "UPDATE talk.turns SET resets_at = to_timestamp(1) WHERE cause = 'limit'";
 
 #[tokio::test]
+async fn stop_targets_the_original_message_during_the_reply() {
+    let (db, m, core, first) = ask(
+        "talk_reset_active_stop",
+        rs! { Reply::Limited(3600), Reply::Hold(vec!["Starting".into()]) },
+        "Which train?",
+    )
+    .await;
+    drop(core);
+    db_batch(&db, DUE).await;
+    let core = Core::start(&db, &m);
+    until_requests(&m, 2).await;
+    let id = vs(&first[0].data, "message_id");
+    let response = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .query(&[("message_id", id)])
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
+    tokio::time::timeout(Duration::from_secs(10), settled(&db, &m, 2))
+        .await
+        .expect("the original message must stop its reset reply");
+    assert_eq!(turns(&db).await, ["failed", "interrupted"]);
+}
+
+#[tokio::test]
 async fn restart_answers_once_and_keeps_the_hold_as_context() {
     let (db, m, core, _) = ask(
         "talk_reset_restart",
@@ -142,7 +169,9 @@ async fn new_message_during_the_wake_follows_it_in_conversation_order() {
     let next = send(&core, "alpha", "When?").await;
     assert_eq!(m.requests().len(), 2);
     release.send(()).unwrap();
-    done(&frames(&whole(next).await));
+    let second = frames(&whole(next).await);
+    ev_end(&second, "assistant.completed run.completed done");
+    assert_eq!(turns(&db).await, ["failed", "complete", "complete"]);
     let h = hist(&core).await;
     assert_eq!(said(&h).len(), 4);
     assert_eq!(h["messages"][1]["content"], "The express.");
