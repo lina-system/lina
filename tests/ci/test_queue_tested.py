@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ _ENGINE_TEST_JOBS = {
     "engine-test-coding-agent-singleton", "engine-test-coding-agent-runtime", "engine-test-coding-agent-native",
 }
 _ENGINE_JOBS = {"engine-check"} | _ENGINE_NATIVE_JOBS | _ENGINE_TEST_JOBS
+_PARTS = {"engine_talk", "engine_only"}
 
 
 def _api(*, parents=("dev", "head"), entry_tree="t-head", behind_by=0, runs=None, total=None):
@@ -84,7 +86,7 @@ def _started(tested: str, detect: str = "success", *, event: str = "merge_group"
                "detect": {"result": detect, "outputs": outputs},
                "engine-native-linux-x64": {"result": native_result},
            },
-           "__status__": {"cancelled": False}}
+           "__status__": {"cancelled": False, "always": True}}
     return {key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
 
@@ -93,7 +95,38 @@ def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS <= everything
     assert everything - _started(
         '["Rust tests (macOS)", "App (build, test and capture)", "Engine contract", "Engine contract (goal)", "Engine checks", "Engine tests (lina)"]'
-    ) == {"rust-macos", "app", "engine_contract", "engine_contract_goal", "engine-check", "engine-test-lina"}
+    ) == {"rust-macos", "app", "engine_contract_goal", "engine-check", "engine-test-lina"} | _PARTS
+
+
+@pytest.mark.parametrize(("event", "detect", "lane", "tested", "skip"), [
+    ("pull_request", "success", "true", "[]", False),
+    ("merge_group", "success", "true", '["Engine contract (talk)"]', False),
+    ("merge_group", "failure", "", "", False),
+    ("merge_group", "failure", "false", '["Engine contract"]', False),
+    ("pull_request", "success", "false", "[]", True),
+    ("merge_group", "success", "true", '["Engine contract"]', True),
+    ("push", "success", "true", "[]", True),
+])
+def test_engine_contract_verdict(event, detect, lane, tested, skip):
+    [gate] = [job for job in _JOBS.values() if job["name"] == "Engine contract"]
+    assert set(gate["needs"]) == {"detect"} | _PARTS
+    started = _started(tested, detect, event=event, lanes={**_ALL_LANES, "contract": lane})
+    assert started & _PARTS == (set() if skip else _PARTS)
+    [step] = gate["steps"]
+    for talk, extra in product(("success", "failure", "cancelled", "skipped"), repeat=2):
+        ctx = {
+            "github": {"event_name": event},
+            "needs": {
+                "detect": {"result": detect, "outputs": {"contract": lane, "tested": tested}},
+                "engine_talk": {"result": talk}, "engine_only": {"result": extra},
+            },
+            "__status__": {"always": True, "cancelled": "cancelled" in (talk, extra)},
+        }
+        assert gha.condition(gate["if"], ctx) and gha.condition(step["if"], ctx)
+        env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
+        result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
+        expected = talk == extra == "success" or (skip and talk == extra == "skipped")
+        assert result.returncode == (0 if expected else 1), (talk, extra)
 
 
 def test_lint_runs_on_every_entry():
@@ -104,19 +137,19 @@ def test_lint_runs_on_every_entry():
 def test_a_failed_detect_skips_nothing():
     ctx = {"github": {"event_name": "merge_group"},
            "needs": {"detect": {"result": "failure", "outputs": {}}, "engine-native-linux-x64": {"result": "success"}},
-           "__status__": {"cancelled": False}}
-    assert {"rust", "rust-macos", "app", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS <= {
+           "__status__": {"cancelled": False, "always": True}}
+    assert {"rust", "rust-macos", "app", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS | _PARTS <= {
         key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
 
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
-        "engine-native-darwin-arm64",
+        "engine-native-darwin-arm64", "engine_contract",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
-    } | _ENGINE_NATIVE_JOBS
+    } | _ENGINE_NATIVE_JOBS | {"engine_contract"}
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "merge_group"])

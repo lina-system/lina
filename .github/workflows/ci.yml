@@ -239,24 +239,19 @@ jobs:
         # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
 
-  engine_contract:
-    # The real core pump drives the real lina-engine, built from engine/, through a turn against a
-    # scripted model (crates/lina-core/tests/engine_contract.rs, docs/core/engine.md). A required
-    # check, so it lives here, in the workflow that also runs on merge_group; on the `contract`
-    # lane (any change outside app/ and plain docs), or when detect failed (fail open), and a skip
-    # passes. The 75 minutes cover an add-on built from scratch; the cache key matches the engine
-    # native jobs, so one build serves both.
-    name: Engine contract
+  engine_talk:
+    # Reuse only the combined check on an identical tree. Both runners build the same engine.
+    name: Engine contract (talk)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: &contract_run ${{ !cancelled() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
-    env:
+    env: &contract_env
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # upstream's CI pin
       BUN_VERSION: 1.4.5
-    steps:
+    steps: &contract_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -291,14 +286,43 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the contract test
+        if: github.job == 'engine_talk'
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # Engine contract (goal) runs the other six engine-required targets in parallel.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
       - name: Run engine-only cases from the default test targets
+        if: github.job == 'engine_only'
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
+
+  engine_only:
+    name: Engine contract (engine-only)
+    needs: detect
+    if: *contract_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env: *contract_env
+    steps: *contract_steps
+
+  engine_contract:
+    name: Engine contract
+    needs: [detect, engine_talk, engine_only]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require both parts or a deliberate skip of both
+        if: always()
+        env:
+          TALK: ${{ needs.engine_talk.result }}
+          EXTRA: ${{ needs.engine_only.result }}
+          SKIP: ${{ github.event_name == 'push' || (needs.detect.result == 'success' && (needs.detect.outputs.contract == 'false' || contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
+        run: |
+          echo "talk=$TALK engine-only=$EXTRA skip=$SKIP"
+          [[ "$TALK" == success && "$EXTRA" == success ]] ||
+            [[ "$SKIP" == true && "$TALK" == skipped && "$EXTRA" == skipped ]]
 
   engine_contract_goal:
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine

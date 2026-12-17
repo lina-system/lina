@@ -11,6 +11,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from scripts.ci.cargo_test_parallel import binaries, engine_targets, finished, ignored, schedule
+from tests.ci import _gha_expr as gha
 
 
 def test_engine_targets_include_nested_gates_but_exclude_whole_targets(tmp_path: Path) -> None:
@@ -32,15 +33,20 @@ def test_engine_jobs_cover_full_targets_and_feature_gated_cases() -> None:
     jobs = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text())["jobs"]
     whole = set()
     extra = False
-    for job in ("engine_contract", "engine_contract_goal"):
+    for job in ("engine_talk", "engine_only", "engine_contract_goal"):
+        assert jobs[job]["needs"] == "detect"
         for step in jobs[job]["steps"]:
             for line in step.get("run", "").splitlines():
                 args = shlex.split(line)
                 if args[:2] != ["python3", "scripts/ci/cargo_test_parallel.py"]:
                     continue
+                if not gha.condition(step.get("if"), {"github": {"job": job}}):
+                    continue
                 if "--engine-only" in args:
+                    assert job == "engine_only"
                     extra = True
                 else:
+                    assert job == ("engine_talk" if "engine_talk" in args else "engine_contract_goal")
                     assert args[args.index("--features") + 1] == "engine"
                     whole.update(args[i + 1] for i, arg in enumerate(args) if arg == "--test")
     assert whole == full
