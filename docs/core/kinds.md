@@ -95,6 +95,10 @@ Character counts of part text after YAML front matter (trimmed, matching `crates
 | Pairs (part text sum) | 80 | `proceed` + `media` (1,264 chars) | `review` + `document` (1,745 chars) |
 | Pairs (full playbook string) | 80 | `proceed` + `media` (1,283 chars) | `review` + `document` (1,764 chars) |
 | Method-only playbook string | 10 | `proceed` (742 chars) | `review` (1,104 chars) |
+| Stored result row of a pair (`{"playbook":...}`) | 80 | `proceed` + `media` (1,315 chars) | `review` + `document` (1,799 chars) |
+| Stored result row of a method alone | 10 | `proceed` (766 chars) | `review` (1,130 chars) |
+
+The 18 parts (14,582 characters) replace 13 earlier drafts, one file for each of 13 fixed kinds (1,160 to 1,386 characters each, 17,291 in all). The drafts are kept outside the repository as examples for comparison. A pair has no file of its own, so the 18 parts cover 80 pairs and 10 methods alone.
 
 ## How the way of sorting was chosen
 
@@ -122,6 +126,8 @@ The last four miss every budget by the time one call takes. That time does not d
 | In the turn, `claude-fable-5-2` | 98.0% | 91.4% |
 
 Both models named all ten review-only requests `review` and all ten review-and-fix requests `work-on`.
+
+**Assembled turns.** On 2026-12-12 turns that carried a playbook were measured on the engine against matching control turns with no `kind` tool, each agent in its own store, with the [voice check](voice.md). All five rules fixed before the run held. In 360 invented conversations across nine agents, every work request named a pair and no plain request did, and the 36 review-only requests named `review` while the 36 review-and-fix requests named `work-on`. Of the 104 goals opened, the direction carried what to reach in 104, what done looks like in 101 and the proof to bring in 92. Every direction without proof was a `watch`.
 
 **Chosen: in the turn.** The rule fixed beforehand keeps it unless the rule table costs less on the held-out requests with intervals that do not overlap. The rule table cost more. The tool adds 1,568 prompt tokens to each request of a turn, in the cached tool list.
 
