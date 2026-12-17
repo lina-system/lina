@@ -56,7 +56,23 @@ const SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' OR
     WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
       AND NOT native ? 'answers' FOR UPDATE";
 
-async fn apply(tx: &Transaction<'_>, ctx: &Ctx, args: Args) -> Result<Value, ToolErr> {
+async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), ToolErr> {
+    ensure!(
+        !args.reason.trim().is_empty(),
+        "Give the reason they stated."
+    );
+    let changed = tx
+        .execute(
+            "UPDATE memory.corrections SET reason=$2, reason_uid=$3
+             WHERE correction_id=$1 AND about='card'",
+            &[&args.card, &args.reason, &uid],
+        )
+        .await?;
+    ensure!(changed == 1, "List the declined cards first.");
+    Ok(())
+}
+
+async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value, ToolErr> {
     let missing = || err("This turn has no message from the person.");
     let source = tx
         .query_opt(SOURCE, &[&ctx.turn])
@@ -84,27 +100,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, args: Args) -> Result<Value, Too
             ON CONFLICT (agent_id,message_uid) WHERE about='work' DO NOTHING",&[&ctx.conv,&uid,&words,&args.reason]).await?;
         return Ok(json!({"corrected":true}));
     }
-    let explaining = matches!(args.action, Action::Explain);
-    if explaining
-        || (matches!(args.action, Action::Add | Action::Change)
-            && args.card.is_some()
-            && !args.reason.is_empty())
-    {
-        ensure!(
-            !args.reason.trim().is_empty(),
-            "Give the reason they stated."
-        );
-        let changed = tx
-            .execute(
-                "UPDATE memory.corrections SET reason=$2, reason_uid=$3
-            WHERE correction_id=$1 AND about='card'",
-                &[&args.card, &args.reason, &uid],
-            )
-            .await?;
-        ensure!(changed == 1, "List the declined cards first.");
-        if explaining {
-            return Ok(json!({"explained":args.card}));
-        }
+    if matches!(args.action, Action::Explain) {
+        explain(tx, &args, uid).await?;
+        return Ok(json!({"explained":args.card}));
     }
     let ending = matches!(args.action, Action::End);
     let text = if ending {
@@ -116,8 +114,8 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, args: Args) -> Result<Value, Too
         !text.trim().is_empty() && words.contains(text),
         "Quote the person's own words from this turn."
     );
-    let mut scope = args.scope.unwrap_or_else(|| "agent".into());
-    let mut filter = args.filter;
+    let mut scope = args.scope.take().unwrap_or_else(|| "agent".into());
+    let mut filter = args.filter.take();
     let id = if matches!(args.action, Action::Add) {
         // The source row serializes repeated calls, including two calls in one model response.
         if let Some(row) = tx.query_opt(
@@ -155,6 +153,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, args: Args) -> Result<Value, Too
             present("item") && ["room", "source", "person"].into_iter().any(present),
             "Give the item type and its room, source or person."
         );
+    }
+    if !ending && args.card.is_some() && !args.reason.is_empty() {
+        explain(tx, &args, uid).await?;
     }
     let target = if scope == "all" {
         "*".to_string()
