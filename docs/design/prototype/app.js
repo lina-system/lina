@@ -1,7 +1,9 @@
 const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
-  m4 = false,
+  m4 = options.get('scope') === 'm4',
+  quiet = false,
+  quietHours = ['22:15', '07:10'],
   noticeTimer,
   search = ''
 function notify(s) {
@@ -10,7 +12,9 @@ function notify(s) {
   noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
 }
 function menu() {
-  const top = m4 ? ['search', 'todo', 'desk', 'feed'] : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
+  const top = m4
+    ? ['search', 'todo', 'desk', 'feed']
+    : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
   const link = (k) =>
     btn(
       'go:' + k,
@@ -20,9 +24,30 @@ function menu() {
       page === k ? 'active' : '',
     )
   return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
-    <nav>${top.map(link).join('')}</nav><h4>대화</h4>
+    <nav>${top.map(link).join('')}</nav><h4>대화${mobile.matches && !m4 ? goalButton() : ''}</h4>
     <div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>
-    <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${btn('go:account', portrait(5) + '김서연', 'person user')}</div>`
+    <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
+}
+// Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
+const profileName = '김서연'
+function profileButton(label, cls = '') {
+  return btn(
+    'profile',
+    portrait(5) + label + (quiet ? `<i class="quiet-mark" aria-hidden="true">${icon('quiet')}</i>` : ''),
+    cls,
+    profileName + ' 프로필' + (quiet ? ' · 방해 금지 켜짐' : ''),
+  )
+}
+function profileRows() {
+  const dark = document.documentElement.classList.contains('dark')
+  const scheme = [
+    ['light', '라이트'],
+    ['dark', '다크'],
+  ]
+  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
+    <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
+    <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
+    ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
 }
 function find() {
   return (
@@ -41,13 +66,26 @@ const views = {
   search: () =>
     `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
   settings: () =>
-    `<div class="page">${btn('dark', '다크 모드 · ' + (document.documentElement.classList.contains('dark') ? '켬' : '끔'), 'row')}</div>`,
+    `<div class="page settings">
+      <h2>방해 금지</h2>
+      <div class="row hours"><label>시작<input type="time" value="${quietHours[0]}"></label><label>종료<input type="time" value="${quietHours[1]}"></label>${btn('saveHours', '저장')}</div>
+      <h2>용도별 모델</h2>
+      <div class="row">모델 게이트웨이 <small>연결됨</small></div>
+      <div class="row">목표 <small>담당 기본값</small></div>
+      <div class="row">하위 에이전트 S · M · L <small>상위 작업 따름</small></div>
+      <div class="row">임베딩 <small>색인용</small></div>
+      <h2>토큰 사용량</h2><div class="row">합계 <small>오늘 180 · 이번 주 910 · 이번 달 3,250</small></div>
+      <h2>연결</h2><div class="row">일정 <small>연결됨</small></div></div>`,
   nodes: () => '<div class="page"><h2>워커</h2><p>편집 · 연결됨</p><p>녹음 · 대기 중</p></div>',
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
-  assign: (i) => chooseNote('목표 · ' + (i === 'topic' ? agents[agent][1] : tasks[i].title)),
+  assign: (i) => {
+    if (goals[i]?.a === agent) oneShotGoals.set(composerKey(), goals[i])
+    back()
+  },
+  unassign: () => oneShotGoals.delete(composerKey()),
   cite: () => composerAttachments().push('“' + agents[agent][2] + '”'),
   detach: (i) => composerAttachments().splice(i, 1),
   wait: () => (pinned = !pinned),
@@ -75,6 +113,7 @@ const common = {
 }
 
 function modeButton() {
+  if (options.get('scope') !== 'm4') return ''
   return btn('mode', `M4 출시 범위<i class="switch ${m4 ? 'on' : ''}"></i>`, 'mode')
 }
 function talk(a, i = null) {
@@ -88,7 +127,7 @@ function content(route) {
   if (sub === 'comments') return comments(key)
   switch (p) {
     case 'menu':
-      return `<div class="rootMenu">${menu()}</div>`
+      return `<div class="rootMenu">${depth && !under ? btn('back', icon('back') + '뒤로', 'menu-back') : ''}${menu()}</div>`
     case 'desk':
       return id == null ? desk() : `<div class="fileDetail">${inspector(files[id])}</div>`
     case 'world':
@@ -101,11 +140,7 @@ function content(route) {
       return id === 'studio' ? studio() : scenarios(id)
     case 'talk': {
       const pick = route.pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
-      return pick
-        ? `<div class="page">${references(pick)}</div>`
-        : sub
-          ? runChat(runs[sub])
-          : conversation()
+      return pick ? `<div class="page">${references(pick)}</div>` : sub ? runChat(runs[sub]) : conversation()
     }
     case 'todo':
       return todo()
@@ -113,7 +148,24 @@ function content(route) {
       return views[p]()
   }
 }
+function goalButton() {
+  return btn('go:goals', icon('goal') + '목표', 'phone-goals-link', '목표 목록')
+}
+function phoneMenu() {
+  return btn('go:menu', icon('menu'), 'square', '메뉴')
+}
 function screen(route) {
+  if (!mobile.matches && ['menu', 'goals'].includes(route.page)) return screen(parse('desk'))
+  if (route.page === 'goals' || route.page === 'related') {
+    page = route.page
+    const list = page === 'goals'
+    const title = list ? '목표' : '연결 보기'
+    return `<section class="workspace"><header>${btn('back', icon('back'), 'square', '뒤로')}<h1>${title}</h1>${mobile.matches ? phoneMenu() : ''}</header><main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
+  }
+  if (route.page === 'goal') {
+    page = 'goal'
+    return goalTalk.conversation(route.id)
+  }
   const { page: p, id, sub, pick, key } = route
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
@@ -129,17 +181,12 @@ function screen(route) {
             : large
               ? labels[p]
               : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p]
-  const dock =
-    sub === 'comments'
-      ? replyForm(key)
-      : p === 'talk' && !talkPick
-        ? composer(route)
-        : ''
+  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick ? composer(route) : ''
   const root = p === 'menu',
     showBack = mobile.matches || (!large && p !== 'talk') || sub || pick
   return (
-    (!mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+    (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
+    `<section class="workspace">${root ? '' : `<header class="${large ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? (!m4 ? goalButton() : '') + phoneMenu() : modeButton()}</header>`}<main>${!root && large && mobile.matches ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
   )
 }
 function copyLink(key) {
@@ -155,19 +202,24 @@ function updateLayout() {
 function setTheme(dark) {
   const root = document.documentElement
   root.classList.toggle('dark', dark)
-  root.style.colorScheme = dark ? 'dark' : 'light'
-  themeRule.media.mediaText = dark ? 'all' : 'not all'
+  root.dataset.theme = dark ? 'dark' : 'light'
 }
 const actions = {
   ...common,
   go: (i) => go(i),
+  goal: (i) => go('goal/' + i),
   back: () => back(),
   talk,
   mode: () => {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
-  dark: () => setTheme(!document.documentElement.classList.contains('dark')),
+  quiet: () => (quiet = !quiet),
+  saveHours: () => {
+    const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
+    if (times.every(Boolean) && times[0] !== times[1]) quietHours = times
+  },
+  theme: (scheme) => setTheme(scheme === 'dark'),
   file: (i) => go('desk/' + i),
   folder: (i) => (folder = folders[i]),
   useCSV: () => go('desk/3', { calculator: true }),
@@ -242,12 +294,24 @@ function positionShare() {
   dialog.style.top = top + 'px'
 }
 window.addEventListener('resize', positionShare)
+const profileMenu = $('#profile-menu')
+function positionProfile() {
+  const opener = document.querySelector('[data-do="profile"]')
+  if (!profileMenu.open || !opener) return
+  const at = opener.getBoundingClientRect(),
+    above = at.top - profileMenu.offsetHeight - 8
+  profileMenu.style.left = Math.max(10, Math.min(at.left, innerWidth - profileMenu.offsetWidth - 10)) + 'px'
+  profileMenu.style.top =
+    Math.max(10, Math.min(innerHeight - profileMenu.offsetHeight - 10, above > 8 ? above : at.bottom + 8)) + 'px'
+}
+window.addEventListener('resize', positionProfile)
 document.addEventListener('click', (e) => {
   const dialog = $('#share')
-  if (e.target === dialog) {
-    const rect = dialog.getBoundingClientRect()
+  const outside = [dialog, profileMenu].find((box) => e.target === box)
+  if (outside) {
+    const rect = outside.getBoundingClientRect()
     if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
-      dialog.close()
+      outside.close()
     return
   }
   const command = e.target.closest('[data-do]')?.dataset.do
@@ -260,7 +324,14 @@ document.addEventListener('click', (e) => {
     positionShare()
     return
   }
+  if (k === 'profile') {
+    profileMenu.innerHTML = profileRows()
+    profileMenu.showModal()
+    positionProfile()
+    return
+  }
   if (dialog.open) dialog.close()
+  if (profileMenu.open && !['quiet', 'theme'].includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'mention') {
@@ -278,6 +349,10 @@ document.addEventListener('click', (e) => {
   const before = current
   actions[k](i, j)
   if (before === current && !['back', 'attach', 'assign'].includes(k)) refresh()
+  if (profileMenu.open) {
+    profileMenu.innerHTML = profileRows()
+    positionProfile()
+  }
   if (['choose', 'repeat'].includes(k)) $('.recipe .faces')?.scrollIntoView({ block: 'nearest' })
   if (k === 'test') $('#trial').scrollIntoView({ block: 'nearest' })
 })
@@ -325,7 +400,17 @@ function send(text) {
     log = run?.log || messages[agent]
   remember(agent)
   const key = composerKey()
-  log.push({ text: [...composerAttachments().splice(0), text].join('\n') })
+  const chosen = oneShotGoals.get(key)
+  if (chosen && chosen.a !== agent) return
+  const body = [...composerAttachments().splice(0), text].join('\n')
+  if (chosen) {
+    goalTalk.append(chosen, body)
+    log.push({ text: body, goal: chosen.id })
+    oneShotGoals.delete(key)
+    drafts[key] = ''
+    return
+  }
+  log.push({ text: body })
   drafts[key] = ''
   if (run) {
     const matches = articles.filter((a) => text.includes(a.topic) || text.includes(a.topic.split(' ')[0]))
@@ -350,6 +435,7 @@ document.addEventListener('submit', (e) => {
   e.preventDefault()
   const f = e.target,
     d = Object.fromEntries(new FormData(f))
+  if (f.id === 'goal-send') return goalTalk.post(d.goalText)
   if (f.id === 'add' && d.title.trim())
     tasks.push({ kind: 'todo', title: d.title.trim(), a: +d.agent, note: '직접 추가' })
   if (f.id === 'idea' && d.idea.trim()) newDraft(d.idea.trim())
@@ -365,7 +451,7 @@ document.addEventListener('submit', (e) => {
   if (f.id === 'add') $('#add input').focus()
 })
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && e.target.name === 'msg') {
+  if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && ['msg', 'goalText'].includes(e.target.name)) {
     e.preventDefault()
     e.target.form.requestSubmit()
   }

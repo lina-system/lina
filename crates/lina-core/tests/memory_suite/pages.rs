@@ -44,7 +44,7 @@ async fn on_one_connection_an_agent_reads_the_shared_page_and_line_and_nothing_o
     let (backend, sh, pr) = sc! { &s, "a", |tx| {
         let mut ls = Vec::new();
         for (p, t) in [(false, "복숭아를 좋아한다"), (true, "우리는 복숭아 농장에 갔다")] {
-            ls.push(tx.query_one("SELECT memory.add_line(memory.person_page('owner', $1), NULL, current_date, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:peach'))", &[&p, &t]).await?.get(0));
+            ls.push(tx.query_one("SELECT memory.add_line(memory.page_of('person:owner', $1), NULL, current_date, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:peach'))", &[&p, &t]).await?.get(0));
         }
         Ok((tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0), ls[0], ls[1]))
     } };

@@ -124,17 +124,27 @@ async fn recover_then_retry_and_reject_after_stop() {
         .await;
     let client = protocol::Core::new(lina_node::base(&h.core), token).unwrap();
     let facts = serde_json::from_value(crate::facts()).unwrap();
-    let given = client
+    let prepare = client
         .poll(&facts, 1, &[], &["lina-engine"], &[], &[])
         .await
         .unwrap()
-        .run
+        .prepare
         .unwrap();
-    assert_eq!(given.run, run.0);
     let held = protocol::Held {
-        run: given.run,
-        claim: given.claim,
+        run: prepare.run,
+        claim: prepare.claim,
     };
+    let observed = lina_core::goals::runtime::Runtime {
+        node: lina_core::VERSION.to_owned(),
+        engine: Some("ledger-engine".to_owned()),
+        protocol: Some(lina_core::wire::frame::VERSION),
+        kit: prepare.kit,
+        checkout: None,
+        setup: prepare.setup.unwrap(),
+        image: None,
+    };
+    let given = client.accept(held, &observed).await.unwrap().unwrap();
+    assert_eq!(given.run, run.0);
     let root = h.dir("worker");
     fs::create_dir_all(root.join("work")).unwrap();
     let file = "ledger-engine";
@@ -143,7 +153,7 @@ async fn recover_then_retry_and_reject_after_stop() {
         file,
         r#"#!/bin/sh
 set -eu
-echo '{"type":"hello","version":1}'
+echo '{"type":"hello","version":1,"build":"ledger-engine"}'
 read -r open
 read -r say
 echo start >> starts
@@ -170,8 +180,11 @@ read -r closing || exit 0
         write: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: vec![],
+        edit: Default::default(),
         compaction: false,
         worker_activity: false,
+        worker_commands: false,
+        request_ids: false,
     };
     let mut worker =
         Worker::start(&root.join(file), &root, spec.clone(), Start::First("Check")).unwrap();

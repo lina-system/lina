@@ -1,5 +1,8 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod approval;
+#[cfg(feature = "test-tools")]
+pub use approval::{interrupted as interrupt_approval, take as take_approval};
 pub(crate) mod attempts;
 pub(crate) mod awaiting;
 pub mod calculate;
@@ -11,7 +14,9 @@ pub mod figures;
 pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod input;
+pub(crate) mod kinds;
 mod notice;
+pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub(crate) mod references;
@@ -25,6 +30,7 @@ pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
 pub(crate) mod tool_notice;
+pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{
@@ -102,7 +108,7 @@ const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at =
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
 const LAST: &str = "SELECT uid FROM talk.messages
-     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted']) IS NOT TRUE
+     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted', 'kinds']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
@@ -153,7 +159,14 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
+    pub(crate) direct_goal: Option<goal::Destination>,
     pub(crate) clarification: bool,
+}
+
+impl Target {
+    pub(crate) fn goal(&self) -> Option<Uuid> {
+        self.direct_goal.map(|goal| goal.id)
+    }
 }
 
 pub struct Turn {
@@ -161,6 +174,8 @@ pub struct Turn {
     pub conversation: Uuid,
     pub id: Uuid,
     pub message: String,
+    /// The visible owner message when a quiet reset reply opens with a hidden note.
+    pub(crate) reset_for: Option<String>,
     pub content: String,
     pub(crate) routine: bool,
 }
@@ -180,6 +195,22 @@ impl Turn {
             id: self.conversation,
         }
     }
+}
+
+pub(crate) async fn pending_owner_references(
+    tx: &Transaction<'_>,
+    include_failed: bool,
+) -> Result<Vec<Uuid>, StoreError> {
+    const REFERRED: &str = "SELECT DISTINCT native #>> '{ref,id}' FROM talk.messages m
+        WHERE role = 'user' AND speaker = 'owner' AND native ? 'ref'
+        AND (NOT native ? 'told' OR ($1 AND EXISTS (SELECT FROM talk.turns t
+            WHERE t.turn_id::text = m.native ->> 'told' AND t.state = 'failed')))";
+    Ok(tx
+        .query(REFERRED, &[&include_failed])
+        .await?
+        .iter()
+        .filter_map(|r| r.get::<_, Option<&str>>(0)?.parse().ok())
+        .collect())
 }
 
 /// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
@@ -222,6 +253,7 @@ pub(crate) fn pointed(
     pointer: Pointer,
     content: &str,
     call_id: Option<String>,
+    label: Option<&str>,
 ) {
     send(
         frames,
@@ -229,6 +261,7 @@ pub(crate) fn pointed(
             id: message.clone(),
             pointer: Some(pointer),
             call_id,
+            label: label.map(str::to_owned),
         },
     );
     send(
@@ -261,6 +294,13 @@ pub(crate) async fn agent(
     agent: &AgentId,
 ) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
+}
+
+pub(crate) async fn required_agent(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Row, StoreError> {
+    Ok(tx.query_one(AGENT, &[&agent.as_str()]).await?)
 }
 
 /// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
@@ -411,6 +451,7 @@ pub(crate) async fn queue_turn_with_model(
         conversation,
         id,
         message: opening(agent, id),
+        reset_for: None,
         content: String::new(),
         routine: false,
     })
@@ -629,6 +670,17 @@ pub(crate) async fn insert_carried(
     .await
 }
 
+pub(crate) async fn accepted_goal(
+    store: &Store,
+    agent: &AgentId,
+    id: Uuid,
+    goal: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    store.scoped(agent,async |tx| {
+        Ok(tx.query_opt("SELECT conversation_id::uuid FROM talk.messages WHERE uid=$1 AND agent_id=$2 AND speaker='owner' AND native#>>'{ref,kind}'='item' AND native#>>'{ref,id}'=$3", &[&opening(agent,id), &agent.as_str(), &goal.to_string()]).await?.map(|row|row.get(0)))
+    }).await
+}
+
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,
 /// so asking memory first leaves no moment in which neither holds it.
 pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
@@ -685,6 +737,9 @@ pub(crate) async fn admit(
                 }
                 None => None,
             };
+            if let Some(destination) = target.direct_goal && !goal::lock_destination(tx, destination, conversation).await? {
+                return Ok(Admission::UnavailableGoal);
+            }
             let mut native = pointing(target.item);
             if let Some(source) = &input.source {
                 // Take the goal writers' lock before checking the destination. A source instruction never answers a card.
@@ -775,9 +830,32 @@ pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, Stor
     )
 }
 
-pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    tx.execute(START_TURN, &[&turn.id]).await?;
-    Ok(())
+pub(crate) async fn pending_routines(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<Turn>, StoreError> {
+    let sql = "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
+        JOIN talk.messages m ON m.turn_id = t.turn_id
+        WHERE t.agent_id = $1 AND t.state = 'queued' AND talk.pending_routine(t)
+          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq";
+    Ok(tx
+        .query(sql, &[&agent.as_str()])
+        .await?
+        .iter()
+        .map(|row| Turn {
+            agent: agent.clone(),
+            id: row.get(0),
+            conversation: row.get(1),
+            message: row.get(2),
+            reset_for: None,
+            content: row.get(3),
+            routine: true,
+        })
+        .collect())
+}
+
+pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
 pub(crate) async fn set_prompt_rules(
@@ -842,9 +920,7 @@ pub(crate) async fn refresh_prompt_if_stale(
     if briefing::fresh(tx, &turn.agent, stored).await? {
         return Ok(None);
     }
-    let Some(agent_row) = agent(tx, &turn.agent).await? else {
-        return Ok(None);
-    };
+    let agent_row = required_agent(tx, &turn.agent).await?;
     let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
@@ -866,7 +942,7 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
-pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
+pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
             tx.execute(UNKNOWN, &[&turn.id]).await?;
@@ -883,6 +959,9 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
                 .await?
                 == 1
             {
+                if follow_up && !turn.routine {
+                    awaiting::defer(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
             }
             Ok(())

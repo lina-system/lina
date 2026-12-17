@@ -232,7 +232,7 @@ mod linux {
             checked(unsafe { libc::fstat(target.as_raw_fd(), &raw mut st) }.into())?;
             let access = match st.st_mode & libc::S_IFMT {
                 libc::S_IFDIR => self.handled,
-                libc::S_IFREG => self.handled & (WRITE_FILE | TRUNCATE),
+                libc::S_IFREG => self.handled & (READ_FILE | WRITE_FILE | TRUNCATE),
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,

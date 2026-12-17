@@ -21,7 +21,7 @@ case "${1:-}" in
 lina) ;;
 *) exit 1;;
 esac
-echo '{"type":"hello","version":1}'
+echo '{"type":"hello","version":1,"build":"test"}'
 read -r open || exit 0
 read -r said || exit 0
 printf '%s\n' "$said" > said.json

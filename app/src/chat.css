@@ -1,57 +1,61 @@
 /* The chat window (docs/design/chat.md). One centred column at most --chat-col wide between the sidebars; every block an
    agent turn produces starts at its left edge. On a wide window the agent's face hangs in the gutter left of the column, on
    a phone it sits on the name row above. The composer is one surface the column's width; the waiting approval card docks
-   16px above it. Spacing is on an 8px scale: 32 between turns, 16 inside a turn, 8 from a label to its item. */
+   16px above it. Spacing has three steps: 16 when the speaker changes, 7 between related blocks, 2 inside one answer. */
 .agent-talk {
-  --chat-col: 760px; --chat-face: 32px; --chat-dock: 16px; --chat-below: 16px; --chat-fade: 16px;
+  --chat-col: 760px; --chat-face: 26px; --chat-dock: 16px; --chat-below: 16px; --chat-fade: 16px;
+  --chat-speaker: 16px; --chat-related: 7px; --chat-inside: 2px;
   --chat-gutter: calc(var(--inset) + var(--chat-face) + 8px);
-  --chat-page: var(--bg); --chat-card: color-mix(in srgb, var(--label) 4%, var(--bg)); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
+  --chat-page: var(--bg); --chat-card: var(--raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
 }
-@media (prefers-color-scheme: dark) { .agent-talk { --chat-card: color-mix(in srgb, var(--label) 7%, var(--bg)); } }
 
 /* The thread scrolls under the composer; its padding leaves the composer's height and the dock gap free at the end. Both
    scrollbar gutters are kept so a drawn scrollbar does not move the column off centre; --chat-sb (one gutter, set by the
    window) moves the composer in by the same amount. */
-.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 24px var(--chat-gutter) calc(var(--composer-h, 76px) + var(--chat-below) + var(--chat-dock)); scrollbar-gutter: stable both-edges; }
+.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 22px var(--chat-gutter) calc(var(--composer-h, 76px) + var(--chat-below) + var(--chat-dock)); scrollbar-gutter: stable both-edges; }
 .agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
 
 .talk { display: flex; flex-direction: column; width: 100%; max-width: var(--chat-col); margin: 0 auto; padding: 0; list-style: none; }
 .talk > li { min-width: 0; }
-.talk > li + li { margin-top: 32px; }
-.talk > :is(.talk-group.is-agent, .talk-card) + .talk-card, .talk > .talk-card + .talk-group.is-agent { margin-top: 16px; }
-.talk-day { display: flex; gap: 16px; align-items: center; color: var(--label-2); font-size: var(--text-small); line-height: 24px; }
+.talk > li + li { margin-top: var(--chat-speaker); }
+.talk > :is(.talk-group.is-agent, .talk-card) + .talk-card, .talk > .talk-card + .talk-group.is-agent { margin-top: var(--chat-related); }
+.talk-day { display: flex; gap: 16px; align-items: center; justify-content: center; color: var(--label-2); font-size: 11.5px; line-height: 24px; }
+.stack .talk-day { font-size: var(--text-small); }
 
 /* Agent words sit flat on the page at the column's left edge; the face is outside the column on a wide window. */
-.talk-day::before, .talk-day::after { content: ""; flex: 1; height: var(--line); background: var(--separator); }
+.stack .talk-day::before, .stack .talk-day::after { content: ""; flex: 1; height: var(--line); background: var(--separator); }
 .talk > .talk-day + li { margin-top: 16px; }
 .talk-group { min-width: 0; }
-.talk-group.is-agent { display: grid; grid-template-columns: var(--chat-face) minmax(0, 1fr); column-gap: 8px; row-gap: 8px; align-items: start; margin-left: calc(-1 * (var(--chat-face) + 8px)); }
-.talk-group.is-agent > .mark { grid-column: 1; grid-row: 1; width: var(--chat-face); height: var(--chat-face); font-size: 12px; }
+.talk-group.is-agent { display: grid; grid-template-columns: var(--chat-face) minmax(0, 1fr); column-gap: 8px; row-gap: var(--chat-inside); align-items: start; margin-left: calc(-1 * (var(--chat-face) + 8px)); }
+.talk-group.is-agent > .mark { grid-column: 1; grid-row: 1; align-self: center; width: var(--chat-face); height: var(--chat-face); font-size: 11px; }
 .is-agent > .talk-lines { display: contents; }
 .is-agent > .talk-lines > * { grid-column: 2; min-width: 0; }
-.talk-name { grid-row: 1; align-self: center; margin: 0; color: var(--label); font-size: 15px; font-weight: 600; line-height: var(--chat-face); }
-.talk > .talk-card + .talk-group.is-agent > .mark, .talk > .talk-card + .talk-group.is-agent .talk-name { display: none; }
+/* The name row: the agent's name and the time of its reply, 28 px tall. */
+.talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.talk-name { color: var(--label); font-size: 14px; font-weight: 650; }
+.talk > .talk-card + .talk-group.is-agent > .mark, .talk > .talk-card + .talk-group.is-agent .talk-by { display: none; }
 .stack .talk-group.is-agent { margin-left: 0; }
-.stack .is-agent > .talk-lines > :not(.talk-name) { grid-column: 1 / -1; }
+.stack .is-agent > .talk-lines > :not(.talk-by) { grid-column: 1 / -1; }
 .talk-turn { display: flex; min-width: 0; max-width: 100%; }
-.talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: 16px; width: 100%; }
-.is-agent > .talk-lines > .talk-turn + .talk-turn { margin-top: 8px; }
-.talk-bubble { min-width: 0; max-width: 100%; color: var(--label); font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
-.stack .talk-bubble { font-size: var(--text-body); }
+.talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: var(--chat-inside); width: 100%; }
+.is-agent > .talk-lines > .talk-turn + .talk-turn { margin-top: calc(var(--chat-related) - var(--chat-inside)); }
+/* What is read: 16 px on every layout, lines of 25.28 px, letters 0.32 px closer; code and tables keep their own. */
+.talk-bubble { min-width: 0; max-width: 100%; color: var(--label); font-size: var(--text-read); line-height: 1.58; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.talk-bubble :is(code, .md-table) { letter-spacing: normal; }
 .talk-turn > .report-card { width: 460px; max-width: 100%; }
 
 /* The owner's words: a bubble on the right, at most 75% of the column. */
 .talk-group.is-mine { display: flex; justify-content: flex-end; }
-.is-mine > .talk-lines { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; max-width: 75%; }
-.is-mine .talk-bubble { padding: 12px 16px; border-radius: var(--r-card); background: var(--bubble-mine); white-space: pre-wrap; }
+.is-mine > .talk-lines { display: flex; flex-direction: column; align-items: flex-end; gap: var(--chat-related); min-width: 0; max-width: 75%; }
+.is-mine .talk-bubble { padding: 9px 15px; border-radius: var(--r-bubble); background: var(--bubble-mine); white-space: pre-wrap; }
 .talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
 .talk-turn[data-state="unsent"] { flex-direction: column; align-items: flex-end; }
 .talk-unsent { display: flex; align-items: center; gap: 8px; }
 .talk-unsent .text-button { min-height: 44px; }
-.talk-time { margin: 0; color: var(--label-2); font-size: 12px; line-height: 16px; }
-.stack .talk-time { font-size: 13px; }
+.talk-time { color: var(--label-2); font-size: 11.5px; }
+.stack .talk-time { font-size: var(--text-small); }
 
 .talk-typing { display: flex; gap: 4px; padding: 8px 0; }
 .md + .talk-typing { padding-bottom: 0; }
@@ -62,9 +66,10 @@
 /* Only what arrives while the window is open fades in, in place: nothing slides, so nothing above it moves. */
 .talk-turn.is-arrived, .talk-card.is-arrived { animation: fade-in var(--motion); }
 
-/* Blocks inside a reply: 8 between paragraphs, 16 around tables and code, which span the column. */
+/* Blocks inside a reply: 8 between paragraphs, 7 from text to a table or code, 16 between two of those; they span the column. */
 .talk-bubble .md > * + * { margin-top: 8px; }
-.talk-bubble .md > * + :is(.md-table, .md-code), .talk-bubble .md > :is(.md-table, .md-code) + * { margin-top: 16px; }
+.talk-bubble .md > * + :is(.md-table, .md-code), .talk-bubble .md > :is(.md-table, .md-code) + * { margin-top: var(--chat-related); }
+.talk-bubble .md > :is(.md-table, .md-code) + :is(.md-table, .md-code) { margin-top: 16px; }
 .talk-bubble .md-table, .talk-bubble .md-code { width: 100%; box-sizing: border-box; }
 
 /* Cards: questions and approvals, open or settled, span the column; other cards keep their width at the same left edge. */
@@ -76,7 +81,7 @@
 :is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile:last-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 
 /* The chat's newest waiting approval docks 16px above the composer, after the thread, whatever came after it there. */
-.talk-dock { position: sticky; z-index: 3; bottom: 0; max-width: var(--chat-col); margin: 32px auto 0; }
+.talk-dock { position: sticky; z-index: 3; bottom: 0; max-width: var(--chat-col); margin: var(--chat-speaker) auto 0; }
 /* The floating layer: the docked card with its label, and the composer. What scrolls under it fades out over its top edge
    instead of being cut; above the docked label the layer holds 8 px of its own page, and the label's row is the page too
    (22 px of label and 8 px to the card). The two panes are glass (below): the thread shows through them only blurred. */
@@ -92,8 +97,8 @@
 .agent-talk-form::before { content: ""; position: absolute; inset: 0; z-index: -1; border: var(--field-line-width) solid var(--field-line); border-radius: inherit; background: var(--chat-card); box-shadow: var(--shadow-float); pointer-events: none; }
 .agent-talk-form::after { content: ""; position: absolute; top: calc(-1 * var(--chat-fade)); left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page)) top / 100% var(--chat-fade) no-repeat, linear-gradient(var(--chat-page), var(--chat-page)) bottom / 100% var(--chat-below) no-repeat; pointer-events: none; }
 .agent-talk-form > .note.is-inline { flex: 0 0 100%; min-width: 0; }
-.talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: calc(5 * 24px + 20px); padding: 10px 8px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: 16px; line-height: 24px; resize: none; overflow-y: auto; }
-.talk-form .note.is-inline textarea:focus { outline: none; }
+.talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: calc(5 * 1.45em + 20px); padding: 10px 8px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: var(--text-read); line-height: 1.45; resize: none; overflow-y: auto; }
+.talk-form .note.is-inline textarea:focus { outline: none; box-shadow: none; }
 .agent-talk-form:has(textarea:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: 2px; }
 .talk-goals button { min-height: var(--touch-min); padding-inline: 6px; font-size: var(--text-small); color: var(--label-2); }
 .talk-goals li button { width: 100%; text-align: left; }
@@ -109,7 +114,7 @@
 .agent-talk-form > .talk-send { margin-left: auto; }
 .agent-talk-form > .talk-stop, .agent-talk-form > .talk-after { margin-left: auto; }
 .agent-talk-form > :is(.talk-after, .talk-stop) + :is(.talk-stop, .talk-send) { margin-left: 0; }
-.talk-send { background: var(--accent); color: var(--on-accent); }
+.talk-send { background: var(--accent-fill); color: var(--on-accent); }
 .talk-send svg, .talk-jump svg { width: 20px; height: 20px; }
 .talk-send:disabled { background: var(--fill); color: var(--label-2); }
 .mark-person, .talk-stop { background: var(--fill); color: var(--label); }
@@ -185,14 +190,13 @@
 
 /* Phone: the screen scrolls; the composer sticks 8px above the bottom strip and the thread uses the screen's width. */
 .stack .agent-talk { --chat-gutter: var(--inset); --chat-below: calc(8px + var(--phone-end)); height: auto; min-height: 100%; background: var(--bg-2); }
-.stack .agent-talk { --chat-card: var(--bg); --chat-page: var(--bg-2); }
-@media (prefers-color-scheme: dark) { .stack .agent-talk { --chat-card: color-mix(in srgb, var(--label) 7%, var(--bg)); } }
-.stack .agent-talk-turns { overflow: visible; padding: 16px var(--chat-gutter) var(--chat-dock); scrollbar-gutter: auto; }
+.stack .agent-talk { --chat-page: var(--bg-2); }
+.stack .agent-talk-turns { overflow: visible; padding: 10px var(--chat-gutter) var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
 .talk-controls > .agent-talk-form { position: relative; inset: auto; max-width: none; margin: 0; padding: 5px; }
 .talk-controls .agent-talk-form > .note.is-inline { order: 1; flex: 1 0 calc(100% - var(--touch-min) - 8px); }
 .talk-controls .talk-send { order: 2; width: var(--touch-min); }
-.stack .talk-form .note.is-inline textarea { padding: 10px 12px; font-size: var(--text-body); }
+.stack .talk-form .note.is-inline textarea { padding: 10px 12px; }
 .stack .phone-main:has(> .agent-talk) { overflow-anchor: none; padding-bottom: 0; scroll-padding-bottom: 0; }
 .stack .agent-talk-turns .talk :is(button, a, [data-item], [data-search-hit]) { scroll-margin-block: calc(var(--touch-min) + 8px) calc(var(--chat-controls) + var(--touch-min)); }
 .stack .agent-talk-form > button.doing-line { min-height: var(--hit); }
@@ -206,21 +210,24 @@
 @keyframes step-shimmer { from { background-position: 100% center; } to { background-position: 0% center; } }
 @keyframes step-turn { to { transform: rotate(360deg); } }
 
-/* Tool steps: a summary row as wide as its content at the turn's left edge; open, one row per step. */
-.steps { align-self: flex-start; box-sizing: border-box; width: fit-content; max-width: 100%; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); color: var(--label-2); font-size: 14px; line-height: 20px; }
+/* Tool steps: plain lines at the turn's left edge, 22 px each, a summary row as wide as its content; open, one row per step. */
+.steps { align-self: flex-start; box-sizing: border-box; width: fit-content; max-width: 100%; color: var(--label-2); font-size: 12px; line-height: 1.5; }
 .steps.is-open { width: 100%; }
-.steps-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; color: var(--label); text-align: left; }
+.steps-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 22px; text-align: left; }
+/* The row that opens the steps is a little taller; on a phone its touch area reaches 44 px around a 32 px row. */
+button.steps-row { position: relative; min-height: 26px; }
+.stack button.steps-row { min-height: 32px; }
+.stack button.steps-row::after { content: ""; position: absolute; inset: calc((32px - var(--hit)) / 2) 0; }
 .steps-title, .step-name { flex: none; font-weight: 600; }
-.steps-time { flex: none; margin-left: auto; color: var(--label-2); font-variant-numeric: tabular-nums; }
-.steps.is-one .steps-time { margin-left: 0; }
-.steps-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px 12px 12px; border-top: 1px solid var(--chat-line); list-style: none; }
-.step { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; }
-.step > .step-icon { margin-top: 2px; }
-.step-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.steps-time { flex: none; color: var(--label-2); font-variant-numeric: tabular-nums; }
+.steps-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.step { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; align-content: center; min-height: 22px; }
+.step > .step-icon { margin-top: 1px; }
+.step-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .step-head { display: flex; align-items: baseline; gap: 8px; color: var(--label); }
 /* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
-.step-found { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 8px; border-left: 2px solid var(--chat-line); list-style: none; color: var(--label-2); font-size: 13px; line-height: 18px; }
-.step-input { align-self: flex-start; max-width: 100%; padding: 0 8px; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: var(--font-mono); font-size: 12px; line-height: 20px; }
+.step-found { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 8px; border-left: 2px solid var(--chat-line); list-style: none; color: var(--label-2); font-size: 12px; line-height: 18px; }
+.step-input { align-self: flex-start; max-width: 100%; padding: 0 6px; border-radius: var(--r-row); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: var(--font-mono); font-size: 11.5px; line-height: 18px; }
 .steps.is-one .step-input { align-self: center; min-width: 0; }
 .step-icon { flex: none; width: 16px; height: 16px; }
 .step-icon.is-done { color: var(--green); }
@@ -232,7 +239,7 @@
 .step-shimmer { min-width: 0; overflow: hidden; background: linear-gradient(to right, var(--label-2) 35%, var(--label) 50%, var(--label-2) 65%); background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; animation: step-shimmer 2.2s linear infinite; }
 
 /* Code: the language and a copy button on a head row, the lines numbered. */
-.code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); }
+.code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-box); background: var(--chat-block); }
 .code-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 4px 0 16px; border-bottom: 1px solid var(--chat-line); }
 .code-lang { color: var(--label-2); font-family: var(--font-mono); font-size: 12px; }
 .code-copy { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); color: var(--label-2); }
@@ -244,7 +251,7 @@
 .code-line::before { content: counter(code-line); counter-increment: code-line; display: inline-block; width: 2.5em; margin-right: 16px; color: var(--label-2); text-align: right; -webkit-user-select: none; user-select: none; }
 
 /* Tables: a header row, stripes, and sideways scrolling inside their own box. */
-.talk-bubble .md-table { border: 1px solid var(--chat-line); border-radius: var(--r-block); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.talk-bubble .md-table { border: 1px solid var(--chat-line); border-radius: var(--r-box); overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .talk-bubble .md-table table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 .talk-bubble .md-table th, .talk-bubble .md-table td { padding: 8px 16px; border: 0; border-bottom: 1px solid var(--chat-line); line-height: 24px; white-space: nowrap; }
 .talk-bubble .md-table th { background: var(--chat-block); color: var(--label-2); font-size: 13px; font-weight: 600; }
@@ -269,7 +276,7 @@
 
 /* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. */
 .kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
-.talk-turn.is-agent > .kind-label { margin-bottom: -8px; }
+.talk-turn.is-agent > .kind-label { margin-bottom: calc(8px - var(--chat-inside)); }
 :is(.talk-card, .talk-dock) > .kind-label { display: block; width: fit-content; margin-bottom: 8px; }
 
 /* Glass (lina#669, src/kit/glass.tsx): the composer and the docked approval card only. A tint that keeps what passes
@@ -283,12 +290,8 @@
 .talk-dock > .item-card.glass { position: relative; isolation: isolate; border-color: transparent; background: var(--glass-tint); box-shadow: var(--shadow-float), 0 0 0 8px var(--chat-page); }
 .glass > .glass-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .glass > :is(.glass-rim, .glass-shine) { position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; }
-.glass > .glass-rim { padding: 1px; background: linear-gradient(160deg, rgb(255 255 255 / 0.9), rgb(0 0 0 / 0.08) 50%, rgb(255 255 255 / 0.6)); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
-.glass > .glass-shine { background: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.35), rgb(255 255 255 / 0) 55%); }
-@media (prefers-color-scheme: dark) {
-  .glass > .glass-rim { background: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14)); }
-  .glass > .glass-shine { background: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%); }
-}
+.glass > .glass-rim { padding: 1px; background: var(--glass-rim); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.glass > .glass-shine { background: var(--glass-shine); }
 /* Reduced transparency (and more contrast) turn the glass into the solid surface. */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .agent-talk { --glass-tint: var(--chat-card); }

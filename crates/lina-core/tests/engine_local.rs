@@ -9,6 +9,10 @@ mod support;
 mod cache_breaks;
 #[path = "engine_local/goal.rs"]
 mod goal;
+#[path = "engine_local/limits.rs"]
+mod limits;
+#[path = "engine_local/precheck.rs"]
+mod precheck;
 #[path = "engine_local/reembed.rs"]
 mod reembed;
 #[path = "engine_local/sweep.rs"]
@@ -281,6 +285,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         store: store.clone(),
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };

@@ -2,9 +2,10 @@
 
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::Arc;
 
 use axum::Router;
@@ -202,11 +203,25 @@ pub struct Gate {
     passage: Arc<Passage>,
 }
 
+pub enum PollLoss {
+    Request,
+    Response,
+}
+struct LostRelease {
+    loss: PollLoss,
+    unblock: PathBuf,
+    polls: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+    answer: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
 struct Passage {
+    release: std::sync::Mutex<Option<LostRelease>>,
     core: String,
     client: reqwest::Client,
     open: watch::Sender<bool>,
     waiting: watch::Sender<bool>,
+    pause_after: std::sync::Mutex<Option<(&'static str, tokio::sync::oneshot::Sender<()>)>>,
+    reject_end: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Bytes>>>,
     /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
     lost: std::sync::Mutex<(u32, u32)>,
 }
@@ -214,10 +229,13 @@ struct Passage {
 impl Gate {
     pub async fn start(core: &Core) -> Self {
         let passage = Arc::new(Passage {
+            release: std::sync::Mutex::new(None),
             core: base(core).to_owned(),
             client: reqwest::Client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
+            pause_after: std::sync::Mutex::new(None),
+            reject_end: std::sync::Mutex::new(None),
             lost: std::sync::Mutex::new((0, 0)),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -229,6 +247,25 @@ impl Gate {
         Self { base, passage }
     }
 
+    /// Passes on every `/poll` body. The first release answers 502, only once the returned sender fires.
+    pub fn lose_release(
+        &self,
+        loss: PollLoss,
+        unblock: PathBuf,
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (polls, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, answer) = tokio::sync::oneshot::channel();
+        *self.passage.release.lock().unwrap() = Some(LostRelease {
+            loss,
+            unblock,
+            polls,
+            answer: Some(answer),
+        });
+        (rx, tx)
+    }
     pub async fn waiting(&self) {
         self.passage
             .waiting
@@ -236,6 +273,16 @@ impl Gate {
             .wait_for(|w| *w)
             .await
             .unwrap();
+    }
+    pub fn lose_reply(&self, suffix: &'static str) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.passage.pause_after.lock().unwrap() = Some((suffix, tx));
+        rx
+    }
+    pub fn reject_next_end(&self) -> tokio::sync::oneshot::Receiver<Bytes> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.passage.reject_end.lock().unwrap() = Some(tx);
+        rx
     }
     pub fn open(&self) {
         self.passage.open.send_replace(true);
@@ -267,28 +314,77 @@ async fn pass(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> (StatusCode, Bytes) {
+) -> (StatusCode, HeaderMap, Bytes) {
     if uri.path().ends_with("/end") {
         p.waiting.send_replace(true);
         p.open.subscribe().wait_for(|o| *o).await.unwrap();
+        if let Some(tx) = p.reject_end.lock().unwrap().take() {
+            tx.send(body).unwrap();
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                HeaderMap::new(),
+                Bytes::new(),
+            );
+        }
     }
-    let lost = lose(&p, uri.path());
+    let mut lost = lose(&p, uri.path());
+    let mut answer = None;
+    if uri.path().ends_with("/poll")
+        && let Some(fault) = p.release.lock().unwrap().as_mut()
+    {
+        let poll: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if poll.get("release").is_some() && fault.unblock.is_file() {
+            fs::remove_file(&fault.unblock).unwrap();
+            lost = match fault.loss {
+                PollLoss::Request => 1,
+                PollLoss::Response => 2,
+            };
+            answer = fault.answer.take();
+        }
+        let _ = fault.polls.send(poll);
+    }
+    let withheld = async {
+        if let Some(answer) = answer {
+            let _ = answer.await;
+        }
+    };
     if lost == 1 {
-        return (StatusCode::BAD_GATEWAY, Bytes::new());
+        withheld.await;
+        return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }
-    let resp = p
+    let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
         .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    if lost == 2 {
-        return (StatusCode::BAD_GATEWAY, Bytes::new());
+        .body(body);
+    if let Some(claim) = headers.get("x-lina-claim") {
+        request = request.header("x-lina-claim", claim);
     }
-    (resp.status(), resp.bytes().await.unwrap())
+    let resp = request.send().await.unwrap();
+    if lost == 2 {
+        withheld.await;
+        return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
+    }
+    let mut returned = HeaderMap::new();
+    for name in ["x-lina-end-digest", "x-lina-end-outcome"] {
+        if let Some(v) = resp.headers().get(name) {
+            returned.insert(name, v.clone());
+        }
+    }
+    let pause = {
+        let mut guard = p.pause_after.lock().unwrap();
+        if guard.as_ref().is_some_and(|(s, _)| uri.path().ends_with(s)) {
+            guard.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, tx)) = pause {
+        let _ = tx.send(());
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+    (resp.status(), returned, resp.bytes().await.unwrap())
 }
 
 pub fn home(folder: &Path) -> PathBuf {
@@ -297,6 +393,7 @@ pub fn home(folder: &Path) -> PathBuf {
 
 pub struct Runner {
     child: Child,
+    log: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
 
 impl Runner {
@@ -352,6 +449,10 @@ impl Runner {
             env_vars,
         )
     }
+    /// Returns once the node has written a line that contains `text`.
+    pub async fn logged(&mut self, text: &str) {
+        while !self.log.recv().await.unwrap().contains(text) {}
+    }
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }
@@ -371,7 +472,7 @@ impl Runner {
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let home = home(folder);
         fs::create_dir_all(&home).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lina-node"))
             .arg("run")
             .arg(folder)
             .args(flags)
@@ -379,9 +480,18 @@ impl Runner {
             .env("HOME", home)
             .envs(GIT)
             .envs(env_vars.iter().copied())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        Self { child }
+        let stderr = BufReader::new(child.stderr.take().unwrap());
+        let (lines, log) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                let _ = lines.send(line);
+            }
+        });
+        Self { child, log }
     }
 }
 

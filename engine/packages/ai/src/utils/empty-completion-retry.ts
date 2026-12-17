@@ -14,7 +14,7 @@
  * classifier and are separately bounded by the caller's policy.
  */
 import * as AIError from "../error";
-import type { AssistantMessage, AssistantMessageEvent, Context, DiscardedAttemptReason } from "../types";
+import type { AssistantMessage, AssistantMessageEvent, Context, DiscardedAttemptReason, PriorRequest } from "../types";
 import { AssistantMessageEventStream } from "./event-stream";
 import { waitForRetry } from "./retry-wait";
 
@@ -55,6 +55,25 @@ function isMeaningfulCompletionEvent(event: AssistantMessageEvent): boolean {
 		default:
 			return false;
 	}
+}
+
+export function priorRequest(message: AssistantMessage): PriorRequest {
+	const { sentRequestId, model, usage, stopReason, timestamp, duration, responseModel } = message;
+	const { errorStatus, errorCode, errorId, gatewayStatus, gatewayCode } = message;
+	return {
+		sentRequestId,
+		model,
+		usage,
+		stopReason,
+		timestamp,
+		duration,
+		responseModel,
+		errorStatus,
+		errorCode,
+		errorId,
+		gatewayStatus,
+		gatewayCode,
+	};
 }
 
 export interface StreamRetryOptions {
@@ -110,6 +129,7 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 	void (async () => {
 		let emptyRetries = 0;
 		let providerErrorRetries = 0;
+		const prior: PriorRequest[] = [];
 		while (true) {
 			const buffered: AssistantMessageEvent[] = [];
 			let committed = options?.acceptEmptyResponse === true;
@@ -143,6 +163,10 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 				outer.fail(error);
 				return;
 			}
+
+			const ended =
+				terminal?.type === "done" ? terminal.message : terminal?.type === "error" ? terminal.error : undefined;
+			if (ended && prior.length > 0) ended.priorRequests = [...prior, ...(ended.priorRequests ?? [])];
 
 			const completedMessage = terminal?.type === "done" ? terminal.message : undefined;
 			const retryEmpty =
@@ -200,6 +224,8 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 					if (discarded && ((discarded.usage?.totalTokens ?? 0) > 0 || discarded.usage?.aiu !== undefined))
 						options?.onDiscardedAttempt?.(discarded, retryEmpty ? "empty-completion" : "provider-error");
 				} catch {}
+				if (discarded?.sentRequestId !== undefined)
+					prior.splice(0, prior.length, ...(discarded.priorRequests ?? []), priorRequest(discarded));
 				continue;
 			}
 

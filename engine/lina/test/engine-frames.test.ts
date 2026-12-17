@@ -705,6 +705,17 @@ describe("the core can name a turn's rows from the frames", () => {
 		expect(usage[0]).toMatchObject({ type: "usage", duration_ms: 0, first_token_ms: 0, failed: false });
 	}, 90_000);
 
+	test("stopping during a host tool counts only the request that called it", async () => {
+		const engine = await h.open(await makeLayout(), { tools: [HOST_SEARCH] });
+		h.recorder.script(call("search", { query: "build status" }));
+		engine.send(say("Is the build green?"));
+		await engine.nextOfType("tool_call");
+		engine.send({ type: "stop" });
+		expect((await engine.untilSettled()).outcome).toBe("stopped");
+		expect(h.recorder.chatBodies).toHaveLength(1);
+		expect(engine.framesOf("usage").map(f => f.started_at)).toEqual([answersOf(engine.seen)[0]!.timestamp]);
+	}, 90_000);
+
 	test("a failed call and a stopped one still send their usage, and only the failed one is failed", async () => {
 		const engine = await h.open(await makeLayout());
 		h.recorder.script({ status: 503, body: JSON.stringify({ error: { message: "overloaded" } }) }, { neverEnds: "I am" });

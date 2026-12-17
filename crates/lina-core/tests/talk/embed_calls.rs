@@ -9,7 +9,7 @@ use crate::magpie::Embed;
 
 use super::*;
 
-const MODEL: &str = "qwen3-embedding-8b";
+const MODEL: &str = "test-embedding";
 const FACT: &str = "우리 고양이 이름은 나비야";
 const QUERY: &str = "반려동물";
 const PROBE: &str = "ping";
@@ -91,7 +91,7 @@ async fn one_row_each(
 }
 
 fn vector(_: &str) -> Option<Vec<f32>> {
-    let mut v = vec![0.0; 1024];
+    let mut v = vec![0.0; 2048];
     v[0] = 1.0;
     Some(v)
 }
@@ -249,7 +249,7 @@ async fn a_failed_request_a_batch_too_long_and_its_retry_each_leave_a_row() {
     })
     .await;
     say(&core, "안녕").await;
-    let pages = "SELECT count(*) FROM memory.embeddings WHERE kind = 'page'";
+    let pages = "SELECT count(*) FROM memory.embeddings_2048 WHERE kind = 'page'";
     let passed = "SELECT count(*) FROM memory.refine_passed WHERE refiner = 'embed'";
     until("two pages embedded and the long one passed", || async {
         (q1::<i64>(&db, pages, &[]).await == 2 && q1::<i64>(&db, passed, &[]).await == 1)

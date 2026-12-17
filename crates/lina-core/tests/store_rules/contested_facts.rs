@@ -273,7 +273,7 @@ async fn same_date_different_values_mark_both_contested_and_expose_trust_evidenc
     );
 
     // RLS: beta cannot inspect a private page line of alpha via line_trust_evidence.
-    let own_page: String = one(&a, "SELECT memory.person_page('owner', true)", &[]).await;
+    let own_page: String = one(&a, "SELECT memory.page_of('person:owner', true)", &[]).await;
     let msg = said(&o, "alpha:priv").await;
     let priv_line: i64 = one(
         &a,
@@ -295,7 +295,7 @@ async fn same_date_different_values_mark_both_contested_and_expose_trust_evidenc
 async fn protected_owner_line_is_not_superseded_by_external_line() {
     let (_db, o) = open_owner("contested_owner_guard").await;
     let a = agent(&_db, "alpha").await;
-    let page: String = one(&a, "SELECT memory.person_page('owner', false)", &[]).await;
+    let page: String = one(&a, "SELECT memory.page_of('person:owner', false)", &[]).await;
     let owner_line: i64 = one(
         &o,
         "INSERT INTO memory.lines (page_slug, at, grade, text, subject_key)
@@ -333,7 +333,7 @@ async fn disagreement_opens_no_todo_on_persons_ground_or_elsewhere() {
     let a = agent(&_db, "alpha").await;
 
     // 1. Disagreement on the person's own ground (money / contract / decision on person:owner).
-    let person_page: String = one(&a, "SELECT memory.person_page('owner', false)", &[]).await;
+    let person_page: String = one(&a, "SELECT memory.page_of('person:owner', false)", &[]).await;
     let s1 = said(&o, "alpha:contract1").await;
     let s2 = said(&o, "alpha:contract2").await;
     let (_, c1): (String, i64) = r2(

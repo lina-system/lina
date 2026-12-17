@@ -1,6 +1,9 @@
 //! Work kits: the manifest every kit declares in `library/kits/<kind>/manifest.yaml` (library/kits/README.md), parsed
 //! from the text the build holds. Nothing here reads a file, so a manifest written at runtime is never one.
 
+pub mod evidence;
+pub mod refs;
+
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::LazyLock;

@@ -612,7 +612,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
             BRAIN,
             Change::Write(&[
                 ("people/secret-note.md".into(), secret_v1),
-                ("people/keep-me.md".into(), keep_v1),
+                ("people/keep-me.md".into(), keep_v1.clone()),
             ]),
             &Author::core(),
             "Initial pages",
@@ -628,7 +628,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
             BRAIN,
             Change::Write(&[
                 ("people/secret-note.md".into(), secret_v2),
-                ("people/keep-me.md".into(), keep_v2),
+                ("people/keep-me.md".into(), keep_v2.clone()),
             ]),
             &Author::core(),
             "Update both pages",
@@ -774,17 +774,23 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         &[
             "--git-dir=brain.git",
             "rev-list",
-            "--count",
+            "--reverse",
             "HEAD",
             "--",
             "people/keep-me.md",
         ],
     );
-    eq!(
-        keep_commits,
-        "2",
-        "unrelated page must keep both of its independent commits"
-    );
+    let revisions: Vec<_> = keep_commits.lines().collect();
+    eq!(revisions.len(), 2);
+    for (revision, expected) in revisions.into_iter().zip([keep_v1, keep_v2]) {
+        eq!(
+            forge
+                .read(BRAIN, Some(revision), "people/keep-me.md")
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     eq!(cnt!(c, "memory.pages WHERE slug = 'secret-note'"), 0);
 
     // 4. Restoring or re-indexing a prior version of the forgotten page cannot recreate it in the store.
@@ -831,6 +837,65 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         1
     );
     eq!(cnt!(c, "memory.lines WHERE text = 'Independent fact.'"), 1);
+}
+
+#[tokio::test]
+async fn forget_cannot_use_external_words_or_a_proposal_to_disambiguate() {
+    let db = db_init("forget_selection", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let ids: Vec<i64> = rows!(
+        c,
+        "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+        VALUES ('*',current_date,'owner','Blue orchids','person:owner'),
+               ('*',current_date,'owner','White orchids','person:owner')
+        RETURNING line_id"
+    );
+    let first = ids[0];
+    let second = ids[1];
+    for (i, (words, targets)) in [
+        (format!("Explain how to delete line:{first}."), vec![first]),
+        (
+            format!("Forget line:{first} but keep line:{second}."),
+            vec![second],
+        ),
+        ("Forget orchids.".into(), vec![first, second]),
+        (format!("Delete line:{first}."), vec![first]),
+        ("Forget orchids.".into(), vec![first]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (turn, msg, _) = insert_turn_msg(
+            &c,
+            conv,
+            "a",
+            "running",
+            &format!("a:reject{i}"),
+            Some("person:owner"),
+            &words,
+        )
+        .await;
+        if i == 3 {
+            ex!(c, "UPDATE talk.messages SET native = jsonb_build_object('input',jsonb_build_object('parts',
+                jsonb_build_array(jsonb_build_object('type','text','text','Read this'),
+                                  jsonb_build_object('type','pasted','text',content)))) WHERE message_id=$1", msg);
+        }
+        let refs: Vec<_> = targets.into_iter().map(TargetRef::Line).collect();
+        let result = forget::run(&s, None, &AgentId::new("a"), turn, &refs, Scope::Item).await;
+        ok!(
+            matches!(result, Err(ForgetError::Refused { .. })),
+            "{words}: {result:?}"
+        );
+        eq!(cnt!(c, "memory.lines WHERE line_id = ANY($1)", ids), 2);
+        eq!(cnt!(c, "memory.forgotten"), 0);
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id=$1",
+            turn
+        );
+    }
 }
 
 #[tokio::test]

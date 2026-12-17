@@ -4,6 +4,8 @@
 
 #[path = "engine.rs"]
 mod engine;
+#[path = "resume.rs"]
+mod resume;
 
 use std::env;
 use std::fmt::Display;
@@ -18,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{NaiveDate, NaiveTime};
 use lina_core::goals::node_tools::{Brief, ENGINE, Mode, SHELL, Tool};
 use lina_core::goals::recovery::{Cause as Failure, classify};
-use lina_core::goals::run_result::RunResult;
+use lina_core::goals::run_result::{Outcome, RunResult};
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -39,7 +41,7 @@ use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
 };
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
@@ -733,12 +735,15 @@ fn appended(
     Ok((diagnostic, last_line(&text)))
 }
 
-fn failed(cause: Cause) -> Report {
+pub(super) fn failed(cause: Cause) -> Report {
     Report {
+        resume_error: None,
+        checkpoint: None,
         cause,
         exit_code: None,
         result: None,
         head: None,
+        incomplete_checkout: false,
         limit_until: None,
         leak: None,
         line: None,
@@ -793,6 +798,8 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
+    wall: Instant,
+    disk: u64,
     node_root: &'a Path,
     folder: &'a Folder,
     temp: &'a RunTemp,
@@ -805,12 +812,177 @@ struct RunDirs<'a> {
     build_cache: Option<&'a BuildCacheConfig>,
 }
 
+async fn engine_probe_slot(
+    cfg: &ContainerConfig,
+    node_root: &Path,
+    owner: &Owner,
+    program: &Path,
+    home: &Path,
+) -> io::Result<SlotContainer> {
+    let (binary, mount) = slot::container_binary(program);
+    let home = slot::absolute_mount_path(home);
+    let mut mounts = vec![SlotMount {
+        source: home.clone(),
+        target: home.clone(),
+        readonly: false,
+    }];
+    mounts.extend(mount);
+    let path = home.to_string_lossy().into_owned();
+    let spec = SlotSpec {
+        name: slot::container_name(Uuid::new_v4()),
+        image: cfg.image.clone(),
+        memory_mib: cfg.memory_mib,
+        cpus: cfg.cpus,
+        workdir: home.clone(),
+        mounts,
+        env: vec![
+            ("HOME".into(), path.clone()),
+            ("LINA_ENGINE_HOME".into(), path),
+            (
+                "LINA_ENGINE_NATIVES_DIR".into(),
+                home.join("natives").to_string_lossy().into_owned(),
+            ),
+        ],
+        secret_env: vec![],
+        gpu: None,
+        user: Some(slot::current_uid_gid()),
+        command: vec![binary, "lina".into()],
+    };
+    let (root, cfg, owner) = (node_root.to_owned(), cfg.clone(), owner.clone());
+    tokio::task::spawn_blocking(move || SlotContainer::create(&root, &cfg, &owner, &spec))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)
+}
+
+async fn observe_engine(
+    program: &Path,
+    home: &Path,
+    slot: Option<&SlotContainer>,
+) -> io::Result<(String, u32)> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut command = if let Some(slot) = slot {
+        slot.start_command()
+    } else {
+        let mut command = Command::new(program);
+        lina_core::wire::pump::isolate(&mut command, home);
+        command.current_dir(home).arg("lina");
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut line = String::new();
+    let stdout = child.stdout.take().expect("piped stdout");
+    time::timeout(
+        Duration::from_secs(20),
+        BufReader::new(stdout.take(4096)).read_line(&mut line),
+    )
+    .await
+    .map_err(io::Error::other)??;
+    child.kill().await?;
+    let frame: Value = serde_json::from_str(&line)?;
+    let bad = || io::Error::other("worker did not advertise its build and protocol");
+    if frame["type"] != "hello" {
+        return Err(bad());
+    }
+    Ok((
+        frame["build"].as_str().ok_or_else(bad)?.to_owned(),
+        frame["version"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(bad)?,
+    ))
+}
+
+async fn pin_image(cfg: &mut ContainerConfig, pinned: Option<&str>) -> io::Result<()> {
+    let image = pinned.unwrap_or(&cfg.image);
+    let output = Command::new(cfg.resolve_runtime().map_err(io::Error::other)?.binary)
+        .args(["image", "inspect", "--format", "{{.Id}}", image])
+        .output()
+        .await?;
+    if !output.status.success() {
+        return Err(io::Error::other("pinned image unavailable"));
+    }
+    cfg.image = String::from_utf8(output.stdout)
+        .map_err(io::Error::other)?
+        .trim()
+        .to_owned();
+    if pinned.is_some_and(|id| id != cfg.image) {
+        return Err(io::Error::other("pinned image changed"));
+    }
+    Ok(())
+}
+
+async fn observed(
+    given: &Given,
+    folder: &Folder,
+    tool: &Tool,
+    program: &Path,
+    temp: &Path,
+    container: Option<(&mut ContainerConfig, &Path, &Owner)>,
+) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
+    use lina_core::goals::runtime::{Runtime, setup};
+    let mut probe = None;
+    let image = if let Some((cfg, root, owner)) = container {
+        pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
+        if tool.name == ENGINE {
+            probe = Some(engine_probe_slot(cfg, root, owner, program, temp).await?);
+        }
+        Some(cfg.image.clone())
+    } else {
+        None
+    };
+    let (engine, protocol) = if tool.name == ENGINE {
+        let hello = observe_engine(program, temp, probe.as_ref()).await;
+        if let Some(slot) = probe {
+            slot.remove_async().await;
+        }
+        let (build, protocol) = hello?;
+        (Some(build), Some(protocol))
+    } else {
+        (None, None)
+    };
+    let checkout = if given.repo.is_some() {
+        Some(
+            match given.pinned.as_ref().and_then(|pin| pin.checkout.as_ref()) {
+                Some(start) => start.clone(),
+                None => folder.revision().await?,
+            },
+        )
+    } else {
+        None
+    };
+    let setup = setup(
+        Some(tool.name),
+        given.repo.as_deref(),
+        given.base.as_deref(),
+        given.branch.as_deref(),
+        given.kit.as_deref(),
+    );
+    if given.setup.as_ref() != Some(&setup) {
+        return Err(io::Error::other("runtime setup mismatch").into());
+    }
+    Ok(Runtime {
+        node: lina_core::VERSION.to_owned(),
+        engine,
+        protocol,
+        kit: given.kit.clone(),
+        checkout,
+        setup,
+        image,
+    })
+}
+
 async fn start(
     core: &Core,
+    workspace: (bool, Option<Checkout>),
     dirs: RunDirs<'_>,
     given: &mut Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
-    disk: u64,
     ties: Ties<'_>,
     port: Option<&preview::Port>,
 ) -> Result<(Running, Option<Checkout>), SetUp> {
@@ -818,8 +990,15 @@ async fn start(
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let answer_file = Answers::write(&run_temp.root, std::mem::take(&mut given.answers))?;
-    let prepared = folder
-        .prepare(given, tool, disk, dirs.container.is_some(), &answer_file)
+    let mut prepared = folder
+        .prepare(
+            given,
+            workspace,
+            tool,
+            dirs.disk,
+            dirs.container.is_some(),
+            &answer_file,
+        )
         .await?;
     if let Some(at) = given.branch_at.as_deref() {
         let held = Held {
@@ -829,8 +1008,32 @@ async fn start(
         handed(core, held, at, &folder.log).await?;
     }
     if tool.name == ENGINE {
-        let session =
+        let mut before = std::collections::BTreeSet::new();
+        let account_tmp = dirs
+            .mac_account
+            .filter(|_| dirs.container.is_none())
+            .map(|_| dirs.temp.tmp.as_path());
+        let baseline = resume::prepare(
+            core,
+            folder,
+            given,
+            prepared.continued,
+            account_tmp,
+            dirs.disk,
+            &mut before,
+        )
+        .await;
+        if given.engine.as_ref().is_some_and(|e| e.resume)
+            && let Err(reason) = baseline
+        {
+            return Err(SetUp::Restore(reason));
+        }
+        if given.engine.as_ref().is_some_and(|e| e.resume) {
+            prepared.continued = true;
+        }
+        let mut session =
             engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
+        session.updates.before = baseline.ok().map(|()| before);
         if let Some(group) = session.group() {
             let _ = ties.led.set(group);
         }
@@ -1320,13 +1523,32 @@ async fn watch(
     }
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
+    } else if let Some(checkout) = checkout
+        && report.cause == Cause::Exit
+        && report.exit_code == Some(0)
+        && report.limit_until.is_none()
+        && (before.is_some()
+            || report.head.is_some()
+            || report
+                .result
+                .as_deref()
+                .and_then(RunResult::parse)
+                .is_some_and(|r| r.result == Outcome::Blocked))
+    {
+        let clean = tokio::select! {
+            _ = &mut *stop => return None,
+            result = time::timeout(PUSH_LIMIT, checkout.clean_at_push(&folder.log)) => result,
+        };
+        if !matches!(clean, Ok(Ok(true))) {
+            report.cause = Cause::Stopped;
+            report.incomplete_checkout = true;
+        }
     }
     Some((report, updates))
 }
 
 pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
-    pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
     pub gpu: Option<AssignedGpu>,
     pub container: Option<&'a ContainerConfig>,
@@ -1342,8 +1564,8 @@ pub async fn drive(
     limits: Limits,
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
-) -> Option<Report> {
-    let container = ties.container;
+) -> Option<crate::outbox::Pending> {
+    let mut pinned_container = ties.container.cloned();
     let mac_account = ties.mac_account;
     let build_cache = ties.build_cache;
     let node_root = folder.to_owned();
@@ -1352,11 +1574,18 @@ pub async fn drive(
         .await
         .map_err(io::Error::other)
         .and_then(|r| r);
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
     let folder = match opened {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-node: run {}: {error}", given.run);
-            return Some(failed(Cause::Exit));
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
     let owner = match Owner::for_run(given.run, given.goal, limits.wall)
@@ -1366,10 +1595,10 @@ pub async fn drive(
         Err(error) => {
             let line = error.to_string();
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
     let node_root_for_temp = node_root.clone();
@@ -1383,29 +1612,104 @@ pub async fn drive(
         Ok(Err(error)) => {
             let line = error.to_string();
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
         Err(error) => {
             let line = format!("could not prepare run temp folder: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            if let Err(e) = core.release(held, Release::Unavailable).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
+    let preparation = async {
+        let (kind, binary, _) = tool
+            .as_ref()
+            .ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
+        let workspace = folder.checkout(&given).await?;
+        let runtime = observed(
+            &given,
+            &folder,
+            kind,
+            binary,
+            &run_temp.tmp,
+            pinned_container
+                .as_mut()
+                .map(|cfg| (cfg, node_root.as_path(), &owner)),
+        )
+        .await?;
+        loop {
+            match core.accept(held, &runtime).await {
+                Ok(Some(mut delivery))
+                    if delivery.run == held.run
+                        && delivery.claim == held.claim
+                        && delivery.task == given.task =>
+                {
+                    let kit = delivery
+                        .worker
+                        .as_ref()
+                        .map(|w| &w.kit)
+                        .or(delivery.skills.as_ref())
+                        .map(|s| &s.version);
+                    if kit != runtime.kit.as_ref() {
+                        return Err(SetUp::NotGiven);
+                    }
+                    delivery.pinned = Some(runtime);
+                    return Ok((workspace, delivery));
+                }
+                Err(e) if e.away() => time::sleep(ASK_AGAIN).await,
+                _ => return Err(SetUp::NotGiven),
+            }
+        }
+    };
+    let (workspace, delivery) = tokio::select! {
+        biased;
+        _=&mut *stop=>return None,
+        result=time::timeout(limits.wall,preparation)=>match result {
+            Ok(Ok(prepared))=>prepared,
+            failure => {
+                let reason = match &failure {
+                    Ok(Err(SetUp::NotHanded { .. })) => Release::NotHanded,
+                    Ok(Err(SetUp::Git(_) | SetUp::NotPushed(_))) if given.pinned.is_none() => Release::CheckoutFailed,
+                    _ => Release::Unavailable,
+                };
+                match failure {
+                    Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
+                    _ => note(&folder.log, "runtime preparation timed out"),
+                }
+                if let Err(e) = core.release(held, reason).await { note(&folder.log, e); }
+                return None;
+            }
+        }
+    };
+    given = delivery;
+    let durable = given.supports_end_report;
+    let prepare = async |stop: &mut oneshot::Receiver<()>, checks, report: Report| {
+        tokio::select! {
+            biased;
+            _ = stop => None,
+            saved = crate::outbox::Pending::prepare(&node_root, task, held, &report, checks, durable) => Some(saved),
+        }
+    };
+    let container = pinned_container.as_ref();
     let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
         Ok(server) => server,
         Err(error) => {
             let line = format!("could not start run ledger server: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
         }
     };
     let fetch_server = if container.is_some() {
@@ -1414,10 +1718,15 @@ pub async fn drive(
             Err(error) => {
                 let line = format!("could not start run fetch server: {error}");
                 note(&folder.log, &line);
-                return Some(Report {
-                    line: Some(line),
-                    ..failed(Cause::Exit)
-                });
+                return prepare(
+                    stop,
+                    false,
+                    Report {
+                        line: Some(line),
+                        ..failed(Cause::Exit)
+                    },
+                )
+                .await;
             }
         }
     } else {
@@ -1428,10 +1737,15 @@ pub async fn drive(
         Err(error) => {
             let line = format!("invalid outbound destination list: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
         }
     };
     let outbound_gate = match OutboundGate::start(
@@ -1451,20 +1765,30 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not start run outbound gate: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
+            .await;
         }
     };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
         note(&folder.log, &line);
-        return Some(Report {
-            line: Some(line),
-            ..failed(Cause::Exit)
-        });
+        return prepare(
+            stop,
+            false,
+            Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            },
+        )
+        .await;
     }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
     let brief = given
@@ -1481,7 +1805,6 @@ pub async fn drive(
         }
     });
     let led = ties.led;
-    let reported = ties.reported;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -1489,11 +1812,14 @@ pub async fn drive(
         _ = &mut *stop => return None,
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
-            return Some(failed(Cause::Timeout));
+            return prepare(stop, false, failed(Cause::Timeout)).await;
         }
         res = start(
             core,
+            workspace,
             RunDirs {
+                wall,
+                disk: limits.disk,
                 node_root: &node_root,
                 folder: &folder,
                 temp: &run_temp,
@@ -1507,15 +1833,14 @@ pub async fn drive(
             },
             &mut given,
             tool,
-            limits.disk,
             ties,
             port.as_ref(),
         ) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                let handed = matches!(e, SetUp::NotHanded { .. });
-                return Some(failed(if handed { Cause::NotHanded } else { Cause::Exit }));
+                if let SetUp::Restore(error)=e {return prepare(stop,false,Report{resume_error:Some(error),..failed(Cause::Exit)}).await}
+                return prepare(stop, false, failed(Cause::Exit)).await;
             }
         },
     };
@@ -1568,6 +1893,25 @@ pub async fn drive(
     if let Some(mut updates) = updates
         && report.leak.is_none()
     {
+        if report.limit_until.is_some() {
+            let account_tmp = mac_account
+                .filter(|_| container.is_none())
+                .map(|_| run_temp.tmp.as_path());
+            let snapshot = match &updates.before {
+                Some(before) => resume::snapshot(&folder, &given, account_tmp, before).await,
+                None => Err(lina_core::goals::resume::Failure::Snapshot),
+            };
+            match snapshot {
+                Ok(save) => report.checkpoint = Some(save),
+                Err(error) => {
+                    use lina_core::goals::resume::Failure;
+                    report.resume_error = Some(match error {
+                        Failure::LargeFileMismatch => error,
+                        _ => Failure::Snapshot,
+                    });
+                }
+            }
+        }
         let result = tokio::select! {
             _ = &mut *stop => return None,
             sent = updates.finish(gate, given.branch, &report, files) => sent,
@@ -1579,7 +1923,7 @@ pub async fn drive(
             );
             return match error {
                 engine::Failure::Stale => None,
-                _ => Some(failed(Cause::Exit)),
+                _ => prepare(stop, false, failed(Cause::Exit)).await,
             };
         }
     }
@@ -1598,22 +1942,29 @@ pub async fn drive(
         || report.result.is_none()
         || report.leak.is_some()
     {
-        return Some(report);
+        return prepare(stop, false, report).await;
     }
+    let pending = prepare(stop, true, report).await?;
     let mut last_attempt = false;
     loop {
-        match core.end(held, &report, true).await {
+        match pending.deliver(core).await {
             Ok(request) => {
                 // Poll drops the old claim on entry to checking. Only the check deadline applies now.
-                if let Some(request) = request {
-                    check::finish(core, held.run, &folder, request).await;
+                if let Some(request) = request
+                    && let Err(e) =
+                        check::finish(core, held.run, &folder, request, pending.file.as_deref())
+                            .await
+                {
+                    note(&folder.log, e);
                 }
-                let _ = reported.send(held.run);
                 return None;
             }
             Err(error) => note(&folder.log, error),
         }
         if last_attempt {
+            if let Some(file) = pending.file {
+                crate::outbox::retry(&node_root, core, file);
+            }
             return None;
         }
         // A lost end response can race a stop for the released claim. Ask once for the pending request.
@@ -1656,6 +2007,188 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TempDir, handed};
+
+    #[tokio::test]
+    async fn runtime652_observes_the_engine_in_the_pinned_image() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("runtime652_probe");
+        let root = temp.path();
+        let runtime = root.join("oci");
+        fs::write(&runtime, r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+  *--help*) echo '  --label list   Set metadata labels';;
+  'image inspect '*stable) echo sha256:retained;;
+  'image inspect '*sha256:retained) echo sha256:retained;;
+  'create '*"sha256:retained lina-engine-test-652 lina") touch created; echo slot;;
+  'start -a -i '*) test -f created; echo '{"type":"hello","build":"image-engine","version":1}'; read -r line;;
+  'rm '*) rm -f created;;
+  *) exit 1;;
+esac
+"#).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(runtime),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == ENGINE)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given =
+            serde_json::from_value(json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}))
+                .unwrap();
+        given.setup = Some(lina_core::goals::runtime::setup(
+            Some(ENGINE),
+            None,
+            None,
+            None,
+            None,
+        ));
+        let folder = Folder::open(root, task).unwrap();
+        let binary = Path::new("/usr/local/bin/lina-engine-test-652");
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let seen = observed(
+            &given,
+            &folder,
+            tool,
+            binary,
+            &home,
+            Some((&mut cfg, root, &owner)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen.engine.as_deref(), Some("image-engine"));
+        assert_eq!(seen.protocol, Some(1));
+        assert_eq!(seen.image.as_deref(), Some("sha256:retained"));
+        assert!(!root.join("created").exists());
+        given.pinned = Some(seen.clone());
+        cfg.image = "new-tag".into();
+        let resumed = observed(
+            &given,
+            &folder,
+            tool,
+            binary,
+            &home,
+            Some((&mut cfg, root, &owner)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed, seen);
+        assert!(!root.join("created").exists());
+    }
+
+    #[tokio::test]
+    async fn runtime652_tag_and_branch_move_but_a_fresh_workspace_sees_the_pins() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("runtime652");
+        let root = temp.path();
+        let runtime = root.join("oci");
+        let a = format!("sha256:{}", "a".repeat(64));
+        let b = format!("sha256:{}", "b".repeat(64));
+        fs::write(
+            &runtime,
+            r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$1" in
+image) test "$2" = inspect; if test "$5" = stable; then cat tag; else test -f "$5"; echo "$5"; fi;;
+run) cat "$2";;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = || ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(runtime.clone()),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let mut cfg = config();
+        let repo = root.join("origin");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", out.stderr);
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-b", "main"]);
+        let update = |id: &str, data: &str| {
+            fs::write(root.join("tag"), id).unwrap();
+            fs::write(root.join(id), data).unwrap();
+            fs::write(repo.join("input"), data).unwrap();
+            git(&["add", "input"]);
+            git(&["commit", "-m", data]);
+        };
+        update(&a, "before");
+        pin_image(&mut cfg, None).await.unwrap();
+        assert_eq!(cfg.image, a);
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"repo":repo,"base":"main"}),
+        )
+        .unwrap();
+        let first = Folder::open(root, task).unwrap();
+        first.checkout(&given).await.unwrap();
+        let commit = first.revision().await.unwrap();
+        assert_eq!(commit, git(&["rev-parse", "HEAD"]));
+        given.pinned = Some(lina_core::goals::runtime::Runtime {
+            node: lina_core::VERSION.into(),
+            engine: None,
+            kit: None,
+            protocol: None,
+            setup: "s".into(),
+            checkout: Some(commit.clone()),
+            image: Some(cfg.image.clone()),
+        });
+        update(&b, "after");
+        let empty = TempDir::new("runtime652_empty");
+        let resumed = Folder::open(empty.path(), task).unwrap();
+        resumed.checkout(&given).await.unwrap();
+        assert_eq!(resumed.revision().await.unwrap(), commit);
+        assert_eq!(
+            fs::read_to_string(resumed.work.join("input")).unwrap(),
+            "before"
+        );
+        given.workspace_head = Some(git(&["rev-parse", "HEAD"]));
+        assert!(resumed.checkout(&given).await.is_err());
+        let mut next = config();
+        pin_image(&mut next, None).await.unwrap();
+        assert_eq!(next.image, b);
+        let mut old = config();
+        pin_image(&mut old, Some(&cfg.image)).await.unwrap();
+        assert_eq!(
+            Command::new(&runtime)
+                .args(["run", &old.image])
+                .output()
+                .await
+                .unwrap()
+                .stdout,
+            b"before"
+        );
+        fs::remove_file(root.join(&a)).unwrap();
+        assert!(pin_image(&mut config(), Some(&a)).await.is_err());
+        eprintln!("TAG652 moved=true old_bytes=true original_commit=true missing_refused=true");
+    }
 
     #[test]
     fn run_result_straddle_and_tail_masking() {
@@ -2043,6 +2576,21 @@ mod tests {
         assert!(!run_temp.root.exists(), "whole-device sweep must remove runs/<run_id>");
     }
 
+    fn cache_test_supported(required: bool, missing_sandbox: Option<&str>) -> bool {
+        if let Some(missing) = missing_sandbox {
+            assert!(!required, "LINA_REQUIRE_BUN requires {missing} for confined cache tests");
+            writeln!(io::stderr(), "Cache test skipped: {missing} unavailable").unwrap();
+            return false;
+        }
+        true
+    }
+
+    #[test]
+    #[should_panic(expected = "LINA_REQUIRE_BUN requires Landlock")]
+    fn required_cache_test_rejects_missing_sandbox() {
+        cache_test_supported(true, Some("Landlock"));
+    }
+
     #[tokio::test]
     async fn shell_build_cache_reuses_real_cargo_and_bun_offline_and_concurrently() {
         use std::collections::BTreeMap;
@@ -2052,10 +2600,14 @@ mod tests {
         use base64::Engine as _;
         use sha2::{Digest as _, Sha256, Sha512};
 
-        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
-            return;
-        }
-        if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
+        let required = env::var_os("LINA_REQUIRE_BUN").is_some();
+        let missing_sandbox = match env::consts::OS {
+            "linux" if !lina_core::wire::landlock::available() => Some("Landlock"),
+            "macos" if !Path::new("/usr/bin/sandbox-exec").is_file() => Some("sandbox-exec"),
+            "linux" | "macos" => None,
+            _ => Some("a supported platform"),
+        };
+        if !cache_test_supported(required, missing_sandbox) {
             return;
         }
 
@@ -2213,7 +2765,7 @@ mod tests {
             .expect("run cargo --version");
         assert!(cargo_ver.status.success(), "cargo --version failed");
         let bun_bin = resolve_bun_binary();
-        if env::var_os("LINA_REQUIRE_BUN").is_some() {
+        if required {
             assert!(bun_bin.is_some(), "LINA_REQUIRE_BUN set but `bun` was not found");
         }
         if let Some(ref bun) = bun_bin {
@@ -2230,7 +2782,7 @@ mod tests {
             Uuid::new_v4()
         ));
         fs::create_dir_all(&base).unwrap();
-        let _guard = PathGuard(base.clone());
+        let guard = PathGuard(base.clone());
 
         // Build pinned Cargo crate archive.
         let stage = base.join("stage");
@@ -2508,7 +3060,7 @@ mod tests {
         let before_snapshot = snapshot_tree(&shared_canonical);
         assert!(
             before_snapshot.len() > 4,
-            "seeded shared cache must contain real Cargo and Bun entries"
+            "seeded shared cache must contain package entries"
         );
 
         let node_root = base.join("node");
@@ -2517,11 +3069,11 @@ mod tests {
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");
 
-        let run_confined_shell = |cache_cfg: BuildCacheConfig, script: String| {
+        let fresh = || Folder::open(&node_root, Uuid::new_v4()).unwrap();
+        let run_confined_shell = |folder: Folder, cache_cfg: BuildCacheConfig, script: String| {
             let node_root = node_root.clone();
             let template = seed_work.clone();
             async move {
-                let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
                 fs::create_dir_all(&folder.work).unwrap();
                 copy_template(&template, &folder.work);
                 let owner =
@@ -2594,26 +3146,26 @@ mod tests {
         let empty_cfg = BuildCacheConfig::new(empty_cache);
 
         let (_, empty_cargo_run, empty_cargo_report, empty_cargo_log) = run_confined_shell(
-            empty_cfg.clone(),
+            fresh(), empty_cfg.clone(),
             "set -eu\ncargo check --offline --locked\n".to_owned(),
         )
         .await;
-        assert_ne!(
+        assert_eq!(
             empty_cargo_report.exit_code,
-            Some(0),
+            Some(101),
             "empty cache must fail offline cargo check; log:\n{empty_cargo_log}"
         );
 
         let has_bun = bun_bin.is_some();
         let empty_bun_run = if has_bun {
             let (_, run_dir, empty_bun_report, empty_bun_log) = run_confined_shell(
-                empty_cfg,
+                fresh(), empty_cfg,
                 "set -eu\nbun install --offline --frozen-lockfile\n".to_owned(),
             )
             .await;
-            assert_ne!(
+            assert_eq!(
                 empty_bun_report.exit_code,
-                Some(0),
+                Some(1),
                 "empty cache must fail offline bun install; log:\n{empty_bun_log}"
             );
             Some(run_dir)
@@ -2631,26 +3183,40 @@ mod tests {
 
         // 2. Warm cache: 2 fresh working directories succeed offline with real Cargo (and Bun when installed).
         let warm_cfg = BuildCacheConfig::new(shared.clone());
-        let warm_script = |tag: &str| {
+        let warm_script = |tag: &str, peer: Option<&Folder>| {
+            let rendezvous = |tool: &str| peer.map_or_else(String::new, |other| {
+                format!(
+                    ": > {tool}.ready\n\
+                     tries=300\n\
+                     while [ ! -f '{}/{tool}.ready' ]; do\n\
+                         tries=$((tries - 1))\n\
+                         [ $tries -gt 0 ] || exit 124\n\
+                         sleep 0.05\n\
+                     done\n",
+                    other.work.display()
+                )
+            });
+            let cargo = rendezvous("cargo");
             if has_bun {
+                let bun = rendezvous("bun");
                 format!(
                     "set -eu\n\
-                     cargo check --offline --locked\n\
-                     bun install --offline --frozen-lockfile\n\
+                     {cargo}cargo check --offline --locked\n\
+                     {bun}bun install --offline --frozen-lockfile\n\
                      bun check.js\n\
                      printf '{tag}\\n' > RESULT.md\n"
                 )
             } else {
                 format!(
                     "set -eu\n\
-                     cargo check --offline --locked\n\
+                     {cargo}cargo check --offline --locked\n\
                      printf '{tag}\\n' > RESULT.md\n"
                 )
             }
         };
 
         let (work_1, run_1, report_1, log_1) =
-            run_confined_shell(warm_cfg.clone(), warm_script("warm-1")).await;
+            run_confined_shell(fresh(), warm_cfg.clone(), warm_script("warm-1", None)).await;
         assert_eq!(report_1.exit_code, Some(0), "warm run 1 failed:\n{log_1}");
         assert_eq!(report_1.result.as_deref(), Some("warm-1\n"));
         if has_bun {
@@ -2658,7 +3224,7 @@ mod tests {
         }
 
         let (work_2, run_2, report_2, log_2) =
-            run_confined_shell(warm_cfg.clone(), warm_script("warm-2")).await;
+            run_confined_shell(fresh(), warm_cfg.clone(), warm_script("warm-2", None)).await;
         assert_ne!(work_1, work_2);
         assert_eq!(report_2.exit_code, Some(0), "warm run 2 failed:\n{log_2}");
         assert_eq!(report_2.result.as_deref(), Some("warm-2\n"));
@@ -2675,9 +3241,12 @@ mod tests {
         // 3. Two concurrent overlapping real runs on the same node finish within the deadline.
         let ((work_a, run_a, report_a, log_a), (work_b, run_b, report_b, log_b)) =
             tokio::time::timeout(Duration::from_secs(90), async {
+                let (a, b) = (fresh(), fresh());
+                let script_a = warm_script("concurrent-a", Some(&b));
+                let script_b = warm_script("concurrent-b", Some(&a));
                 tokio::join!(
-                    run_confined_shell(warm_cfg.clone(), warm_script("concurrent-a")),
-                    run_confined_shell(warm_cfg.clone(), warm_script("concurrent-b")),
+                    run_confined_shell(a, warm_cfg.clone(), script_a),
+                    run_confined_shell(b, warm_cfg.clone(), script_b),
                 )
             })
             .await
@@ -2713,5 +3282,14 @@ mod tests {
             after_snapshot, before_snapshot,
             "shared build cache files must remain completely immutable"
         );
+        drop(guard);
+        assert!(!base.try_exists().unwrap());
+        let tools = if has_bun { "Cargo + Bun" } else { "Cargo only" };
+        // Keep the coverage visible even when the test harness captures successful output.
+        writeln!(io::stderr(),
+            "{tools}: offline empty cache failed, two fresh warm runs passed, \
+             two jobs rendezvoused before each tool and passed within 90s, \
+             shared cache unchanged, temporary trees removed"
+        ).unwrap();
     }
 }

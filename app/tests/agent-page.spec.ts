@@ -8,13 +8,13 @@ async function checkCorners(root: Locator) {
     return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
   }));
   const before = await corners();
-  expect(before).toContain("7px");
+  expect(before).toContain("12px");
   await root.evaluate((node) => {
     node.style.setProperty("--r-box", "6px");
     node.style.setProperty("--r-ctl", "4px");
     node.style.setProperty("--r-row", "2px");
   });
-  expect(await corners()).toEqual(before.map((radius) => radius === "7px" ? "6px" : radius === "5px" ? "4px" : radius === "3px" ? "2px" : "0px"));
+  expect(await corners()).toEqual(before.map((radius) => radius === "12px" ? "6px" : radius === "8px" ? "4px" : radius === "6px" ? "2px" : "0px"));
 }
 
 test("the agent page keeps running goals ahead of recent completions and opens the shared item", async ({ page }) => {
@@ -78,14 +78,16 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   const rows = side.getByRole("list", { name: "실행 기록" }).getByRole("listitem");
   await expect(rows.first()).toContainText("실패");
   await expect(rows.first()).toContainText("Inventory unavailable");
+  await expect(rows.nth(1)).toContainText("사전 확인으로 건너뜀");
   await expect(rows.last()).toContainText("변경 없음");
   expect(await findClippedText(side)).toEqual([]);
   await side.getByRole("button", { name: "일시 중지" }).click();
   const resume = side.getByRole("button", { name: "재개" });
   await expect(resume).toBeEnabled();
   await side.getByRole("button", { name: "지금 실행" }).click();
-  await expect(rows).toHaveCount(3);
+  await expect(rows).toHaveCount(4);
   await expect(rows.nth(1)).toContainText("Inventory unavailable");
+  await expect(rows.nth(2)).toContainText("사전 확인으로 건너뜀");
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
   await checkCorners(side.getByTestId("automation-detail"));

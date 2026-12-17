@@ -7,7 +7,8 @@ name: CI
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (macOS), Rust tests (Linux arm64), and Linux binaries (x64 and arm64), and saves the core tests' Postgres
+# Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
+# It also saves the core tests' Postgres
 # image to dev's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
@@ -124,6 +125,15 @@ jobs:
 
       - name: Architecture sections and detailed docs stay linked
         run: python3 scripts/ci/check_arch_doc_links.py
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Check the documentation viewer
+        run: |
+          bun test scripts/docs-viewer
+          bun scripts/docs-viewer/build.mjs --check
 
       - name: Every inherited source has a row and a notice
         run: python3 scripts/ci/check_ported_notices.py
@@ -520,7 +530,9 @@ jobs:
         run: npm ci
 
       - name: Install Chromium
-        run: npx playwright-core install --with-deps chromium
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright-core install --with-deps chromium
 
       - name: Type check
         run: npm run check
@@ -650,7 +662,13 @@ jobs:
 
       # WebKit too: the chat layout checks and the chat spec run in both engines (docs/design/chat.md, lina#753).
       - name: Install Chromium and WebKit
-        run: npx playwright install --with-deps chromium webkit
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright install --with-deps chromium webkit
+
+      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
+      - name: Get the core tests' Postgres image
+        uses: ./.github/actions/test-image
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         run: npx playwright test
@@ -696,7 +714,10 @@ jobs:
 
       # The maker's simulator draws in WebKitGTK; the test reads its lens with OCR.
       - name: Install WebKitGTK, Xvfb and tesseract
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
 
       - name: Build the glasses client
         run: npm run build:glasses
@@ -828,7 +849,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -836,6 +857,29 @@ jobs:
       - uses: ./.github/actions/engine-native
         with:
           target: darwin-arm64
+      - name: Build the Apple Silicon worker
+        run: |
+          rustup toolchain install
+          cargo build --release --locked --bin lina-node
+      - name: Check the unpacked worker and engine
+        run: |
+          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-engine
+          mkdir "$RUNNER_TEMP/worker"
+          tar -xzf lina-darwin-arm64.tar.gz -C "$RUNNER_TEMP/worker"
+          cd "$RUNNER_TEMP/worker"
+          for bin in lina-node lina-engine; do
+            lipo "$bin" -verify_arch arm64
+            version=$("./$bin" --version)
+            test -n "$version"
+            echo "$version"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        with:
+          name: lina-darwin-arm64
+          path: lina-darwin-arm64.tar.gz
+          retention-days: 7
+          if-no-files-found: error
 
   engine-test-lina:
     # Static bucket jobs (not a matrix) so skipped runs report exact check names, and Linux test

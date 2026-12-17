@@ -1,12 +1,15 @@
 //! goal_open: opens a goal with its own session, card, and opened-message link.
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
+use super::kind::pair;
 use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
 use crate::goals;
 use crate::goals::handoff::{self, Handed};
 use crate::goals::session;
 use crate::talk;
+use crate::talk::kinds;
 use crate::talk::point::{self, Pointer, PointerKind};
 
 const BUDGET: usize = 1_000;
@@ -38,6 +41,9 @@ pub(super) fn unknown_area(name: &str, known: &[String]) -> String {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
+    let table = kinds::table();
+    let how: Vec<&str> = table.how.iter().map(|how| how.key.as_str()).collect();
+    let what: Vec<&str> = table.what.iter().map(|what| what.key.as_str()).collect();
     tools.add(
         "goal_open",
         "Open a goal for work the person asks for that takes more than this conversation can do now: several steps, a change to a repository, research, anything that needs workers. The goal gets a session of its own that plans it into tasks, hands them out and checks the results, and its card in this conversation shows where it stands. Do not open a goal for a question you can answer now, nor while a choice the person said is theirs is unanswered: ask it first. Do not open a second goal for work an open goal already holds: point the person's words at it with goal_tell. Purpose is why the person wants it, in their terms, kept apart from the direction you write for its session. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox.",
@@ -45,8 +51,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "title": {"type": "string", "description": "A short title of the goal, as the person would name it"},
             "purpose": {"type": "string", "description": "Why the person wants the goal, in their terms, apart from the direction"},
             "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"},
-            "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."}
-        }, "title", "purpose", "direction"),
+            "how": {"type": "string", "enum": how, "description": "The method of the request, by its key, as the kind tool lists them"},
+            "what": {"type": "string", "enum": what, "description": "The target of the request, by its key. Leave it out when there is none."},
+            "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."},
+            "follows": {"type": "string", "description": "The id of your done goal whose result this goal is to set right; work_list with done_days lists them. Leave it out otherwise."}
+        }, "title", "purpose", "direction", "how"),
         Step::Goal,
         Some(BUDGET),
         |args| arg_str(args, "title").to_owned(),
@@ -58,23 +67,42 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let direction = args["direction"].as_str().ok_or_else(|| err("goal_open needs a direction: what the person wants"))?;
             ensure!(!title.is_empty(), "goal_open needs a title");
             let named = goals::GoalTitle::parse(title).map_err(|bucket| err(bucket.to_string()))?;
+            let pair = pair(&args)?;
             let area = args["area"].as_str().map(str::trim).filter(|a| !a.is_empty());
+            let follows = args["follows"].as_str().map(str::trim).filter(|id| !id.is_empty());
             let mut res = ctx.tx(async |tx| {
                 let Some(taker) = handoff::taker(tx, &ctx.agent).await? else { return refuse(session::UNSERVED); };
+                let closed = match follows {
+                    Some(old) => {
+                        let closed = match Uuid::parse_str(old) {
+                            Ok(id) => goals::goal_closed(tx, &ctx.agent, goals::GoalId(id)).await?,
+                            Err(_) => None,
+                        };
+                        let Some(closed) = closed else { return refuse(format!("'{old}' is not a done goal of yours: follows takes the id of one")); };
+                        Some(closed)
+                    }
+                    None => None,
+                };
                 if let Some(area) = area {
                     let known = goals::area_repos(tx).await?;
                     ensure!(known.iter().any(|one| one == area), unknown_area(area, &known));
                 }
                 let item = Handed { title: named, direction, purpose: Some(purpose), area };
                 let id = handoff::hand(tx, &taker, item).await?;
+                if let Some(closed) = closed {
+                    goals::goal_follow(tx, id, closed).await?;
+                }
+                let label = pair.label(kinds::spoken(tx, ctx.turn).await?);
                 tx.execute(OPENED, &[&ctx.turn, &id.0.to_string()]).await?;
-                let card = point::card(tx, ctx.conv, id.0).await?;
+                let card = point::card(tx, ctx.conv, id.0, Some(&label)).await?;
                 let next = "The goal's own session plans it now; its card in this conversation shows where it stands.";
-                Ok(json!({"goal": id.0, "title": title, "next": next, "card": card}))
+                Ok(json!({"goal": id.0, "title": title, "next": next, "card": card, "label": label}))
             }).await;
+            let label = res.as_object_mut().and_then(|m| m.remove("label"));
             if let Some(Value::String(card)) = res.as_object_mut().and_then(|m| m.remove("card")) {
                 let id = res["goal"].as_str().unwrap_or_default().to_owned();
-                talk::pointed(&ctx.frames, card, Pointer::to(PointerKind::Item, id), "", None);
+                let label = label.as_ref().and_then(Value::as_str);
+                talk::pointed(&ctx.frames, card, Pointer::to(PointerKind::Item, id), "", None, label);
             }
             Ok(res)
         },

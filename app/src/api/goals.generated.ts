@@ -216,6 +216,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/forge/pulls/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Record the full review and dispositions for a run and head, replace the authorized document paths for that pair and base tip (empty withdraws), or permanently cancel the run’s merge ticket. Recording evidence never queues a run. */
+        post: operations["recordForgeDecision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/forge/repos/{repo}/branches": {
         parameters: {
             query?: never;
@@ -408,6 +425,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["renameGoal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person takes back their own done mark on a goal within ten minutes of it (lina#54): the goal is open again and the files the mark accepted are not accepted. 409 undo_expired after ten minutes; 409 not_undoable when the person's mark is not what ended the goal, a goal already follows it, or the mark handed a part back to its parent goal. */
+        post: operations["undoGoalDone"];
         delete?: never;
         options?: never;
         head?: never;
@@ -730,6 +764,11 @@ export interface components {
             seq: components["schemas"]["ActivitySeq"];
         };
         ActivityStep: {
+            /**
+             * Format: int64
+             * @description Only on the start of an explicitly declared long bash command with null intent and failed fields. Exclusive Unix time in seconds, bounded by the run deadline. Omit unless the core supports this field.
+             */
+            command_until?: number;
             /** @description Null until the step ends. */
             failed: boolean | null;
             id: string;
@@ -1052,6 +1091,30 @@ export interface components {
             branches: components["schemas"]["ForgeBranch"][];
             default: string | null;
         };
+        ForgeDecision: {
+            /** Format: date-time */
+            at: string;
+            author: string;
+            automated_review: boolean | null;
+            base_tip: string | null;
+            cancelled: boolean;
+            dev_green: boolean | null;
+            findings: components["schemas"]["ForgeFinding"][] | null;
+            head: components["schemas"]["CommitId"];
+            linked_issue: boolean | null;
+            manifesto_freeze: boolean | null;
+            paths: string[] | null;
+            preview: string;
+            /** Format: uuid */
+            run: string;
+        };
+        ForgeFinding: {
+            location: string;
+            /** @enum {string} */
+            priority: "P0" | "P1" | "P2" | "P3";
+            reason: string;
+            resolved: boolean;
+        };
         GoalItem: {
             agent: string;
             /** Format: uuid */
@@ -1062,7 +1125,6 @@ export interface components {
             due: string | null;
             goal: {
                 area: string | null;
-                decided: string[];
                 decisions: {
                     /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
                     data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
@@ -1286,22 +1348,35 @@ export interface components {
             base: string;
             branch: string;
             checks: components["schemas"]["PullRequestCheck"][];
+            decisions: components["schemas"]["ForgeDecision"][];
             head: components["schemas"]["CommitId"];
             /** Format: uuid */
             id: string;
+            merges: components["schemas"]["PullRequestMerge"][];
             opened_at: number;
             repo: string;
             reviews: components["schemas"]["PullRequestReview"][];
             runs: components["schemas"]["PullRequestRun"][];
         };
-        /** @description One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core's own words and is null for a check that passed. */
+        /** @description One check of one run, as it ran on the head that run pushed against the base at base_tip; a result is never read for another run, another head or another base. base_tip is null for a check kept before the core recorded it, and such a check never counts toward a merge. The detail is in the core's own words and is null for a check that passed. */
         PullRequestCheck: {
             at: number;
+            base_tip: string | null;
             detail: string | null;
             head: components["schemas"]["CommitId"];
             /** @enum {string} */
             name: "pushed" | "changes" | "merges";
             passed: boolean;
+            /** Format: uuid */
+            run: string;
+        };
+        /** @description What the core did with an approved head, checked again against the base at base_tip. Exactly one of merged and refused is set: merged is the base's tip that holds the head, refused is the core's reason for leaving the base as it was. A refused head is checked again once the base moves. */
+        PullRequestMerge: {
+            at: number;
+            base_tip: components["schemas"]["CommitId"];
+            head: components["schemas"]["CommitId"];
+            merged: string | null;
+            refused: string | null;
             /** Format: uuid */
             run: string;
         };
@@ -1351,6 +1426,8 @@ export interface components {
             /** Format: uuid */
             run: string;
             silent_since: number | null;
+            /** @description Versions recorded at the first accepted start, or null if unavailable. */
+            started_runtime?: components["schemas"]["StartedRuntime"] | null;
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
         };
@@ -1397,6 +1474,15 @@ export interface components {
             run_id: string;
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
+        };
+        StartedRuntime: {
+            checkout?: string | null;
+            engine?: string | null;
+            image?: string | null;
+            kit?: string | null;
+            node: string;
+            protocol?: number | null;
+            setup: string;
         };
         TaskItem: {
             agent: string;
@@ -2251,6 +2337,56 @@ export interface operations {
             500: components["responses"]["StoreError"];
         };
     };
+    recordForgeDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    approved: boolean;
+                    findings: components["schemas"]["ForgeFinding"][];
+                    head: components["schemas"]["CommitId"];
+                    /** Format: uuid */
+                    run: string;
+                } | {
+                    base_tip: components["schemas"]["CommitId"];
+                    head: components["schemas"]["CommitId"];
+                    paths: string[];
+                    /** Format: uuid */
+                    run: string;
+                } | {
+                    /** @enum {boolean} */
+                    cancel: true;
+                    head: components["schemas"]["CommitId"];
+                    /** Format: uuid */
+                    run: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        recorded: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["UnknownPullRequest"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getForgeBranches: {
         parameters: {
             query?: never;
@@ -2663,6 +2799,32 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    undoGoalDone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

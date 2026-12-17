@@ -6,18 +6,21 @@ mod activity;
 mod answers;
 mod build_cache;
 mod check;
+mod device_sign_in;
 mod disk;
 mod drive;
 mod fetch;
 mod folder;
 pub mod mac_slot;
 mod outbound;
+mod outbox;
 pub mod owner;
 mod preview;
 mod probe;
 pub mod protocol;
 mod seal;
 mod secrets;
+mod sign_in;
 pub mod skills;
 pub mod slot;
 mod upkeep;
@@ -247,7 +250,8 @@ struct Runner {
     batches: Vec<Batch>,
     full: bool,
     drives: HashMap<Uuid, JoinHandle<()>>,
-    reported: mpsc::UnboundedSender<Uuid>,
+    sign_ins: HashMap<Uuid, JoinHandle<()>>,
+    reported: mpsc::UnboundedSender<Held>,
     notes: mpsc::UnboundedSender<(usize, Note)>,
 }
 
@@ -486,18 +490,18 @@ impl Runner {
             }
             let ties = drive::Ties {
                 led: &led,
-                reported: &reported,
                 notes: noted,
                 gpu: assigned_gpu,
                 container: container.as_ref(),
                 mac_account: mac_account.as_ref(),
                 build_cache: build_cache.as_ref(),
             };
-            let report =
+            let pending =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
             drop(guard);
             run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
-            let Some(report) = report else {
+            let Some(pending) = pending else {
+                let _ = reported.send(held);
                 return;
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
@@ -505,7 +509,7 @@ impl Runner {
                 loop {
                     tokio::select! {
                         _ = &mut stopped => return,
-                        res = core.end(held, &report, false) => match res {
+                        res = pending.deliver(&core) => match res {
                             Ok(_) => break,
                             Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
@@ -515,7 +519,7 @@ impl Runner {
                         () = tokio::time::sleep(PAUSE) => {}
                     }
                 }
-                let _ = reported.send(held.run);
+                let _ = reported.send(held);
             });
         });
         if let Some(gpu) = gpu {
@@ -531,7 +535,7 @@ impl Runner {
 
     async fn serve(
         mut self,
-        mut reported: mpsc::UnboundedReceiver<Uuid>,
+        mut reported: mpsc::UnboundedReceiver<Held>,
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
         self.sweep().await;
@@ -562,8 +566,13 @@ impl Runner {
             loop {
                 tokio::select! {
                     () = &mut sleep => break,
-                    Some(run) = reported.recv() => {
-                        self.held.remove(&run);
+                    Some(done) = reported.recv() => {
+                        eprintln!("lina-node: finished run {}", done.run);
+                        // A stopped run can come back under a new claim before its old drive ends.
+                        if self.held.get(&done.run).is_none_or(|h| h.claim != done.claim) {
+                            continue;
+                        }
+                        self.held.remove(&done.run);
                         self.sweep().await;
                         break;
                     }
@@ -648,12 +657,55 @@ impl PollDriver for Runner {
                 let _ = h.notes.send(noted);
             }
         }
-        let claimed = if let Some(given) = answer.run {
+        let claimed = if let Some(given) = answer.prepare {
             self.start(given).await;
             true
         } else {
+            if let Some(legacy) = answer.run {
+                let held = Held {
+                    run: legacy.run,
+                    claim: legacy.claim,
+                };
+                let mut refusal = drive::failed(protocol::Cause::Exit);
+                refusal.line = Some(
+                    if legacy.goal.is_none() {
+                        "run has no goal id"
+                    } else {
+                        "core did not negotiate a runtime"
+                    }
+                    .to_owned(),
+                );
+                let body = Core::end_body(held, &refusal, false);
+                if let Err(error) = self.core.send_end(held, &body, false, false).await {
+                    eprintln!("lina-node: {error}");
+                }
+            }
             false
         };
+        self.sign_ins.retain(|_, task| !task.is_finished());
+        if let Some(active) = &answer.active_sign_ins {
+            for (_, task) in self.sign_ins.extract_if(|ask, _| !active.contains(ask)) {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        if let Some(request) = answer.sign_in {
+            let binary = self
+                .tools
+                .iter()
+                .find(|k| k.tool.name == request.tool)
+                .filter(|_| self.container.is_none() && self.mac_account.is_none())
+                .map(|k| k.binary.clone());
+            self.sign_ins.insert(
+                request.ask,
+                tokio::spawn(sign_in::run(
+                    Arc::clone(&self.core),
+                    request,
+                    binary,
+                    answer.active_sign_ins.is_some(),
+                )),
+            );
+        }
         if let Some(given) = answer.probe {
             self.run_probe(given);
         }
@@ -980,6 +1032,66 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
     .await
 }
 
+async fn retain_snapshots(core: &Core, folder: &Path) -> bool {
+    use lina_core::permissions::keep::remote::{Inventory, Retention, remove};
+    loop {
+        let dir = folder.to_owned();
+        let Ok(inventory) = tokio::task::spawn_blocking(move || Inventory::read(&dir)).await else {
+            return false;
+        };
+        if inventory.snapshots.is_empty() {
+            return true;
+        }
+        match core.retention(&inventory).await {
+            Ok(Retention::Fit) => return true,
+            Ok(Retention::Remove(id)) if inventory.snapshots.contains(&id) => {
+                let dir = folder.to_owned();
+                if !tokio::task::spawn_blocking(move || remove(&dir, id))
+                    .await
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time::Instant) {
+    use lina_core::nodes::copies::Reply;
+    use lina_core::permissions::keep::remote::{Outcome, remove};
+    let mut next_check = now();
+    let mut reply = None;
+    loop {
+        if now() >= next_check && retain_snapshots(&core, &folder).await {
+            next_check = now() + Duration::from_secs(86_400);
+        }
+        match core.snapshot(&reply).await {
+            Ok(Some(request)) => {
+                let dir = folder.clone();
+                let ticket = request.ticket;
+                let mut outcome = tokio::task::spawn_blocking(move || request.operation.run(&dir))
+                    .await
+                    .unwrap_or(Outcome::Unavailable);
+                if let Outcome::Kept { id, .. } = outcome
+                    && !retain_snapshots(&core, &folder).await
+                {
+                    let dir = folder.clone();
+                    let _ = tokio::task::spawn_blocking(move || remove(&dir, id)).await;
+                    outcome = Outcome::Unavailable;
+                }
+                reply = Some(Reply { ticket, outcome });
+            }
+            Ok(None) => reply = None,
+            Err(_) => {
+                next_check = now();
+                tokio::time::sleep(PAUSE).await;
+            }
+        }
+    }
+}
+
 async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let container = options
@@ -1009,7 +1121,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
     let runner = Runner {
-        folder: folder.to_owned(),
+        folder: folder.canonicalize()?,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,
@@ -1033,11 +1145,19 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         batches: Vec::new(),
         full: false,
         drives: HashMap::new(),
+        sign_ins: HashMap::new(),
         reported,
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    outbox::restore(folder, &runner.core)?;
+    let snapshots = tokio::spawn(snapshots(
+        Arc::clone(&runner.core),
+        folder.to_owned(),
+        std::time::Instant::now,
+    ));
     runner.serve(reports, noted).await;
+    snapshots.abort();
     Ok(())
 }
 
@@ -1124,6 +1244,21 @@ pub(crate) mod test_support {
     }
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
+    // A writable fd opened in this multi-threaded process can be inherited by another
+    // test's fork, and Linux then rejects execve of this script with ETXTBSY.
+    pub fn script(dir: &Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
+
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, data).unwrap();
@@ -1158,6 +1293,89 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[tokio::test]
+    async fn idle_node_rechecks_snapshots_each_day_without_another_take() {
+        use axum::{Json, Router, routing::post};
+        use lina_core::permissions::keep::{
+            self,
+            remote::{Inventory, Operation, Outcome, Retention},
+        };
+        let dir = test_support::TempDir::new("idle-retention");
+        let folder = dir.path().join("node");
+        let path = dir.path().join("file");
+        std::fs::write(&path, "old").unwrap();
+        let Outcome::Kept { id, .. } = (Operation::Take {
+            user: None,
+            paths: vec![path.display().to_string()],
+            files: 8,
+            bytes: 64,
+        })
+        .run(&folder) else {
+            panic!("take")
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!((Operation::Finish { id }).run(&folder), Outcome::Finished { .. }));
+        let saved = keep::stored(&folder.join(keep::FOLDER), id);
+        let (polls, mut polled) = tokio::sync::mpsc::unbounded_channel();
+        let (resume, release) = tokio::sync::watch::channel(0);
+        let server = Router::new()
+            .route(
+                "/api/lina/node/snapshots/next",
+                post(async move || {
+                    let mut release = release.clone();
+                    release.borrow_and_update();
+                    polls.send(()).unwrap();
+                    release.changed().await.unwrap();
+                    Json(serde_json::Value::Null)
+                }),
+            )
+            .route(
+                "/api/lina/node/snapshots/retention",
+                post(async move |Json(report): Json<Inventory>| {
+                    Json(if report.expired.contains(&id) {
+                        Retention::Remove(id)
+                    } else {
+                        Retention::Fit
+                    })
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "fixture".into(),
+        )
+        .unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let start = std::time::Instant::now();
+        let clock = resume.subscribe();
+        let worker = tokio::spawn(snapshots(Arc::new(core), folder.clone(), move || start + Duration::from_secs(*clock.borrow())));
+        tokio::time::timeout(Duration::from_secs(5), polled.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        std::fs::File::open(&saved)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(saved.exists());
+        assert!(matches!(
+            (Operation::Undo { id }).run(&folder),
+            Outcome::Unavailable
+        ));
+        resume.send(86_399).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), polled.recv()).await.unwrap().unwrap();
+        assert!(saved.exists());
+        resume.send(86_400).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), polled.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!saved.exists());
+        assert!(!path.exists());
+        worker.abort();
+        serving.abort();
+    }
 
     #[test]
     fn slots_and_stopped_gpu_release() {

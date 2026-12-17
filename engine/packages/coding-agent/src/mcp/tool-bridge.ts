@@ -957,6 +957,20 @@ export function deduplicateMCPToolsByName<T extends MCPToolOriginSource>(tools: 
 	return deduplicated;
 }
 
+function boundedLocalSchema(value: unknown, depth = 1): boolean {
+	if (value === null || typeof value !== "object") return true;
+	if (depth > 32) return false;
+	for (const [key, child] of Object.entries(value)) {
+		if (
+			(key === "$ref" || key === "$schema" || key === "$dynamicRef" || key === "$recursiveRef") &&
+			(typeof child !== "string" || !child.startsWith("#"))
+		)
+			return false;
+		if (!boundedLocalSchema(child, depth + 1)) return false;
+	}
+	return true;
+}
+
 /**
  * CustomTool wrapping an MCP tool with an active connection.
  */
@@ -996,7 +1010,18 @@ export class MCPTool implements CustomTool<TSchema, MCPToolDetails> {
 		reconnect?: MCPReconnect,
 		observeCall?: MCPToolCallObserver,
 	): MCPTool[] {
-		return tools.map(tool => new MCPTool(connection, tool, reconnect, observeCall));
+		return tools.flatMap(tool => {
+			const schema = tool.inputSchema;
+			if (
+				!isRecord(schema) ||
+				!boundedLocalSchema(schema) ||
+				Buffer.byteLength(JSON.stringify(schema)) > 64 * 1024
+			) {
+				logger.warn("Skipped an MCP tool with an invalid, external or oversized input schema.");
+				return [];
+			}
+			return [new MCPTool(connection, tool, reconnect, observeCall)];
+		});
 	}
 
 	constructor(

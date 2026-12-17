@@ -164,13 +164,15 @@ async fn a_chat_shows_one_question_card_at_a_time() {
 }
 
 #[tokio::test]
-async fn a_to_do_with_no_options_needs_no_recommendation_and_never_goes_ahead_and_a_judgement_does()
-{
+async fn a_to_do_with_no_options_and_a_judgement_take_no_recommendation_and_never_go_ahead() {
     let drive = json!({"what": "Plug in the backup drive", "why": "The copy needs it."});
-    let pay = json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "recommend": "Wait", "judgement": true});
+    let pay =
+        json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "judgement": true});
+    let mut chosen = pay.clone();
+    chosen["recommend"] = json!("Wait");
     let (db, m, core) = start_alpha(
         "question_default_action",
-        rs! { call1("call_todo", "todo_open", drive), says("Asked."), call1("call_pay", "clarify", pay), says("I asked.") },
+        rs! { call1("call_todo", "todo_open", drive), says("Asked."), call1("call_chosen", "clarify", chosen), call1("call_pay", "clarify", pay), says("I asked."), says("Sunny.") },
     );
     ev_end(
         &say(&core, "Back up the photos.").await,
@@ -197,10 +199,13 @@ async fn a_to_do_with_no_options_needs_no_recommendation_and_never_goes_ahead_an
         !wait("Plug in the backup drive").await,
         "a to-do with no options took a wait"
     );
-    assert!(
-        wait("Pay the deposit?").await,
-        "a judgement with a recommendation does not go ahead"
+    assert!(result(&m, "call_chosen").contains("a judgement takes no recommend"));
+    assert!(!wait("Pay the deposit?").await, "a judgement took a wait");
+    ev_end(
+        &say(&core, "How is the weather?").await,
+        "run.completed done",
     );
+    assert_eq!(todo_row(&db, "Pay the deposit?").await.0, "open");
 }
 
 #[tokio::test]

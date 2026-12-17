@@ -1,3 +1,4 @@
+import type { paths as PermissionPaths } from "./permissions.generated";
 import type { components as Talk, paths as TalkPaths } from "./talk.generated";
 import type { components as Goals, paths as GoalsPaths } from "./goals.generated";
 import type { components as World, paths as WorldPaths } from "./world.generated";
@@ -36,10 +37,16 @@ export type SettingsHistory = Platform["schemas"]["HistoryView"]; export type Se
 export type SettingsChange = Platform["schemas"]["Change"]; export type SettingsModels = Platform["schemas"]["ModelsView"];
 export type SettingsModel = Platform["schemas"]["Model"]; export type SettingsModelCheck = Platform["schemas"]["ModelCheck"];
 export type SettingsWritten = Platform["schemas"]["WriteResult"]; export type SettingsChangeEvent = Platform["schemas"]["SettingsChangeEvent"];
+export type DndState = Platform["schemas"]["DndState"];
+export type DndStatus = Platform["schemas"]["DndStatus"];
+export type ModelUsesPatch = Platform["schemas"]["ModelUsesPatch"];
+export type ModelUsesView = Platform["schemas"]["ModelUsesView"];
 export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Goals["schemas"]["DeskTree"]; export type DeskRepo = Goals["schemas"]["DeskRepo"];
 export type NodesView = Platform["schemas"]["NodesView"];
 export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
+export type CodexDeviceRequest = Platform["schemas"]["CodexDeviceRequest"];
+export type CodexDevicePrompt = Platform["schemas"]["CodexDevicePrompt"];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
 export type NodeUpdate = Platform["schemas"]["NodeUpdate"]; export type NodeDetails = Platform["schemas"]["NodeDetails"]; export type NodeChange = Platform["schemas"]["NodeChange"];
@@ -49,6 +56,8 @@ export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
 export type ActivityLine = Json<GoalsPaths["/runs/{run}/activity"]["get"]>[number];
 
 export type Routes = {
+  dnd: DndStatus; modelUses: ModelUsesView;
+  agentUsage: Json<PlatformPaths["/usage/agents"]["get"]>; connections: Json<PermissionPaths["/connections"]["get"]>;
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
   agents: Json<WorldPaths["/agents"]["get"]>; settings: Json<PlatformPaths["/settings"]["get"]>;
   settingsHistory: Json<PlatformPaths["/settings/history"]["get"]>; settingsModels: Json<PlatformPaths["/settings/models"]["get"]>;
@@ -105,7 +114,7 @@ export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const talkSourcesPath = (agent: string) => `${agentTalkPath(agent)}/sources`;
-export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
+export const agentTalkStopPath = (agent: string, message?: string) => `${agentTalkPath(agent)}/stop${message === undefined ? "" : `?message_id=${encodeURIComponent(message)}`}`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
 export const reportImagePath = (id: string, position: number, version: number) => `${BOARD_BASE}/reports/${encodeURIComponent(id)}/images/${position}?version=${version}`;
 
@@ -127,6 +136,8 @@ export function routePath(name: RouteName, id?: string): string {
   return {
     item: `${ITEMS_PATH}/${enc}`, agents: `${BOARD_BASE}/agents`, settings: SETTINGS_PATH,
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
+    dnd: `${SETTINGS_PATH}/dnd`, modelUses: `${SETTINGS_PATH}/models/uses`,
+    agentUsage: `${BOARD_BASE}/usage/agents`, connections: `${BOARD_BASE}/connections`,
     settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
     reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
     automations: `${BOARD_BASE}/agents/${enc}/automations`,

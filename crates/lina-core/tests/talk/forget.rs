@@ -91,6 +91,32 @@ async fn forget_talk_path_explicit_deictic_and_refusals() {
 }
 
 #[tokio::test]
+async fn forget_a_unique_memory_by_its_words_but_not_a_second_partial_match() {
+    let (db, _, _) = start_agents("talk_forget_unique", &["alpha"], vec![]);
+    page(&db, PAGE, "*", "").await;
+    let blue = line(&db, PAGE, "agent", "Rowan grows blue orchids.").await;
+    let white = line(&db, PAGE, "agent", "Rowan grows white orchids.").await;
+    let reference = format!("line:{blue}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("unique", forget {"refs": [&reference]}), says("Done."),
+        },
+    );
+    say_ok(&core, "Please forget the memory about blue orchids.").await;
+    assert_eq!(
+        res(&m.requests()[1], "unique")["forgotten"],
+        json!([reference])
+    );
+    let remaining: Vec<i64> = db_col(
+        &db,
+        "SELECT line_id FROM memory.lines WHERE page_slug='person:owner'",
+    )
+    .await;
+    assert_eq!(remaining, [white]);
+}
+
+#[tokio::test]
 async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     // Shared-phrase line withdrawn within the idle hour forces re-render before dispatch;
     // unchanged prompt stays byte-identical.

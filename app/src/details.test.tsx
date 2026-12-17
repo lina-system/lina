@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { act } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { GoalItem, Run, TaskItem } from "./api/client";
+import type { GoalItem, Run, TaskItem, TodoItem } from "./api/client";
 import { HttpSource } from "./data/http-source";
 import { SyntheticSource } from "./data/synthetic-source";
 import { REPORT_IDS } from "./fixtures/reports";
@@ -10,7 +10,7 @@ import { buildRecordLists } from "./model/items";
 import { story } from "./model/story";
 import { isFrame, navigate, parse } from "./router";
 import { openApp, typeText } from "./test/helpers";
-import { stateLabel, W } from "./words";
+import { FINISH_WORD, stateLabel, W } from "./words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -186,6 +186,42 @@ describe("item and goal details, runs, purpose and rename", () => {
     await waitFor(() => v5.getByTestId("item-history"));
     expect(v5.queryByTestId("item-why")).toBeNull();
     expect(v5.container.textContent).not.toContain(tasks[1].task.done_when);
+  });
+
+  test("a goal shows its expected line under 왜, and once done its report: the result beside it and the tasks by who checked them", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const goal = source.scene.rows.find((r): r is GoalItem => r.id === "G7")!, question = source.scene.rows.find((r): r is TodoItem => r.id === "c-ask-1")!;
+    const chosen = { origin: "agent", sentence: "흐린 사진은 뺀다", data: null, tier: null } as const;
+    const unshown = { origin: "default", sentence: "앨범은 가족만 본다", data: null, tier: null, held_todo: question.id } as const;
+    Object.assign(question.todo, { shown: false });
+    Object.assign(goal.goal, { purpose: "명절에 같이 보려고", expected: "앨범 12개가 날짜순으로 열림", decisions: [chosen, unshown] });
+
+    const open = await openApp("#/goals/G7", { source });
+    const expected = await waitFor(() => open.getByTestId("item-expected"));
+    expect(expected.textContent).toBe(`${W.expectedResult}앨범 12개가 날짜순으로 열림`);
+    expect(expected.previousElementSibling).toBe(open.getByTestId("item-why"));
+    for (const id of ["finish-result", "finish-proven", "finish-not_proven"]) expect(open.queryByTestId(id)).toBeNull();
+    open.unmount();
+
+    const task = (n: number, title: string, done_when: string) => ({ task: `k-20${n}`, n, title, done_when });
+    Object.assign(goal, { state: "done", line: "앨범 12개를 가족 폴더에 올림" });
+    goal.goal.finish = {
+      proven: [task(1, "앨범 목록 만들기", "앨범마다 날짜와 장수가 있음")], not_proven: [task(2, "날짜별로 나누기", "사진이 모두 날짜별 앨범에 있음")],
+      expected: goal.goal.expected, result: goal.line,
+      decisions: [chosen, unshown].map(({ origin, sentence, data }, at) => ({ decision: at + 1, origin, sentence, data })),
+    };
+    const done = await openApp("#/goals/G7", { source: new SyntheticSource({ scene: source.scene }) });
+    const result = await waitFor(() => done.getByTestId("finish-result"));
+    expect(result.textContent).toBe(`${FINISH_WORD.result}앨범 12개를 가족 폴더에 올림`);
+    expect(result.previousElementSibling).toBe(done.getByTestId("item-expected"));
+    const listed = (id: string) => within(done.getByTestId(id)).getAllByRole("link").map((link) => [link.getAttribute("href"), ...[...link.querySelectorAll(".wrap-line")].map((line) => line.textContent)]);
+    expect(listed("finish-proven")).toEqual([["#/items/k-201", "앨범 목록 만들기", "앨범마다 날짜와 장수가 있음"]]);
+    expect(listed("finish-not_proven")).toEqual([["#/items/k-202", "날짜별로 나누기", "사진이 모두 날짜별 앨범에 있음"]]);
+    // `finish.decisions` does not say which question was never shown, so the report keeps the goal's own list, which does.
+    const decided = within(done.getByTestId("item-decided"));
+    expect(decided.getAllByTestId("decision-row").map((row) => [row.dataset.origin, row.querySelector(".decision-text")?.textContent])).toEqual([["agent", chosen.sentence]]);
+    expect(decided.getByTestId("open-decision")).toBeTruthy();
+    expect(done.container.textContent).not.toContain(unshown.sentence);
   });
 
   test("goal inline rename saves title, skips empty input, Escape cancels, and maps server refusals", async () => {

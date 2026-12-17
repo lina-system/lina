@@ -46,7 +46,7 @@ export interface CardQuote { readonly quoted: boolean; readonly toggle: () => vo
 
 export function ItemCard({ id, docked = false, selected = false, quote }: { id: string; docked?: boolean; selected?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const { model, store } = useApp(), actions = useActions(), openItem = useOpen();
+  const { model, store, now } = useApp(), actions = useActions(), openItem = useOpen();
   const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
   useEffect(() => {
     if (read && !listed) store.ensure([["item", id]]);
@@ -59,6 +59,8 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
   const card = cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(id) });
   const { file } = card;
   const busy = actions.cardBusy(id);
+  const deadline = item.kind === "todo" && card.approval ? item.todo.approval?.data?.valid_until : undefined;
+  const left = deadline === undefined ? null : typeof deadline === "number" ? Math.ceil(deadline - now) : 0;
   const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
@@ -71,7 +73,7 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
           {card.folded ? (
             card.status ? <span class="item-card-answer"><span class="item-card-sep">{SEP}</span>{card.status}</span> : null
           ) : (
-            <span class="item-card-status"><AgentMark id={card.agent} /><span class={card.approval?.wraps ? undefined : "one-line"}>{card.status}</span></span>
+            <span class="item-card-status"><AgentMark id={card.agent} /><span class={card.approval?.wraps || left !== null ? undefined : "one-line"}>{card.status}{left !== null && SEP + W.approvalTime(left)}</span></span>
           )}
         </span>
         {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
@@ -81,7 +83,7 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
       {card.options.length ? (
         <div class={`item-card-tiles${card.pictures ? " is-pictures" : ""}`} role="group" aria-label={card.title}>
           {card.options.map((option) => (
-            <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy} onClick={() => void actions.choose(id, { option: option.value })}>
+            <button key={option.value} type="button" class={`item-card-tile${option.recommended ? " is-recommended" : ""}`} disabled={busy || (left !== null && left <= 0 && option.value === "approve")} onClick={() => void actions.choose(id, { option: option.value })}>
               {option.recommended ? <svg class="item-card-star" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" /></svg> : null}
               {option.picture ? <img src={option.picture} alt="" /> : null}
               <span>{option.label}</span>

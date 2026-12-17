@@ -11,7 +11,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 ## Intended behavior
 
 - The stack: its bottom is the agent's page (the agent's face, name, goals, and routines). The chat head's panel button, and the head's mark and name, open it. An item opened from the chat (a card's title, a report card, the status line, a file strip, a search result for a goal) opens on top of the agent's page. Moving inside an open sidebar (a goal in the activity, a link in an item) stacks the next item on top. The browser's address holds only the top: `#/talk/<agent>/me`, `/activity`, `/items/<id>`, `/automations/<id>`, `/reports/<id>` or `/runs/<run>/<file>` after the agent.
-- Back: the head's back control removes one step and shows only when the stack is deeper than the agent's page. `닫기` closes the sidebar and clears its stack: the panel button always opens it on the agent's page again, never on the item that was open. Escape closes it too, unless it is meant for a field, the bell's list, the search or a large image.
+- Back: the head's back control removes one step and shows only when the stack is deeper than the agent's page. `닫기` closes the sidebar and clears its stack: the panel button always opens it on the agent's page again, never on the item that was open. Escape closes it too, unless it is meant for a field, the profile menu, the search or a large image.
 - History: opening the sidebar from the plain conversation adds one history entry; moving inside an open sidebar replaces it. So the browser's back, from any depth, returns to the plain conversation in one step.
 - Each agent has its own stack. On a wide window the agent's list row opens its chat with the sidebar as it was left, so returning to an agent shows its sidebar still open; a phone's list opens each chat plain.
 - Both menus put Desk after To-dos, followed by conversations. Settings and Nodes share one row above the current user (nodes.md).
@@ -52,12 +52,12 @@ Preconditions:
 - The page is `/app/?source=synthetic&chats=demo&cards=demo&reports=demo`: two agents have a last message (`&chats=demo`), the first agent's chat holds the goal cards `G6` to `G9` and a report card.
 
 - **Stack.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive sidebar`. On `#/talk/ag-1` the panel button opens the agent's page (`side-agent`, no `side-back`, one `side-close`, the address `#/talk/ag-1/me`); closed, the title of `G7`'s card opens `#/talk/ag-1/items/G7` with the title `목표`, `side-back` and `side-close`; back shows the agent's page; the card again, `side-close`, and the panel button open the agent's page, not the item.
-- **Agent page.** Check that G1 precedes G4. Open G4 and go back. Open the morning routine, pause it, run it once, and check that the history gains one entry. Resume it and go back to its list.
+- **Agent page.** Check that G1 precedes G4. Open G4 and go back. Open the morning routine, pause it, run it once, and check that the history gains one entry. Resume it and go back to its list. Open Inventory and check that its skipped run appears between the failure and the quiet result.
 - **Agent settings.** Open the agent's page and choose `에이전트 설정`. Check the read-only tastes and relationship, correct a refused colour, save all six fields and reopen. `대화로 바꾸기` closes the panel and focuses the existing draft. A second agent has the relationship line alone.
 - **Activity.** The status line opens `활동` with the agent's goals; a goal row stacks `목표` on top and back returns to `활동`.
 - **History.** From the agent's page, from `G7`'s item and from a goal in the activity, one browser back returns to `#/talk/ag-1` with no `side-panel`.
 - **Agents.** On a wide window an item open in the first agent's sidebar, then the second agent's chat (no sidebar), then back to the first agent's row: the item is still open. On a phone each list row opens its chat plain.
-- **Still.** In the first agent's chat scrolled up 700 px from its end, open the panel, switch to the activity and a goal, go back and close: the message at the top edge and its offset are the same at every step, and the scroll is the same after the close. At its end the last message's bottom is above the status line, closed and open.
+- **Still.** In the first agent's chat scrolled up 700 px from its end, open the panel, switch to the activity and a goal, go back and close: the message at the top edge is the same at every step and less than a pixel from where it was (the offset is read unrounded), and after the close its offset and the scroll are exactly as they were. At its end the last message's bottom is above the status line, closed and open.
 - **Forms.** At 1280 the sidebar is `data-form` `aside`; at 900 wide it is `sheet`. At 390 it is a sheet, `data-height` `half`, its height between 40 % and 70 % of the screen; dragging the grab bar up reads `full`, down `half`, down again closes it.
 - **The list's order and dot.** On `#/talk` the rows read `nav-talk-0`, `nav-talk-2`, `nav-talk-1` (the newest message first, the agent with none last); a phone's list dots the first two (`talk-unseen`), a wide window's list dots the third; opening a chat clears its dot, and it stays clear after a reload.
 - **Footer.** On `#/talk`, check that `nav-desk` precedes conversations and `nav-settings` precedes `nav-nodes` in the footer. Opening `nav-nodes` shows `#/nodes` and marks it current on a wide window.
@@ -75,4 +75,4 @@ Preconditions:
 
 - No tab bar inside the sidebar.
 - No model switch in the conversation.
-- Condition-based monitors are outside this check.
+- Evaluating monitor conditions is outside this check.

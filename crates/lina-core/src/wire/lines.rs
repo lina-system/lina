@@ -11,7 +11,7 @@ use crate::model::Call;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::{Found, Page};
-use crate::talk::split::{self, Splitter};
+use crate::talk::split::{self, Cut, Splitter};
 
 #[derive(Clone, Debug)]
 pub struct Conversation {
@@ -22,8 +22,7 @@ pub struct Conversation {
 #[derive(Clone, Copy, Debug)]
 pub struct Rows {
     pub turn: Uuid,
-    /// Blank lines between blocks end a bubble (crate::talk::split), matching the live stream.
-    pub blank: bool,
+    pub cut: Cut,
     /// Fresh sessions do not persist lines, so row ids are scoped to `turn` to avoid collisions across turns.
     pub fresh: bool,
 }
@@ -108,7 +107,7 @@ fn found(name: &str, details: &Value) -> Option<Found> {
 /// Derive assistant/tool message rows from one session line. An answer ending in an error emits text only
 /// because its calls did not run; a retried answer asks for them again.
 #[rustfmt::skip]
-pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
+pub fn derive(line: &str, cut: Option<Cut>) -> Vec<Derived> {
     let Ok(entry) = serde_json::from_str::<Value>(line) else { return Vec::new(); };
     let (Some("message"), Some(id), Some(msg)) = (entry["type"].as_str(), entry["id"].as_str(), entry.get("message")) else {
         return Vec::new();
@@ -135,9 +134,9 @@ pub fn derive(line: &str, blank: Option<bool>) -> Vec<Derived> {
                 }))
                 .collect();
             let id = msg["timestamp"].as_u64().map_or_else(|| id.to_owned(), |ts| ts.to_string());
-            let mut bubbles = match blank {
-                Some(blank) => {
-                    let mut splitter = Splitter::new(blank);
+            let mut bubbles = match cut {
+                Some(cut) => {
+                    let mut splitter = Splitter::new(cut);
                     let mut pieces = splitter.push(&content);
                     pieces.extend(splitter.finish(!calls.is_empty()));
                     split::collect(pieces)
@@ -243,9 +242,9 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
 pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: Option<Rows>, lines: &[String]) -> Result<(), StoreError> {
     // Conversation queries filter by hyphenated UUID text, matching core message rows.
     let (conv, agent, turn) = (session.id.to_string(), session.agent.as_str(), rows.map(|r| r.turn));
-    let (blank, scope) = (rows.map(|r| r.blank), rows.and_then(|r| r.scope()));
+    let (cut, scope) = (rows.map(|r| r.cut), rows.and_then(|r| r.scope()));
     let row_uid = |id: &str, idx| uid(&session.agent, session.id, &named(scope, id), idx);
-    for row in lines.iter().flat_map(|line| derive(line, blank)) {
+    for row in lines.iter().flat_map(|line| derive(line, cut)) {
         match row {
             Derived::Assistant { id, bubble, content, calls } => {
                 let (u, calls) = (row_uid(&id, bubble), (!calls.is_empty()).then_some(Json(calls)));

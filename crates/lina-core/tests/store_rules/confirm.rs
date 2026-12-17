@@ -48,12 +48,7 @@ async fn confirm_line_takes_the_persons_message_to_the_caller_or_an_external_one
         message(&o, "messages:other-room", None, "user", ROOM_B).await,
     );
     let alpha = agent(&db, "alpha").await;
-    let page: String = one(
-        &alpha,
-        "SELECT memory.person_page('person:tavi', false)",
-        &[],
-    )
-    .await;
+    let page: String = one(&alpha, "SELECT memory.page_of('person:tavi', false)", &[]).await;
     let add = async |t: &str| {
         one::<i64>(
             &alpha,

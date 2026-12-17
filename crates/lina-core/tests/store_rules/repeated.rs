@@ -74,7 +74,7 @@ async fn a_repeated_line_keeps_its_second_source_and_two_rooms_confirm_it() {
     )
     .await;
     let alpha = agent(&db, "alpha").await;
-    let page: String = one(&alpha, "SELECT memory.person_page('soren', false)", &[]).await;
+    let page: String = one(&alpha, "SELECT memory.page_of('person:soren', false)", &[]).await;
 
     let line = add(&alpha, &page, "2026-01-02", SAIL, first).await.unwrap();
     let sql = "SELECT count(*)::bigint, min(text), min(at)::text FROM memory.lines WHERE page_slug = $1 AND memory.fold(text) = memory.fold($2)";

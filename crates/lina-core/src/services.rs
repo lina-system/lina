@@ -4,8 +4,11 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+pub(crate) mod mcp;
+
 use crate::forge::Git;
 use crate::model::{Embedding, Magpie};
+use crate::permissions::mcp_oauth::McpOAuthRuntime;
 use crate::permissions::secrets::Vault;
 use crate::store::Store;
 use crate::talk::running::Running;
@@ -23,6 +26,7 @@ pub struct Services {
     pub embed: Embedding,
     pub forge: Option<Arc<Git>>,
     pub home: PathBuf,
+    pub mcp_oauth: Option<Arc<McpOAuthRuntime>>,
     pub model: Magpie,
     pub refine: Notify,
     pub running: Running,

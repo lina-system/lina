@@ -21,6 +21,7 @@ pub mod assign;
 pub(crate) mod attempts;
 pub(crate) mod branch;
 pub mod check;
+pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
@@ -37,16 +38,22 @@ mod outward;
 mod plan;
 pub mod progress;
 mod pull_request;
+pub(crate) use pull_request::{Decision as ForgeDecision, decide, prepare_merge, still_current};
 mod read;
 pub mod recovery;
+pub(crate) mod requests;
+pub mod resume;
 mod run;
 pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
+pub mod runtime;
 pub(crate) mod session;
+pub mod sizing;
 pub mod spend;
 mod stall;
 mod todo;
+pub(crate) mod transfer;
 pub mod verify;
 pub mod worker;
 
@@ -79,25 +86,31 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
+pub(crate) use goal::uncovered;
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
-    StandaloneShellRun, StandaloneShellRunAttempt, decision_add, goal_area, goal_area_by_person,
-    goal_area_kept, goal_closed, goal_done, goal_done_and_verified, goal_done_by_person,
-    goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_rename,
-    goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_wake,
-    item_has_active_run, line_set, standalone_shell_run, valid_area,
+    StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,
+    goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
+    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open,
+    goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_undo_done,
+    goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use pull_request::{
-    Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
-    pull_request, pull_request_link, pull_request_record,
+    Checked, CodeRun, Merge, MergeReady, Merged, Opened, PullRequest, Review, Reviewer, RunCheck,
+    RunHead, code_checking, merge_ready, merge_record, pull_request, pull_request_link,
+    pull_request_record,
 };
-pub(crate) use read::item_for_board;
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
+};
+pub(crate) use read::{item_for_board, items_with_contacts};
+pub(crate) use run::{
+    Availability, claim_queued, machine_can_take, recover_with_contacts, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
@@ -106,9 +119,7 @@ pub use run::{
     run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
     runs_running, runs_with_skills, task_needs_set,
 };
-pub(crate) use run::{machine_can_take, run_round_limit, runs_recover_revoked};
 pub use stall::{STALL, Stall, runs_stall};
-pub(crate) use todo::todo_lock_reply;
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
@@ -117,6 +128,7 @@ pub use todo::{
     todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
     went_ahead,
 };
+pub(crate) use todo::{approved_mcp, todo_lock_reply};
 
 macro_rules! id_types {
     ($($name:ident $(($($extra:ident),+))?),* $(,)?) => {

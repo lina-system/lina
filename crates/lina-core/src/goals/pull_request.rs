@@ -3,7 +3,8 @@
 //! and the earlier one stays as it was: a run after the person took the branch over pushes `lina/<task id>-<n>`
 //! (lina#600).
 
-use tokio_postgres::Row;
+use serde_json::Value;
+use tokio_postgres::{Row, types::Json};
 use uuid::Uuid;
 
 use super::check::record::{self, Evidence};
@@ -14,7 +15,8 @@ use crate::store::{StoreError, Transaction};
 
 /// Only a full commit id counts as a pushed head: anything else is no commit the checks could be kept with.
 const CODE_CHECKING: &str =
-    "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n
+    "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n,
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(t.needs->'paths', '[]')))
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
     AND NOT EXISTS (SELECT FROM goals.run_checks c WHERE c.run_id = r.run_id
@@ -31,18 +33,231 @@ const OPEN: &str = "INSERT INTO goals.pull_requests (pull_request_id, task_id, r
     ON CONFLICT (repo, branch) DO UPDATE SET base = EXCLUDED.base, head = EXCLUDED.head,
         head_at = CASE WHEN pull_requests.head = EXCLUDED.head THEN pull_requests.head_at ELSE now() END
     RETURNING pull_request_id";
-const CHECKED: &str =
-    "INSERT INTO goals.pull_request_checks (run_id, name, pull_request_id, head, passed, detail)
-    VALUES ($1, $2, $3, $4, $5, $6)";
+const CHECKED: &str = "INSERT INTO goals.pull_request_checks
+        (run_id, name, pull_request_id, head, passed, detail, base_tip)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const LINKED: &str = "UPDATE goals.runs SET pull_request = $2 WHERE run_id = $1";
 const ONE: &str = "SELECT repo, branch, base, head, floor(extract(epoch FROM opened_at))::bigint
     FROM goals.pull_requests WHERE pull_request_id = $1";
 const CHECKS: &str =
-    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint
+    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE pull_request_id = $1 ORDER BY at, name";
 const RUN_CHECKS: &str =
-    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint
+    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";
+
+pub(super) async fn required_checks(
+    tx: &Transaction<'_>,
+    run: RunId,
+    condition: &Condition,
+) -> Result<Outcome, StoreError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT p.pull_request_id, r.head FROM goals.runs r JOIN goals.pull_requests p
+         ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text AND r.head = p.head
+         WHERE r.run_id = $1",
+            &[&run.0],
+        )
+        .await?
+    else {
+        return Ok(Outcome::Unavailable(
+            "no current Forge head for this run".into(),
+        ));
+    };
+    let id: Uuid = row.get(0);
+    let head: &str = row.get(1);
+    let checks = query_map(tx, RUN_CHECKS, &[&run.0, &id, &head], check_of).await?;
+    Ok(evaluate(
+        condition,
+        &Observation::Forge {
+            run,
+            head,
+            checks: &checks,
+        },
+    ))
+}
+// Keep prepared tickets visible for reconciliation even after cancellation or replacement.
+const MERGE_READY: &str = "SELECT p.pull_request_id, p.repo, p.branch, p.base, r.head, r.run_id, m.base_tip,
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(t.needs->'paths', '[]'))),
+        q.base_tip, q.candidate, t.repo
+    FROM goals.forge_queue q JOIN goals.runs r USING (run_id)
+    JOIN goals.tasks t USING (task_id)
+    JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
+    LEFT JOIN goals.pull_request_merges m ON m.pull_request_id = p.pull_request_id AND m.head = r.head
+    WHERE m.merged IS NULL AND (q.candidate IS NOT NULL OR
+        (r.head = p.head AND NOT EXISTS (SELECT FROM goals.forge_decisions d WHERE d.run_id=r.run_id AND d.cancelled)))
+    ORDER BY q.ticket";
+
+pub(super) async fn enqueue(tx: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
+    // The recorded run verdict is the initial review. It cannot supersede a finding already filed.
+    tx.execute("WITH ticket AS (
+        INSERT INTO goals.forge_queue (run_id)
+        SELECT run_id FROM goals.runs WHERE run_id=$1 AND pull_request IS NOT NULL
+          AND verified_by IS NOT NULL AND head IS NOT NULL
+        ON CONFLICT DO NOTHING RETURNING run_id)
+        INSERT INTO goals.forge_decisions (run_id, head, author, automated_review, findings)
+        SELECT r.run_id, r.head, r.verified_by, true, '[]' FROM ticket JOIN goals.runs r USING (run_id)
+        WHERE NOT EXISTS (SELECT FROM goals.forge_decisions d WHERE d.run_id=$1 AND d.findings IS NOT NULL)",
+        &[&run.0]).await?;
+    Ok(())
+}
+
+pub(crate) enum Decision {
+    Review {
+        approved: bool,
+        findings: Value,
+    },
+    Documents {
+        base_tip: String,
+        paths: Vec<String>,
+    },
+    Cancel,
+}
+
+pub(crate) async fn decide(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    run: RunId,
+    head: &str,
+    author: &str,
+    decision: Decision,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let (review, findings, tip, paths, cancel) = match decision {
+        Decision::Review { approved, findings } => {
+            (Some(approved), Some(Json(findings)), None, None, false)
+        }
+        Decision::Documents { base_tip, paths } => (None, None, Some(base_tip), Some(paths), false),
+        Decision::Cancel => (None, None, None, None, true),
+    };
+    Ok(tx
+        .execute(
+            "INSERT INTO goals.forge_decisions
+        (run_id,head,author,automated_review,findings,base_tip,paths,cancelled)
+        SELECT run_id,head,$4,$5,$6,$7,$8,$9 FROM goals.runs
+        WHERE run_id=$1 AND head=$2 AND pull_request=$3",
+            &[
+                &run.0,
+                &head,
+                &pull_request_link(id),
+                &author,
+                &review,
+                &findings,
+                &tip,
+                &paths,
+                &cancel,
+            ],
+        )
+        .await?
+        == 1)
+}
+
+// A shorter replacement summary cannot dispose of a blocker by omission. For each
+// finding use the last explicit disposition at this run and revision.
+const CURRENT: &str = "SELECT
+    (SELECT automated_review FROM goals.forge_decisions WHERE run_id=$1 AND head=$2
+        AND findings IS NOT NULL ORDER BY decision DESC LIMIT 1) IS TRUE
+    AND NOT EXISTS (SELECT FROM (
+        SELECT DISTINCT ON (f->>'location', f->>'reason') f FROM goals.forge_decisions d,
+            jsonb_array_elements(d.findings) f
+        WHERE d.run_id=$1 AND d.head=$2 AND f->>'priority' IN ('P0','P1')
+        ORDER BY f->>'location', f->>'reason', d.decision DESC, f->>'resolved'
+    ) latest WHERE f->>'resolved' IS DISTINCT FROM 'true') AS reviewed,
+    (SELECT paths FROM goals.forge_decisions WHERE run_id=$1 AND head=$2 AND base_tip=$3
+        AND paths IS NOT NULL ORDER BY decision DESC LIMIT 1) AS allowed,
+    EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
+        JOIN goals.goals g USING (goal_id)
+        JOIN goals.pull_requests p ON p.task_id=t.task_id
+        JOIN goals.forge_decisions d ON d.run_id=r.run_id AND d.head=r.head
+        WHERE r.run_id=$1 AND p.head=$2 AND r.head=$2 AND p.base=$4 AND p.repo=$5
+          AND r.pull_request='/forge/pulls/' || p.pull_request_id::text
+          AND g.state IN ('open','done') AND t.kind='code' AND t.state='done' AND r.state IN ('accepted','proven')
+          AND t.repo=$6 AND t.branch_n=r.branch_n
+          AND d.criteria=jsonb_build_array(t.repo,t.base,t.done_when,t.needs,t.proof)
+          AND NOT EXISTS (SELECT FROM goals.runs newer WHERE newer.task_id=t.task_id AND newer.attempt>r.attempt)
+          AND NOT EXISTS (SELECT FROM goals.forge_decisions stop WHERE stop.run_id=$1 AND stop.cancelled)) AS linked";
+
+async fn gate(
+    tx: &Transaction<'_>,
+    ready: &MergeReady,
+    tip: &str,
+    protected: &[String],
+) -> Result<(bool, bool, bool), StoreError> {
+    lock(tx).await?;
+    let r = tx
+        .query_one(
+            CURRENT,
+            &[
+                &ready.run.0,
+                &ready.head,
+                &tip,
+                &ready.base,
+                &ready.repo,
+                &ready.task_repo,
+            ],
+        )
+        .await?;
+    let allowed: Option<Vec<String>> = r.get("allowed");
+    let frozen = protected
+        .iter()
+        .all(|p| allowed.as_ref().is_some_and(|a| a.contains(p)));
+    Ok((r.get("reviewed"), r.get("linked"), frozen))
+}
+
+pub(crate) async fn prepare_merge(
+    tx: &Transaction<'_>,
+    ready: &MergeReady,
+    tip: &str,
+    protected: &[String],
+    commit: &str,
+) -> Result<bool, StoreError> {
+    let (review, linked, freeze) = gate(tx, ready, tip, protected).await?;
+    // Called only after the target tree and all local hooks have passed on this tip.
+    tx.execute("INSERT INTO goals.forge_decisions
+        (run_id,head,author,base_tip,automated_review,linked_issue,dev_green,manifesto_freeze)
+        SELECT $1,$2,'core',$3,$4,$5,true,$6 WHERE NOT EXISTS
+        (SELECT FROM (SELECT * FROM goals.forge_decisions WHERE run_id=$1 ORDER BY decision DESC LIMIT 1) d
+         WHERE d.base_tip=$3 AND d.automated_review=$4 AND d.linked_issue=$5 AND d.manifesto_freeze=$6)",
+        &[&ready.run.0,&ready.head,&tip,&review,&linked,&freeze]).await?;
+    if !(review && linked && freeze) {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE goals.forge_queue SET base_tip=$2,candidate=$3 WHERE run_id=$1",
+        &[&ready.run.0, &tip, &commit],
+    )
+    .await?;
+    Ok(true)
+}
+
+pub(crate) async fn still_current(
+    tx: &Transaction<'_>,
+    ready: &MergeReady,
+    tip: &str,
+    protected: &[String],
+    commit: &str,
+) -> Result<bool, StoreError> {
+    Ok(gate(tx, ready, tip, protected).await? == (true, true, true)
+        && tx
+            .query_opt(
+                "SELECT FROM goals.forge_queue q WHERE run_id=$1 AND base_tip=$2 AND candidate=$3
+                 AND EXISTS (SELECT FROM goals.forge_decisions d WHERE d.run_id=q.run_id AND d.base_tip=q.base_tip
+                    AND d.head=$4 AND d.automated_review AND d.linked_issue AND d.dev_green AND d.manifesto_freeze)",
+                &[&ready.run.0, &tip, &commit, &ready.head],
+            )
+            .await?
+            .is_some())
+}
+/// A merged head stays merged: a refusal never replaces it, and a merge replaces a refusal.
+const MERGE_RECORD: &str = "INSERT INTO goals.pull_request_merges
+        (pull_request_id, head, run_id, base_tip, merged, refused)
+    VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (pull_request_id, head) DO UPDATE SET run_id = EXCLUDED.run_id, base_tip = EXCLUDED.base_tip,
+        merged = EXCLUDED.merged, refused = EXCLUDED.refused, at = now()
+    WHERE pull_request_merges.merged IS NULL";
+const MERGES: &str =
+    "SELECT run_id, head, base_tip, merged, refused, floor(extract(epoch FROM at))::bigint
+    FROM goals.pull_request_merges WHERE pull_request_id = $1 ORDER BY at";
 const RUNS: &str = "SELECT run_id, head FROM goals.runs WHERE pull_request = $1 ORDER BY state_at";
 /// A review is the verdict of a run that was checked on this pull request, so it stays with the pull request it was
 /// given on whatever branch the task pushes to later.
@@ -68,6 +283,8 @@ pub struct CodeRun {
     pub cause: String,
     pub exit_code: Option<i32>,
     pub result: Option<String>,
+    /// The task's paths: the branch may change files only under them, any file when empty.
+    pub paths: Vec<String>,
 }
 
 pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreError> {
@@ -81,6 +298,7 @@ pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreEr
         cause: r.get(5),
         exit_code: r.get(6),
         result: r.get(7),
+        paths: r.get(9),
     })
     .await
 }
@@ -91,6 +309,8 @@ pub struct Opened<'a> {
     pub repo: &'a str,
     pub branch: &'a str,
     pub base: &'a str,
+    /// The commit the base was at when the checks ran; none when the Forge holds no such branch.
+    pub base_tip: Option<&'a str>,
 }
 
 pub struct Checked {
@@ -141,12 +361,23 @@ pub async fn pull_request_record(
     for c in checks {
         tx.execute(
             CHECKED,
-            &[&run.0, &c.name, &id, &head, &c.passed, &c.detail],
+            &[
+                &run.0,
+                &c.name,
+                &id,
+                &head,
+                &c.passed,
+                &c.detail,
+                &pr.base_tip,
+            ],
         )
         .await?;
     }
     tx.execute(LINKED, &[&run.0, &pull_request_link(id)])
         .await?;
+    tx.execute("INSERT INTO goals.forge_decisions (run_id,head,author,criteria)
+        SELECT $1,$2,'core',jsonb_build_array(repo,base,done_when,needs,proof) FROM goals.tasks WHERE task_id=$3",
+        &[&run.0,&head,&task]).await?;
     if let Check::Unverified(cause) = check
         && checks.iter().all(|c| c.passed)
     {
@@ -181,6 +412,103 @@ pub struct PullRequest {
     pub runs: Vec<RunHead>,
     pub checks: Vec<RunCheck>,
     pub reviews: Vec<Review>,
+    pub merges: Vec<Merge>,
+    pub decisions: Vec<Value>,
+}
+
+/// What the core did with one approved head of a pull request.
+pub struct Merge {
+    pub run: RunId,
+    pub head: String,
+    /// The base's tip the head was checked against.
+    pub base_tip: String,
+    pub outcome: Merged,
+    pub at: i64,
+}
+
+pub enum Merged {
+    /// The base's tip that holds the head.
+    Into(String),
+    Refused(String),
+}
+
+/// An approved head of a pull request that is not merged yet, with the checks of the run that was approved.
+pub struct MergeReady {
+    pub id: Uuid,
+    pub repo: String,
+    pub branch: String,
+    pub base: String,
+    pub head: String,
+    pub run: RunId,
+    pub checks: Vec<RunCheck>,
+    /// The base's tip of the last refusal of this head, if it was refused.
+    pub refused_on: Option<String>,
+    pub prepared: Option<(String, String)>,
+    pub task_repo: String,
+    /// The paths of the task that owns the pull request, which the checks before the merge hold it to.
+    pub paths: Vec<String>,
+}
+
+pub async fn merge_ready(tx: &Transaction<'_>) -> Result<Vec<MergeReady>, StoreError> {
+    let rows = tx.query(MERGE_READY, &[]).await?;
+    let mut ready = Vec::with_capacity(rows.len());
+    for r in rows {
+        let (id, head, run): (Uuid, String, Uuid) = (r.get(0), r.get(4), r.get(5));
+        ready.push(MergeReady {
+            id,
+            repo: r.get(1),
+            branch: r.get(2),
+            base: r.get(3),
+            checks: query_map(tx, RUN_CHECKS, &[&run, &id, &head], check_of).await?,
+            head,
+            run: RunId(run),
+            refused_on: r.get(6),
+            paths: r.get(7),
+            prepared: r.get::<_, Option<String>>(8).zip(r.get(9)),
+            task_repo: r.get(10),
+        });
+    }
+    Ok(ready)
+}
+
+/// Keeps what the core did with `ready`'s head against the base at `base_tip`. A head already merged keeps its merge.
+pub async fn merge_record(
+    tx: &Transaction<'_>,
+    ready: &MergeReady,
+    base_tip: &str,
+    outcome: &Merged,
+) -> Result<(), StoreError> {
+    let (merged, refused) = match outcome {
+        Merged::Into(tip) => (Some(tip.as_str()), None),
+        Merged::Refused(why) => (None, Some(why.as_str())),
+    };
+    tx.execute(
+        MERGE_RECORD,
+        &[
+            &ready.id,
+            &ready.head,
+            &ready.run.0,
+            &base_tip,
+            &merged,
+            &refused,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+fn merge_of(r: &Row) -> Merge {
+    let (merged, refused): (Option<String>, Option<String>) = (r.get(3), r.get(4));
+    Merge {
+        run: RunId(r.get(0)),
+        head: r.get(1),
+        base_tip: r.get(2),
+        outcome: merged.map_or_else(
+            || Merged::Refused(refused.unwrap_or_default()),
+            Merged::Into,
+        ),
+        at: r.get(5),
+    }
 }
 
 /// The commit a run reported as the end of its branch.
@@ -197,6 +525,8 @@ pub struct RunCheck {
     pub passed: bool,
     pub detail: Option<String>,
     pub at: i64,
+    /// The commit the base was at when the check ran; none on a check kept before the Forge recorded it.
+    pub base_tip: Option<String>,
 }
 
 pub enum Reviewer {
@@ -222,6 +552,7 @@ fn check_of(r: &Row) -> RunCheck {
         passed: r.get(3),
         detail: r.get(4),
         at: r.get(5),
+        base_tip: r.get(6),
     }
 }
 
@@ -263,5 +594,11 @@ pub async fn pull_request(
         .await?,
         checks: query_map(tx, CHECKS, &[&id], check_of).await?,
         reviews: query_map(tx, REVIEWS, &[&link], review_of).await?,
+        decisions: query_map(tx, "SELECT (to_jsonb(d) - 'criteria' - 'run_id' - 'decision') ||
+            jsonb_build_object('run',d.run_id,'preview',left(coalesce(d.findings->0->>'reason',''),400))
+            FROM goals.forge_decisions d JOIN goals.runs r USING(run_id)
+            WHERE r.pull_request=$1 AND d.criteria IS NULL ORDER BY decision", &[&link],
+            |r| r.get::<_, Json<Value>>(0).0).await?,
+        merges: query_map(tx, MERGES, &[&id], merge_of).await?,
     }))
 }

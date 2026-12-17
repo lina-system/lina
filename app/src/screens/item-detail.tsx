@@ -1,14 +1,14 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { conversationItems } from "../api/client";
+import { conversationItems, type GoalItem } from "../api/client";
 import { asWritten, wholeTitle } from "../model";
 import { story, type Story } from "../model/story";
 import { href, plainClick } from "../router";
 import { clockAt } from "../time";
 import { useOpen } from "../ui/side-nav";
-import { AgentMark, agentName, Box, useApp } from "../ui/parts";
+import { AgentMark, agentName, Box, Link, useApp } from "../ui/parts";
 import { ItemCard } from "../ui/card";
-import { DETAIL_WORD, SEP, W } from "../words";
+import { DETAIL_WORD, FINISH_WORD, SEP, W } from "../words";
 
 function DetailLink({ id, children }: { id: string; children: ComponentChildren }) {
   const open = useOpen();
@@ -48,15 +48,31 @@ function Decisions({ lines, agent }: { lines: Story["decided"]; agent: string })
   })}</ul>;
 }
 
+/** A done goal's report (lina#109). Its result reads in the head too, so it is set out here only beside an expected line. */
+function Finish({ finish }: { finish: NonNullable<GoalItem["goal"]["finish"]> }) {
+  return <>
+    {finish.expected && finish.result ? <Box title={FINISH_WORD.result} testid="finish-result"><p class="box-text">{finish.result}</p></Box> : null}
+    {(["proven", "not_proven"] as const).map((checked) => finish[checked].length ? (
+      <Box key={checked} title={FINISH_WORD[checked]} testid={`finish-${checked}`}>
+        <ul class="rows">{finish[checked].map(({ task, title, done_when }) => (
+          <li key={task} class="row"><Link href={href({ name: "item", id: task })}><span><span class="wrap-line">{title}</span><span class="sub wrap-line">{done_when}</span></span></Link></li>
+        ))}</ul>
+      </Box>
+    ) : null)}
+  </>;
+}
+
 export function StoryBoxes({ id }: { id: string }) {
   const { model, store, now } = useApp(), item = store.get("item", id);
   if (!item) return null;
   const conv = item.conversation_id ? (store.get("items", conversationItems(item.conversation_id))?.items ?? []) : [];
   const { follows, check, history, decided, ...told } = story(item, [...new Map([...store.listed(), ...conv].map((row) => [row.id, row])).values()]);
-  const why = whyBlocks(told.why, item.kind !== "todo");
+  const why = whyBlocks(told.why, item.kind !== "todo"), goal = item.kind === "goal" ? item.goal : null;
   return (
     <>
       {why ? <Box title={W.why} testid="item-why">{why.map((b, i) => Array.isArray(b) ? <ul key={i} class="box-text box-list">{b.map((l, at) => <li key={at}>{l}</li>)}</ul> : <p key={i} class="box-text">{b}</p>)}</Box> : null}
+      {goal?.expected ? <Box title={W.expectedResult} testid="item-expected"><p class="box-text">{goal.expected}</p></Box> : null}
+      {goal?.finish ? <Finish finish={goal.finish} /> : null}
       {decided.length ? (
         <Box title={W.decided} testid="item-decided">
           <Decisions key={id} lines={decided} agent={item.agent} />

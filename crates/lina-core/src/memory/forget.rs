@@ -15,33 +15,11 @@ const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
         content, has_own_text, prev_msg_uid, prev_msg_count
     FROM memory.forget_order_context($1)";
-const LINE_INFO: &str = "SELECT l.text, coalesce(l.page_slug, ''), coalesce(l.who, ''),
-        EXISTS (
-            SELECT 1 FROM memory.line_sources AS s
-            JOIN memory.forget_message_meta($2) AS m ON m.message_id = s.message_id
-            WHERE s.line_id = l.line_id
-        ) AS from_prev
-    FROM memory.lines AS l
-    WHERE l.line_id = $1 AND l.agent_id IN ('*', public.lina_current_agent())";
 const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     FROM memory.lines AS l
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
-const PAGE_INFO: &str = "SELECT p.slug, p.title, coalesce(p.path, '')
-    FROM memory.pages AS p
-    WHERE p.slug = $1 AND p.agent_id IN ('*', public.lina_current_agent())";
-const SOURCE_INFO: &str = "SELECT s.origin, s.kind
-    FROM memory.sources AS s
-    WHERE s.source_id = $1 AND s.agent_id = public.lina_current_agent()";
-const SPAN_INFO: &str = "SELECT s.origin
-    FROM memory.spans AS p JOIN memory.sources AS s USING (source_id)
-    WHERE p.span_id = $1 AND p.agent_id = public.lina_current_agent()";
-const RULE_INFO: &str = "SELECT coalesce(r.statement, '')
-    FROM memory.standing_rules AS r
-    WHERE r.rule_id = $1 AND (r.agent_id = '*' OR r.agent_id = 'agent:' || public.lina_current_agent())
-    ORDER BY r.version DESC LIMIT 1";
-const MSG_META: &str = "SELECT message_id, conversation_id, turn_seq, content, forgotten FROM memory.forget_message_meta($1)";
 
-const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3)";
+const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_MSG: &str =
     "SELECT outcome, conversation_id, affected_pages FROM memory.forget_message($1, $2, $3)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
@@ -262,7 +240,6 @@ impl TargetRef {
 struct Order {
     message_id: i64,
     uid: String,
-    conversation_id: Uuid,
     turn_state: String,
     speaker: String,
     person_ref: String,
@@ -402,8 +379,15 @@ async fn run_tx(
     validate_order(&order, refs, scope)?;
 
     let explicit = explicit_refs(&order.content);
+    if explicit.is_empty() && refs.len() != 1 {
+        return Err(ForgetError::refuse(
+            "Ask which item the person wants to forget.",
+            true,
+        ));
+    }
+    let mut expected_line = None;
     for target in refs {
-        authorize_target(tx, &order, scope, target, &explicit, refs).await?;
+        expected_line = authorize_target(tx, &order, target, &explicit).await?;
     }
 
     // Record each explicit child before deleting a parent can cascade through it.
@@ -420,7 +404,10 @@ async fn run_tx(
     let person = &order.person_ref;
     for (index, target) in plan {
         let row = match target {
-            TargetRef::Line(id) => tx.query_one(FORGET_LINE, &[id, message, person]).await?,
+            TargetRef::Line(id) => {
+                tx.query_one(FORGET_LINE, &[id, message, person, &expected_line])
+                    .await?
+            }
             TargetRef::Message(uid) => tx.query_one(FORGET_MSG, &[uid, message, person]).await?,
             TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
             TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
@@ -544,7 +531,6 @@ async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetErr
     Ok(Order {
         message_id: row.get(0),
         uid: row.get(1),
-        conversation_id: row.get(2),
         turn_state: row.get(4),
         speaker: row.get(5),
         person_ref: row.get(6),
@@ -574,6 +560,12 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
             false,
         ));
     }
+    if scope == Scope::Item && asks_history(&order.content) {
+        return Err(ForgetError::refuse(
+            "the requested scope does not match",
+            true,
+        ));
+    }
     if scope == Scope::PageAndHistory {
         if !refs.iter().all(|r| matches!(r, TargetRef::Page(_))) {
             return Err(ForgetError::refuse(
@@ -594,11 +586,9 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
 async fn authorize_target(
     tx: &Transaction<'_>,
     order: &Order,
-    scope: Scope,
     target: &TargetRef,
     explicit: &BTreeSet<TargetRef>,
-    all_refs: &[TargetRef],
-) -> Result<(), ForgetError> {
+) -> Result<Option<String>, ForgetError> {
     if let TargetRef::Message(uid) = target
         && uid == &order.uid
     {
@@ -618,195 +608,46 @@ async fn authorize_target(
                 false,
             ));
         }
-        return Ok(());
+        return Ok(None);
     }
 
-    let lower = order.content.to_ascii_lowercase();
-    let deictic = is_deictic(&lower);
+    let lower = order
+        .content
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
     let terms = significant_terms(&lower);
-
-    match target {
-        TargetRef::Message(uid) => {
-            if deictic {
-                if order.prev_msg_count == 1 && order.prev_msg_uid.as_deref() == Some(uid.as_str())
-                {
-                    return Ok(());
-                }
-                return Err(ForgetError::refuse(
-                    "ambiguous target: 'this' only resolves to a single unambiguous message from the immediately preceding turn of the current conversation; ask the person to clarify",
-                    true,
-                ));
-            }
-            if !asks_source(&lower) {
-                return Err(ForgetError::refuse(
-                    "deleting a source message requires explicit designation of the message or source",
-                    false,
-                ));
-            }
-            let Some(meta) = tx.query_opt(MSG_META, &[uid]).await? else {
-                return Ok(());
-            };
-            let msg_conv: Option<Uuid> = meta.get(1);
-            let msg_text: String = meta.get(3);
-            let msg_lower = msg_text.to_ascii_lowercase();
-            let matched = terms
-                .iter()
-                .filter(|t| msg_lower.contains(t.as_str()))
-                .count();
-            if matched == 0 && msg_conv != Some(order.conversation_id) {
-                return Err(ForgetError::refuse(
-                    "the person's message does not unambiguously designate this message; ask the person to clarify",
-                    true,
-                ));
-            }
-            if matched == 0 {
-                return Err(ForgetError::refuse(
-                    "the person's message does not identify which message to delete; ask the person to clarify",
-                    true,
-                ));
-            }
-            Ok(())
+    if is_deictic(&lower) && terms.is_empty() {
+        if let TargetRef::Message(uid) = target
+            && order.prev_msg_count == 1
+            && order.prev_msg_uid.as_ref() == Some(uid)
+        {
+            return Ok(None);
         }
-        TargetRef::Line(id) => {
-            let prev = order.prev_msg_uid.as_deref().unwrap_or("");
-            let Some(row) = tx.query_opt(LINE_INFO, &[id, &prev]).await? else {
-                return Ok(());
-            };
-            let text: String = row.get(0);
-            let from_prev: bool = row.get(3);
-            if deictic {
-                if order.prev_msg_count == 1 && from_prev {
-                    return Ok(());
-                }
-                return Err(ForgetError::refuse(
-                    "ambiguous target: 'this' only resolves to an item from the immediately preceding turn of the current conversation; ask the person to clarify",
-                    true,
-                ));
-            }
-            let line_lower = text.to_ascii_lowercase();
-            let matched: Vec<&String> = terms
-                .iter()
-                .filter(|t| line_lower.contains(t.as_str()))
-                .collect();
-            if matched.is_empty() {
-                return Err(ForgetError::refuse(
-                    "the person's message does not match the proposed memory line; ask the person to clarify",
-                    true,
-                ));
-            }
-            // Check ambiguity against other readable lines matching all the same significant terms.
-            let others = tx.query(CANDIDATE_LINES, &[]).await?;
-            let matching_ids: Vec<i64> = others
-                .iter()
-                .filter_map(|r| {
-                    let cid: i64 = r.get(0);
-                    let ctext = r.get::<_, String>(1).to_ascii_lowercase();
-                    matched
-                        .iter()
-                        .all(|t| ctext.contains(t.as_str()))
-                        .then_some(cid)
-                })
-                .collect();
-            if matching_ids.len() > 1
-                && !matching_ids
-                    .iter()
-                    .all(|cid| all_refs.contains(&TargetRef::Line(*cid)))
-            {
-                return Err(ForgetError::refuse(
-                    "the person's request matches multiple memory lines; ask the person which one to forget",
-                    true,
-                ));
-            }
-            Ok(())
+    } else if let TargetRef::Line(id) = target
+        && !terms.is_empty()
+        && !asks_source(&lower)
+        && !asks_page(&lower)
+    {
+        let lines = tx.query(CANDIDATE_LINES, &[]).await?;
+        let mut matches = lines.iter().filter(|row| {
+            let text = row.get::<_, &str>(1).to_ascii_lowercase();
+            terms.iter().all(|term| {
+                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                    .any(|word| word == term)
+            })
+        });
+        if let Some(row) = matches.next()
+            && row.get::<_, i64>(0) == *id
+            && matches.next().is_none()
+        {
+            return Ok(Some(row.get(1)));
         }
-        TargetRef::Page(slug) => {
-            if !asks_page(&lower) {
-                return Err(ForgetError::refuse(
-                    "deleting a page requires explicitly designating the page",
-                    false,
-                ));
-            }
-            let Some(row) = tx.query_opt(PAGE_INFO, &[slug]).await? else {
-                return Ok(());
-            };
-            let title: String = row.get(1);
-            let path: String = row.get(2);
-            let slug_l = slug.to_ascii_lowercase();
-            let title_l = title.to_ascii_lowercase();
-            let path_l = path.to_ascii_lowercase();
-            let names_page = lower.contains(&slug_l)
-                || (!title_l.is_empty() && lower.contains(&title_l))
-                || (!path_l.is_empty() && lower.contains(&path_l));
-            if !names_page {
-                return Err(ForgetError::refuse(
-                    "the person's message does not name this page; ask the person to clarify",
-                    true,
-                ));
-            }
-            let _ = scope;
-            Ok(())
-        }
-        TargetRef::Source(id) => {
-            if !asks_source(&lower) {
-                return Err(ForgetError::refuse(
-                    "deleting a kept source requires explicit designation",
-                    false,
-                ));
-            }
-            let Some(row) = tx.query_opt(SOURCE_INFO, &[id]).await? else {
-                return Ok(());
-            };
-            let origin: String = row.get(0);
-            let origin_l = origin.to_ascii_lowercase();
-            if terms.iter().any(|t| origin_l.contains(t.as_str())) {
-                Ok(())
-            } else {
-                Err(ForgetError::refuse(
-                    "the person's message does not identify this source; ask the person to clarify",
-                    true,
-                ))
-            }
-        }
-        TargetRef::Span(id) => {
-            if !asks_source(&lower) && !lower.contains("span") && !lower.contains("passage") {
-                return Err(ForgetError::refuse(
-                    "deleting a kept span requires explicit designation",
-                    false,
-                ));
-            }
-            let Some(row) = tx.query_opt(SPAN_INFO, &[id]).await? else {
-                return Ok(());
-            };
-            let origin: String = row.get(0);
-            let origin_l = origin.to_ascii_lowercase();
-            if terms.iter().any(|t| origin_l.contains(t.as_str())) {
-                Ok(())
-            } else {
-                Err(ForgetError::refuse(
-                    "the person's message does not identify this span; ask the person to clarify",
-                    true,
-                ))
-            }
-        }
-        TargetRef::Rule(id) => {
-            let Some(row) = tx.query_opt(RULE_INFO, &[id]).await? else {
-                return Ok(());
-            };
-            let stmt = row.get::<_, String>(0).to_ascii_lowercase();
-            if terms.iter().any(|t| stmt.contains(t.as_str())) {
-                Ok(())
-            } else {
-                Err(ForgetError::refuse(
-                    "the person's message does not identify this rule; ask the person to clarify",
-                    true,
-                ))
-            }
-        }
-        TargetRef::Channel(_) => Err(ForgetError::refuse(
-            "deleting a channel message requires an explicit chan: reference",
-            true,
-        )),
     }
+    Err(ForgetError::refuse(
+        "Ask which item the person wants to forget.",
+        true,
+    ))
 }
 
 fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
@@ -823,7 +664,21 @@ fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
 }
 
 fn has_forget_intent(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let lower = text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    let lower = lower.strip_prefix("please ").unwrap_or(&lower);
+    if lower.contains(['?', '\n', ';'])
+        || lower.split_whitespace().any(|w| {
+            matches!(
+                w,
+                "but" | "except" | "unless" | "if" | "or" | "without" | "instead"
+            )
+        })
+    {
+        return false;
+    }
     let negated = [
         "do not forget",
         "don't forget",
@@ -861,30 +716,39 @@ fn has_forget_intent(text: &str) -> bool {
         "wipe out",
         "get rid of",
     ];
-    if phrases.iter().any(|p| lower.contains(p)) {
-        return true;
-    }
     let verbs = [
         "forget", "delete", "remove", "erase", "purge", "wipe", "scrub", "withdraw", "drop",
         "clear",
     ];
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|w| verbs.contains(&w))
+    let Some(object) = phrases
+        .iter()
+        .chain(&verbs)
+        .find_map(|verb| lower.strip_prefix(verb)?.strip_prefix(' '))
+    else {
+        return false;
+    };
+    if explicit_refs(object).is_empty() {
+        return !object.contains(':') && !object.trim().is_empty();
+    }
+    object.split_whitespace().all(|word| {
+        let token = word.trim_end_matches(',');
+        matches!(
+            token,
+            "and" | "its" | "all" | "history" | "versions" | "from" | "memory"
+        ) || TargetRef::parse(token).is_ok()
+    })
 }
 
 fn asks_history(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
-        "history",
-        "all versions",
-        "every version",
-        "past versions",
-        "prior versions",
-        "from git",
+        " and its history",
+        " and all its history",
+        " and history",
+        " and all versions",
     ]
     .iter()
-    .any(|p| lower.contains(p))
+    .any(|p| lower.trim().trim_end_matches(['.', '!']).ends_with(p))
 }
 
 fn asks_source(lower: &str) -> bool {

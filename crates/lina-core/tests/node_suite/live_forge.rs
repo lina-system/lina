@@ -87,7 +87,7 @@ fn plan(repo: &str) -> Value {
         "kind": "code",
         "repo": repo,
         "base": "main",
-        "brief": "Add a file hello.txt that says hello and commit it. Write proof.txt, and end with RESULT.md that names proof.txt as an artifact and as proof 1.",
+        "brief": "Add hello.txt that says hello and write proof.txt. Commit both files, then end with RESULT.md that names proof.txt as an artifact and as proof 1.",
     }]})
 }
 
@@ -101,6 +101,8 @@ fn gateway(repo: String) -> impl FnMut(&Request) -> Reply + Send + 'static {
                     "purpose": "The album repository greets the reader",
                     "direction": "Add hello.txt to the album repository through a pull request.",
                     "area": AREA,
+                    "how": "work-on",
+                    "what": "code",
                 });
                 call("open", "goal_open", open)
             } else {
@@ -117,9 +119,10 @@ fn gateway(repo: String) -> impl FnMut(&Request) -> Reply + Send + 'static {
                 return text("The file is committed and RESULT.md is written.");
             }
             let work = format!(
-                "printf 'hello\\n' > hello.txt && git add hello.txt && \
+                "printf 'hello\\n' > hello.txt && printf 'hello was added\\n' > proof.txt && \
+                 git add hello.txt proof.txt && \
                  git -c user.name=Worker -c user.email=worker commit -q -m 'Add hello' && \
-                 printf 'hello was added\\n' > proof.txt && printf '{MEMO}' > RESULT.md"
+                 printf '{MEMO}' > RESULT.md"
             );
             call("work", "bash", json!({"command": work}))
         }
@@ -166,7 +169,6 @@ struct Live {
     _scratch: Scratch,
     db: Database,
     forge_dir: PathBuf,
-    clone: PathBuf,
     machine: Uuid,
 }
 
@@ -229,7 +231,6 @@ impl Live {
             _scratch: scratch,
             db,
             forge_dir,
-            clone,
             machine: machine.0,
         }
     }
@@ -453,20 +454,18 @@ async fn one_line_goal_runs_on_the_real_engine_and_ends_as_a_merged_pull_request
         "hello"
     );
     assert_eq!(
-        tip(&live.bare(), "main").unwrap(),
-        before,
-        "nothing merged yet"
+        git(&live.bare(), &["show", &format!("{head}:proof.txt")]),
+        "hello was added"
     );
-
-    git(&live.clone, &["fetch", "--quiet", "origin"]);
-    git(
-        &live.clone,
-        &["checkout", "--quiet", "-B", "main", "origin/main"],
-    );
-    let ahead = format!("origin/{branch}");
-    git(&live.clone, &["merge", "--quiet", "--ff-only", &ahead]);
-    git(&live.clone, &["push", "--quiet", "origin", "main"]);
-    assert_eq!(tip(&live.bare(), "main").as_deref(), Some(head.as_str()));
+    // The core merges the approved head itself; nothing in this test writes to the Forge.
+    let merged = until("the core never merged the pull request", async || {
+        let pull = live.get(&link).await;
+        pull["merges"][0]["merged"].as_str().map(str::to_owned)
+    })
+    .await;
+    assert_eq!(tip(&live.bare(), "main").as_deref(), Some(merged.as_str()));
+    let parents = git(&live.bare(), &["rev-list", "--parents", "-n", "1", &merged]);
+    assert_eq!(parents, format!("{merged} {before} {head}"));
     assert_eq!(git(&live.bare(), &["show", "main:hello.txt"]), "hello");
     let held = live.get("/forge/repos/album/branches").await;
     let tips: Vec<(&str, &str)> = held["branches"]
@@ -475,7 +474,7 @@ async fn one_line_goal_runs_on_the_real_engine_and_ends_as_a_merged_pull_request
         .iter()
         .map(|b| (b["name"].as_str().unwrap(), b["head"].as_str().unwrap()))
         .collect();
-    assert!(tips.contains(&("main", head.as_str())), "{held}");
+    assert!(tips.contains(&("main", merged.as_str())), "{held}");
 
     until("the goal never ended", async || {
         (state_of(&live.store, "goals").await == "done").then_some(())

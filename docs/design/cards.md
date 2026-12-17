@@ -14,6 +14,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   - Completed card: green check with a struck-through title.
   - Report: document mark; the whole row opens the report view.
 - Tasks render as rows inside their goal's detail card (not separate chat cards) with three states and no numeric estimate: not started, running, passed.
+- A goal's detail shows its expected line under why. The detail of a done goal is also its [finish report](../core/goals.md#held-judgements-and-linked-goals): the result beside the expected line, the tasks the core proved apart from those the goal's agent accepted, each with its done condition, and the decisions with who made each. A decision on a question the person has not been shown stays closed there. In the chat the goal keeps its card's one status line.
 - The status line shows the `next`, `now`, or `result` line; owner to-dos may also show the due day and keeper agent.
 - A completed card displays its artifact name as a strip under a divider; tapping the strip opens the artifact.
 
@@ -21,18 +22,22 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 - **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one ends, and its wait starts then. An open question stays the newest item in the chat.
 - **Status line.** Shows the goal title with the agent's avatar, or the agent's name when the question has no goal. `"k of n"` appears beside it when two or more questions wait for the same goal.
-- **Options.** Rendered as tap tiles (with images when options carry images). The recommended option appears first in the filled style.
+- **Options.** Render choices as tap tiles, with images when supplied. Put a supported recommendation first in the filled style on an ordinary question. A judgement preselects nothing: every option is plain, and the reason gives the premise and the cost of getting it wrong. The [recommendation policy](../core/goals.md#outgoing-notifications-and-pacing) also excludes approvals, identity checks, handoffs, and checks of an uncertain send. The current notification writer and validator do not enforce all four cases.
 - **An approval in words.** The core turns an approval into words in one place (`crates/lina-core/src/permissions/words.rs`,
   lina#323): what is done (`비밀 정보 공유`), what it is done to (the item's own title, else the command), and what the owner
-  judges by (the vault, the addresses, how long a link lasts, the host). It sends them with the to-do (`approval.words`) and
+  judges by (the vault, the addresses, how long a link lasts, the host). It sends them in the approval record (`approval.words`) and
   with an approval in the chat's history. The list of what waits on the owner, the item detail, the glasses and the push
   all show the same line (`words.text`); the chat's card lays the same parts out as title, line and status. No client
-  keeps a table of rule codes.
-- **Push.** A push for an approval has that line as its title, shown as written. A push for a question has the question
-  as its title and its recommended option under it (`추천 · 90일`), so it can be judged from the lock screen.
+  keeps a table of rule codes. Use the masked target list for a page history request, even when it has a short title.
+  Include the scope and the checks the core repeats before execution.
+- **Deadline to answer.** When the core supplies `approval.data.valid_until` in Unix seconds, the open card shows the
+  remaining time. At the deadline the app disables approval and the core refuses an approval from any view with HTTP 409.
+  A request without this field has no countdown. A shared link's `expires_in` governs the link.
+- **Push design.** Use the approval line as the title for an approval and the question as the title for a question. Only an ordinary question with a recommendation shows it below the title (`추천 · 90일`).
+- **Uncertain delivery.** The current [outcome question](../core/goals.md#outward-acts-goalsacts) offers `it was done` and `do it again` with neither recommended. [Issue 177](https://github.com/lina-system/lina/issues/177) calls for actions that establish what happened. A retry request alone does not establish delivery or authorize another send.
 - **Deterministic completion rules:**
-  - Owner to-dos complete by tapping the checkbox, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner.
-  - Clarification questions (`clarify`) complete by tapping an option tile, by a chat message sent as a reply to the card, or by a message whose whole text is one of its options by label or number (the card has no inline text field). Any other chat message ends the question's wait: it goes ahead on its recommendation, and the agent reads the message knowing that.
+  - Owner to-dos complete by tapping the checkbox, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner. An ordinary message or an evidence line can update the context without checking off the item.
+  - Clarification questions (`clarify`) complete by tapping an option tile, by a chat message sent as a reply to the card, or by a message whose whole text is a label or number unique to that card among open cards (the card has no inline text field). Any other chat message ends the question's wait: it goes ahead on its recommendation, and the agent reads the message knowing that.
   - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval.
 - **One approval, one call.** When the person taps **Approve**, the core saves the answer, the conversation, a digest of the tool name and arguments, and the card summary together. The approval survives a restart and expires 24 hours after the answer. The core checks the current rules on every retry. The approval covers only the same call and summary in that conversation.
   The core records the retry and spends the approval in one transaction before execution. A later turn can reuse the ID of the matching approval card. The core keeps the card and records the retry separately. If the ID belongs to an executed call or the transaction fails, the retry stays blocked and the approval remains available. Once the transaction commits, another attempt needs a new approval even if the core stops before the call finishes.
@@ -43,23 +48,25 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   | Direct billed spending | none today |
   | Delivery to other people or public channels | `mail_send`, `secret_upload`, `secret_share`, `data_send` (content of this machine sent to an address: a file, or what the shell puts in the data), `package_publish` (`npm publish` and its kind, `cargo publish`, `twine upload`, `gem push`, `docker push`), `remote_copy` (`scp` or `rsync` to another machine) |
   | Acts a backup cannot undo | `git_force_push`, `git_remote_delete`, `repo_delete`, `cloud_delete` (`aws`, `gcloud`, `gsutil`, `az` or `doctl` deleting), `secret_delete`, `sql_drop`, `sql_truncate`, `sql_delete`, `format_filesystem`, `block_device` |
-- **Bulk recommendation.** While two or more non-approval questions with recommendations remain, an `"all the rest as recommended"` control appears under the options and settles each remaining recommended question into its own answered line. Cards without a recommendation and approval-floor cards stay open.
-- **Nobody answers.** Every question outside the approval floor and the matching of people's accounts carries a recommendation, and goes ahead on it when nobody answers: in a chat after five minutes from when its card is shown (`LINA_QUESTION_WAIT_SECS`) or at the next message that does not answer it; in a goal's session at once. The card then stays a question: under its title a short label says what was taken and that it was by default (`기본값 · 아침`), and its options stay tappable, the recommended one filled (lina#709). The to-do read says so in `todo.went_ahead`. A goal's question that went ahead is not counted among what waits on the person and is not pushed (lina#787); its card in the chat, and the question on the glasses, stay answerable. A different option tapped later is taken as a correction, and the card then folds to the person's choice. Approval-floor cards and account matching wait for the person. The rule table is in [docs/core/goals.md](../core/goals.md#questions-nobody-answers).
+- **Bulk recommendation.** While two or more ordinary questions eligible for the shortcut have recommendations, an `"all the rest as recommended"` control appears under the options and settles each eligible question into its own answered line. A judgement is the exception: its card never offers the control, and the control on another card never settles it. Approvals and cards without a recommendation also stay open.
+- **Nobody answers.** For an ordinary question with a recommendation, the default can take effect without an answer in a chat after five minutes (`LINA_QUESTION_WAIT_SECS`) or on the next unrelated message, whichever comes first. The timer starts when the card appears. A goal session proceeds at once. A default records no choice by the user. The [workflow](../WORKFLOWS.md) treats an explicit hold on the work separately from this timer. The card then stays a question: under its title a short label says what was taken and that it was by default (`기본값 · 아침`), and its options stay tappable, the recommended one filled (lina#709). The to-do read says so in `todo.went_ahead`. A goal's question that went ahead is not counted among what waits on the person and is not pushed (lina#787); its card in the chat, and the question on the glasses, stay answerable. A different option tapped later is taken as a correction, and the card then folds to the person's choice. Judgements, approval-floor cards, account matching, and [held decisions without a default](../core/goals.md#held-judgements-and-linked-goals) wait for the person. The rule table is in [docs/core/goals.md](../core/goals.md#questions-nobody-answers).
+
+In the [proposed opportunity workflow](../core/goals.md#preparing-an-opportunity), the comparison is optional. Displaying it creates no question, personal checkbox, or approval.
 
 ## Kind label
 
-The core attaches the classified request kind's label only where the agent commits ([ARCHITECTURE.md](../ARCHITECTURE.md#client-core-ux-contract)). The client shows it as received.
+The core attaches the composed kind label only where the agent commits ([ARCHITECTURE.md](../ARCHITECTURE.md#client-core-ux-contract)). The client shows it as received.
 
 - **Place.** At the agent's left edge, directly above the item it belongs to: the reply, the goal card, or the approval-floor card.
-- **Shape.** A small pill on one line: the action phrase in short secondary text, on a sunken background with a thin border. It looks the same for every kind, with no icon or color of its own.
-- **No picker.** The label is display only. Nothing on it opens a menu or changes the kind.
+- **Shape.** A small pill on one line: the action phrase in short secondary text, on a sunken background with a thin border. It looks the same for every label, with no icon or color of its own.
+- **No picker.** The label is display only. Nothing on it opens a menu or changes the selection.
 - **Turns with a label:**
   - "Fix the login bounce": the agent starts work, and `Work on code` sits above its reply.
-  - "Move the old backups to the NAS": the agent opens a goal, and `Run operations` sits above the goal card.
-  - "Send the draft to the landlord": the agent shows an approval-floor card, and `Write a draft` sits above the card.
-  - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Tidy up` sits above its reply.
+  - "Move the old backups to the NAS": the agent opens a goal, and `Proceed with operations` sits above the goal card.
+  - "Send the draft to the landlord": the agent shows an approval-floor card, and `Proceed with a draft` sits above the card.
+  - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Organize` sits above its reply.
 - **Turns without a label:** a plain answer ("What time is the build?"), an explanation, a catch-up, or a discussion.
-- **Phrases.** The list of kinds and their phrases is in [lina#522](https://github.com/lina-system/lina/issues/522).
+- **Phrases.** The methods, targets, and label pieces are in [`library/workflows/index.yaml`](../../library/workflows/index.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
 
 ## Examples
 

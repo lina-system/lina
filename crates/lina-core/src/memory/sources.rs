@@ -115,6 +115,50 @@ pub(crate) async fn web_excerpts(
     Ok(excerpts)
 }
 
+/// The caller resolves the message by UID in this transaction. A repeated read keeps the first message's ID.
+pub(crate) async fn keep_with_id(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    message: &tokio_postgres::Row,
+    original: &Original,
+) -> Result<Option<i64>, StoreError> {
+    if message.try_get::<_, Option<uuid::Uuid>>("turn_id")? != Some(turn.id)
+        || message.try_get::<_, &str>("agent_id")? != turn.agent.as_str()
+        || message.try_get::<_, uuid::Uuid>("conversation_id")? != turn.conversation
+        || !message.try_get::<_, bool>("live")?
+    {
+        return Ok(None);
+    }
+    let message_id: i64 = message.try_get("message_id")?;
+    let repeated = keep(tx, turn, message_id, original).await?;
+    let (digest, bytes) = match &original.held {
+        Held::Whole(text) => (
+            format!("{:x}", Sha256::digest(text.as_bytes())),
+            text.len() as i64,
+        ),
+        Held::Reference { sha256, bytes } => (sha256.clone(), *bytes as i64),
+    };
+    let sql = "SELECT source_id FROM memory.sources
+        WHERE turn_id = $1 AND kind = $2 AND sha256 = $3 AND md5(origin) = md5($4)
+          AND origin = $4 AND bytes = $5 AND (message_id = $6 OR source_id = $7)
+          AND memory.source_is_live(source_id)";
+    Ok(tx
+        .query_opt(
+            sql,
+            &[
+                &turn.id,
+                &original.kind.as_str(),
+                &digest,
+                &original.origin,
+                &bytes,
+                &message_id,
+                &repeated,
+            ],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub async fn keep(
     transaction: &Transaction<'_>,
     turn: &Turn,

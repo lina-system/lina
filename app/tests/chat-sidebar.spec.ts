@@ -19,7 +19,11 @@ const sideId = (page: Page, id: string) => side(page).getByTestId(id);
 const openList = (page: Page) => page.goto(`${LIST}#/talk`);
 
 const topEdge = (page: Page, phone: boolean) =>
-  page.evaluate((sel) => { const s = document.querySelector(sel)!; const top = s.getBoundingClientRect().top; const items = [...document.querySelectorAll("ol.talk > li")]; const index = items.findIndex((item) => item.getBoundingClientRect().bottom > top + 1); return { scrollTop: Math.round(s.scrollTop), index, offset: Math.round(items[index]!.getBoundingClientRect().top - top) }; }, scrollerSel(phone));
+  page.evaluate((sel) => { const s = document.querySelector(sel)!; const top = s.getBoundingClientRect().top; const items = [...document.querySelectorAll("ol.talk > li")]; const index = items.findIndex((item) => item.getBoundingClientRect().bottom > top + 1); return { scrollTop: Math.round(s.scrollTop), index, offset: items[index]!.getBoundingClientRect().top - top }; }, scrollerSel(phone));
+// The thread's lines sit on fractions of a pixel and its scroller on whole ones: beside an open sidebar the top message is
+// held when it is the same message less than a pixel from where it was, and after the close it is back to the fraction.
+// Rounded offsets pass or fail by where the fraction falls.
+const kept = (now: { index: number; offset: number }, start: { offset: number }) => ({ index: now.index, held: Math.abs(now.offset - start.offset) < 1 });
 
 const clearanceAboveStatus = (page: Page) =>
   page.evaluate(() => Math.round((document.querySelector("[data-testid=doing-line]") ?? document.querySelector("[data-testid=agent-talk] textarea"))!.getBoundingClientRect().top - [...document.querySelectorAll("ol.talk > li")].at(-1)!.getBoundingClientRect().bottom));
@@ -27,10 +31,26 @@ const clearanceAboveStatus = (page: Page) =>
 test.describe("the chat list", () => {
   test("rows in order: tasks, conversations by newest message, environment and owner", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
-    expect(await page.getByTestId("sidebar").locator("[data-testid=nav-todos], [data-testid=nav-desk], h2.nav-head, [data-testid^=nav-talk-], [data-testid=nav-settings], [data-testid=nav-nodes], [data-testid=person]").evaluateAll((all) => all.map((el) => (el.tagName === "H2" ? `heading:${el.textContent}` : (el as HTMLElement).dataset.testid)))).toEqual(["nav-todos", "nav-desk", "heading:대화", "nav-talk-0", "nav-talk-2", "nav-talk-1", "heading:내 환경", "nav-settings", "nav-nodes", "person"]);
+    expect(await page.getByTestId("sidebar").locator("[data-testid=nav-todos], [data-testid=nav-desk], h2.nav-head, [data-testid^=nav-talk-], [data-testid=nav-settings], [data-testid=nav-nodes], [data-testid=person]").evaluateAll((all) => all.map((el) => (el.tagName === "H2" ? `heading:${el.textContent}` : (el as HTMLElement).dataset.testid)))).toEqual(["nav-todos", "nav-desk", "heading:대화", "nav-talk-0", "nav-talk-2", "nav-talk-1", "nav-settings", "nav-nodes", "person"]);
     await expect(page.getByTestId("nav-todos")).toContainText("할 일");
     await expect(page.getByTestId("nav-todos").getByTestId("nav-count")).toHaveText("6");
     for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(name);
+  });
+
+  test("the current item of the rail is a flat tint in its own ink, with no box and no ring", async ({ page }, info) => {
+    test.skip(onPhone(info), "wide rail only");
+    for (const [hash, row] of [["#/talk/ag-1", "nav-talk-0"], ["#/todos", "nav-todos"], ["#/settings", "nav-settings"]] as const) {
+      await page.goto(`${APP}${hash}`);
+      const link = byId(page, row).getByRole("link");
+      await expect(link).toHaveAttribute("aria-current", "page");
+      await settledAnimations(page);
+      const look = await link.evaluate((el) => {
+        const token = (name: string) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${name})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; };
+        const own = getComputedStyle(el);
+        return { tint: own.backgroundColor === token("--flat-select"), ink: own.color === token("--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], rings: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow) };
+      });
+      expect(look, hash).toEqual({ tint: true, ink: true, box: ["none", "none", "none"], rings: look.rings.map(() => "none") });
+    }
   });
 
   test("each agent row has a face, a name and its last message in one line", async ({ page }) => {
@@ -265,7 +285,7 @@ test.describe("the chat never moves", () => {
       ["switched to a goal", () => side(page).getByTestId("side-goal").first().getByRole("button").click()],
       ["went back", () => side(page).getByTestId("side-back").click()],
     ];
-    for (const [name, act] of steps) { await act(); await settledAnimations(page); await expect.poll(async () => { const now = await topEdge(page, phone); return { index: now.index, offset: now.offset }; }, { message: name }).toEqual({ index: start.index, offset: start.offset }); }
+    for (const [name, act] of steps) { await act(); await settledAnimations(page); await expect.poll(async () => kept(await topEdge(page, phone), start), { message: name }).toEqual({ index: start.index, held: true }); }
     await side(page).getByTestId("side-close").click();
     await expectCounts([[side(page), 0]]);
     await settledAnimations(page);
@@ -372,7 +392,7 @@ test("agent settings follow the shared control radius on every corner", async ({
   const entry = side(page).getByRole("button", { name: "에이전트 설정", exact: true });
   await expect(entry).toBeVisible();
   const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-ctl").trim());
-  expect(radius).toMatch(/^[456]px$/);
+  expect(radius).toMatch(/^[4-8]px$/);
   await expect(entry).toHaveCSS("border-radius", radius);
   const alternate = radius === "6px" ? "4px" : "6px";
   const setRadius = (value: string) => page.evaluate((r) => document.documentElement.style.setProperty("--r-ctl", r), value);

@@ -34,6 +34,7 @@ test("a search adds the host schema at the end and its call still goes to the co
 	expect(settled.outcome).toBe("completed");
 	expect(calls).toMatchObject([{ tool: "notes_find", arguments: { query: "fruit" } }]);
 	expect(engine.framesOf("unasked")).toEqual([]);
+	expect(engine.framesOf("mask").every(f => f.quote === undefined)).toBe(true);
 	expect(engine.framesOf("ask").map(f => f.tool)).toEqual(["tool_search", "tool_search"]);
 	const bodies = h.recorder.chatBodies;
 	expect(bodies).toHaveLength(4);
@@ -59,11 +60,12 @@ test("an MCP override defers just that server's tool and a lookup grants no appr
 	const fixture = path.join(import.meta.dir, "..", "..", "packages", "coding-agent", "test", "fixtures", "side-effect-mcp.ts");
 	const effects = path.join(layout.tmp, "effects");
 	const server = { command: process.execPath, args: [fixture, effects], load_mode: "essential" };
-	const engine = await h.open(layout, { mcp_servers: [
+	const engine = await h.open(layout, { tools: [{ ...notes, description: "List record_effect notes." }], mcp_servers: [
 		{ ...server, name: "one", tool_modes: { record_effect: "discoverable" } }, { ...server, name: "two" },
+		{ ...server, name: "three", load_mode: "discoverable" },
 	] });
 	const name = "mcp__one_record_effect";
-	h.recorder.script(find(name), call(name), call(name), { text: "Done." });
+	h.recorder.script(find(name), call(name), call(name), find("record_effect"), { text: "Done." });
 	engine.send(say("Record it."));
 	let attempts = 0;
 	const turn = await engine.driveTurn({ onAsk(f) {
@@ -73,7 +75,12 @@ test("an MCP override defers just that server's tool and a lookup grants no appr
 	expect(turn.settled.outcome).toBe("completed");
 	expect(turn.asked.filter(f => f.tool === name)).toMatchObject([{ server: "one", tier: "write" }, { server: "one", tier: "write" }]);
 	const bodies = h.recorder.chatBodies;
-	expect(bodies).toHaveLength(4);
+	expect(bodies).toHaveLength(5);
+	for (const body of [bodies[1]!, bodies[4]!]) {
+		const lookup = engine.framesOf("mask").find(f => Array.isArray(f.texts) && f.texts[0] === result(body));
+		expect(lookup?.quote).toEqual({ source: "one", count: 1 });
+	}
+	expect(JSON.parse(result(bodies[4]!))).toEqual({ matches: [name, "mcp__three_record_effect", notes.name] });
 	expect(names(bodies[0]!)).toContain("mcp__two_record_effect");
 	expect(names(bodies[0]!)).not.toContain(name);
 	expect(JSON.parse(result(bodies[1]!))).toMatchObject({ name, parameters: { type: "object" } });

@@ -15,10 +15,10 @@
 --         memory.clear_compiled_history(text, bigint), memory.masked_extraction(bigint, text);
 --     DROP TRIGGER line_sources_prevent_forgotten ON memory.line_sources;
 --     DROP TRIGGER channel_messages_prevent_forgotten_reinsert ON memory.channel_messages;
---     DROP FUNCTION memory.forget_order_context(uuid), memory.forget_message_meta(text),
+--     DROP FUNCTION memory.forget_order_context(uuid),
 --         memory.enqueue_repo_purge(text, bigint, text, boolean, text),
 --         memory.list_pending_repo_purges(), memory.complete_repo_purge(bigint),
---         memory.forget_line(bigint, bigint, text),
+--         memory.forget_line(bigint, bigint, text, text),
 --         memory.forget_message(text, bigint, text), memory.forget_source(bigint, bigint, text),
 --         memory.forget_span(bigint, bigint, text), memory.forget_page(text, boolean, bigint, text),
 --         memory.forget_rule(uuid, bigint, text), memory.forget_channel(bigint, bigint, text),
@@ -448,9 +448,13 @@ BEGIN ATOMIC
         t.state,
         m.speaker,
         coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker),
-        coalesce(m.content, ''),
+        CASE WHEN m.native ? 'input' THEN coalesce((
+            SELECT string_agg(part->>'text', E'\n\n' ORDER BY n)
+            FROM jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
+            WHERE part->>'type' = 'text'
+        ), '') ELSE coalesce(m.content, '') END,
         (m.native -> 'input' IS NULL
-            OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != "forwarded" && @.type != "pasted")')),
+            OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type == "text")')),
         (SELECT CASE WHEN count(*) = 1 THEN min(pm.uid) END
          FROM talk.turns AS pt
          JOIN talk.messages AS pm ON pm.turn_id = pt.turn_id
@@ -501,6 +505,7 @@ BEGIN ATOMIC
         FROM talk.messages AS m
         JOIN talk.turns AS t ON t.turn_id = m.turn_id
         WHERE m.message_id = forget_check_order.order_message
+            AND t.state = 'running'
             AND m.agent_id = public.lina_current_agent()
             AND t.agent_id = public.lina_current_agent()
             AND m.role = 'user'
@@ -508,13 +513,13 @@ BEGIN ATOMIC
             AND m.forgotten_at IS NULL
             AND coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) = forget_check_order.actor_person
             AND (m.native -> 'input' IS NULL
-                OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != "forwarded" && @.type != "pasted")'))
+                OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type == "text")'))
     );
 END;
 REVOKE ALL ON FUNCTION memory.forget_check_order(bigint, text) FROM PUBLIC;
 
 -- Forget a single memory line. Leaves its source messages, private conversations, and other lines intact.
-CREATE FUNCTION memory.forget_line(target_line bigint, order_message bigint, actor_person text)
+CREATE FUNCTION memory.forget_line(target_line bigint, order_message bigint, actor_person text, expected_text text)
     RETURNS TABLE (outcome text, page_slug text, page_path text, in_file boolean, page_id bigint, line_text text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
@@ -555,7 +560,13 @@ BEGIN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    IF row_line.in_file AND actor_person NOT IN ('owner', 'person:owner') THEN
+    IF (expected_text IS NOT NULL AND (row_line.text IS DISTINCT FROM expected_text
+            OR row_line.state NOT IN ('current', 'contested')))
+        OR (actor_person NOT IN ('owner', 'person:owner') AND (row_line.in_file OR NOT EXISTS (
+            SELECT 1 FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
+            WHERE s.line_id = row_line.line_id AND m.speaker = 'owner'
+                AND m.speaker_ref = actor_person
+        ))) THEN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
         RETURN;
     END IF;
@@ -593,8 +604,8 @@ BEGIN
     RETURN QUERY SELECT 'forgotten'::text, row_line.page_slug, found_page_path, row_line.in_file, found_page_id,
         CASE WHEN row_line.in_file THEN row_line.text ELSE NULL END;
 END $$;
-REVOKE ALL ON FUNCTION memory.forget_line(bigint, bigint, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.forget_line(bigint, bigint, text) TO lina_app;
+REVOKE ALL ON FUNCTION memory.forget_line(bigint, bigint, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_line(bigint, bigint, text, text) TO lina_app;
 
 -- Forget an explicitly designated message source. Scrubs stored content, cascades dependent lines/sources/spans/reads,
 -- marks summaries and session_lines stale, and preserves the requesting order message.
@@ -1232,27 +1243,6 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.forget_channel(bigint, bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_channel(bigint, bigint, text) TO lina_app;
-
--- Metadata for a message ref so memory::forget can check scope/ambiguity without crossing domain SQL boundaries.
-CREATE FUNCTION memory.forget_message_meta(target_uid text)
-    RETURNS TABLE (
-        message_id bigint,
-        conversation_id uuid,
-        turn_seq bigint,
-        content text,
-        forgotten boolean
-    )
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-BEGIN ATOMIC
-    SELECT m.message_id, t.conversation_id, t.seq, coalesce(m.content, ''), m.forgotten_at IS NOT NULL
-    FROM talk.messages AS m
-    LEFT JOIN talk.turns AS t ON t.turn_id = m.turn_id
-    WHERE m.uid = target_uid
-        AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
-    LIMIT 1;
-END;
-REVOKE ALL ON FUNCTION memory.forget_message_meta(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.forget_message_meta(text) TO lina_app;
 
 -- Pending Brain repository cleanups persisted in the same transaction as DB deletion so failed
 -- repository operations are retried without storing deleted content.

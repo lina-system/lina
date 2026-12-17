@@ -590,7 +590,7 @@ FREEZE = {
 
 @pytest.mark.parametrize("files,labels,needed", FREEZE.values(), ids=FREEZE.keys())
 def test_freeze_status(files, labels, needed):
-    status = gate.freeze_status(files, labels, owner_labels=labels)
+    status = gate.freeze_status(files, labels, owner_labels=labels, recorded=labels)
     assert status.state == ("failure" if needed else "success")
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
     if needed:
@@ -626,7 +626,12 @@ def _label_event(event: str, label: str, actor: str) -> dict[str, Any]:
     return {"event": event, "label": {"name": label}, "actor": {"login": actor}}
 
 
-# events on the pull request, then whether the freeze passes. The pull request carries the label.
+def _record(pr, label, event_id, comment_id):
+    return {"id": comment_id, "user": {"login": "owner"},
+            "created_at": "2026-01-01T00:00:01Z", "updated_at": "2026-01-01T00:00:01Z",
+            "body": f"Owner approval recorded for {REPO}#{pr} at {HEAD} ({label}, event {event_id})."}
+
+
 # The judged label's events, as (event, actor), then whether the freeze passes. The pull request
 # changes both frozen documents and carries both labels; the owner set the other label first.
 FREEZE_ACTOR = {
@@ -646,9 +651,12 @@ DOCUMENTS = {"architecture": ("architecture-approved", "manifesto-approved"),
 @pytest.mark.parametrize("judged,other", DOCUMENTS.values(), ids=DOCUMENTS.keys())
 @pytest.mark.parametrize("history,state", FREEZE_ACTOR.values(), ids=FREEZE_ACTOR.keys())
 def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch, judged, other, history, state):
-    """The freeze labels pass on the dev-red-approved rule: the latest labeled event's actor is an admin."""
+    """A record still needs a current label applied by an administrator."""
     events = [_label_event("labeled", other, "owner"),
               *({"event": event, "label": {"name": judged}, "actor": actor and {"login": actor}} for event, actor in history)]
+    for i, event in enumerate(events, 1):
+        event.update(id=i, created_at="2026-01-01T00:00:00Z")
+    comments = [_record(760, other, 1, 21), _record(760, judged, len(events), 22)]
     pull = {"number": 760, "state": "open", "merged": False,
             "head": {"sha": HEAD, "ref": "docs/760-architecture"}, "labels": [{"name": judged}, {"name": other}],
             "html_url": "https://github.com/lina-system/lina/pull/760"}
@@ -661,6 +669,8 @@ def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch
             return json.dumps(pull)
         if path.startswith(f"repos/{REPO}/pulls/760/files"):
             return json.dumps(_file("docs/ARCHITECTURE.md")) + "\n" + json.dumps(_file("docs/MANIFESTO.md"))
+        if path.startswith(f"repos/{REPO}/issues/760/comments"):
+            return "\n".join(json.dumps(c) for c in comments)
         if path.startswith(f"repos/{REPO}/issues/760/events"):
             return "\n".join(json.dumps(event) for event in events)
         if path.startswith(f"repos/{REPO}/collaborators/"):
@@ -1025,3 +1035,106 @@ def test_a_failed_shared_read_says_ghs_error_and_judges_none(monkeypatch, capsys
     assert "API rate limit exceeded (HTTP 403)" in out.err
     assert "judged none" in out.out
     assert posted == []
+
+
+@pytest.mark.parametrize("label,other", DOCUMENTS.values(), ids=DOCUMENTS.keys())
+def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other):
+    """The administrator who opened the PR can record the owner's decision for this revision."""
+    pull = {"number": 7, "user": {"login": "owner"}, "state": "open", "head": {"sha": HEAD, "ref": "docs/7-text"},
+            "labels": [{"name": label}], "changed_files": 1}
+    when = "2026-01-01T00:00:00Z"
+    events = [dict(_label_event("labeled", label, "owner"), id=10, created_at=when)]
+    files = [_file("docs/" + label.split("-")[0].upper() + ".ko.md")]
+    comment = {"id": 20, "user": {"login": "owner"}, "body": ""}
+    comments = [comment]
+
+    queued = "b" * 40
+    parents = [{"sha": OLD}, {"sha": HEAD}]
+    blobs = {HEAD: "a" * 40, queued: "a" * 40}
+
+    def get(path):
+        if path.endswith(f"/git/commits/{queued}"):
+            return {"parents": parents}
+        if "/git/trees/" in path:
+            sha = path.split("/trees/")[1].split("?")[0]
+            return {"truncated": False, "tree": [{"path": files[0]["filename"], "mode": "100644", "sha": blobs[sha]}]}
+        if path.endswith("/pulls/7"):
+            return pull
+        assert path.endswith("/collaborators/owner/permission")
+        return {"permission": "admin"}
+
+    def listing(path):
+        return {"pulls/7/files": files, "issues/7/events": events, "issues/7/comments": comments,
+                "pulls/7/comments": [], "pulls/7/reviews": []}[path.split("?", 1)[0].removeprefix(f"repos/{REPO}/")]
+
+    monkeypatch.setattr(gate, "gh_json", get)
+    monkeypatch.setattr(gate, "_gh_list", listing)
+    monkeypatch.setattr(gate, "_head_check_runs", lambda *_: [])
+    details = {"closingIssuesReferences": {"nodes": []}, "mergeQueueEntry": {"headCommit": {"oid": queued}}}
+    monkeypatch.setattr(gate, "_gh_graphql", lambda *_a, **_k: {"pullRequest": details})
+    dev = ({"conclusion": "success", "head_sha": OLD}, frozenset())
+
+    def verdict(queue_sha=""):
+        _, statuses, _ = gate.judge(REPO, 7, dev, queue_sha)
+        return statuses[gate.FREEZE_CONTEXT].state
+
+    assert verdict() == "failure"
+    comment.update(_record(7, label, 10, 20))
+    receipt = comment["body"]
+    for replacement in (receipt.replace("#7", "#8"), receipt.replace(label, other), receipt.replace(HEAD, OLD),
+                        receipt.replace(REPO, "example/project"), "Approved"):
+        comment["body"] = replacement
+        assert verdict() == "failure"
+    comment["body"] = receipt
+    comment["user"] = {"login": "maintainer"}
+    assert verdict() == "failure"
+    comment["user"] = {"login": "owner"}
+    comment["updated_at"] = "2026-01-02T00:00:00Z"
+    assert verdict() == "failure"
+    comment["updated_at"] = comment["created_at"]
+    events[0]["created_at"] = "2026-01-01T00:00:02Z"
+    assert verdict() == "failure"
+    events[0]["created_at"] = when
+    assert verdict() == "success"
+    assert verdict(queued) == "success"
+    blobs[queued] = "c" * 40
+    assert verdict(queued) == "failure"
+    blobs[queued] = blobs[HEAD]
+    parents[1]["sha"] = OLD
+    assert verdict(queued) == "failure"
+    parents[1]["sha"] = HEAD
+    pull["head"]["sha"] = OLD
+    assert verdict() == "failure"
+    pull["head"]["sha"] = HEAD
+    comment["body"] = receipt
+    comments.clear()
+    assert verdict() == "failure"
+    comments.append({**comment, "id": None})
+    assert verdict() == "failure"
+    comments[:] = [comment]
+    assert verdict() == "success"
+    files.append(_file("docs/" + other.split("-")[0].upper() + ".md"))
+    pull["changed_files"] = 2
+    pull["labels"].append({"name": other})
+    events.append(dict(_label_event("labeled", other, "owner"), id=11, created_at=when))
+    assert verdict() == "failure"
+    files.pop()
+    pull["changed_files"] = 1
+    pull["labels"] = []
+    events.append(dict(_label_event("unlabeled", label, "owner"), id=12))
+    assert verdict() == "failure"
+    pull["html_url"] = "https://example.org/pull/7"
+    posted = []
+    monkeypatch.setattr(gate, "latest_dev_run", lambda _: dev)
+    monkeypatch.setattr(gate, "_latest_posted", lambda *_: {})
+    monkeypatch.setattr(gate, "post_status", lambda repo, sha, context, status, url: posted.append((sha, context, status.state)))
+    assert gate.main(["--repo", REPO, "--pr", "7"]) == 0
+    for sha in (HEAD, queued):
+        assert (sha, gate.FREEZE_CONTEXT, "failure") in posted
+    pull["labels"] = [{"name": label}]
+    events.append(dict(_label_event("labeled", label, "owner"), id=13, created_at=when))
+    assert verdict() == "failure"
+    comments.append(_record(7, label, 13, 22))
+    assert verdict() == "success"
+    pull["changed_files"] = 2
+    assert verdict() == "failure"

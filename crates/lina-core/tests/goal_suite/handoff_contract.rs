@@ -5,6 +5,209 @@ use crate::common::*;
 
 const BRIEF: &str = "Collect five chair vendors with their prices.";
 
+async fn submit_table(runner: &Runner, given: &Given, bytes: &'static [u8]) -> Value {
+    use goals::check::{Observation, parse_condition, summarize};
+    runner.upload(given, "review.json", bytes).await;
+    let end = runner.req(reqwest::Method::POST, &format!("/runs/{}/end", given.run.0));
+    let report = json!({"claim": given.claim, "cause":"exit", "exit_code":0, "checks":true,
+        "result":"result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\nproof 1: review.json\n"});
+    let check: Value = end
+        .json(&report)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let condition = parse_condition(check["spec"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let observation = summarize(
+        &condition,
+        &Observation::File {
+            path: "review.json",
+            bytes,
+        },
+    );
+    json!({"check_id":check["check_id"],"fingerprint":check["fingerprint"],"head":check["head"],"observation":observation})
+}
+
+async fn observe_table(runner: &Runner, given: &Given, answer: Value) {
+    let req = runner.req(
+        reqwest::Method::POST,
+        &format!("/runs/{}/check", given.run.0),
+    );
+    assert_eq!(
+        req.json(&answer).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn only_the_current_checked_table_applies_the_exclusion() {
+    const OLD: &[u8] = br#"{"rows":["oak","pine"]}"#;
+    const NEW: &[u8] = br#"{"rows":["oak"]}"#;
+    let (db, s) = store("review_exclusion").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let spec = |rows: Value| {
+        json!({"file":{"path":"review.json","json":{"field":"rows","value":rows}}}).to_string()
+    };
+    let mut table = new_task("Review", other());
+    table.tool = Some("lina-engine".into());
+    table.done_when = spec(json!(["oak", "pine"]));
+    let mut independent = new_task("Prices", other());
+    independent.tool = table.tool.clone();
+    independent.done_when = r#"{"nonempty_files":["prices.csv"]}"#.into();
+    let (goal, _, ids) = open_goal(
+        &s,
+        "alpha",
+        "Review woods",
+        "Review and price woods",
+        &[table, independent],
+    )
+    .await;
+    let change = "Exclude pine from the review.";
+    let mut correction = add(&spec(json!(["oak"])), file_proof());
+    correction["add"][0]["purpose"] = json!("Review");
+    let command = r#"printf '%s' '{"rows":["oak","pine"]}' | sed 's/,"pine"//' > review.json
+printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\nproof 1: review.json\n' > RESULT.md"#;
+    correction["add"][0]["brief"] = json!(format!("{change}\n{command}"));
+    correction["add"][0]["replaces"] = json!(1);
+    correction["drop"] = json!([{"task":1,"why":change}]);
+    correction["decided"] = json!([{"by":"person","said":change,"tier":2}]);
+    // Revising the plan twice still implements the same owner instruction.
+    let mut revision = correction.clone();
+    revision["add"][0]["replaces"] = json!(3);
+    revision["drop"][0]["task"] = json!(3);
+    let m = Magpie::keyed(
+        crate::goal_resend_worker::key,
+        vec![
+            ("worker", call("bash", json!({"command":command}))),
+            ("worker", text("Reviewed.")),
+            ("goal", call("plan", correction)),
+            ("goal", call("plan", revision)),
+            ("goal", text("Review revised.")),
+            ("goal", text("Retry the review.")),
+            ("goal", text("Ready.")),
+            ("goal", text("Ready.")),
+        ],
+    );
+    let core = driver(&db, &m);
+    let runner = Runner::engine(&core, &token);
+    let (a, b) = (runner.take().await, runner.take().await);
+    let (old, prices) = if a.task == ids[0] { (a, b) } else { (b, a) };
+    let late = submit_table(&runner, &old, OLD).await;
+    talk_item(&core, goal.0, change).await;
+    let outcome = async || {
+        let lines = history(&core, "/agents/alpha/talk").await;
+        lines
+            .iter()
+            .find(|m| m["to_goal"] == true && m["text"] == change)
+            .unwrap_or_else(|| panic!("{lines:?}"))["outcome"]
+            .clone()
+    };
+    let saved = outcome().await;
+    assert_eq!(saved["saved"]["decided"], 1, "{saved}");
+    assert_eq!(saved["saved"]["dropped"], json!([1, 3]));
+    assert_eq!(saved["delivery"], "read");
+    runner.upload(&prices, "prices.csv", b"oak,10").await;
+    runner
+        .exit(
+            &prices,
+            "result: done\nstands: Prices.\nnext: Deliver.\nartifacts: prices.csv\n",
+        )
+        .await;
+    let wrong = runner.take().await;
+    assert!(wrong.brief.contains(change));
+    observe_table(&runner, &wrong, submit_table(&runner, &wrong, OLD).await).await;
+    wait_runs(&s, wrong.task, 2).await;
+    assert_eq!(runs(&s, wrong.task).await[0].state, "rejected");
+    observe_table(&runner, &old, late).await;
+    until("old check pending", async || {
+        runs(&s, old.task).await[0].state != "checking"
+    })
+    .await;
+    assert_eq!(outcome().await["delivery"], "read");
+    assert_eq!(goal_state(&s, goal).await, "open");
+
+    // Only the obsolete and rejected uploads were scripted. The real node executes
+    // the corrected brief and must upload and check the same bytes.
+    let scratch = crate::lina_node::Scratch::new("review-correction");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(
+        std::fs::canonicalize(crate::server::engine()).unwrap(),
+        bin.join("lina-engine"),
+    )
+    .unwrap();
+    let node = scratch.0.join("node");
+    let _worker = crate::lina_node::Runner::start(&node, &core, &token, 1, &bin, &[]);
+    until("review not proven", async || {
+        runs(&s, wrong.task).await[1].state == "proven"
+    })
+    .await;
+    let right = runs(&s, wrong.task).await[1].id;
+    assert!(
+        m.requests()
+            .iter()
+            .any(|req| crate::goal_resend_worker::key(req) == "worker"
+                && joined(req).contains(change))
+    );
+    let file = node.join(format!("tasks/{}/work/review.json", wrong.task.0));
+    assert_eq!(std::fs::read(file).unwrap(), NEW);
+    let applied = outcome().await;
+    assert_eq!(applied["delivery"], "applied", "{applied}");
+    assert_eq!(
+        applied["proof_ref"],
+        json!({"run":right.0,"file":"review.json","sha256":sha256_hex(NEW)})
+    );
+    assert_eq!(runs(&s, prices.task).await[0].state, "proven");
+
+    // The same revision may have been saved by a later wake citing the original
+    // message. Change only its saving turn, leaving the instruction and proof intact.
+    talk_item(&core, goal.0, "What is the status?").await;
+    let later: Uuid = sq1(
+        &s,
+        "alpha",
+        "SELECT turn_id FROM talk.messages WHERE speaker='owner' ORDER BY message_id DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    exec(
+        &s,
+        "UPDATE goals.tasks SET added_turn=$1 WHERE task_id=$2",
+        &[&later, &wrong.task.0],
+    )
+    .await;
+    assert_eq!(outcome().await["proof_ref"], applied["proof_ref"]);
+}
+
+#[tokio::test]
+async fn a_passing_observation_cannot_certify_a_different_upload() {
+    let (db, s) = store("review_mismatch").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let mut table = new_task("Review", other());
+    table.done_when =
+        r#"{"file":{"path":"review.json","json":{"field":"rows","value":["oak"]}}}"#.into();
+    open_goal(&s, "alpha", "Review woods", "Exclude pine", &[table]).await;
+    let m = keyed(vec![]);
+    let core = driver(&db, &m);
+    let runner = Runner::new(&core, &token);
+    let given = runner.take().await;
+    let mut mismatch = submit_table(&runner, &given, br#"{"rows":["oak","pine"]}"#).await;
+    // The node saw the corrected working copy, but uploaded the previous file.
+    mismatch["observation"] =
+        json!({"kind":"file","sha256":sha256_hex(br#"{"rows":["oak"]}"#),"json_matches":true});
+    observe_table(&runner, &given, mismatch).await;
+    until("check pending", async || {
+        runs(&s, given.task).await[0].state != "checking"
+    })
+    .await;
+    let attempts = runs(&s, given.task).await;
+    assert_eq!(attempts[0].state, "rejected");
+    assert!(attempts[0].cause.contains("review.json"));
+}
+
 fn add(done_when: &str, extra: Value) -> Value {
     let mut task = json!({"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": done_when, "kind": "other", "brief": BRIEF});
     for (key, value) in extra.as_object().unwrap() {
@@ -14,6 +217,124 @@ fn add(done_when: &str, extra: Value) -> Value {
 }
 fn file_proof() -> Value {
     json!({"proof": [{"kind": "file", "what": "the vendor list"}]})
+}
+
+#[tokio::test]
+async fn handoff_dropping_the_report_does_not_let_the_table_prove_it() {
+    let (_db, s) = store("contract_uncovered").await;
+    let (goal, _) = reviewed_goal(&s, "Vendor table").await;
+    let mut report = new_task("Price report", other());
+    report.proof.push(Proof {
+        kind: ProofKind::File,
+        what: "report.md".into(),
+    });
+    shared(&s, async |tx| {
+        let ids = goals::plan_change(tx, goal, &[report], &[]).await?;
+        goals::plan_change(tx, goal, &[], &[(ids[0], "Change worker")]).await?;
+        assert!(!goals::goal_done(tx, goal, Some("Ready"), &[], &[]).await?);
+        assert_eq!(
+            goals::goal_done_by_person(tx, goal).await?,
+            goals::Marked::Done
+        );
+        Ok(())
+    })
+    .await;
+    let line: String = q1(
+        &s,
+        "SELECT line FROM goals.goals WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert!(line.contains("Price report"), "{line}");
+}
+
+#[tokio::test]
+async fn handoff_correction_keeps_the_table_but_delivers_only_the_new_report() {
+    let (db, s) = store("contract_revision").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let tasks = ["table.csv", "old.md"].map(|name| {
+        let mut t = new_task(name, other());
+        t.tool = Some("lina-engine".into());
+        t.done_when = json!({"nonempty_files":[name]}).to_string();
+        t.proof.push(Proof {
+            kind: ProofKind::File,
+            what: name.into(),
+        });
+        t
+    });
+    let (goal, _, _) = open_goal(&s, "alpha", "Check prices", "Correct the report", &tasks).await;
+    let mut correction = add(r#"{"nonempty_files":["new.md"]}"#, file_proof());
+    correction["add"][0]["replaces"] = json!(2);
+    correction["add"][0]["purpose"] = json!("old.md");
+    let m = keyed(vec![
+        ("goal", call("plan", correction)),
+        ("goal", text("The report needs a correction.")),
+        ("goal", done("The table and corrected report are ready.")),
+        ("goal", text("Delivered.")),
+        ("app", text("Delivered.")),
+    ]);
+    let core = driver(&db, &m);
+    let runner = Runner::engine(&core, &token);
+    for _ in 0..3 {
+        let given = runner.take().await;
+        let n: i32 = q1(
+            &s,
+            "SELECT n FROM goals.tasks WHERE task_id=$1",
+            &[&given.task.0],
+        )
+        .await;
+        if n == 3 {
+            assert_eq!(goal_state(&s, goal).await, "open");
+        }
+        let name = ["table.csv", "old.md", "new.md"][n as usize - 1];
+        runner.upload(&given, name, b"prices").await;
+        runner.exit(&given,&format!("result: done\nstands: Prices.\nnext: Deliver.\nartifacts: {name}\nproof 1: {name}\n")).await;
+    }
+    until("corrected goal did not close", async || {
+        goal_state(&s, goal).await == "done"
+    })
+    .await;
+    let finish = item(&core, goal.0).await;
+    let current = finish["goal"]["finish"]["proven"].as_array().unwrap();
+    assert_eq!(current.iter().map(|t| &t["n"]).collect::<Vec<_>>(), [1, 3]);
+}
+
+#[tokio::test]
+async fn handoff_selects_the_kit_by_kind_and_refuses_a_procedure_or_impossible_test() {
+    let mut valid = add("Compare prices", file_proof());
+    valid["add"][0]["kind"] = json!("research");
+    let mut invalid = add(r#"{"nonempty_files":["list.csv"]}"#, file_proof());
+    invalid["add"][0]["proof"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"test","what":"price tests"}));
+    let mut procedure = add("Compare prices", file_proof());
+    procedure["add"][0]["skills"] = json!(["technical-writing"]);
+    let replies = vec![
+        ("goal", call_id("bad_test", "plan", invalid)),
+        ("goal", call_id("procedure", "plan", procedure)),
+        ("goal", call_id("research", "plan", valid)),
+        ("goal", text("Planned.")),
+    ];
+    let (db, s) = store("contract_kind").await;
+    open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let home = temp_dir("contract_kind");
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills");
+    std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
+    let m = keyed(replies);
+    let _core = driver_home(&db, &m, &home);
+    wait_asked(&m, "goal", 4).await;
+    let turns = asked(&m, "goal");
+    let error = tool_result(&turns[1], "bad_test");
+    assert!(error.to_string().contains("proof 2"), "{error}");
+    assert!(tool_result(&turns[2], "procedure")["error"].is_string());
+    assert_eq!(tool_result(&turns[3], "research")["tasks"][0]["n"], 1);
+    let task = TaskId(q1(&s, "SELECT task_id FROM goals.tasks", &[]).await);
+    let brief = shared(&s, async |tx| {
+        Ok(goals::handoff::Handoff::of(tx, task).await?.brief())
+    })
+    .await;
+    assert!(brief.starts_with("Kind of work: research\n"), "{brief}");
 }
 async fn planning(
     name: &str,

@@ -30,7 +30,9 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
     await settledAnimations(frame);
     const box = (await frame.boundingBox())!, { width, height } = page.viewportSize()!;
     if (form === "panel") {
-      expect(Math.abs(box.x + box.width - width), `${kind} ends at ${box.x + box.width} of ${width}`).toBeLessThanOrEqual(1);
+      // The panel reaches the right edge of the frame the content sits in: the window's edge less the mat left round it.
+      const edge = width - (await page.locator(".split").evaluate((el) => parseFloat(getComputedStyle(el).paddingRight)));
+      expect(Math.abs(box.x + box.width - edge), `${kind} ends at ${box.x + box.width} of ${edge}`).toBeLessThanOrEqual(1);
       expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
     } else {
       expect(Math.abs(box.y + box.height - height), `${kind} ends at ${box.y + box.height} of ${height}`).toBeLessThanOrEqual(1);

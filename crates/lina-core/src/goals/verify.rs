@@ -19,7 +19,6 @@ use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
 use crate::store::{Store, StoreError};
 
 const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
-        t.proof @> '[{\"kind\":\"test\"}]'::jsonb AS needs_test,
         r.head, coalesce(r.head ~ $2, false) AS pushed,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
@@ -318,8 +317,26 @@ pub async fn one(
                     &evidence,
                 )
             };
+            // The worker can change a file between upload and observation. A check of a
+            // private file is valid, but must never certify different bytes under its name.
+            let found = if found == Found::Proven
+                && let Evidence::Ready(check::Reading::File { sha256, .. }) = &evidence
+                && let Ok(Some(Condition::File { path, .. })) = check::parse_condition(spec)
+                && let Some(file) = goals::artifact(tx, run, &path).await?
+                && !file
+                    .sha256
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+                    .eq_ignore_ascii_case(sha256)
+            {
+                Found::Rejected(format!("the uploaded {path} differs from the checked file"))
+            } else {
+                found
+            };
+            // Every proof the task names must be in the result, whatever kind: a passing file check alone
+            // does not close a task that also asked for a source or a picture.
             let found = if matches!(found, Found::Proven)
-                && r.get::<_, bool>("needs_test")
                 && let Some(why) = goals::proof_missing(tx, run).await?.first()
             {
                 Found::Unverified(format!("{}: {why}", end.cause))

@@ -137,7 +137,7 @@ pub fn failed() -> Reply {
 pub fn gopen(title: &str, purpose: &str, dir: &str) -> Reply {
     call(
         "goal_open",
-        json!({"title": title, "purpose": purpose, "direction": dir}),
+        json!({"title": title, "purpose": purpose, "direction": dir, "how": "proceed"}),
     )
 }
 pub fn gset(state: &str, why: &str) -> Reply {
@@ -606,6 +606,28 @@ pub fn driver_home(db: &Database, m: &Magpie, home: &Path) -> Core {
     let env = [("LINA_HOME", home.to_str().unwrap())];
     Core::launch(db, m, &env, GOAL_DRIVER_ON)
 }
+pub async fn claim_started(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    lease: Duration,
+) -> Result<Option<Claimed>, StoreError> {
+    let claimed = goals::run_claim(tx, machine, tools, &[], lease).await?;
+    if let Some(c) = &claimed {
+        let setup = goals::runtime::setup(
+            c.tool.as_deref(),
+            c.repo.as_deref(),
+            c.base.as_deref(),
+            c.branch.as_deref(),
+            None,
+        );
+        let runtime = json!({"node":lina_core::VERSION,"setup":setup});
+        let changed=tx.execute("UPDATE goals.runs SET started_runtime=coalesce(started_runtime,$3), start_accepted=true WHERE run_id=$1 AND claim=$2",&[&c.run.0,&c.claim.0,&runtime]).await?;
+        assert_eq!(changed, 1);
+    }
+    Ok(claimed)
+}
+
 pub async fn end_run(s: &Store, run: RunId, claim: Claim, result: Option<&str>) -> bool {
     let e = End {
         cause: "exit",
@@ -748,16 +770,15 @@ impl Runner {
             tools,
         }
     }
-    fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.client
             .request(m, format!("{}{path}", self.base))
             .bearer_auth(&self.token)
     }
     pub async fn poll(&self) -> Option<Given> {
         let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": node_facts()});
-        let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
-        assert_eq!(r.status(), StatusCode::OK);
-        let run = &r.json::<Value>().await.unwrap()["run"];
+        let poll = self.req(reqwest::Method::POST, "/poll");
+        let run = &crate::runner::poll_and_start(poll, body).await["run"];
         let id = |k: &str| run[k].as_str().unwrap().parse::<Uuid>().unwrap();
         (!run.is_null()).then(|| Given {
             run: RunId(id("run")),

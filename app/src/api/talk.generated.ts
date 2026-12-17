@@ -133,6 +133,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description With message_id, stop the pending reply opened by that user message and its current queue. A stale, empty or unknown target does nothing. Omitting message_id stops all turns for the agent. */
         post: operations["stopAgentTalk"];
         delete?: never;
         options?: never;
@@ -169,6 +170,26 @@ export interface paths {
         get: operations["listNotices"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notices/{id}/mail-recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        /** @description Only a registered owner device can request a retry of this notice's held mail read. The attempt expires after five minutes. */
+        get: operations["mailRecoveryQuestion"];
+        put?: never;
+        /** @description The same owner device may confirm one read. A failed read leaves the account on hold. */
+        post: operations["retryHeldMailRead"];
         delete?: never;
         options?: never;
         head?: never;
@@ -248,6 +269,8 @@ export interface components {
         AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
+            /** @description Opening message ID to stop while waiting for one answer after a model limit resets. Absent when no wait can be cancelled. */
+            awaiting_reset?: string;
             messages: {
                 answers?: string;
                 /** @enum {string} */
@@ -375,9 +398,20 @@ export interface components {
                 /** @enum {string} */
                 state: "queued" | "running" | "complete" | "failed" | "interrupted";
             }[];
+            /**
+             * @description Applied requires a completed turn and current checked output matching the stored file. A saved decision alone counts as read.
+             * @enum {string}
+             */
+            delivery?: "queued" | "delivered" | "read" | "stopped" | "superseded" | "applied";
             /** Format: uuid */
             goal: string;
-            /** @description The tasks among those added whose newest run was proven or accepted and keeps files, with the names of those files. */
+            proof_ref?: {
+                file: string;
+                /** Format: uuid */
+                run: string;
+                sha256: string;
+            };
+            /** @description The tasks among those added still current whose newest run was proven or accepted and keeps files, with the names of those files. */
             results: {
                 files: string[];
                 n: number;
@@ -660,6 +694,8 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            /** @description For a goal message, send the agent ID selected with the goal in the URL. Keep both values on every retry. A new message returns 409 goal_unavailable without posting if the goal is no longer open or belongs to another agent. A repeat of an ID already accepted for this agent and goal returns duplicate even after the goal closes or moves. If omitted, the server can check the destination only from its first lookup for this request. Omit for ordinary chat and to-do replies. */
+            expected_agent?: string;
             goal_source?: components["schemas"]["GoalSourceSelection"];
             /**
              * Format: uuid
@@ -993,7 +1029,10 @@ export interface operations {
     };
     stopAgentTalk: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Opening talk.started message_id or the first running user message id in history. */
+                message_id?: string;
+            };
             header?: never;
             path: {
                 agent: string;
@@ -1089,6 +1128,73 @@ export interface operations {
             };
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    mailRecoveryQuestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        attempt: string;
+                        question: string;
+                    };
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    retryHeldMailRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    attempt: string;
+                    /** @enum {boolean} */
+                    retry: true;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        recovered: true;
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

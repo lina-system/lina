@@ -122,6 +122,7 @@ impl View {
             choices,
             recommend: None,
             judgement: false,
+            reason: String::new(),
             secret,
             act: None,
         })

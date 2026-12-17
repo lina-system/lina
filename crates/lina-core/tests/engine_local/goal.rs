@@ -45,6 +45,7 @@ struct Fixture {
 async fn fixture(name: &str) -> Fixture {
     let stand_in = StandIn::new("engine-goal", name);
     skill_md(&stand_in.home, "tidy", "tidy-notes", "Tidies the notes.");
+    skill_md(&stand_in.home, "swarm", "swarm-notes", "Reviews notes.");
     let database = support::database(&format!("engine_goal_{name}"));
     alpha(&database);
     let owner = owner_client(&database).await;
@@ -148,6 +149,41 @@ fn arguments(tool: &str) -> Value {
 }
 
 #[tokio::test]
+async fn a_missing_reading_is_reported_without_stopping_the_next_goal() {
+    let f = fixture("missing_reading").await;
+    let missing: Uuid = scalar(
+        &f.owner,
+        "WITH first AS (
+            INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'First goal') RETURNING conversation_id
+         ) INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, created_at)
+         SELECT gen_random_uuid(), 'alpha', conversation_id, 'First', 'Check', now() - interval '1 day'
+         FROM first RETURNING goal_id",
+        &[],
+    )
+    .await;
+    f.owner
+        .batch_execute(&format!(
+            "ALTER VIEW goals.goal_stand RENAME TO all_readings;
+             CREATE VIEW goals.goal_stand WITH (security_invoker = true) AS
+             SELECT * FROM goals.all_readings WHERE goal_id <> '{missing}';
+             GRANT SELECT ON goals.goal_stand TO lina_app"
+        ))
+        .await
+        .unwrap();
+    let core = f.core(GOAL_DRIVER_ON);
+    core.logged(&format!("goal {missing} has no reading")).await;
+    assert_eq!(f.ended(1).await[0].1, "complete");
+    let skipped: i64 = scalar(
+        &f.owner,
+        "SELECT count(*) FROM talk.turns JOIN goals.goals USING (conversation_id) WHERE goal_id = $1",
+        &[&missing],
+    )
+    .await;
+    assert_eq!(skipped, 0);
+}
+
+#[tokio::test]
 async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_without_lines() {
     let f = fixture("wake").await;
     f.stand_in.next(&[
@@ -177,7 +213,8 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
     assert_eq!(says[0]["text"], digest.as_str());
     for say in &says[..2] {
         let notes = say["notes"].as_str().unwrap();
-        assert!(notes.contains("- tidy: Tidies the notes."), "{notes}");
+        assert!(notes.contains("- swarm: Reviews notes."), "{notes}");
+        assert!(!notes.contains("- tidy:"), "{notes}");
         assert!(!notes.contains("Goal: Find chair vendors"), "{notes}");
     }
     let mut offered = f.stand_in.tools();
@@ -213,7 +250,12 @@ async fn a_goal_turn_hears_the_library_names_a_task_may_carry_and_plan_takes_no_
         p["add"][0]["skills"] = json!([name]);
         json!({"type": "tool_call", "id": format!("p-{name}"), "call": format!("p-{name}"), "tool": "plan", "arguments": p})
     };
-    f.stand_in.next(&[plan("tidy-notes"), plan("tidy")]);
+    f.stand_in.next(&[
+        plan("tidy-notes"),
+        plan("tidy"),
+        plan("swarm-notes"),
+        plan("swarm"),
+    ]);
     let _core = f.core(GOAL_DRIVER_ON);
     f.ended(1).await;
 
@@ -221,10 +263,13 @@ async fn a_goal_turn_hears_the_library_names_a_task_may_carry_and_plan_takes_no_
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(notes.contains("\n- tidy: Tidies the notes."), "{notes}");
+    assert!(notes.contains("\n- swarm: Reviews notes."), "{notes}");
+    assert!(!notes.contains("\n- tidy:"), "{notes}");
     assert!(notes.contains("a task in plan may carry"), "{notes}");
     assert_eq!(f.stand_in.answer("p-tidy-notes")["is_error"], true);
-    assert_eq!(f.stand_in.answer("p-tidy")["is_error"], false);
+    assert_eq!(f.stand_in.answer("p-tidy")["is_error"], true);
+    assert_eq!(f.stand_in.answer("p-swarm-notes")["is_error"], true);
+    assert_eq!(f.stand_in.answer("p-swarm")["is_error"], false);
 }
 
 #[tokio::test]

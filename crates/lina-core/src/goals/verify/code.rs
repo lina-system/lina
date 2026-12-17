@@ -3,6 +3,8 @@ use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::{CodeRun, End};
 
 pub(in crate::goals) const FULL_HEAD: &str = "^([0-9a-f]{40}|[0-9a-f]{64})$";
+pub(crate) const INCOMPLETE_CHECKOUT: &str =
+    "could not verify a clean task folder at the pushed commit";
 const CHECK_TIMEOUT_SECS: i64 = 5 * 60;
 
 pub(in crate::goals) fn expired(waited: i64) -> Option<Found> {
@@ -15,6 +17,7 @@ fn exit_failure(cause: &str, exit_code: Option<i32>) -> Option<Found> {
         return Some(failure);
     }
     match (cause, exit_code) {
+        (INCOMPLETE_CHECKOUT, _) => Some(Found::Rejected(cause.to_owned())),
         ("exit", Some(0)) => None,
         ("exit", Some(code)) => Some(Found::Rejected(format!(
             "exit: the run exited with code {code}"

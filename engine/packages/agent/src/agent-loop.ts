@@ -1350,7 +1350,16 @@ async function runLoopBody(
 			stream,
 			messages.filter(message => !undelivered.has(message)),
 		);
-		const aborted = await emitAbortedAssistantMessage(null, false, new Set(), currentContext, config, stream, signal);
+		const aborted = await emitAbortedAssistantMessage(
+			null,
+			false,
+			new Set(),
+			currentContext,
+			config,
+			stream,
+			signal,
+			"beforeModel",
+		);
 		newMessages.push(aborted);
 		await emitTurnEnd(stream, currentContext, aborted, [], config, signal, { willContinue: false });
 		endAgentStream(stream, newMessages, telemetry, stepCounter.count);
@@ -2463,6 +2472,7 @@ async function streamAssistantResponse(
 					config,
 					stream,
 					requestSignal,
+					"streaming",
 				);
 				await finishChat(aborted);
 				return aborted;
@@ -2995,6 +3005,7 @@ async function emitAbortedAssistantMessage(
 	config: AgentLoopConfig,
 	stream: EventStream<AgentEvent, AgentMessage[]>,
 	requestSignal: AbortSignal | undefined,
+	phase: "beforeModel" | "streaming",
 ): Promise<AssistantMessage> {
 	const model = config.getModel?.() ?? config.model;
 	const errorMessage = abortReasonText(requestSignal);
@@ -3040,7 +3051,11 @@ async function emitAbortedAssistantMessage(
 		context.messages.push(abortedMessage);
 		stream.push({ type: "message_start", message: snapshotAssistantMessage(abortedMessage) });
 	}
-	stream.push({ type: "message_end", message: snapshotAssistantMessage(abortedMessage) });
+	stream.push({
+		type: "message_end",
+		message: snapshotAssistantMessage(abortedMessage),
+		abortedBeforeModel: phase === "beforeModel",
+	});
 	return abortedMessage;
 }
 

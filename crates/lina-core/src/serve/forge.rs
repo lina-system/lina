@@ -1,23 +1,127 @@
-//! Reads of the forge's pull requests and branches (lina#649). Both only read: the core opens a pull request by
-//! itself when a code run ends (`crate::forge::pulls`), and never from a caller's request.
+//! Forge reads and owner decisions. Only the core moves the target (`crate::forge::pulls`).
 
 use std::sync::Arc;
 
+use super::gate::Device;
 use axum::Json;
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::routing::get;
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::desk::{desk_repo, forge, refused};
+use super::desk::{desk_repo, forge, hex_commit, refused};
 use super::{AppState, JsonRes, Refusal};
-use crate::goals::{self, PullRequest, Review, Reviewer, RunCheck, RunHead};
+use crate::goals::{self, Merge, Merged, PullRequest, Review, Reviewer, RunCheck, RunHead};
 
 pub(super) fn routes() -> Router<Arc<super::App>> {
     Router::new()
         .route("/forge/pulls/{id}", get(pull_request))
+        .route("/forge/pulls/{id}/decision", post(decision))
         .route("/forge/repos/{repo}/branches", get(branches))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Finding {
+    priority: String,
+    location: String,
+    reason: String,
+    resolved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Submission {
+    Review {
+        run: Uuid,
+        head: String,
+        approved: bool,
+        findings: Vec<Finding>,
+    },
+    Documents {
+        run: Uuid,
+        head: String,
+        base_tip: String,
+        paths: Vec<String>,
+    },
+    Cancel {
+        run: Uuid,
+        head: String,
+        cancel: bool,
+    },
+}
+
+async fn decision(
+    State(app): AppState,
+    Path(id): Path<String>,
+    device: Device,
+    body: Bytes,
+) -> JsonRes {
+    let id = Uuid::parse_str(&id).map_err(|_| unknown_pull_request())?;
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_decision",
+            "expected a review, document authorization or cancellation",
+        )
+    };
+    let Json(input) = Json::<Submission>::from_bytes(&body).map_err(|_| invalid())?;
+    let (run, head, action) = match input {
+        Submission::Review {
+            run,
+            head,
+            approved,
+            findings,
+        } => {
+            if findings.iter().any(|f| {
+                !matches!(f.priority.as_str(), "P0" | "P1" | "P2" | "P3")
+                    || f.location.trim().is_empty()
+                    || f.reason.trim().is_empty()
+            }) {
+                return Err(invalid());
+            }
+            let blocked = findings
+                .iter()
+                .any(|f| !f.resolved && matches!(f.priority.as_str(), "P0" | "P1"));
+            (
+                run,
+                head,
+                goals::ForgeDecision::Review {
+                    approved: approved && !blocked,
+                    findings: json!(findings),
+                },
+            )
+        }
+        Submission::Documents {
+            run,
+            head,
+            base_tip,
+            paths,
+        } => (
+            run,
+            head,
+            goals::ForgeDecision::Documents {
+                base_tip: hex_commit(Some(base_tip))?,
+                paths,
+            },
+        ),
+        Submission::Cancel {
+            run,
+            head,
+            cancel: true,
+        } => (run, head, goals::ForgeDecision::Cancel),
+        Submission::Cancel { cancel: false, .. } => return Err(invalid()),
+    };
+    let author = device.owner_identity();
+    if !app
+        .shared(async |tx| goals::decide(tx, id, goals::RunId(run), &head, &author, action).await)
+        .await?
+    {
+        return Err(unknown_pull_request());
+    }
+    Ok(Json(json!({"recorded":true})))
 }
 
 fn unknown_pull_request() -> Refusal {
@@ -32,7 +136,15 @@ fn run_json(r: &RunHead) -> Value {
 }
 
 fn check_json(c: &RunCheck) -> Value {
-    json!({"run": c.run.0, "name": c.name, "head": c.head, "passed": c.passed, "detail": c.detail, "at": c.at})
+    json!({"run": c.run.0, "name": c.name, "head": c.head, "base_tip": c.base_tip, "passed": c.passed, "detail": c.detail, "at": c.at})
+}
+
+fn merge_json(m: &Merge) -> Value {
+    let (merged, refused) = match &m.outcome {
+        Merged::Into(tip) => (Some(tip), None),
+        Merged::Refused(why) => (None, Some(why)),
+    };
+    json!({"run": m.run.0, "head": m.head, "base_tip": m.base_tip, "merged": merged, "refused": refused, "at": m.at})
 }
 
 fn review_json(r: &Review) -> Value {
@@ -50,6 +162,8 @@ fn pull_request_json(p: &PullRequest) -> Value {
         "runs": p.runs.iter().map(run_json).collect::<Vec<_>>(),
         "checks": p.checks.iter().map(check_json).collect::<Vec<_>>(),
         "reviews": p.reviews.iter().map(review_json).collect::<Vec<_>>(),
+        "decisions": p.decisions,
+        "merges": p.merges.iter().map(merge_json).collect::<Vec<_>>(),
     })
 }
 

@@ -9,22 +9,22 @@ import { useWorkSearch, WorkResults } from "./work-search";
 import { href, linkClick, navigate, type Route } from "../router";
 import { containsText } from "../text-match";
 import { dateClock } from "../time";
-import { DoneIcon, GearIcon, NodeIcon, ReportIcon, SearchIcon } from "../ui/icons";
+import { BrandIcon, DoneIcon, FolderIcon, NodeIcon, SearchIcon, SlidersIcon } from "../ui/icons";
 import { InstallLabel } from "../ui/install-label";
-import { AgentMark, CountPair, Disclosure, PersonFace, useApp, useDismiss } from "../ui/parts";
+import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
 import { navOrder } from "../ui/canon/nav-order";
 import { useSideNav } from "../ui/side-nav";
 import { APP_VERSION } from "../version";
 import { SEP, W } from "../words";
-import { Bell } from "./bell";
+import { GoalMenu } from "./goal-list";
+import { ProfileMenu } from "./profile-menu";
 import { clearPreviews, hasMessage, TalkNameLine, TalkPreview } from "./talk";
 
 export function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
-  const { wide } = useApp();
   return (
     <li class={`nav-row${current ? " is-current" : ""}`} data-testid={testid}>
-      <a href={href(to)} onClick={linkClick} aria-current={current ? "page" : undefined} aria-label={name ?? (count ? `${label} ${count}` : label)}>
-        {icon ? <span class="nav-icon">{icon}</span> : null}{children ?? <span class="nav-label one-line">{label}</span>}<CountPair count={count ?? 0} countId="nav-count" />{wide ? null : <Disclosure />}
+      <a href={href(to)} title={name ?? label} onClick={linkClick} aria-current={current ? "page" : undefined} aria-label={name ?? (count ? `${label} ${count}` : label)}>
+        {icon ? <span class="nav-icon">{icon}</span> : null}{children ?? <span class="nav-label one-line">{label}</span>}<CountPair count={count ?? 0} countId="nav-count" />
       </a>
     </li>
   );
@@ -128,18 +128,20 @@ export function AppSidebar({ current }: { current?: Route }) {
   const menu = navOrder("m4");
   const links = {
     todo: <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />,
-    desk: <NavRow to={{ name: "desk" }} icon={<ReportIcon />} label={W.desk} current={is("desk")} testid="nav-desk" />,
-    settings: <NavRow to={{ name: "settings" }} icon={<GearIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" />,
+    desk: <NavRow to={{ name: "desk" }} icon={<FolderIcon />} label={W.desk} current={is("desk")} testid="nav-desk" />,
+    settings: <NavRow to={{ name: "settings" }} icon={<SlidersIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" />,
     nodes: <NavRow to={{ name: "nodes" }} icon={<NodeIcon />} label={W.nodes} current={is("nodes")} testid="nav-nodes" />,
   };
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      <div class="sidebar-head"><a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark">{W.wordmark}</a>{wide ? null : <InstallLabel />}<Bell /></div>
-      <button type="button" class="search-field" onClick={() => setSearching(true)} data-testid="chat-search"><SearchIcon /><span>{W.search}</span></button>
+      {wide ? <GoalMenu /> : <div class="sidebar-head"><a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark"><BrandIcon />{W.wordmark}</a><InstallLabel /></div>}
       <div class="sidebar-scroll" ref={rail}>
-        <ul class="nav-group">{menu.map((key) => key === "todo" || key === "desk" ? links[key] : null)}</ul>
-        <h2 class="nav-head">{W.talk}</h2>
-        <ul class="nav-group" aria-label={W.agents}>
+        <ul class="nav-group">
+          <li class="nav-row"><button type="button" title={W.search} aria-label={W.search} onClick={() => setSearching(true)} data-testid="chat-search"><span class="nav-icon"><SearchIcon /></span><span class="nav-label one-line">{W.search}</span></button></li>
+          {menu.map((key) => key === "todo" || key === "desk" ? links[key] : null)}
+        </ul>
+        <div class="nav-talk-head"><h2 class="nav-head">{W.talk}</h2>{wide ? null : <GoalMenu />}</div>
+        <ul class="nav-group nav-agents" aria-label={W.agents}>
           {sidebarAgents(model).map((agent) => (
             <NavRow key={agent.id} to={target(agent)} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
               <span class="lines nav-lines"><TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id)} running={model.running.has(agent.id)} /><TalkPreview agent={agent.id} unseen={model.unseen.has(agent.id)} /></span>
@@ -148,9 +150,8 @@ export function AppSidebar({ current }: { current?: Route }) {
         </ul>
       </div>
       <footer class="sidebar-foot" data-testid="sidebar-foot">
-        <h2 class="nav-head">{W.environment}</h2>
         <ul class="nav-group" aria-label={W.environment}>{menu.map((key) => key === "settings" || key === "nodes" ? links[key] : null)}</ul>
-        <PersonFace />
+        <ProfileMenu />
       </footer>
       {searching ? <SearchPalette current={current} onClose={() => setSearching(false)} /> : null}
     </nav>

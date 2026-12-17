@@ -108,7 +108,11 @@ async fn on_one_connection_a_search_never_returns_another_agents_row_but_returns
 }
 
 fn vector(head: &[f32]) -> String {
-    let mut v = vec![0.0_f32; 1024];
+    vector_of(2048, head)
+}
+
+fn vector_of(width: usize, head: &[f32]) -> String {
+    let mut v = vec![0.0_f32; width];
     v[..head.len()].copy_from_slice(head);
     format!("{v:?}")
 }
@@ -122,17 +126,19 @@ async fn on_one_connection_the_vector_leg_never_returns_another_agents_row_but_r
     insert(&o, "*:peach", "*", "user", "복숭아 모두의 것", false).await;
     ex! { o, "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts) VALUES ('a:plum', 'agent', 'a', 'user', 'agents', '자두 모두가 읽는 a의 것', 'x', now())" };
     let s = store(&db, 1).await;
-    let query = vector(&[1.0]);
-    for (uid, emb) in [
-        ("a:peach", &query),
-        ("*:peach", &vector(&[0.6, 0.8])),
-        ("a:plum", &vector(&[0.0, 1.0])),
-    ] {
-        let mid: i64 = q1! { o, "SELECT message_id FROM talk.messages WHERE uid = $1", uid };
-        sc! { &s, "a", |tx| { tx.execute("SELECT memory.put_vector('msg', $1, 'm', $2::text::vector, md5(content)) FROM talk.messages WHERE message_id = $1", &[&mid, emb]).await?; Ok(()) } };
+    for width in [1024, 2048] {
+        let query = vector_of(width, &[1.0]);
+        for (uid, emb) in [
+            ("a:peach", &query),
+            ("*:peach", &vector_of(width, &[0.6, 0.8])),
+            ("a:plum", &vector_of(width, &[0.0, 1.0])),
+        ] {
+            let mid: i64 = q1! { o, "SELECT message_id FROM talk.messages WHERE uid = $1", uid };
+            sc! { &s, "a", |tx| { tx.execute("SELECT memory.put_vector('msg', $1, 'm', $2::text::vector, md5(content)) FROM talk.messages WHERE message_id = $1", &[&mid, emb]).await?; Ok(()) } };
+        }
+        let read = async |a: &str| srows! { &s, a, "SELECT ref FROM memory.search(ARRAY['귤'], $1::text::vector, 'm', 50)", query => |r| r.get::<_, String>(0) };
+        eq! { (read("b").await, read("a").await), (vec!["msg:*:peach".into(), "msg:a:plum".into()], vec!["msg:a:peach".into(), "msg:*:peach".into(), "msg:a:plum".into()]) };
     }
-    let read = async |a: &str| srows! { &s, a, "SELECT ref FROM memory.search(ARRAY['귤'], $1::text::vector, 'm', 50)", query => |r| r.get::<_, String>(0) };
-    eq! { (read("b").await, read("a").await), (vec!["msg:*:peach".into(), "msg:a:plum".into()], vec!["msg:a:peach".into(), "msg:*:peach".into(), "msg:a:plum".into()]) };
 }
 
 #[tokio::test]

@@ -86,7 +86,9 @@ struct Arguments {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Add {
+    replaces: Option<i32>,
     title: String,
     purpose: String,
     done_when: String,
@@ -108,12 +110,16 @@ struct Add {
     proof: Vec<Proof>,
     #[serde(default)]
     outward: Vec<Outward>,
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum AddKind {
     Code,
+    Research,
+    Operations,
     Other,
 }
 
@@ -158,7 +164,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "items": obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
-                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text: nonempty_files or forge_checks (names), command (argv, timeout_secs, optional stdout pattern), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
+                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"timeout_secs\":30}} (optional stdout pattern). Also forge_checks (names), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
                     "proof": {
                         "type": "array",
                         "minItems": 1,
@@ -169,11 +175,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         }, "kind", "what")
                     },
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
-                    "kind": {"type": "string", "enum": ["code", "other"], "description": "'code' for commits on a branch of a repository, checked by its forge; 'other' for anything else, proven by the RESULT.md of its run and the files it names"},
+                    "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked operational change, other for remaining work."},
+                    "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Drop pending work in this call. Repeat its purpose. For an owner's file correction cite their decision in this call, use a file condition checking the corrected content, and upload that file."},
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
-                    "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A name that is not in that note is refused, and no run is made"},
+                    "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine"},
                     "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
@@ -328,7 +336,27 @@ async fn change(
         }
     }
     let add = fresh.as_slice();
-    let takers = takers(tx, goal.id, &goal.agent, add).await?;
+    if add.iter().any(|t| t.needs.replaces.is_some()) {
+        tx.execute(events::LOCK, &[]).await?;
+    }
+    let mut revised = Vec::new();
+    for (replacement, n) in add.iter().filter_map(|t| t.needs.replaces.map(|n| (t, n))) {
+        let original = goal_task(tx, goal.id, n).await?;
+        let eligible = tx.query_opt(
+            "SELECT FROM goals.tasks t WHERE t.task_id = $1 AND (t.state IN ('done','dropped') OR $2)
+             AND coalesce(t.purpose, $3) = $3
+             AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
+                AND newer.needs->>'replaces' = t.n::text)",
+            &[&original.0, &dropped.iter().any(|(id, _)| *id == original), &replacement.purpose],
+        ).await?.is_some();
+        ensure!(
+            eligible && !revised.contains(&n),
+            format!(
+                "replace only the latest done or dropped task once and repeat its purpose exactly: task {n}"
+            )
+        );
+        revised.push(n);
+    }
     if !args.add.is_empty() {
         tx.execute(events::LOCK, &[]).await?;
         let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
@@ -361,6 +389,17 @@ async fn change(
             .await?;
         cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
     }
+    // A turn can process several messages and call plan more than once. Never attribute an
+    // unrelated call (or an ambiguous set of decisions) to the turn's first message.
+    if let Some(&message) = cited.iter().flatten().next()
+        && cited.iter().flatten().all(|id| *id == message)
+    {
+        for task in &mut fresh {
+            task.needs.instruction = Some(message);
+        }
+    }
+    let add = fresh.as_slice();
+    let takers = takers(tx, goal.id, &goal.agent, add).await?;
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {
@@ -384,7 +423,7 @@ async fn change(
             let dec = decision(Content::Sentence(&bring), Origin::Agent, None, None, None);
             goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
-            point::card(tx, *chat, linked.0).await?;
+            point::card(tx, *chat, linked.0, None).await?;
         }
     }
     let mut kept_decided = Vec::new();
@@ -456,7 +495,7 @@ async fn change(
                 .await?
                 .expect("a to-do with a once key of this call always opens");
             if let Some(chat) = session::chat(tx, &goal.agent).await? {
-                point::card(tx, chat, todo.0).await?;
+                point::card(tx, chat, todo.0, None).await?;
             }
             grounds.push(todo);
         }
@@ -552,8 +591,12 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         let has_req = !task.title.trim().is_empty() && !task.purpose.trim().is_empty() && !task.done_when.trim().is_empty();
         ensure!(has_req, "every task needs a title, a purpose and a done_when");
         ensure!(!hollow(&task.done_when), format!("the done_when of '{}' holds nothing a check can decide", task.title));
-        goals::check::parse_condition(&task.done_when)
+        let condition = goals::check::parse_condition(&task.done_when)
             .map_err(|why| err(format!("invalid done_when for '{}': {why}", task.title)))?;
+        if task.agent.is_none() && !matches!(condition, Some(goals::check::Condition::Command { .. }))
+            && let Some(i) = task.proof.iter().position(|p| p.kind == goals::ProofKind::Test) {
+            return Err(err(format!("task '{}' proof {} needs a command in done_when to check the test", task.title, i + 1)));
+        }
         ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture or a file", task.title));
         ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture or file", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
@@ -575,7 +618,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         let kind = match (&task.kind, &task.repo) {
             (AddKind::Code, Some(repo)) => TaskKind::Code { repo: repo.clone(), base: task.base.clone() },
             (AddKind::Code, None) => return Err(err(format!("the code task '{}' needs a repo", task.title))),
-            (AddKind::Other, _) => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },
+            _ => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },
         };
 
         let tool = task.agent.is_none().then(|| node_tools::for_new_work(task.tool.as_deref()));
@@ -587,14 +630,40 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             crate::permissions::policy::check_shell_command(&task.brief)
                 .map_err(|why| err(format!("the shell task '{}': {why}", task.title)))?;
         }
-        let needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
+        if let Some(name) = task.skills.iter().find(|name| !skills::GATED.contains(&name.as_str())) {
+            return Err(err(format!("the skill {name} is not in the index of gated multi-model requests")));
+        }
+        ensure!(task.paths.is_empty() || matches!(task.kind, AddKind::Code), format!("only a code task takes paths, and '{}' is not one", task.title));
+        if let Some(path) = task.paths.iter().find(|p| !in_repository(p)) {
+            return Err(err(format!("a path of '{}' names a file or folder from the repository root, like src/ or docs/guide.md, and '{path}' does not", task.title)));
+        }
+        let mut needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
+        needs.replaces = task.replaces;
+        needs.paths = task.paths.clone();
+        let mut skills = task.skills.clone();
+        let kit = match task.kind {
+            AddKind::Research => Some("research"),
+            AddKind::Operations => Some("operations"),
+            _ => None,
+        };
+        if let Some(kit) = kit {
+            ensure!(tool.as_deref() == Some(node_tools::ENGINE), format!("{kit} requires a worker engine task"));
+            needs.work_kit = Some(kit.into());
+            skills.extend(worker::kit_entries(kit).map(str::to_owned));
+        }
         Ok(NewTask {
             title: task.title.clone(), purpose: task.purpose.clone(), done_when: task.done_when.clone(),
-            kind, brief: task.brief.clone(), skills: task.skills.clone(), tool,
+            kind, brief: task.brief.clone(), skills, tool,
             after: task.after.clone(), needs, secrets: task.secrets.clone(),
             proof: task.proof.clone(), outward: task.outward.clone(),
         })
     }).collect()
+}
+
+/// A relative path inside the repository, with no empty, `.` or `..` part.
+fn in_repository(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    !path.is_empty() && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 /// Refuses a skill a task's run would not get, and joins the needs of the ones it would.
@@ -627,12 +696,14 @@ fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value
             worker::kit(folder, work, &t.skills).map_err(refused)?;
             t.needs = folder
                 .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref())
-                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
+                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?
+                .with_metadata_from(&t.needs);
         } else if let Ok(folder) = &folder
             && let Ok(g) = folder.gather(&t.skills, |_, txt| skills::role_may_start(txt, role))
         {
             t.needs = run_skills::join(&t.needs.own, t.tool.as_deref(), &g)
-                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
+                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?
+                .with_metadata_from(&t.needs);
         }
     }
     Ok(())
@@ -681,12 +752,12 @@ mod tests {
 
     /// The task as `plan` keeps it after its skills are checked, or the refusal.
     fn planned(home: &Path, extra: Value) -> Result<NewTask, String> {
-        let mut task = json!({"title": "Build it", "purpose": "A build", "done_when": "the build passes", "kind": "code", "repo": "https://example.com/o/n.git", "brief": "Build it.", "proof": [{"kind": "test", "what": "the build"}]});
+        let mut task = json!({"title": "Build it", "purpose": "A build", "done_when": r#"{"command":{"argv":["make"],"timeout_secs":30}}"#, "kind": "code", "repo": "https://example.com/o/n.git", "brief": "Build it.", "proof": [{"kind": "test", "what": "the build"}]});
         for (key, value) in extra.as_object().unwrap() {
             task[key] = value.clone();
         }
         let add: Vec<Add> = serde_json::from_value(json!([task])).unwrap();
-        let mut add = tasks(&add).unwrap();
+        let mut add = tasks(&add).map_err(|e| e["error"].as_str().unwrap().to_owned())?;
         join_skills(home, "lead", &mut add).map_err(|e| e["error"].as_str().unwrap().to_owned())?;
         Ok(add.remove(0))
     }
@@ -724,6 +795,30 @@ mod tests {
             "{:?}",
             task.needs
         );
+    }
+
+    #[test]
+    fn each_kind_selects_its_entry_without_offering_it_as_a_procedure() {
+        let home = home_with(&[]);
+        let offered = skills::goal_index(&home, "lead");
+        let got: Vec<_> = ["research-report", "operations-change"]
+            .into_iter()
+            .map(|entry| {
+                let kind = entry.split_once('-').unwrap().0;
+                let task = json!({"kind": kind, "repo": null, "proof": [{"kind": "file", "what": "a report"}]});
+                assert!(planned(&home, json!({"skills": [entry]})).is_err());
+                (entry, planned(&home, task).map(|t| t.skills))
+            })
+            .collect();
+        std::fs::remove_dir_all(&home).unwrap();
+        for (entry, planned) in got {
+            assert!(
+                !offered.contains_key(entry),
+                "{entry} is offered: {offered:?}"
+            );
+            assert_eq!(planned, Ok(vec![entry.to_owned()]));
+        }
+        assert!(!offered.contains_key("recall"), "{offered:?}");
     }
 
     #[test]

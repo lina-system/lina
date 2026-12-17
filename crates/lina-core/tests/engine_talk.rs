@@ -28,6 +28,8 @@ mod asked_again;
 mod awaiting;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/bubbles.rs"]
+mod bubbles;
 #[path = "talk/cache_breaks.rs"]
 mod cache_breaks;
 #[path = "talk/calculate.rs"]
@@ -60,6 +62,8 @@ mod engine_sources;
 mod external;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/figure_carry.rs"]
+mod figure_carry;
 #[path = "talk/figures.rs"]
 mod figures;
 #[path = "talk/forget.rs"]
@@ -72,6 +76,8 @@ mod input;
 mod intake;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/kinds.rs"]
+mod kinds;
 #[path = "talk/marked_file.rs"]
 mod marked_file;
 #[path = "talk/mcp_servers.rs"]

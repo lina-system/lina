@@ -12,16 +12,22 @@ The [screen review](https://github.com/lina-system/lina/issues/887) found compet
 
 ## One item in the center
 
-Use **Tasks -> Conversations -> My Environment -> Me** on desktop and in the phone menu. The [desktop sidebar](prototype/shots/pc-sidebar-desk.png) is 248 px wide. The [phone menu](prototype/shots/phone-menu-desk.png) follows the same order. [nav-order.ts](../../app/src/ui/canon/nav-order.ts) exposes both menus.
+Use **Tasks -> Conversations -> My Environment -> Me** on desktop and in the phone menu. The full [desktop navigation](prototype/shots/pc-sidebar-desk.png) starts with a 72 px menu and a pinned 270 px goal list (244 px in a window up to 1120 px wide). [Expanding the menu](prototype/shots/pc-goal-menu.png) to 180 px keeps the selected conversation, drafts and list in place. The [phone menu](prototype/shots/phone-menu-desk.png) follows the same order. [nav-order.ts](../../app/src/ui/canon/nav-order.ts) defines the full and M4 task orders.
 
 | Section | Full design | M4 release menu |
 |---|---|---|
 | Tasks | Search, To-dos, Scenarios, Feed, Timeline, Desk | Search, To-dos, Desk, Feed |
-| Conversations | Agent name and preview, with the active selection visible even in short windows | Same |
-| My Environment | Settings and Nodes in one compact row | Same |
-| Me | Current user's portrait and name at the foot of the sidebar | Same |
+| Conversations | Agent names and their open goals on desktop. Agent previews and a goal list entry on the phone. | Agent name and preview |
+| My Environment | Settings and Nodes below the agents | Settings and Nodes stacked above Me in the rail, and as two icons beside Me in the phone menu's foot bar |
+| Me | Current user's portrait and name at the foot of the sidebar. It opens the profile menu: notices, do-not-disturb, the light or dark scheme and Settings. | Same |
 
-Open detail on request, a direct link or a restored selection. Keep the bell and device controls reachable. Keep the [work-only build](../../app/README.md#work-only-install) limited to its existing destinations.
+Open detail on request, a direct link or a restored selection. Keep notices and device controls reachable. Keep the [work-only build](../../app/README.md#work-only-install) limited to its existing destinations.
+
+### Goal conversations
+
+In [#1561](https://github.com/lina-system/lina/issues/1561), opening a conversation could dismiss an unpinned list. The [goal list](prototype/goal-sidebar.js) now treats navigation and visibility separately. Close hides it explicitly. Pin chooses whether the list opens again after a reload following Close. The group icon clears the agent filter. The decision filter includes open choices and approvals. A name opens ordinary chat. A goal opens a [central thread](prototype/shots/pc-goal-thread.png). The chosen goal, the current agent and the current menu item take a flat highlight with no box and no ring. A goal row is one line with its state at the right; a title too long for the line wraps, and nothing is cut. Its related-work button stays hidden until the goal is chosen, under the pointer or focused, and always shows on touch. Hold the row for a temporary [relationship view](prototype/shots/pc-goal-solo.png) of its ancestors, descendants, agents and files. Release restores the same screen. Keep the same controls available by keyboard.
+
+The [prototype composer](prototype/view-goal.js) stores local messages by goal. Ordinary chat selects one goal from the same agent's list for the next send only. The separate thread names its recipient on every send. The [talk contract](../api/talk.yaml) supports item history and explicitly addressed messages. A live implementation must bind the expected agent, preserve the message ID on retries and respect permission and availability failures. Fixture replies prove none of those server behaviors. The release client keeps its existing targeting rules.
 
 ### Screens and release boundaries
 
@@ -30,11 +36,11 @@ Open detail on request, a direct link or a restored selection. Keep the bell and
 | Talk and goals | Preserve the [chat column and composer](chat.md). Keep drafts with their intended agent or goal. Show the plan, verified progress and result. Acknowledging a request proves receipt only. |
 | To-dos | Add a row, expand the pending choice and decide in place. Group ongoing agent work below. Open the original task, question or goal. Only the [approval card](cards.md) can settle a protected action. |
 | Desk C | Keep pins, file table and version inspector together. Compare versions and restore as a new version. Reopening an item from a conversation or goal preserves identity, data and access checks. Render documents as text, CSV as tables and PDFs from their actual pages. |
-| M4 Feed A | Show the source, time and reason for a [personal recommendation](https://github.com/lina-system/lina/issues/807). Scroll the [list and article](prototype/shots/pc-feed.png) independently. On phones push the [article](prototype/shots/phone-feed-article.png) over the [list](prototype/shots/phone-feed-list.png). Keep notes and underlines when returning. Use only photos belonging to the article. |
+| M4 Feed A | Show the source, time and reason for a [personal recommendation](https://github.com/lina-system/lina/issues/807). Scroll the [list and article](prototype/shots/pc-feed.jpg) independently. On phones push the [article](prototype/shots/phone-feed-article.png) over the [list](prototype/shots/phone-feed-list.png). Keep notes and underlines when returning. Use only photos belonging to the article. |
 | Later Scenarios | Open the same [catalog](prototype/shots/pc-scenarios.png) from the task tab or chat. The [detail](prototype/shots/pc-scenario-detail.png) shows example output, inputs, steps, a recommended agent and why. Choose an agent to start in a conversation. Reopen it from run history. |
 | Later Studio | Start [personal authoring](https://github.com/lina-system/lina/issues/897) with a sentence or a copy. [Mode A](prototype/shots/pc-studio-a.png) appends each answer, highlights changed steps and keeps the run condition separate. Modes B and C compare layouts. Keep text areas fixed in width and height during editing. Testing, saving a personal copy and requesting review are distinct actions. |
 | M6 Timeline | Present [World](https://github.com/lina-system/lina/issues/338) as a continuous stream of posts, quoted posts and replies on [desktop](prototype/shots/pc-timeline.png) and [phone](prototype/shots/phone-timeline.png). Follow a quote to the source. Keep this stream separate from personal Feed. |
-| Settings and Nodes | Show scope and effective state. Return to the referring task. Connecting an account grants no approval for another action. |
+| Settings and Nodes | The [profile menu](../../app/.agents/skills/verify-lina-app/features/settings.md), opened from Me, holds do-not-disturb with its timed end and the choice of light or dark. Neither has a control outside it, and Me carries a mark only while do-not-disturb is on. Until a scheme is chosen the app follows the system. Settings edits only the daily hours. Keep [model choices](../core/model-uses.md) separate from the read-only embedding name. Show usage by period and connections by name and status. Show scope and effective state. Return to the referring task. Connecting an account grants no approval for another action. |
 
 The prototype uses local fixtures. The M4 switch changes navigation only. Port screens against available APIs and keep unsupported actions out of release builds. Never fill a missing service response with a prototype answer.
 
@@ -50,7 +56,75 @@ The prototype uses local fixtures. The M4 switch changes navigation only. Port s
 
 At 900 CSS px or less, use the [phone stack](../../app/src/ui/canon/phone-stack.ts). Menu, list, detail and replies each push from the right over 260 ms. Only the share sheet rises from below. Back pops one visit. Save horizontal and vertical scroll offsets per region and visit. Restore them after mounting the destination. Keep focus with the original control and preserve the draft when a message arrives.
 
+The [old phone overlay](prototype/shots/before-phone-goals.png) left the URL on the underlying visit. Back skipped that visit. Each [goal list](prototype/shots/phone-goals.png), [goal conversation](prototype/shots/phone-goal-thread.png), connection view and ordinary chat now has its own route. Use one active screen with a single scroll owner. Return to the same filter and reading position. The target button opens the list and the menu button opens the root menu. Keep desktop pin preferences out of the phone stack. Respect safe areas on all sides and follow the visual viewport while the keyboard is open. Preserve zoom and the active draft across the 900 px boundary. Compare the [clipped Desk row](prototype/shots/before-phone-desk.png) with the [two-line file row](prototype/shots/phone-desk.png), which keeps the date and all five sort choices in view.
+
 A rightward drag starting within 32 px of the left edge reveals the previous page from a 30% left offset. Commit at 40% of the width or a release speed above 0.45 px/ms. At 390 px a slow drag commits at 156 px. Cancel vertical gestures and short, slow drags. Respect reduced motion. Preserve [browser history](../../app/.agents/skills/verify-lina-app/features/phone-nav.md) and [chat sidebar behavior](../../app/.agents/skills/verify-lina-app/features/sidebar.md) across resizes.
+
+## M2 through M4 paths for [#887](https://github.com/lina-system/lina/issues/887)
+
+The [router](../../app/src/router.ts), [shell](../../app/src/app.tsx) and [feature recipes](../../app/.agents/skills/verify-lina-app/features/README.md) describe the full web client. Read `working` as an implemented client path, `prototype-only` as a fixture interaction and `missing` as an absent client path or guarantee. Only a candidate run can establish live delivery. The release menu above is the target. The current client has no Feed route.
+
+In the return column, **chat** means close the desktop side panel with Close or Escape, or dismiss the phone sheet with Close, a drag or Back. Side Back moves up one detail. Preserve the agent, unsent text, picture or quote and reading position. **List** means close the desktop detail or dismiss the phone detail to reveal the selected row and list scroll. **Back** means browser Back on desktop and one visit back on phone. An explicit card or message link takes precedence over a saved reading position.
+
+| Action / intent | Original entry -> New entry | Underlying object & return path | Status |
+|---|---|---|---|
+| Find an agent, message, goal or request | Chat list search -> [Search](../../app/src/screens/chat-list.tsx) or Command/Control+K, then a result | Agent and message, item ID or keeper and card. Escape cancels over the current screen. Back from the hit returns to the caller. | working |
+| Start, follow up or switch agents | Agent link `#/agents/A` -> Conversations, `#/talk/A` | [One agent conversation](../../app/src/screens/talk.tsx). Reselect the row or use Back. Keep the draft and top message in this client session. Jump to latest resumes following replies. | working |
+| Continue a goal conversation | [Goal list](../../app/src/screens/goal-list.tsx) beside the menu or `#/threads` on a phone -> [goal thread](../../app/src/screens/goal-thread.tsx) at `#/threads/A/G` | Check the agent, item and conversation. Keep the draft with those three IDs. Follow the plan to the result, go back to the filtered list or use the keeper’s ordinary chat link. | working |
+| Attach or quote before sending | Write field -> picture picker, paste, drop, `@` file or link picker, or [source picker](../../app/src/screens/talk-quote.tsx) | [Composer](../../app/src/screens/talk-field.tsx) parts belong to the draft. Escape cancels a picker. Remove a chip or cancel the quote to recover prior input. Return via chat. | working |
+| Check a quoted source [#812](https://github.com/lina-system/lina/issues/812) | Composer source list -> choose and preview the title, origin and excerpt | Keep the prior draft behind the quote. Remove the source or cancel to restore the draft. If access changes, choose another source. | working |
+| Interrupt, queue or retry | Active reply -> Stop, send after this turn, or Retry on the unsent turn | Same agent and pending turn. Stay in chat. Reconcile an uncertain send before repeating it. | working |
+| Inspect an agent or its activity | Chat header or status line -> `#/talk/A/me` or `#/talk/A/activity`, then goal | Agent, active turn and goal IDs. Side Back restores the parent. Close returns to chat. The status line is separate from messages. | working |
+| Review agent settings and experiments | Agent panel -> Settings or Notebook, then an entry | Save agent fields or choose change by talking. Inspect preferences and [entry history](../../app/.agents/skills/verify-lina-app/features/notebook.md). Drop or reopen prepares text for review in chat. Sending is separate. | working |
+| Manage recurring work | Agent page -> [automation detail](../../app/src/screens/agent-work.tsx), pause, resume or run once | Same schedule, next run and prior fires. Side Back returns to the agent. Close returns to chat. | working |
+| Read a report or an earlier revision | Report card or page link -> [report panel](../../app/.agents/skills/verify-lina-app/features/reports.md), `#/reports/R?v=N` | Report ID and version. Change text size, expand a fold, pick a revision or return to latest. Back to the referring page or close to chat. | working |
+| Add, group or finish work | Former Today, Due, Running or Done lists -> [To-dos](../../app/src/screens/todo-list.tsx) `#/todos`, quick add, date or goal groups, checkbox and finished fold | Item and due date. Stay in the list. A refused add returns the input unless a newer draft occupies the form. | working |
+| Inspect preparation or check evidence together | To-do row -> expand, open the prepared file or select evidence rows and check together | Selected item IDs and linked file or run. Back to the list. Opening a file leaves the decision pending. | working |
+| Answer a question | Chat card, waiting bar or To-dos -> original question and options | Question ID. Submit one answer and read its outcome in chat or list. A reply grants no approval. | working |
+| Approve or refuse | Waiting request -> expanded approval or docked approval card | Protected request ID. Decide explicitly on its card. Return to chat or list with the recorded outcome. | working |
+| Inspect, rename or follow a goal | `#/goals/G`, card title or `#/todos?detail=G` -> [shared detail](../../app/.agents/skills/verify-lina-app/features/item-detail.md), title, plan, decisions, history and parent | Goal and child IDs. Enter saves the title, Escape cancels. Follow the keeper to chat or close to the selected list row. | working |
+| Inspect execution and results | Goal step -> worker activity, branch, available preview, run files or result | Run ID and path `#/runs/R/path`. Back to the same task and evidence. Reading a result never starts a run. | working |
+| Open a goal conversation | Full demo `#goals` or desktop goal row -> `#goal/1`, then progress, parent or file | One local history per goal. Back restores the previous visit. | prototype-only [#1561](https://github.com/lina-system/lina/issues/1561) |
+| Direct one message | Goal card or composer goal picker -> selected target above the field | Goal ID and [explicit source selection](https://github.com/lina-system/lina/issues/813). Cancel to resume ordinary chat. Verify the next run separately under [#793](https://github.com/lina-system/lina/issues/793). | working |
+| Open and edit a saved tool [#25](https://github.com/lina-system/lina/issues/25) | Chat tool card, goal tools or Desk -> [same view](../../app/src/views/view-route.tsx) `#/views/V`, select, add or edit data and notes | View ID and source revision. Back to chat, goal or Desk. [Form drafts](../../app/src/views/view.tsx) belong to the view and input. Reopen saved data without rerunning the goal. | working |
+| Reopen a pinned tool from search | Desk tool -> personal shortcuts and tool search | Resolve the same permitted view and source. Back must preserve the caller and unsaved inputs. | missing [#836](https://github.com/lina-system/lina/issues/836) |
+| Browse files [#36](https://github.com/lina-system/lina/issues/36) | Files or result link -> [Desk](../../app/src/screens/desk.tsx) `#/desk`, recent cards, Inbox, areas, folders and column headers | Repository and path `#/desk/repo/path`. A deep link opens ancestors. Close preview to the list. Keep expanded folders while mounted. | working |
+| Preview or download | File row, recent card or conversation file strip -> [file detail](../../app/src/screens/desk-file.tsx), preview, download or retry | Same path and access scope. Close to list or chat. Refresh an expired address. Stop on denial. | working |
+| Edit, upload or accept [#37](https://github.com/lina-system/lina/issues/37) | File detail -> [version panel](../../app/src/screens/desk-versions.tsx), Edit text, replace binary, Save, Cancel or accept draft | Path and current revision. On conflict keep the edit beside the latest content. Save a new revision or cancel to the preview. | working |
+| Compare and restore | File detail -> History, choose revision, inspect text diff or download, restore | Repository, path and commit. Restore creates a new head. Return to the preview and reopen history for both originals. | working |
+| Resume a file edit after leaving the editor | Open editor -> another screen -> reopen file | The editor holds local state. Restoring an unsaved replacement and selected historical revision after unmount remains a release check. | missing [#887](https://github.com/lina-system/lina/issues/887) |
+| Find a file and its context [#38](https://github.com/lina-system/lina/issues/38) | [Desk search](../../app/src/screens/desk-search.tsx) by name or content -> file, draft or final mark, goal, to-do, run or citing Brain page | Disambiguate by repository and path. Follow the original file from a result. Back to the selected result or list. | working |
+| Trace a finished goal to its evidence | Goal card or `#/goals/G` -> [finish report](../../app/src/screens/item-detail.tsx) with the expected line, the result, the tasks by who checked them and the decisions, then a task and its files | Goal and task IDs. Back returns to the report. Close returns to chat or the list. | working |
+| Trace an answer to its source | Document answer -> source line | Reopen the cited passage and return to the answer. Recheck access on every open. | missing [#162](https://github.com/lina-system/lina/issues/162) |
+| Read or clear notifications | Bell -> Me's profile menu, Notices, which marks them read. [Push](../../app/.agents/skills/verify-lina-app/features/notifications-push.md) -> linked destination | Notice and target IDs. Go back to the menu or dismiss it in place, or open the named chat card. Back follows available history. | working |
+| Change defaults, rules or device settings | Former Status -> [Settings](../../app/src/screens/settings.tsx) `#/settings`, runner, access, rule editor, device, notifications, history or rollback confirmation | Scope and settings revision. Cancel rollback in place. Back to the referring screen. Forgetting this device ends its access. | working |
+| Check or join a node | Device list -> [Nodes](../../app/.agents/skills/verify-lina-app/features/nodes.md) `#/nodes`, inspect tools or name a node, copy the join command and check connection status | Machine and connection state. Cancel to the node list. Back returns to the caller. | working |
+| Install and navigate by touch | Browser install or Share menu -> [Home Screen](../../app/.agents/skills/verify-lina-app/features/install.md), root menu and pushed screen | [Installed swipe](../../app/src/swipe-back.ts) or Back restores the previous visit and region offsets. A browser tab uses its own gesture. | working |
+| Pin or unpin a file | [Prototype Desk](prototype/view-desk.js) file detail -> pin toggle -> pin card | Same file in the table and pinned section. Return to the folder on either layout. The app shows recent files instead. | prototype-only [#887](https://github.com/lina-system/lina/issues/887) |
+| Share or discuss an item | Item actions -> Reply, React, Share or More, then recent agent, copy, save or add to To-dos | File or item address and thread. Mentions stay in the thread. Dismiss the popover or sheet without sending. Follow a reference back to its position. | prototype-only [#1226](https://github.com/lina-system/lina/issues/1226) for shared actions |
+| Read and annotate personal news | Feed -> `#feed/0`, underline, note, discuss and follow reference | Article, filters, selection, notes and independent list and article positions. Close the desktop article or pop the phone visit. | prototype-only [#807](https://github.com/lina-system/lina/issues/807) |
+| Follow a World post | Timeline -> `#world/0`, quote or replies | Post and thread. Back restores stream position independently of Feed. | prototype-only [#338](https://github.com/lina-system/lina/issues/338) |
+| Try a scenario once | Catalog or conversation -> `#scenario/0`, inspect inputs, choose agent, reopen history | Scenario and chosen chat. Cancel to query or draft without saving or scheduling. | prototype-only [#852](https://github.com/lina-system/lina/issues/852) |
+| Author a personal scenario | Catalog header -> `#scenario/studio`, generate, revise, test, save or request review | Personal draft, steps and separate run condition. Back to catalog. Testing leaves the schedule unchanged. | prototype-only [#1227](https://github.com/lina-system/lina/issues/1227), [#897](https://github.com/lina-system/lina/issues/897) |
+
+### Round 3 decisions and remaining owners
+
+The owner confirmed the layout in [round 3](https://github.com/lina-system/lina/issues/887). These are design choices. The comparisons below explain the tradeoffs. They supply no first-time user observations.
+
+| Choice | Alternative considered and reason | Decision owner and remaining check |
+|---|---|---|
+| Tasks -> Conversations -> My Environment -> Me | Desk below the chats made access depend on agent count. Put it directly below Timeline at task size in the full menu. The current row follows To-dos. Keep settings and nodes compact above identity. | App team checks short windows and phone order as destinations ship. |
+| Desk C | A card grid alone hides comparable metadata. Keep pins and recent cards above sortable name, author, date, size and type columns for long folders. | App team checks file pinning and edit recovery. Recent cards are automatic. |
+| Feed A | Replacing the entire desktop list loses the reading context. Two panes retain it. A phone push gives the article full width. | Feed team owns M4 source, filters and return evidence under #807. |
+| Threads-style Timeline | A mixed news list would conflate recommendations and agent posts. Avatar lines, inline quotes and replies preserve post context. | World team owns M6 under #338. |
+| Scenario grid, detail and Studio A | A mandatory form delays a one-time start. Show an example and agent choice first. A keeps revisions next to replies. B's list and C's split separate edits from the request or need more width. | Scenario team owns later catalog and authoring. Ordinary chat stays available. |
+| Share sheet and four actions | Repeated conversation shortcuts crowded rows. Use zero on lists and one start action only in scenario detail. Recent agents help repeat sharing. A lead line distinguishes similar titles better than a compact card. | Core and app teams own item addresses and threads under #1226. |
+| Horizontal phone visits | A drop-down obscures the way back. A half-width drag costs extra reach. Use 40% or a flick above 0.45 px/ms. Keep Share as the design's only bottom sheet. | App team owns the difference from [current detail sheets](../../app/.agents/skills/verify-lina-app/features/phone-nav.md). Preserve shared detail under [#68](https://github.com/lina-system/lina/issues/68) during review. |
+| Explicit, single-message goal choice | A sticky destination can redirect an unrelated follow-up. Compare card selection with the field picker using two open goals and a pending question. Keep the conversation centered under [#667](https://github.com/lina-system/lina/issues/667). | Product owner retains the holds on [#795](https://github.com/lina-system/lina/issues/795) and [#800](https://github.com/lina-system/lina/issues/800). This review authorizes no change to targeting. |
+
+The [automated journey](../../app/tests/m4-navigation-journey.spec.ts) starts at Conversations. Choose Pesk, compose a long Korean draft, attach a picture, scroll up, switch to Quenna, open To-dos, narrow the window and expand T16. Check the prepared PDF link. Back returns to Quenna. Open and dismiss the panel by touch. Back returns to Pesk. Widen the window, open the panel and press Escape. Compare the active agent, draft, picture and first visible row with its offset at both widths. The baseline returned to a different card. Treat that as a lost reading position. The two Back actions are deliberate returns. The script cannot measure hesitation or mistaken first choices.
+
+For the independent [exit review](#m4-exit-review), record the first choice, steps, unplanned returns, wrong destinations, lost input and blockers for each alternative. Include many results and messages across midnight. Keep preference votes separate from failures. The milestone owner must resolve critical gaps before sign-off, including missing M4 Feed and any lost edits. Later scope and the [unified to-do redesign](https://github.com/lina-system/lina/issues/384) stay separate.
 
 ## Shared design tokens
 
@@ -58,9 +132,11 @@ A rightward drag starting within 32 px of the left edge reveals the previous pag
 
 Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `app/`. The [generator](../../app/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../app/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors and the Korean font stack.
 
-Keep 15 px desktop and 17 px phone reading sizes, 44 px touch targets and visible keyboard focus. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. The app keeps `--label-2` because `light.muted` on a sidebar chip reaches only 4.31:1. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
+Read conversation text at 16 px on every layout (`--text-read`). Interface text is 14.5 px on desktop and 15 px on a phone, small text is never under 13 px on a phone, and a phone's text fields take 16 px so focus does not zoom the page (`--text-field`). Keep 44 px touch targets and visible keyboard focus: a ring outside the control with the page color as its inner edge, drawn inside for full-width rows that sit in clipping lists. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. `--on-accent` follows the accent and is dark on the dark scheme's light accent, so white words on a red or agent fill take `--on-fill`. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
 
 ## Proof
+
+[Build the demo](prototype/README.md#build-and-serve) and run [the prototype browser tests](../../app/tests/prototype.spec.ts) using the [check instructions](prototype/README.md#check-a-change). The tests open the standalone document, reject external requests, check the one-message target and thread draft, navigate from a filtered phone list and cross the phone breakpoint. Review input with an actual on-screen keyboard separately.
 
 Run the following in `app/` with dependencies installed.
 
@@ -136,7 +212,7 @@ import { readFileSync } from 'node:fs';
 import { ratio, NORMAL, LARGE } from './app/.agents/skills/verify-lina-app/scripts/contrast.mjs';
 const { light } = JSON.parse(readFileSync('docs/design/tokens.json', 'utf8'));
 const rgb = name => light[name].match(/^#([a-f0-9]{2})([a-f0-9]{2})([a-f0-9]{2})$/i).slice(1).map(n => parseInt(n, 16));
-const panels = ['surface', 'canvas', 'subtle', 'note', 'accent-soft', 'hover-bg'];
+const panels = ['surface', 'canvas', 'raised', 'subtle', 'note', 'accent-soft', 'hover-bg'];
 function check(names, backgrounds, minimum) {
   for (const name of names) for (const bg of backgrounds) {
     const value = ratio(rgb(name), rgb(bg));
@@ -144,8 +220,8 @@ function check(names, backgrounds, minimum) {
   }
 }
 check(['text', 'muted', 'accent'], panels, NORMAL);
-check(['placeholder'], ['surface'], NORMAL);
-check(['on-accent'], ['accent'], NORMAL);
+check(['placeholder'], ['surface', 'raised'], NORMAL);
+check(['on-accent'], ['accent', 'accent-fill'], NORMAL);
 check(['error-text'], ['error-bg', 'surface'], NORMAL);
 check(['field-line', 'ring'], [...panels, 'error-bg'], LARGE);
 NODE

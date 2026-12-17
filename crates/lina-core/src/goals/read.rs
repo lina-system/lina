@@ -28,6 +28,8 @@ pub(crate) fn no_node() -> &'static str {
             "t.needs->'joined'",
         );
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
+        let write =
+            crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id", "r");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -38,7 +40,8 @@ pub(crate) fn no_node() -> &'static str {
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
-                  AND {pin})"
+                  AND {pin}
+                  AND {write})"
         )
     });
     SQL.as_str()
@@ -62,7 +65,7 @@ macro_rules! decision_data {
 }
 
 macro_rules! item_select {
-    ($hold:literal, $desk:literal) => {
+    ($hold:literal, $desk:literal, $contacts:literal) => {
         concat!(
             "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
@@ -73,8 +76,6 @@ macro_rules! item_select {
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
                         'expected', g.expected,
-                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
-                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(jsonb_build_object(
                                     'sentence', ", super::drift::history_sentence!(), ", 'data', ", decision_data!(), ", 'origin', d.origin, 'tier', d.tier)
                                 || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb
@@ -98,11 +99,15 @@ macro_rules! item_select {
                         'finish', CASE WHEN g.state = 'done' THEN json_build_object(
                             'proven', coalesce((SELECT json_agg(json_build_object(
                                         'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
+                                AND EXISTS (
                                     SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')), '[]'),
                             'not_proven', coalesce((SELECT json_agg(json_build_object(
                                         'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
+                                AND EXISTS (
                                     SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'accepted')), '[]'),
                             'expected', g.expected,
                             'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
@@ -127,13 +132,13 @@ macro_rules! item_select {
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
-                                'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
+                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', RUN_LINE,
+                                'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,
             ")
-                                    THEN floor(extract(epoch FROM m.seen_at))::bigint END,
+                                    THEN ", crate::nodes::contact_time!($contacts), " END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'limit_until', CASE WHEN r.limit_spent OR (r.state = 'queued' AND r.limit_until > now())
                                     THEN floor(extract(epoch FROM r.limit_until))::bigint END,
@@ -258,12 +263,13 @@ fn goal_progress() -> String {
 
 fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
+        .replace("RUN_LINE", super::activity::RUN_LINE)
         .replace("GOAL_PROGRESS", &goal_progress())
 }
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6"),
+        item_select!("$5", "$6", "$7"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -271,13 +277,17 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5", "$6"),
+        item_select!("$5", "$6", "$8"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
-static ITEM: LazyLock<String> =
-    LazyLock::new(|| filled(concat!(item_select!("$2", "$3"), " WHERE i.item_id = $1")));
+static ITEM: LazyLock<String> = LazyLock::new(|| {
+    filled(concat!(
+        item_select!("$2", "$3", "$4"),
+        " WHERE i.item_id = $1"
+    ))
+});
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
@@ -581,6 +591,14 @@ pub async fn stand(tx: &Transaction<'_>, goal: GoalId) -> Result<Option<Stand>, 
 }
 
 pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item>, StoreError> {
+    items_with_contacts(tx, filter, None).await
+}
+
+pub(crate) async fn items_with_contacts(
+    tx: &Transaction<'_>,
+    filter: &Filter<'_>,
+    contacts: Option<&Value>,
+) -> Result<Vec<Item>, StoreError> {
     let (agent, hold) = (filter.agent.map(AgentId::as_str), filter.hold.as_secs_f64());
     let rows = match filter.finished {
         Some(limit) => {
@@ -594,6 +612,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &hold,
                     &filter.desk,
                     &limit,
+                    &contacts,
                 ],
             )
             .await?
@@ -608,6 +627,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.kind,
                     &hold,
                     &filter.desk,
+                    &contacts,
                 ],
             )
             .await?
@@ -627,7 +647,7 @@ pub async fn item(
     id: Uuid,
     hold: Duration,
 ) -> Result<Option<Item>, StoreError> {
-    item_for_board(tx, id, hold, false).await
+    item_for_board(tx, id, hold, false, None).await
 }
 
 pub(crate) async fn item_for_board(
@@ -635,8 +655,14 @@ pub(crate) async fn item_for_board(
     id: Uuid,
     hold: Duration,
     desk: bool,
+    contacts: Option<&Value>,
 ) -> Result<Option<Item>, StoreError> {
-    let Some(row) = query_opt_col(tx, ITEM.as_str(), &[&id, &hold.as_secs_f64(), &desk]).await?
+    let Some(row) = query_opt_col(
+        tx,
+        ITEM.as_str(),
+        &[&id, &hold.as_secs_f64(), &desk, &contacts],
+    )
+    .await?
     else {
         return Ok(None);
     };

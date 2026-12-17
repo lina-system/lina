@@ -11,11 +11,13 @@ export const ROLES = [
   ["hover", "light.hover-bg"],
   ["heading", "type.heading-size"],
   ["label", "light.text"],
+  ["label-2", "light.muted"],
   ["bg", "light.surface"],
   ["bg-2", "light.canvas"],
+  ["raised", "light.raised"],
   ["separator", "light.divider"],
   ["accent", "light.accent"],
-  ["accent-fill", "light.accent"],
+  ["accent-fill", "light.accent-fill"],
   ["on-accent", "light.on-accent"],
   ["placeholder", "light.placeholder"],
   ["field-line", "light.field-line"],
@@ -31,6 +33,12 @@ export const ROLES = [
 
 export const BEGIN = "  /* BEGIN tokens.json: written by `node scripts/design-tokens.mjs` from docs/design/tokens.json; edit the JSON. */";
 export const END = "  /* END tokens.json */";
+
+// The dark values are written once, under the system's scheme. The profile menu can choose dark on a light system, so
+// the same values are written again under the root's data-theme, between these markers.
+const SYSTEM_DARK = /@media \(prefers-color-scheme: dark\) \{\n  :root:not\(\[data-theme="light"\]\) \{\n([\s\S]*?)\n  \}\n\}/;
+export const CHOSEN_BEGIN = "/* BEGIN chosen dark: written by `node scripts/design-tokens.mjs` from the system's dark block above; edit that one. */";
+export const CHOSEN_END = "/* END chosen dark */";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const JSON_PATH = path.join(root, "..", "docs", "design", "tokens.json");
@@ -48,17 +56,25 @@ export function block(tokens) {
   return [BEGIN, ...ROLES.map(([name, at]) => `  --${name}: ${pick(tokens, at)}; /* ${at} */`), END].join("\n");
 }
 
-function region(css) {
-  const start = css.indexOf(BEGIN);
-  const end = css.indexOf(END, start);
-  if (start < 0 || end < 0) throw new Error("tokens.css is missing the tokens.json block markers");
-  return { start, end: end + END.length };
+function region(css, begin = BEGIN, end = END) {
+  const start = css.indexOf(begin);
+  const stop = css.indexOf(end, start);
+  if (start < 0 || stop < 0) throw new Error(`tokens.css is missing the markers ${begin} and ${end}`);
+  return { start, end: stop + end.length };
 }
 
-/** The stylesheet with its generated block rewritten from `tokens`. */
+function chosenDark(css) {
+  const values = css.match(SYSTEM_DARK)?.[1];
+  if (values === undefined) throw new Error("tokens.css is missing the system's dark block");
+  return [CHOSEN_BEGIN, ':root[data-theme="dark"] {', values.replace(/^ {2}/gm, ""), "}", CHOSEN_END].join("\n");
+}
+
+/** The stylesheet with its generated blocks rewritten: the JSON's values from `tokens`, the chosen dark from the system's. */
 export function render(tokens, css) {
-  const { start, end } = region(css);
-  return css.slice(0, start) + block(tokens) + css.slice(end);
+  const json = region(css);
+  const light = css.slice(0, json.start) + block(tokens) + css.slice(json.end);
+  const chosen = region(light, CHOSEN_BEGIN, CHOSEN_END);
+  return light.slice(0, chosen.start) + chosenDark(light) + light.slice(chosen.end);
 }
 
 /** Each app property whose stylesheet value differs from what the JSON gives it. */

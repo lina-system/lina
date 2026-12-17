@@ -13,10 +13,10 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone as _, Utc};
 use chrono_tz::Tz;
 
-pub use read::{day_of, evidence};
+pub use read::{day_of, evidence, zone};
 
 /// The smallest rewrite that counts: a prefix shorter than this is not a large prefix.
 pub const MIN_REWRITE_TOKENS: u64 = 4096;
@@ -37,11 +37,21 @@ impl Picodollars {
 
     /// Millionths of a dollar, exactly: a whole number, or a decimal of at most six places.
     pub fn micro_text(self) -> String {
-        let (whole, part) = (self.0 / 1_000_000, self.0 % 1_000_000);
+        self.decimal(6)
+    }
+
+    /// Dollars, exactly: a whole number, or a decimal of at most twelve places.
+    pub fn usd_text(self) -> String {
+        self.decimal(12)
+    }
+
+    fn decimal(self, places: u32) -> String {
+        let unit = 10u128.pow(places);
+        let (whole, part) = (self.0 / unit, self.0 % unit);
         if part == 0 {
             whole.to_string()
         } else {
-            format!("{whole}.{part:06}")
+            format!("{whole}.{part:0width$}", width = places as usize)
                 .trim_end_matches('0')
                 .to_owned()
         }
@@ -290,6 +300,63 @@ pub struct Ledger {
     pub breaks: Vec<Break>,
     /// The requests of those days whose evidence could not decide.
     pub insufficient: Vec<String>,
+}
+
+/// The breaks that began on one local day, and how many of its requests could not be assessed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Day {
+    pub date: NaiveDate,
+    /// In time order.
+    pub breaks: Vec<Break>,
+    pub insufficient: usize,
+}
+
+impl Day {
+    /// The day `date` of a ledger read for it: a turn that began breaking the day before keeps its rewrites after
+    /// midnight in that day's break.
+    pub fn of(date: NaiveDate, ledger: Ledger) -> Self {
+        let mut breaks = ledger.breaks;
+        breaks.retain(|b| b.day == date);
+        Self {
+            date,
+            breaks,
+            insufficient: ledger.insufficient.len(),
+        }
+    }
+
+    /// What the breaks with a price cost.
+    pub fn known(&self) -> Picodollars {
+        Picodollars(
+            self.breaks
+                .iter()
+                .filter_map(Break::cost)
+                .map(|c| c.0)
+                .sum(),
+        )
+    }
+
+    /// The breaks with a rewrite the gateway gave no price for, left out of [`Self::known`].
+    pub fn unpriced(&self) -> usize {
+        self.breaks.iter().filter(|b| b.cost().is_none()).count()
+    }
+}
+
+pub const DATE_WRITTEN: &str = "date is a day written YYYY-MM-DD";
+
+/// The day asked for: `date`, or today in `zone` when none is given.
+pub fn asked_day(zone: Tz, date: Option<&str>) -> Result<NaiveDate, &'static str> {
+    let Some(text) = date else {
+        return Ok(local_day(
+            zone,
+            crate::outgoing::now_utc().timestamp_millis(),
+        ));
+    };
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        // Years of four digits, as written: chrono parses signed years out to its own limits, where a day has no next
+        // day or no instant at its midnight in an eastern zone, and reading it would panic.
+        .filter(|d| (1..=9999).contains(&d.year()))
+        .ok_or(DATE_WRITTEN)
 }
 
 /// The local day of an instant in `zone`.

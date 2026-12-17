@@ -7,8 +7,8 @@ const css = readFileSync(new URL('tokens.css', import.meta.url))
 const appCss = readFileSync(new URL('../../../app/src/design/tokens.css', import.meta.url))
 assert(css.equals(appCss), 'Prototype tokens differ from the app')
 assert.match(read('index.html'), /<link [^>]*rel="stylesheet" href="tokens\.css"/)
-const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map(m => m[1]))
-const styles = read('styles.css')
+const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map((m) => m[1]))
+const styles = read('styles.css') + read('threads.css')
 assert.doesNotMatch(styles, /url\s*\(/i, 'Use approved item images instead of CSS backgrounds')
 for (const [, name] of styles.matchAll(/--([\w-]+)\s*:/g))
   assert(!shared.has(name), 'Prototype overrides shared token --' + name)
@@ -82,24 +82,73 @@ for (const phone of [false, true]) {
       )
     for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
       assert(
-        run(`Object.hasOwn(actions,'${action}')`) || ['share', 'dismiss', 'mention', 'note'].includes(action),
+        run(`Object.hasOwn(actions,'${action}')`) ||
+          ['share', 'dismiss', 'mention', 'note', 'profile'].includes(action),
         action,
       )
     return s
   }
+  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  const onlyInProfile = (html, where) => {
+    assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
+    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
+  }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
-    const html = run(`m4=${m4};screen(parse('${path}'))`)
+    const html = run(`m4=${m4};current=parse('${path}');screen(current)`)
     check(path, html)
     const links = [...html.matchAll(/data-do="(go|talk):([^"]+)"/g)].map(([, kind, value]) =>
       kind === 'talk' ? 'talk' : value,
     )
-    const top = m4 ? ['search', 'todo', 'desk', 'feed'] : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
-    assert.deepEqual(links, [...top, ...Array(6).fill('talk'), 'settings', 'nodes', 'account'])
-    assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화<\/h4>/)
+    const top = m4
+      ? ['search', 'todo', 'desk', 'feed']
+      : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
+    if (phone || m4) {
+      assert.deepEqual(links, [
+        ...top,
+        ...(phone && !m4 ? ['goals'] : []),
+        ...Array(6).fill('talk'),
+        'settings',
+        'nodes',
+      ])
+      onlyInProfile(html, path)
+      assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
+    } else {
+      const rail = run('goalSidebar.mini()')
+      const tree = run('goalSidebar.tree()')
+      check('rail', rail)
+      check('goals', tree)
+      assert.deepEqual(
+        [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
+        [...top, 'settings', 'nodes'],
+      )
+      onlyInProfile(rail, 'rail')
+      assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
+      assert.deepEqual(
+        [...tree.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
+        [0, 1, 2, 3, 4, 5],
+      )
+      assert.equal((tree.match(/data-g="show:/g) || []).length, 8)
+      assert.match(rail, /data-g="reset"[^>]+aria-pressed="true"/)
+      assert.match(tree, /data-g="pin"[^>]+aria-pressed="true"/)
+    }
     assert(!html.includes('data-do="layout:'))
   }
   run('m4=false')
+  const profile = run('profileRows()')
+  check('profile', profile)
+  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
+  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
+  if (phone) {
+    for (const path of ['goals', 'related/1']) check(path, run(`current=parse('${path}');screen(current)`))
+  }
+  for (const id of run('goals.map(g=>g.id)')) {
+    const html = run(`current=parse('goal/${id}');screen(current)`)
+    check('goal/' + id, html)
+    assert(html.includes(run(`goals[${id}].title`) + '에 메시지'))
+    assert(html.includes('id="goal-send"'))
+  }
   for (const path of paths) {
     const html = run(`current=parse('${path}');more='';screen(current)`)
     const s = check(path, html)
@@ -148,14 +197,21 @@ for (const phone of [false, true]) {
     ),
   )
   assert(run(`articles.filter(x=>x.hero).length===1&&events.every(x=>!x.photo)`))
-  console.log(`${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`)
+  console.log(
+    `${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`,
+  )
 }
+// The two dashes are a rule for words. A capture's compressed bytes read as one by chance, so captures are read for
+// everything else, and only names and text files for the dashes.
+const dash = /[\u2013\u2014]/
+const capture = /\.(?:png|jpe?g|pdf)$/
 const blocked =
-  /[\u2013\u2014]|\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
+  /\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
 for (const file of readdirSync(new URL('.', import.meta.url), { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue
   const path = file.parentPath + '/' + file.name
   const text = readFileSync(path, 'utf8')
-  assert(!blocked.test(file.name) && !blocked.test(text), 'Private or prohibited text in ' + file.name)
+  const dashed = dash.test(file.name) || (!capture.test(file.name) && dash.test(text))
+  assert(!blocked.test(file.name) && !blocked.test(text) && !dashed, 'Private or prohibited text in ' + file.name)
 }
 console.log(checked + ' renders checked. Shared tokens match. No prohibited text found.')

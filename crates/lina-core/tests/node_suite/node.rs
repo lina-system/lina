@@ -316,6 +316,191 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
 }
 
 #[tokio::test]
+async fn only_a_clean_checkout_reaches_forge_review_for_the_same_pushed_tree() {
+    let local = Scratch::new("checkout_forge");
+    let origin = lina_node::origin(&local.0);
+    let url = format!("file://{}/{{repo}}.git", local.0.display());
+    let forge = lina_core::forge::Git::new(&url, &local.0);
+    let h = Harness::with_args("checkout_review", &["--lease", LEASE, "--forge", &url]).await;
+    h.shared(async |tx| {
+        Ok(tx
+            .execute("INSERT INTO goals.area_repos (area) VALUES ('origin')", &[])
+            .await?)
+    })
+    .await;
+    let (_, token) = h.join("here").await;
+    let gate = h.gate().await;
+    gate.open();
+    let _runner = Runner::start_at(&h.dir("here"), &gate.base, &token, 1, &h.bin, &[]);
+    let mut tree = None;
+    for (name, edit) in [
+        ("tracked", "echo edit >> work.txt"),
+        ("untracked", "echo loose > loose.txt"),
+        ("clean", "true"),
+    ] {
+        let dirty = name != "clean";
+        let script = format!(
+            "set -e; echo same > work.txt; git add work.txt; git commit -qm {name}; {edit}; printf 'result: done\\nstands: It is written.\\nnext: Read the files.\\n\\nSee the branch.' > RESULT.md"
+        );
+        let kind = TaskKind::Code {
+            repo: format!("file://{}", origin.display()),
+            base: Some("main".into()),
+        };
+        let report = gate.reject_next_end();
+        let (_, task, run) = queued_task(&h, kind, &script).await;
+        let bytes = tokio::time::timeout(Duration::from_secs(30), report)
+            .await
+            .unwrap()
+            .unwrap();
+        let sent: Value = serde_json::from_slice(&bytes).unwrap();
+        let head = lina_node::tip(&origin, &format!("lina/{}", task.0)).unwrap();
+        let pushed = git(&origin, &["rev-parse", &format!("{head}^{{tree}}")]);
+        assert_eq!(tree.get_or_insert_with(|| pushed.clone()), &pushed);
+        assert_eq!(sent["head"], head);
+        assert_eq!(sent["exit_code"], 0);
+        assert_eq!(sent["cause"], if dirty { "stopped" } else { "exit" });
+        assert_eq!(
+            sent.get("incomplete_checkout"),
+            dirty.then_some(&Value::Bool(true))
+        );
+        let mut failed = std::collections::HashMap::new();
+        let info = eventually("no Forge verdict", async || {
+            lina_core::forge::pulls::drive(&h.store, &forge, &mut failed).await;
+            let info = run_info(&h.store, run).await;
+            matches!(info.0.as_str(), "rejected" | "unverified").then_some(info)
+        })
+        .await;
+        assert_eq!(info.2, Some(0));
+        assert_eq!(info.4.as_ref(), Some(&head));
+        if dirty {
+            assert_eq!(info.0, "rejected");
+            assert_eq!(
+                info.1,
+                "could not verify a clean task folder at the pushed commit"
+            );
+            let reviewer = AgentId::new("alpha");
+            assert!(
+                !h.shared(async |tx| goals::run_verdict(
+                    tx,
+                    run,
+                    &reviewer,
+                    Verdict::Accepted,
+                    "review"
+                )
+                .await)
+                    .await
+            );
+            assert_eq!(run_info(&h.store, run).await, info);
+        } else {
+            assert_eq!(info.0, "unverified");
+            assert_eq!(
+                info.1,
+                "exit: the pushed branch passed its checks and needs review"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pushed_commit_cannot_cover_work_left_in_the_task_folder() {
+    let h = Harness::with_args("runner_leftover", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (_, token) = h.join("here").await;
+    let _runner = h.runner("here", &token, 1, &[]);
+    for leftover in [
+        "echo edited >> work.txt; printf 'result: blocked\\nstands: Ready\\nnext: Ask\\nneeds: help\\n' > RESULT.md",
+        "echo staged >> work.txt; git add work.txt",
+        "git checkout -q --detach; echo local >> work.txt; git commit -qam local",
+    ] {
+        let script = format!(
+            "set -e; git branch --show-current > work.txt; git add work.txt; git commit -qm work; {leftover}"
+        );
+        let kind = TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: None,
+        };
+        let (_, task, run) = queued_task(&h, kind, &script).await;
+        let (state, cause, code, _, _) = eventually("no verdict", async || {
+            let info = run_info(&h.store, run).await;
+            matches!(info.0.as_str(), "rejected" | "unverified").then_some(info)
+        })
+        .await;
+        assert_eq!(code, Some(0), "{leftover}: {cause}");
+        assert!(
+            lina_node::tip(&origin, &format!("lina/{}", task.0)).is_some(),
+            "{leftover}: {cause}"
+        );
+        assert_eq!(state, "rejected", "{leftover}: {cause}");
+        assert!(cause.contains("clean task folder"), "{cause}");
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_run_without_a_push_needs_a_clean_base_for_review() {
+    let h = Harness::with_args("runner_blocked_base", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (_, token) = h.join("here").await;
+    let gate = h.gate().await;
+    gate.open();
+    let runner = Runner::start_at(&h.dir("here"), &gate.base, &token, 1, &h.bin, &[]);
+    let mut rejected = None;
+    for (action, state) in [
+        ("true", "unverified"),
+        ("echo loose > loose.txt", "rejected"),
+    ] {
+        let script = format!(
+            "{action}; printf 'result: blocked\\nstands: Ready\\nnext: Ask\\nneeds: help\\n' > RESULT.md"
+        );
+        let kind = TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: None,
+        };
+        let refused = (state == "rejected").then(|| gate.reject_next_end());
+        let (_, task, run) = queued_task(&h, kind, &script).await;
+        if let Some(report) = refused {
+            let bytes = tokio::time::timeout(Duration::from_secs(30), report)
+                .await
+                .unwrap()
+                .unwrap();
+            let sent: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(sent["cause"], "stopped");
+            assert_eq!(sent["exit_code"], 0);
+            assert_eq!(sent["incomplete_checkout"], true);
+            rejected = Some(task);
+        }
+        let (cause, code, _, head) = h.reaches(run, state).await;
+        assert_eq!((code, head), (Some(0), None), "{cause}");
+        assert!(
+            cause.contains(if state == "rejected" {
+                "clean task folder"
+            } else {
+                "blocked"
+            }),
+            "{cause}"
+        );
+    }
+    drop(runner);
+    drop(h.core);
+    let _driver = Core::start_with_args(&h.db, &h.magpie, super::server::GOAL_DRIVER_ON);
+    let task = rejected.unwrap();
+    eventually("no follow-up", async || {
+        second_attempt(&h.store, task).await
+    })
+    .await;
+    let attempts = shared(&h.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT count(*) FROM goals.runs WHERE task_id=$1",
+                &[&task.0],
+            )
+            .await?
+            .get::<_, i64>(0))
+    })
+    .await;
+    assert_eq!(attempts, 2);
+}
+
+#[tokio::test]
 async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_folder() {
     let h = Harness::with_args("runner_code", &["--lease", LEASE]).await;
     let origin = lina_node::origin(&h.scratch.0);
@@ -577,7 +762,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
 }
 
 /// The person answers a to-do of `task` while its run runs.
-async fn person_answers(h: &Harness, task: TaskId, what: &str, answer: &str) {
+pub(super) async fn person_answers(h: &Harness, task: TaskId, what: &str, answer: &str) {
     h.shared(async |tx| {
         let goal = "SELECT goal_id FROM goals.tasks WHERE task_id = $1";
         let goal: Uuid = tx.query_one(goal, &[&task.0]).await?.get(0);
@@ -788,7 +973,10 @@ async fn a_usage_limit_that_names_no_reset_time_waits_the_set_backoff() {
 }
 
 async fn ends_at_a_limit(node: &ScriptedRunner, given: &Value) -> StatusCode {
-    let report = json!({"claim": given["claim"], "cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": 0});
+    let mut report = json!({"claim": given["claim"], "cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": 0});
+    if given["engine"].is_object() {
+        report["checkpoint"] = checkpoint(given);
+    }
     let run = given["run"].as_str().unwrap();
     let end = node.client.post(format!("{}/runs/{run}/end", node.base));
     end.bearer_auth(&node.token)
@@ -854,18 +1042,62 @@ async fn a_run_resumed_after_a_usage_limit_holds_the_skills_version_it_started_o
     );
 }
 
-async fn engine_run(node: &ScriptedRunner) -> Value {
-    let answer: Value = node
+fn checkpoint(given: &Value) -> Value {
+    use goals::resume::{Pair, Save, SavedFile, hash};
+    let generation = given["checkpoint"]["generation"].as_i64().unwrap();
+    let journal = format!("{{\"line\":\"{{\\\"step\\\":{generation}}}\"}}\n");
+    let bytes = generation.to_string().into_bytes();
+    let files = [(
+        "step".to_string(),
+        SavedFile {
+            executable: false,
+            size: bytes.len(),
+            sha256: hash(&bytes),
+            bytes,
+        },
+    )]
+    .into_iter()
+    .collect();
+    let pair = Pair {
+        run: serde_json::from_value(given["run"].clone()).unwrap(),
+        workspace_head: None,
+        generation,
+        parent: given["checkpoint"]["revision"].as_i64(),
+        files,
+        local: Default::default(),
+        large: Default::default(),
+        deleted: vec![],
+        journal_size: journal.len(),
+        journal_digest: hash(journal.as_bytes()),
+        journal,
+    };
+    json!(Save {
+        digest: pair.digest(),
+        pair
+    })
+}
+
+async fn confirm_pair(node: &ScriptedRunner, given: &Value) {
+    let run = given["run"].as_str().unwrap();
+    let point = &given["checkpoint"];
+    let ack = json!({"claim":given["claim"],"lines":[],"restored":{"revision":point["revision"],"digest":point["restore"]["digest"]}});
+    let res = node
         .client
-        .post(format!("{}/poll", node.base))
+        .post(format!("{}/runs/{run}/activity", node.base))
         .bearer_auth(&node.token)
-        .json(&json!({"room": 1, "tools": ["lina-engine"], "claims": [], "facts": super::facts()}))
+        .json(&ack)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+}
+
+async fn engine_run(node: &ScriptedRunner) -> Value {
+    let answer = node
+        .poll_and_start(
+            json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()}),
+        )
+        .await;
     answer["run"].clone()
 }
 
@@ -898,6 +1130,7 @@ async fn a_worker_resumed_after_a_usage_limit_holds_the_kit_version_it_started_o
     assert_eq!(again["run"], first["run"]);
     assert_eq!(again["worker"]["kit"], first["worker"]["kit"]);
     assert_eq!(again["engine"]["resume"], true);
+    confirm_pair(&node, &again).await;
 
     assert_eq!(ends_at_a_limit(&node, &again).await, StatusCode::NO_CONTENT);
     fs::write(
@@ -1722,5 +1955,609 @@ async fn the_run_of_a_hand_back_starts_its_tool_only_once_the_core_recorded_its_
             lina_node::tip(&origin, &mine)
         ),
         (owners, Some(head))
+    );
+}
+
+#[tokio::test]
+async fn a_pair_survives_rollback_and_repeated_end_reports_without_extending_the_wait() {
+    let h = Harness::with_args("pair_commit", &["--lease", "90"]).await;
+    let (_, _, run) = h
+        .queue_one(
+            "ship",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, token) = h.join("first").await;
+    let node = h.scripted(&token);
+    let first = engine_run(&node).await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let second = engine_run(&node).await;
+    assert_eq!(second["checkpoint"]["restore"], checkpoint(&first));
+    confirm_pair(&node, &second).await;
+    let (db, conn) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let read = async || {
+        db.query_one("SELECT jsonb_build_array(r.state,r.claim,r.resume_revision,r.limit_until,r.limit_waited,r.not_before,p.pair) FROM goals.runs r JOIN goals.resume_points p ON p.run_id=r.run_id AND p.revision=r.resume_revision WHERE r.run_id=$1 AND p.state='committed'",&[&run.0]).await.unwrap().get::<_,Value>(0)
+    };
+    let previous = read().await;
+    db.batch_execute("CREATE FUNCTION public.interrupt_pair() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$; CREATE CONSTRAINT TRIGGER interrupt_pair AFTER UPDATE ON goals.resume_points DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.interrupt_pair()").await.unwrap();
+    assert!(ends_at_a_limit(&node, &second).await.is_server_error());
+    assert_eq!(read().await, previous);
+    db.batch_execute("DROP TRIGGER interrupt_pair ON goals.resume_points")
+        .await
+        .unwrap();
+    assert_eq!(
+        ends_at_a_limit(&node, &second).await,
+        StatusCode::NO_CONTENT
+    );
+    let current = read().await;
+    assert_eq!(current[2], 2);
+    assert_eq!(current[6], checkpoint(&second)["pair"]);
+    for report in [&second, &first] {
+        assert_eq!(ends_at_a_limit(&node, report).await, StatusCode::CONFLICT);
+        assert_eq!(read().await, current);
+    }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_revision_cannot_relay_a_request_or_claim_success() {
+    let h = Harness::with_args("pair_confirm", &["--lease", "90"]).await;
+    let (_, _, run) = h
+        .queue_one(
+            "ship",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, token) = h.join("first").await;
+    let node = h.scripted(&token);
+    let first = engine_run(&node).await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let again = engine_run(&node).await;
+    let base = format!("{}/runs/{}", node.base, run.0);
+    let claim = again["claim"].as_str().unwrap();
+    let wrong = json!({"claim":claim,"lines":[],"restored":{"revision":2,"digest":again["checkpoint"]["restore"]["digest"]}});
+    let ack = node
+        .client
+        .post(format!("{base}/activity"))
+        .bearer_auth(&node.token)
+        .json(&wrong)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ack.status(), StatusCode::CONFLICT);
+    let request = node
+        .client
+        .post(format!("{base}/model/chat/completions"))
+        .bearer_auth(claim)
+        .json(&json!({"model":again["engine"]["model"],"messages":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(request.status(), StatusCode::CONFLICT);
+    let end = json!({"claim":claim,"cause":"exit","exit_code":0,"result":"result: done\nstands: Complete.\nnext: Nothing.\n","head":null});
+    let res = node
+        .client
+        .post(format!("{base}/end"))
+        .bearer_auth(&node.token)
+        .json(&end)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let (state, cause, ..) = run_info(&h.store, run).await;
+    assert_eq!(state, "unverified");
+    assert_eq!(cause, "resume: restoration not confirmed");
+}
+
+#[tokio::test]
+async fn a_rejected_snapshot_does_not_replace_the_previous_pair() {
+    let h = Harness::with_args("pair_rejected", &["--lease", "90"]).await;
+    let (_, _, run) = h
+        .queue_one(
+            "ship",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, key) = h.join("first").await;
+    let node = h.scripted(&key);
+    let first = engine_run(&node).await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let second = engine_run(&node).await;
+    confirm_pair(&node, &second).await;
+    let mut mixed = checkpoint(&second);
+    mixed["pair"]["journal"] = checkpoint(&first)["pair"]["journal"].clone();
+    let report = json!({"claim":second["claim"],"cause":"exit","exit_code":1,"limit_until":0,"result":null,"head":null,"checkpoint":mixed});
+    let res = node
+        .client
+        .post(format!("{}/runs/{}/end", node.base, run.0))
+        .bearer_auth(&node.token)
+        .json(&report)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    let rows = h
+        .shared(async |tx| {
+            Ok(tx
+                .query(
+                    "SELECT state,pair FROM goals.resume_points WHERE run_id=$1 ORDER BY revision",
+                    &[&run.0],
+                )
+                .await?)
+        })
+        .await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get::<_, String>(0), "committed");
+    assert_eq!(rows[0].get::<_, Value>(1), checkpoint(&first)["pair"]);
+    assert_eq!(rows[1].get::<_, String>(0), "discarded");
+    assert!(rows[1].get::<_, Option<Value>>(1).is_none());
+    assert_eq!(h.run_state(run).await, "unverified");
+}
+
+#[tokio::test]
+async fn lost_release_request_stops_renewal_and_recovers_the_slot() {
+    recover_preparation("lost_request", lina_node::PollLoss::Request).await;
+}
+
+#[tokio::test]
+async fn lost_release_response_leaves_the_replacement_claim_intact() {
+    recover_preparation("lost_response", lina_node::PollLoss::Response).await;
+}
+
+async fn recover_preparation(name: &str, loss: lina_node::PollLoss) {
+    let h = Harness::with_args(name, &["--lease", LEASE, "--hold", "0"]).await;
+    let count = h.dir("starts");
+    let (_, task, run) = queued_task(
+        &h,
+        other(),
+        &format!("echo started >> '{}'; echo finished", count.display()),
+    )
+    .await;
+    let (_, token) = h.join("only").await;
+    let blocked = h.task_dir("slot", task);
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, b"blocked").unwrap();
+    let gate = h.gate().await;
+    let request_lost = matches!(loss, lina_node::PollLoss::Request);
+    let (mut polls, answer) = gate.lose_release(loss, blocked);
+    let mut runner = Runner::start_at(&h.dir("slot"), &gate.base, &token, 1, &h.bin, &[]);
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(15), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let old = loop {
+        let body = next(&mut polls).await;
+        assert!(body.get("start").is_none());
+        if body.get("release").is_some() {
+            break body;
+        }
+    };
+    let abandoned = &old["release"];
+    assert_eq!(abandoned["run"], json!(run.0));
+    let is_free = |body: &Value| body["claims"] == json!([]) && body["room"] == 1;
+    let mut free = false;
+    // The node still waits for the answer, so its drive has not ended. A lost request is answered after a
+    // poll renews the old claim, a lost response after the same run is held under its replacement.
+    let held = loop {
+        let body = next(&mut polls).await;
+        assert!(body.get("start").is_none());
+        free |= is_free(&body);
+        if let Some(claim) = body["claims"].as_array().unwrap().first()
+            && (claim == abandoned) == request_lost
+        {
+            break claim.clone();
+        }
+    };
+    answer.send(()).unwrap();
+    let line = format!("finished run {}", run.0);
+    let ended = tokio::time::timeout(Duration::from_secs(15), runner.logged(&line)).await;
+    assert!(
+        ended.is_ok(),
+        "the node never let go of the run and polled {} more times",
+        polls.len()
+    );
+    // The node polls and handles a drive's end in one loop: a poll sent before the line is already here.
+    let mut before = polls.len();
+    let started = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let body = next(&mut polls).await;
+            if let Some(start) = body.get("start") {
+                break start.clone();
+            }
+            free |= is_free(&body);
+            if before > 0 {
+                before -= 1;
+                continue;
+            }
+            let claims = body["claims"].as_array().unwrap();
+            assert!(!claims.contains(abandoned), "renewed after the drive ended");
+            assert!(
+                request_lost || claims.contains(&held),
+                "lost the replacement"
+            );
+        }
+    })
+    .await
+    .unwrap();
+    assert!(free);
+    assert_ne!(started["claim"], abandoned["claim"]);
+    assert_eq!(started["claim"] == held["claim"], !request_lost);
+    assert_eq!(started["run"] != json!(run.0), request_lost);
+    let node = h.scripted(&token);
+    node.client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&token)
+        .json(&old)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let replacement = RunId(text(&started["run"]).parse().unwrap());
+    tokio::time::timeout(Duration::from_secs(15), gate.waiting())
+        .await
+        .unwrap();
+    assert_eq!(h.run_state(replacement).await, "running");
+    gate.open();
+    h.reaches(replacement, "unverified").await;
+    assert_eq!(fs::read_to_string(count).unwrap(), "started\n");
+}
+
+#[tokio::test]
+async fn runtime652_released_preparation_keeps_the_approved_write_on_its_node() {
+    let h = Harness::with_args("runtime652_write", &["--lease", "90"]).await;
+    let (_, task, id) = queued_task(&h, other(), "approved").await;
+    let (machine, token) = h.join("approved").await;
+    let (_, other_token) = h.join("other").await;
+    let node = h.scripted(&token);
+    super::upkeep::allowed_write(&h.store, machine, task, "/tmp/runtime652-write").await;
+    let poll = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let pending=poll(json!({"build":lina_core::VERSION,"room":1,"claims":[],"facts":super::facts(),"tools":["claude"]})).await;
+    let p = &pending["prepare"];
+    assert_eq!(p["run"], json!(id.0));
+    poll(json!({"release":{"run":p["run"],"claim":p["claim"]}})).await;
+    assert!(h.scripted(&other_token).poll(1, &[]).await["run"].is_null());
+    let granted = node.poll(1, &[]).await;
+    assert_eq!(granted["run"]["run"], json!(id.0));
+    assert_eq!(granted["run"]["write"], "/tmp/runtime652-write");
+}
+
+#[tokio::test]
+async fn runtime652_a_missing_base_ends_a_fresh_checkout_without_starting_the_tool() {
+    let h = Harness::with_args("runtime652_base", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (_, _, run) = queued_task(
+        &h,
+        TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: Some("missing-base".into()),
+        },
+        "echo wrong > RESULT.md",
+    )
+    .await;
+    let (_, token) = h.join("only").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let (cause, exit, result, head) = h.reaches(run, "unverified").await;
+    assert!(cause.contains("checkout"), "{cause}");
+    assert_eq!((exit, result, head), (None, None, None));
+}
+
+#[tokio::test]
+async fn runtime652_only_the_live_pre_upgrade_claim_can_finish_without_an_offer() {
+    let h = Harness::with_args("runtime652_live", &["--lease", "90"]).await;
+    let (machine, token) = h.join("old").await;
+    let node = h.scripted(&token);
+    let live = async |tool: &str| {
+        let (_, _, id) = queued_task(&h, other(), "already running").await;
+        let claim = Uuid::new_v4();
+        h.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET state='running', node_id=$2, claim=$3,
+                lease_until=now()+interval '90 seconds', tool=$4 WHERE run_id=$1",
+                &[&id.0, &machine.0, &claim, &tool],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+        (id, claim)
+    };
+    let (id, claim) = live("claude").await;
+    let run = id.0.to_string();
+    assert_eq!(
+        node.end(&run, &Uuid::new_v4().to_string(), "stale").await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        node.end(&run, &claim.to_string(), "finished before upgrade")
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let ended: bool = h.shared(async |tx| Ok(tx.query_one("SELECT state <> 'running' AND claim IS NULL AND started_runtime IS NULL AND NOT start_accepted AND result='finished before upgrade' FROM goals.runs WHERE run_id=$1", &[&id.0]).await?.get(0))).await;
+    assert!(ended);
+
+    let (engine, claim) = live("lina-engine").await;
+    let response=node.client.post(format!("{}/runs/{}/end", node.base,engine.0)).bearer_auth(&token)
+        .json(&json!({"claim":claim,"cause":"exit","exit_code":1,"limit_until":0,"result":null,"head":null}))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(h.run_state(engine).await, "unverified");
+}
+
+#[tokio::test]
+async fn runtime652_start_once_and_protect() {
+    let mut h = Harness::with_args("runtime652", &["--lease", "90"]).await;
+    let (_, _, id) = queued_task(&h, other(), "marker652").await;
+    let (_, token) = h.join("runtime").await;
+    let runner = h.scripted(&token);
+    let post = async |body: Value| {
+        let response = runner
+            .client
+            .post(format!("{}/poll", runner.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json::<Value>().await.unwrap()
+    };
+    let poll = |build: &str| json!({"build":build,"room":1,"claims":[],"facts":super::facts(),"tools":["claude"]});
+    let old = post(poll("obsolete")).await;
+    eprintln!(
+        "OLD652 granted={} input={}",
+        old["run"].is_object(),
+        old.to_string().contains("marker652")
+    );
+    assert!(old["run"].is_null() && old["prepare"].is_null());
+    let pending = post(poll(lina_core::VERSION)).await;
+    let p = &pending["prepare"];
+    assert_eq!(p["run"], id.0.to_string());
+    assert!(!pending.to_string().contains("marker652"));
+    assert!(pending["run"].is_null());
+    assert_eq!(pending["protected"], "unknown");
+    assert_eq!(
+        runner
+            .end(
+                p["run"].as_str().unwrap(),
+                p["claim"].as_str().unwrap(),
+                "premature"
+            )
+            .await,
+        StatusCode::CONFLICT
+    );
+    let progress = runner
+        .client
+        .post(format!("{}/runs/{}/activity", runner.base, id.0))
+        .bearer_auth(&token)
+        .json(&json!({"claim":p["claim"],"lines":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(progress.status(), StatusCode::CONFLICT);
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"]}}});
+    let mut stale = start.clone();
+    stale["start"]["claim"] = json!(Uuid::new_v4());
+    assert!(post(stale).await["run"].is_null());
+    let first = post(start.clone()).await;
+    let again = post(start.clone()).await;
+    assert_eq!(first["run"], again["run"]);
+    assert!(
+        first["run"]["brief"]
+            .as_str()
+            .unwrap()
+            .contains("marker652")
+    );
+    let mut mismatch = start.clone();
+    mismatch["start"]["observed"]["node"] = json!("other");
+    assert!(post(mismatch).await["run"].is_null());
+    let protected = post(poll(lina_core::VERSION)).await;
+    assert_eq!(
+        protected["protected"]["complete"][0]["node"],
+        lina_core::VERSION
+    );
+    eprintln!(
+        "START652 replay=true conflict_blocked=true protected={}",
+        protected["protected"]
+    );
+    h.core = {
+        drop(h.core);
+        Core::start_with_args(&h.db, &h.magpie, &["--lease", "90"])
+    };
+    let restarted = h.scripted(&token);
+    let recovered = restarted
+        .client
+        .post(format!("{}/poll", restarted.base))
+        .bearer_auth(&token)
+        .json(&start)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(recovered["run"], first["run"]);
+    assert_eq!(recovered["protected"], protected["protected"]);
+    let (_, _, another) = queued_task(&h, other(), "also652").await;
+    let second = restarted.poll(1, &[]).await;
+    assert_eq!(second["run"]["run"], json!(another.0));
+    for (run, remaining) in [(id, true), (another, false)] {
+        h.shared(async |tx|{
+            assert_eq!(tx.execute("UPDATE goals.runs SET state='rejected',claim=NULL,lease_until=NULL,verified_by='core',cause='fixture',start_accepted=false,runtime_offer=NULL WHERE run_id=$1",&[&run.0]).await?,1);
+            Ok(())
+        }).await;
+        let answer = restarted.poll(0, &[]).await;
+        let refs: lina_core::goals::runtime::ProtectedVersions =
+            serde_json::from_value(answer["protected"].clone()).unwrap();
+        assert_eq!(refs.permits_collection(lina_core::VERSION), !remaining);
+    }
+    eprintln!("RESTART652 replay_after_restart=true two_refs=true release_after_last=true");
+}
+
+#[tokio::test]
+async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() {
+    use lina_core::goals::runtime::ProtectedVersions;
+    let h = Harness::with_args("runtime652_upgrade", &["--lease", "90"]).await;
+    let opts = || TaskOpts {
+        tool: Some("lina-engine"),
+        ..Default::default()
+    };
+    let (_, task, id) = h.queue_one("old", opts()).await;
+    let (machine, token) = h.join("image").await;
+    super::upkeep::allowed_write(&h.store, machine, task, "/tmp/runtime652-test").await;
+    let node = h.scripted(&token);
+    let post = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let poll = |build: &str| json!({"build":build,"room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()});
+    let start = |p: &Value, build: &str, engine: &str, protocol: i32, digest: char| json!({"start":{"run":p["run"],"claim":p["claim"],"observed":{"node":build,"engine":engine,"protocol":protocol,"kit":p["kit"],"setup":p["setup"],"image":format!("sha256:{}",digest.to_string().repeat(64))}}});
+    let pending = post(poll(lina_core::VERSION)).await;
+    let unknown: ProtectedVersions = serde_json::from_value(pending["protected"].clone()).unwrap();
+    let staging = Scratch::new("protected-runtime");
+    let candidate = staging.0.join("unused");
+    fs::write(&candidate, b"keep").unwrap();
+    let collect = |versions: &ProtectedVersions| {
+        if versions.permits_collection("unused") {
+            fs::remove_file(&candidate).unwrap()
+        }
+    };
+    collect(&unknown);
+    collect(&ProtectedVersions::default());
+    assert_eq!(fs::read(&candidate).unwrap(), b"keep");
+    assert!(!unknown.permits_collection("unused"));
+    assert!(!ProtectedVersions::default().permits_collection("unused"));
+    let req = start(&pending["prepare"], lina_core::VERSION, "engine-A", 1, 'a');
+    let first = post(req.clone()).await["run"].clone();
+    assert_eq!(first["write"], "/tmp/runtime652-test");
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let (db, conn) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    assert_eq!(
+        db.execute(
+            "DELETE FROM permissions.write_grants WHERE run_id=$1",
+            &[&id.0]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    // Simulate the previous node release in the database opened by the upgraded core.
+    db.execute("UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('node','node-A') WHERE run_id=$1",&[&id.0]).await.unwrap();
+    let saved: Value = db
+        .query_one(
+            "SELECT started_runtime FROM goals.runs WHERE run_id=$1",
+            &[&id.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let waiting = post(poll(lina_core::VERSION)).await;
+    assert!(waiting["prepare"].is_null());
+    let refs: ProtectedVersions = serde_json::from_value(waiting["protected"].clone()).unwrap();
+    assert!(
+        !refs.permits_collection("node-A")
+            && !refs.permits_collection("engine-A")
+            && refs.permits_collection("unused")
+    );
+    collect(&refs);
+    assert!(!candidate.exists());
+    for (engine, protocol, image) in [
+        ("engine-A", 2, 'a'),
+        ("engine-A", 1, 'b'),
+        ("engine-B", 1, 'a'),
+    ] {
+        let pending = post(poll("node-A")).await;
+        assert_eq!(pending["prepare"]["pinned"], saved);
+        assert!(pending["run"].is_null() && !pending.to_string().contains("journal"));
+        let denied = post(start(
+            &pending["prepare"],
+            "node-A",
+            engine,
+            protocol,
+            image,
+        ))
+        .await;
+        assert!(denied["run"].is_null() && !denied.to_string().contains("journal"));
+    }
+    let p = post(poll("node-A")).await;
+    let resumed = post(start(&p["prepare"], "node-A", "engine-A", 1, 'a')).await["run"].clone();
+    assert_eq!(resumed["checkpoint"]["restore"], checkpoint(&first));
+    assert!(resumed["write"].is_null());
+    confirm_pair(&node, &resumed).await;
+    assert_eq!(
+        node.end(
+            resumed["run"].as_str().unwrap(),
+            resumed["claim"].as_str().unwrap(),
+            "shipped"
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    let fresh = Store::connect(&h.db.app_dsn(), 2).await.unwrap();
+    let report = json!(
+        shared(&fresh, async |tx| goals::item(tx, task.0, Duration::ZERO)
+            .await)
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        report["task"]["runs"][0]["started_runtime"], saved,
+        "{report}"
+    );
+    let (_, _, next) = h.queue_one("new", opts()).await;
+    assert!(post(poll("node-A")).await["prepare"].is_null());
+    let new = post(poll(lina_core::VERSION)).await;
+    let receipt = post(start(
+        &new["prepare"],
+        lina_core::VERSION,
+        "engine-B",
+        1,
+        'b',
+    ))
+    .await;
+    assert_eq!(receipt["run"]["run"], json!(next.0));
+    eprintln!(
+        "UPGRADE652 old=A new=B rejected=3 journal=0 revoked=true fresh_report=true unknown_deletions=0"
     );
 }

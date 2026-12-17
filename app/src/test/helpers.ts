@@ -29,6 +29,12 @@ export async function openApp<S extends Source = SyntheticSource>(hash = "#/", o
   return Object.assign(view, { store, source });
 }
 
+/** The profile menu, opened from the owner's button: the notices, do-not-disturb and the scheme are in it. */
+export function openProfile(view: { getByTestId(id: string): HTMLElement }): HTMLElement {
+  fireEvent.click(view.getByTestId("person"));
+  return view.getByTestId("profile-menu");
+}
+
 export async function openFakeApp(hash = "#/talk/ag-1", source: Source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), wide = true) {
   setWide(wide);
   window.history.replaceState(null, "", `/app/${hash}`);
@@ -73,7 +79,7 @@ export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Part
     id, kind: "goal", title: "목표", state: "running", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
     goal_id: null, task_id: null, conversation_id: `conv-${id}`, due: null,
     ...rest,
-    goal: { area: null, purpose: null, direction: "", expected: null, decided: [], decisions: [], finish: null, tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, follows: null, followed_by: [], ...goal },
+    goal: { area: null, purpose: null, direction: "", expected: null, decisions: [], finish: null, tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, follows: null, followed_by: [], ...goal },
   };
 }
 

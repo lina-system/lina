@@ -51,7 +51,8 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
-        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at
+        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at,
+        t.purpose, t.needs->>'replaces'
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
@@ -215,7 +216,19 @@ pub(super) async fn open(
     purpose: Option<&str>,
     area: Option<&str>,
 ) -> Result<GoalId, StoreError> {
-    let (system, rules) = system(tx, agent, row).await?;
+    let conv = fresh_conversation(tx, agent, system(tx, agent, row).await?).await?;
+    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
+    if let Some(task) = task {
+        goals::goal_link(tx, goal, task).await?;
+    }
+    Ok(goal)
+}
+
+pub(super) async fn fresh_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    (system, rules): (String, Vec<briefing::RuleReceipt>),
+) -> Result<Uuid, StoreError> {
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     let conv = Uuid::new_v4();
     tx.execute(
@@ -223,11 +236,7 @@ pub(super) async fn open(
         &[&conv, &agent.as_str(), &system, &rules_json],
     )
     .await?;
-    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
-    if let Some(task) = task {
-        goals::goal_link(tx, goal, task).await?;
-    }
-    Ok(goal)
+    Ok(conv)
 }
 
 async fn system(
@@ -292,9 +301,7 @@ pub(crate) async fn refresh_prompt_if_stale(
     if briefing::holds_rules(stored, &rules) && briefing::fresh(tx, &turn.agent, stored).await? {
         return Ok(None);
     }
-    let Some(agent_row) = talk::agent(tx, &turn.agent).await? else {
-        return Ok(None);
-    };
+    let agent_row = talk::required_agent(tx, &turn.agent).await?;
     let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
     let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
     tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
@@ -316,6 +323,27 @@ pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<()
         WHERE conversation_id = $1 AND state = 'open' AND limit_reason IS NULL";
     tx.execute(sql, &[&turn.conversation]).await?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Destination {
+    pub id: Uuid,
+    pub outcome: bool,
+}
+
+pub(crate) async fn lock_destination(
+    tx: &Transaction<'_>,
+    goal: Destination,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    tx.execute(crate::events::LOCK, &[]).await?;
+    let state = if goal.outcome { "done" } else { "open" };
+    let sql = "SELECT FROM goals.goals WHERE goal_id=$1 AND conversation_id=$2
+        AND agent=public.lina_current_agent() AND state=$3 FOR UPDATE";
+    Ok(tx
+        .query_opt(sql, &[&goal.id, &conversation, &state])
+        .await?
+        .is_some())
 }
 
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {
@@ -382,6 +410,7 @@ async fn digest(
     if let Some(expected) = record.get::<_, Option<&str>>("expected") {
         lines.push(format!("Expected: {expected}"));
     }
+    super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
     lines.push(format!("Stand: {reading}"));
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));
@@ -851,6 +880,8 @@ fn task_item(rows: &[Row]) -> fit::Item {
     for (i, a) in after.iter().enumerate() {
         let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
     }
+    push_opt(&mut line, "; replaces task ", row.get(20));
+    push_opt(&mut line, "; purpose: ", row.get(19));
     let short = format!("{n}. {} [{state}]", fit::clip(title));
     let mut lines = vec![line];
     for row in rows {

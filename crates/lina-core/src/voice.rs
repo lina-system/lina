@@ -1,6 +1,7 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
 pub(crate) mod checks;
+mod variety;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
@@ -32,6 +33,7 @@ use crate::talk::{self, Admission, Target};
 use crate::wire::before;
 use crate::wire::lines::{self, Conversation};
 use checks::{Check, ConversationCheck};
+use variety::{Spread, Variety};
 
 const POOL_SIZE: usize = 2;
 const ANSWERS: usize = 8;
@@ -64,7 +66,8 @@ const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope,
 const CUT_SQL: &str =
     "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
-const RAISED_SQL: &str = "SELECT what, options, once_key FROM goals.todos
+const RAISED_SQL: &str =
+    "SELECT what, options, once_key, why, recommend, judgement FROM goals.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 const RUBRIC: &str = "You judge two answers to the same situation. The message is one JSON object: `rubric` is a list \
@@ -168,6 +171,7 @@ struct Set {
     rubric: Vec<String>,
     situations: Vec<SituationSpec>,
     long: Option<LongSpec>,
+    variety: Option<Variety>,
     answer_to_questions: Option<String>,
 }
 
@@ -305,6 +309,7 @@ enum Kind {
     Taste,
     Long,
     After,
+    Variety,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -323,6 +328,10 @@ struct Said {
     text: String,
     opened: Vec<Opened>,
     questions: usize,
+    /// How many of the questions are judgements.
+    judgements: usize,
+    /// What the agent goes on with when nobody answers, for each question without options.
+    open_recommendations: Vec<String>,
     looked_up_first: bool,
 }
 
@@ -633,6 +642,8 @@ struct Scores<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     long: Option<LongRecord>,
     situations: Vec<Situation<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    variety: Vec<Spread<'a>>,
 }
 
 pub async fn check(run: Run) -> Result<(), VoiceError> {
@@ -646,6 +657,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let engine_home = run.home.join("engine");
     fs::create_dir_all(&engine_home)?;
     let engine = Engine {
+        engines: crate::wire::engines::Engines::new(1),
         program: run.engine,
         home: engine_home,
     };
@@ -659,6 +671,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         embed: model.embedding(),
         forge: None,
         home: run.home,
+        mcp_oauth: None,
         model,
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
@@ -674,7 +687,13 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         turns: Vec::new(),
     };
     let scored = tokio::select! {
-        scored = score(&services, &engine, &owner, &persona, &set, &mut transcript) => scored,
+        scored = async {
+            let (situations, long) =
+                score(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
+            let spreads =
+                vary(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
+            Ok::<_, VoiceError>((situations, long, spreads))
+        } => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
     let agent = set.agent.id.0.as_str();
@@ -684,7 +703,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
             .expect("turns are plain strings and booleans");
         fs::write(run.output.join(format!("{agent}.turns.json")), json + "\n")?;
     }
-    let (situations, long) = scored?;
+    let (situations, long, variety) = scored?;
     let fresh: Vec<&Scored> = situations.iter().filter_map(|s| s.fresh.as_ref()).collect();
     let after: Vec<&Scored> = situations
         .iter()
@@ -707,6 +726,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         total,
         long,
         situations,
+        variety,
     })
     .expect("scores are numbers and plain strings");
     fs::create_dir_all(&run.output)?;
@@ -1033,6 +1053,60 @@ async fn score<'a>(
     Ok((situations, Some(record)))
 }
 
+/// Asks each group's prompts `runs` times in each of its states, every time on a new agent.
+async fn vary<'a>(
+    services: &Services,
+    engine: &Engine,
+    owner: &Client,
+    persona: &str,
+    set: &'a Set,
+    transcript: &mut Transcript,
+) -> Result<Vec<Spread<'a>>, VoiceError> {
+    let Some(variety) = &set.variety else {
+        return Ok(Vec::new());
+    };
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    let compare = Compare {
+        model: &services.model,
+        set,
+        session: format!("voice-{tag}-read"),
+    };
+    let line = set.answer_to_questions.as_deref();
+    let mut spreads = Vec::new();
+    for group in &variety.groups {
+        for state in &group.states {
+            let held = format!("{}\n\n{}", persona.trim_end(), state.text);
+            let label = format!("{}-{}", group.id.0, state.id.0);
+            let (mut replies, mut feelings) = (Vec::new(), Vec::new());
+            for run in 1..=variety.runs {
+                for (at, prompt) in group.prompts.iter().enumerate() {
+                    let id = AgentId::new(format!("voice-{tag}-{label}-{at}-{run}"));
+                    let context = Context::all(&[]);
+                    make_agent(
+                        &services.store,
+                        owner,
+                        &id,
+                        &set.agent,
+                        &held,
+                        None,
+                        &context,
+                    )
+                    .await?;
+                    let said = ask(services, engine, &id, prompt, line).await;
+                    retire_agent(owner, &id).await?;
+                    transcript.note(Some(&label), Kind::Variety, Some(run), &said);
+                    if let Ok(said) = said {
+                        feelings.extend(variety::read(&compare, &said.messages).await);
+                        replies.push(said.messages);
+                    }
+                }
+            }
+            spreads.push(Spread::of(group, state, variety.runs, &replies, &feelings));
+        }
+    }
+    Ok(spreads)
+}
+
 async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Option<Scored> {
     let questions: Vec<&String> = compare.set.rubric.iter().chain(&s.rubric).collect();
     let (rubric, choice) = compare
@@ -1058,6 +1132,7 @@ async fn ask(
     let target = Target {
         conversation: None,
         item: None,
+        direct_goal: None,
         clarification: false,
     };
     let (mut messages, mut bubbles, mut opened) = (Vec::new(), Vec::new(), Vec::new());
@@ -1085,7 +1160,7 @@ async fn ask(
             .collect();
         let (frames, mut received) = mpsc::unbounded_channel();
         let mut asking = false;
-        let run = talk::run::run(services, engine, admitted, frames, future::pending());
+        let run = talk::run::run(services, engine, admitted, frames, future::pending(), || {});
         tokio::join!(run, async {
             while let Some(frame) = received.recv().await {
                 match frame {
@@ -1148,6 +1223,11 @@ async fn ask(
         bubbles,
         opened,
         questions: questions.len(),
+        judgements: questions.iter().filter(|q| q.judgement).count(),
+        open_recommendations: questions
+            .into_iter()
+            .filter_map(|q| q.open_recommendation)
+            .collect(),
         looked_up_first,
     })
 }
@@ -1157,6 +1237,8 @@ struct Raised {
     key: String,
     text: String,
     clarify: bool,
+    judgement: bool,
+    open_recommendation: Option<String>,
 }
 
 async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, String> {
@@ -1179,14 +1261,20 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, 
                     ..
                 })
             );
+            let (why, recommend): (String, String) = (row.get(3), row.get(4));
+            let open_recommendation =
+                (clarify && options.is_empty() && !recommend.is_empty()).then_some(recommend);
             let choices = if clarify { options } else { Vec::new() };
             Raised {
                 text: iter::once(what)
                     .chain(choices)
+                    .chain((!why.is_empty()).then_some(why))
                     .collect::<Vec<_>>()
                     .join("\n"),
                 key,
                 clarify,
+                judgement: row.get(5),
+                open_recommendation,
             }
         })
         .collect())

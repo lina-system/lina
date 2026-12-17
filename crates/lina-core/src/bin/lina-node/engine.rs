@@ -71,6 +71,7 @@ enum Sent {
 }
 
 pub(super) struct Updates {
+    pub(super) before: Option<std::collections::BTreeSet<String>>,
     reducer: Reducer,
     outbox: Outbox,
 }
@@ -110,7 +111,12 @@ impl Session {
         port: Option<&preview::Port>,
     ) -> io::Result<Self> {
         let folder = dirs.folder;
-        let reducer = Reducer::for_run(given);
+        let build = given
+            .pinned
+            .as_ref()
+            .and_then(|r| r.engine.clone())
+            .ok_or_else(|| io::Error::other("no accepted engine build"))?;
+        let reducer = Reducer::for_run(given, dirs.wall.into_std());
         let package = given
             .worker
             .take()
@@ -145,17 +151,29 @@ impl Session {
                 .map_err(|_| io::Error::other("a worker variable is not UTF-8"))?;
             env.0.insert(secret.env.clone(), value.to_owned());
         }
+        let kit = (!package.kit.skills.is_empty()).then(|| {
+            folder
+                .root
+                .join(format!("{}{}", skills::KIT, package.kit.version))
+        });
+        let mut system_prompt =
+            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?;
+        if config.resume {
+            system_prompt.push_str(&format!(
+                "\n\nRead the current answers file before continuing. This path replaces the one in the original brief.\nAnswers file: {}",
+                prepared.answers_path.display()
+            ));
+        }
         let open = Open {
-            system_prompt: skills::worker_prompt(
-                &folder.work,
-                prepared.checkout.is_some(),
-                &package,
-            )?,
+            system_prompt,
             tools: package.tools,
             agents: package.agents,
+            edit: package.edit,
             // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).
             compaction: true,
             worker_activity: true,
+            worker_commands: given.supports_command_until,
+            request_ids: true,
             models: config.models,
             model: config.model,
             effort: config.effort,
@@ -189,8 +207,13 @@ impl Session {
             let (cmd_bin, bin_mount) = slot::container_binary(program);
             let mut mounts = vec![
                 SlotMount {
-                    source: task_root.clone(),
-                    target: task_root.clone(),
+                    source: task_work.clone(),
+                    target: task_work.clone(),
+                    readonly: false,
+                },
+                SlotMount {
+                    source: engine_home.clone(),
+                    target: engine_home.clone(),
                     readonly: false,
                 },
                 SlotMount {
@@ -199,6 +222,14 @@ impl Session {
                     readonly: false,
                 },
             ];
+            if let Some(path) = kit {
+                let source = slot::absolute_mount_path(&path);
+                mounts.push(SlotMount {
+                    target: source.clone(),
+                    source,
+                    readonly: true,
+                });
+            }
             let [_, files] = folder.shared();
             fs::create_dir_all(&files)?;
             let files = slot::absolute_mount_path(&files);
@@ -287,6 +318,7 @@ impl Session {
             let worker = Worker::start_contained(
                 &slot.runtime().binary,
                 slot.start_args(),
+                build,
                 &task_root,
                 open,
                 start,
@@ -366,8 +398,14 @@ impl Session {
                 outbound_port: Some(outbound_port),
             };
             let (launch_bin, launch_args) = mac_slot.engine_launch(&spec);
-            let worker =
-                Worker::start_contained(&launch_bin, launch_args, &folder.root, open, start)?;
+            let worker = Worker::start_contained(
+                &launch_bin,
+                launch_args,
+                build,
+                &folder.root,
+                open,
+                start,
+            )?;
             (worker, None, Some(mac_slot))
         } else {
             let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
@@ -404,7 +442,14 @@ impl Session {
                 start,
                 variables,
                 Some(&dirs.temp.tmp),
-                vec![outbound_port, dirs.ledger.port()],
+                lina_core::wire::worker::Access {
+                    expected_build: Some(build),
+                    ports: vec![outbound_port, dirs.ledger.port()],
+                    readable: kit
+                        .into_iter()
+                        .chain(folder.shared().into_iter().skip(1).filter(|p| p.is_dir()))
+                        .collect(),
+                },
             )?;
             (worker, None, None)
         };
@@ -413,6 +458,7 @@ impl Session {
             slot,
             mac_slot,
             updates: Updates {
+                before: Default::default(),
                 reducer,
                 outbox: Outbox::default(),
             },
@@ -494,7 +540,8 @@ impl Session {
 
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
         let handle = &self.worker.handle;
-        let args = Value::Object(call.arguments);
+        // The core may keep the arguments (an act's content) or send them on (a search's query), so no value leaves.
+        let args = secrets::masked_value(gate.secrets, Value::Object(call.arguments));
         let (answer, failed) = match call.tool.as_str() {
             "lina_recall" | "lina_open" => (
                 gate.core.worker_read(gate.held, &call.tool, &args).await,
@@ -693,7 +740,7 @@ fn mac_account_env(
         ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
         (
             "LINA_ENGINE_HOME".to_owned(),
-            run_home.to_string_lossy().into_owned(),
+            run_tmp.join("engine").to_string_lossy().into_owned(),
         ),
         (
             "LINA_ENGINE_NATIVES_DIR".to_owned(),
@@ -787,10 +834,8 @@ mod tests {
             Uuid::new_v4(),
             &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
         );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "LINA_ENGINE_HOME" && v == run_home.to_string_lossy().as_ref())
-        );
+        assert!(env.iter().any(|(k, v)| k == "LINA_ENGINE_HOME"
+            && v == abs_tmp.join("engine").to_string_lossy().as_ref()));
         let count: usize = env
             .iter()
             .find(|(k, _)| k == "GIT_CONFIG_COUNT")

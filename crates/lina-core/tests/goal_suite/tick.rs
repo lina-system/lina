@@ -25,6 +25,7 @@ fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
         cron: Some(cron),
         zone: Some(zone),
         prompt: Some(PROMPT),
+        check_script: None,
         condition: None,
         on: None,
     }
@@ -53,7 +54,7 @@ async fn routine_events(s: &Store, cursor: i64) -> (Vec<Uuid>, i64) {
 }
 async fn race(s: &Store, now: DateTime<Utc>) -> usize {
     let (a, b) = tokio::join!(tick(s, now), tick(s, now));
-    a.len() + b.len()
+    a.turns.len() + b.turns.len()
 }
 async fn due_routine(name: &str, prompt: &str) -> (Database, Store, Uuid) {
     let (db, s) = store(name).await;
@@ -195,7 +196,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
     let state = async || q1::<String>(&s, st_sql, &[]).await;
     assert_eq!(state().await, "off");
     let far = instant("2100-01-01T00:00:00Z");
-    assert_eq!(tick(&s, far).await.len(), 0);
+    assert_eq!(tick(&s, far).await.turns.len(), 0);
     assert!(fires(&s).await.is_empty());
 
     let cursor = s.last_event().await.unwrap();
@@ -209,7 +210,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
     assert_eq!((events, state().await), (vec![nightly.0], "on".into()));
 
     let day_after = resumed_at + TimeDelta::days(1);
-    assert_eq!(tick(&s, day_after).await.len(), 1);
+    assert_eq!(tick(&s, day_after).await.turns.len(), 1);
     let fired = BTreeMap::from([(nightly.0, vec![(day_after, 23)])]);
     assert_eq!(fires(&s).await, fired);
     let (_, cursor) = routine_events(&s, cursor).await;
@@ -220,7 +221,7 @@ async fn a_routine_created_off_never_fires_and_a_pause_is_one_change() {
     };
     set(&s, "nightly", off, day_after).await;
     assert_eq!(routine_events(&s, cursor).await.0, [nightly.0]);
-    assert_eq!(tick(&s, far).await.len(), 0);
+    assert_eq!(tick(&s, far).await.turns.len(), 0);
     assert_eq!(fires(&s).await, fired);
 }
 
@@ -370,7 +371,7 @@ async fn a_monitor_lists_only_its_condition_and_checks_it_in_the_scheduled_turn(
     assert!(!listed.to_string().contains(PROMPT));
     drop(core);
     let due = DateTime::from_timestamp(monitor["next_run"].as_i64().unwrap(), 0).unwrap();
-    let fired = tick(&s, due).await;
+    let fired = tick(&s, due).await.turns;
     assert_eq!(fired.len(), 1);
     let check = &fired[0].content;
     assert!(check.contains(condition) && check.contains("routine_no_update"));
@@ -402,8 +403,13 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
         r.get::<_, Uuid>(1),
         DateTime::<Utc>::from(r.get::<_, SystemTime>(2)),
     );
-    assert!(tick(&s, next_due - TimeDelta::minutes(1)).await.is_empty());
-    let fired = tick(&s, next_due).await;
+    assert!(
+        tick(&s, next_due - TimeDelta::minutes(1))
+            .await
+            .turns
+            .is_empty()
+    );
+    let fired = tick(&s, next_due).await.turns;
     let [turn] = &fired[..] else {
         panic!("{} turns fired", fired.len())
     };
@@ -498,7 +504,7 @@ async fn routine_limits_keep_one_decision_that_stops_the_original_routine() {
     let kept = std::env::temp_dir();
     decision::undo(&s, &kept, decision).await.unwrap().unwrap();
     assert!(decision::undo(&s, &kept, decision).await.unwrap().is_err());
-    assert!(tick(&s, now + TimeDelta::days(1)).await.is_empty());
+    assert!(tick(&s, now + TimeDelta::days(1)).await.turns.is_empty());
     assert_eq!(
         q1::<String>(
             &s,

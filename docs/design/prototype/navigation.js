@@ -7,6 +7,9 @@ let current,
   under = null
 function parse(route) {
   let [p, n, sub, pick] = route.split('/')
+  if (p === 'goals') return { page: p, key: p, route: p }
+  if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
+    return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
   const fallback = mobile.matches ? 'menu' : 'desk'
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p)) p = fallback
   if (p === 'scenario' && n === 'studio') return { route: 'scenario/studio', page: p, id: n }
@@ -46,6 +49,7 @@ function draw(route, state = {}) {
   picker = !!state.picker
   repeatRun = !!state.repeatRun
   host.innerHTML = screen(route)
+  goalSidebar.mount()
   document.title = 'LINA · ' + ($('h1')?.textContent || '메뉴')
   for (const [s, [x, y]] of Object.entries(state.scroll || {})) host.querySelector(s)?.scrollTo(x, y)
   const main = $('main'),
@@ -71,6 +75,7 @@ function draw(route, state = {}) {
     (route.sub === 'comments' || (page === 'talk' && !route.sub && messages[agent].length))
   )
     main.scrollTop = main.scrollHeight
+  if (route.page === 'goal' && !state.scroll?.main) goalTalk.restore(route.id, main)
   if (state.title) {
     const anchor = host
       .querySelector(`[data-item="${state.key}"]`)
@@ -126,6 +131,7 @@ function go(path, state = {}) {
   const route = parse(path)
   if (current.route === route.route) return
   const prev = capture()
+  if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   stack[depth] = { route: current, ...prev }
   stack.length = ++depth
   history.pushState({ depth }, '', '#' + route.route)
@@ -143,6 +149,7 @@ function back() {
 function sync() {
   const route = parse(location.hash.slice(1))
   if (history.state?.depth === depth && current.route === route.route) return
+  if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   drag = null
   $('#share').close()
   stack[depth] = { route: current, ...capture() }
@@ -152,15 +159,25 @@ function sync() {
   if (!history.state) history.replaceState({ depth }, '', '#' + route.route)
   transition(route, stack[depth]?.route.route === route.route ? stack[depth] : {}, prev)
 }
-let themeRule
 function boot() {
-  themeRule = [...$('#tokens').sheet.cssRules].find(rule => rule.conditionText === '(prefers-color-scheme: dark)')
   updateLayout()
+  const viewport = window.visualViewport
+  const fit = () => {
+    if (!viewport) return
+    const reduced = mobile.matches && viewport.scale === 1
+    host.style.height = reduced ? viewport.height + 'px' : ''
+    host.style.top = reduced ? viewport.offsetTop + 'px' : ''
+  }
+  viewport?.addEventListener('resize', fit)
+  viewport?.addEventListener('scroll', fit)
+  fit()
   setTheme(false)
   const route = parse(location.hash.slice(1))
   const ancestors = []
   if (mobile.matches && route.page !== 'menu') ancestors.push('menu')
-  if (route.id != null && route.page !== 'talk' && route.page !== 'original') ancestors.push(route.page)
+  if (route.page === 'goal') ancestors.push(mobile.matches ? 'goals' : 'talk/' + goals[route.id].a)
+  else if (route.page === 'related') ancestors.push('goals')
+  else if (route.id != null && route.page !== 'talk' && route.page !== 'original') ancestors.push(route.page)
   if (route.sub) ancestors.push(route.key)
   for (const path of [...ancestors, route.route]) {
     depth = stack.length
@@ -170,10 +187,12 @@ function boot() {
   draw(route)
   window.addEventListener('popstate', sync)
   window.addEventListener('hashchange', sync)
+  matchMedia('(max-width:1120px)').addEventListener('change', refresh)
   mobile.addEventListener('change', () => {
     updateLayout()
-    if (page === 'menu' && !mobile.matches) go('desk')
-    else refresh()
+    fit()
+    goalSidebar.changeWidth()
+    refresh()
   })
 }
 function previewBack() {

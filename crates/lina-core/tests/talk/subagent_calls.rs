@@ -132,7 +132,7 @@ async fn a_subagent_that_runs_a_command_leaves_a_row_for_each_request() {
 async fn two_subagents_in_one_call_leave_a_row_for_each_request() {
     let db = alpha_db("subagent_calls_two");
     let m = gateway(&["First", "Second"], 0, 7, 0);
-    let core = Core::start(&db, &m);
+    let core = Core::start_with_args(&db, &m, &["--engine-limit", "1"]);
     done(&say(&core, "Have two helpers look.").await);
     assert!(m.requests().len() == 4);
     assert!(recorded(&db, &m, 0, "test-model").await == lead_total() + 16);

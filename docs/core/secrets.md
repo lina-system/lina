@@ -27,6 +27,14 @@ Before model requests, tool outputs, logs, or persisted records leave `lina-core
 - `exact` / `Exact`: replaces exact bytes of held core secrets.
 - `Held`: the lines of a file's private key blocks. An engine result names the files it came from, and the core reads each (up to 1 MiB) before masking it, so a line of a key block shows as `[REDACTED PRIVATE KEY]` in a range or a search that has neither marker line. A shell rc file sets secrets in more forms than masking can tell (`readonly`, `declare -x`), so the engine's read and search of one stay refused.
 
+## MCP OAuth grants
+
+Permissions binds each exact agent, route and account to a unique grant ID under `LINA_HOME/mcp-tokens/grants/`. Sign in again after upgrading from name-based files. Those files do not establish the agent and account. Remove them after confirming the new connection.
+
+The core stores the access token, refresh token and generation in one private file. It writes a new sibling with mode `0600`, syncs the file, renames it and syncs the directory. A failed write before rename leaves the old pair intact and stops the route. Revocation clears the pair and advances the generation. A refresh that finishes later cannot publish its result.
+
+The engine receives a session bearer scoped to one grant. The core masks raw, JSON-escaped and URL-encoded values during exchange. Provider error bodies stay out of logs. Session masks cover both generations during rotation and are released with the turn. See [owner sign-in](mcp.md#remote-sign-in).
+
 ## Browser sign-in containment
 
 The browser host ([browser.md](browser.md#vault-sign-in-and-containment)) types vault values into pages for `sign_in`: the password and, for an item with a TOTP secret, a 6-digit RFC 6238 code that the host computes itself. The model never reads a value, a code, or the TOTP secret, and the contract holds even on a site that reflects what was typed.
@@ -41,6 +49,6 @@ The browser host ([browser.md](browser.md#vault-sign-in-and-containment)) types 
 
 Tasks declare `secrets: [{item, field, env, file?}]`. On claim (20s timeout outside the DB lock), `lina-core` resolves values into base64 `Given.secrets`, logs `permissions.secret_uses`, and `lina-node` injects them as env vars. No value is written to a file: a task that asks for one as a file (`file: true`) ends `unverified` at claim with `cause: secrets: "<item>" is asked for as a file in <ENV>, ...`, before the vault is read and before a node gets the run, and a node given `file: true` by an older core starts no tool and ends the run with the same line. A program that takes a key only from a file path is not supported in worker runs. `Given.secrets[].file` stays on the wire, always `false`, for nodes that read it; a node removes the `tasks/<id>/secrets/` folders older nodes left when it starts. `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits, trees, and blobs (`GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads, aborting as `unverified` (`cause: secrets: ...`) on any match.
 
-**Current limits (worker runs).** Today, worker runs execute external coding tools directly on the host without the node outbound network gate (#163, #111). LINA never puts secret values into its own model requests, and masking plus pre-egress scans catch literal values in logs, commits, and uploads, but a value transformed, encoded, or sent directly over the network by an external tool bypasses string checks. The single vault and the service-account token's permissions bound exposure.
+**Current limits (worker runs).** The node routes worker HTTP and HTTPS requests through the [worker outbound gate](nodes.md#worker-outbound-gate). LINA keeps secret values out of its own model requests. Masking and scans check logs, commits, and uploads for literal values. They cannot guarantee detection of every representation. The single vault and the service-account token's permissions bound exposure.
 
 **Current limits (conversations).** In conversation shell commands, the model writes the command sent to `lina-engine`. A command that transforms a secret before printing or writing it can evade string masking. Fixed per-service recipes where the model names a service without writing raw commands are not built yet.

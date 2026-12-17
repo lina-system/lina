@@ -117,6 +117,12 @@ paths:
       operationId: reopenItem
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/undo:
+    post:
+      operationId: undoGoalDone
+      description: 'The person takes back their own done mark on a goal within ten minutes of it (lina#54): the goal is open again and the files the mark accepted are not accepted. 409 undo_expired after ten minutes; 409 not_undoable when the person''s mark is not what ended the goal, a goal already follows it, or the mark handed a part back to its parent goal.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/take-over:
     post:
       operationId: takeOverBranch
@@ -302,6 +308,21 @@ paths:
       description: 'A pull request the core opened for a code run''s pushed branch, with the core''s checks of each run''s head and the verdicts on them. The id is the one at the end of a run''s pull_request path; anything that is not the id of a pull request is 404 unknown_pull_request.'
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PullRequest'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownPullRequest'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /forge/pulls/{id}/decision:
+    post:
+      operationId: recordForgeDecision
+      description: 'Owner device only. Record the full review and dispositions for a run and head, replace the authorized document paths for that pair and base tip (empty withdraws), or permanently cancel the run’s merge ticket. Recording evidence never queues a run.'
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {type: object, additionalProperties: false, required: [run, head, approved, findings], properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, approved: {type: boolean}, findings: {type: array, items: {$ref: '#/components/schemas/ForgeFinding'}}}}
+                - {type: object, additionalProperties: false, required: [run, head, base_tip, paths], properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, base_tip: {$ref: '#/components/schemas/CommitId'}, paths: {type: array, items: {type: string}}}}
+                - {type: object, additionalProperties: false, required: [run, head, cancel], properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, cancel: {type: boolean, enum: [true]}}}
+      responses: {'200': {content: {application/json: {schema: {type: object, additionalProperties: false, required: [recorded], properties: {recorded: {type: boolean}}}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownPullRequest'}, '500': {$ref: '#/components/responses/StoreError'}}
   /forge/repos/{repo}/branches:
     get:
       operationId: getForgeBranches
@@ -531,7 +552,7 @@ components:
     ActivityAt: {type: integer, format: int64, description: Unix seconds.}
     ActivityCount: {type: integer, format: int64, minimum: 0}
     ActivityPhase: {type: string, enum: [start, end]}
-    ActivityStep: {type: object, additionalProperties: false, required: [id, name, phase, intent, failed], properties: {id: {type: string}, name: {type: string}, phase: {$ref: '#/components/schemas/ActivityPhase'}, intent: {type: string, nullable: true}, failed: {type: boolean, nullable: true, description: 'Null until the step ends.'}}}
+    ActivityStep: {type: object, additionalProperties: false, required: [id, name, phase, intent, failed], properties: {id: {type: string}, name: {type: string}, phase: {$ref: '#/components/schemas/ActivityPhase'}, command_until: {type: integer, format: int64, minimum: 1, maximum: 253402300799, description: 'Only on the start of an explicitly declared long bash command with null intent and failed fields. Exclusive Unix time in seconds, bounded by the run deadline. Omit unless the core supports this field.'}, intent: {type: string, nullable: true}, failed: {type: boolean, nullable: true, description: 'Null until the step ends.'}}}
     ActivityFile: {type: object, additionalProperties: false, required: [path, added, removed], properties: {path: {type: string}, added: {$ref: '#/components/schemas/ActivityCount'}, removed: {$ref: '#/components/schemas/ActivityCount'}}}
     ActivityCommand: {type: object, additionalProperties: false, required: [command, exit_code, tail], properties: {command: {type: string}, exit_code: {type: integer, format: int32, nullable: true, description: 'Null while the command still runs.'}, tail: {type: array, items: {type: string}, description: 'The last lines the command printed.'}}}
     ActivityTest: {type: object, additionalProperties: false, required: [passed, failed], properties: {passed: {$ref: '#/components/schemas/ActivityCount'}, failed: {$ref: '#/components/schemas/ActivityCount'}}}
@@ -651,7 +672,7 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [purpose, area, direction, expected, decided, decisions, finish, tasks_verified, tasks_planned, waits, follows, followed_by, since, nowLine, workers, flag]
+          required: [purpose, area, direction, expected, decisions, finish, tasks_verified, tasks_planned, waits, follows, followed_by, since, nowLine, workers, flag]
           properties:
             follows: { type: string, format: uuid, nullable: true, description: 'The done goal this goal follows (lina#54): a goal is never opened again, a new one is opened that names it.' }
             followed_by: { type: array, items: { type: string, format: uuid }, description: 'The goals that follow this one, oldest first.' }
@@ -672,7 +693,6 @@ components:
                 missing_price: { type: array, items: { type: string, format: uuid } }
                 missing_tokens: { type: array, description: Runs or turns with incomplete token counts on a successful request., items: { type: string, format: uuid } }
                 missing_sessions: { type: array, items: { type: string, format: uuid } }
-            decided: { type: array, items: { type: string } }
             decisions:
               type: array
               items:
@@ -871,6 +891,18 @@ components:
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
+    StartedRuntime:
+      type: object
+      additionalProperties: false
+      required: [node, setup]
+      properties:
+        node: {type: string}
+        engine: {type: string, nullable: true}
+        protocol: {type: integer, minimum: 0, nullable: true}
+        kit: {type: string, nullable: true}
+        checkout: {type: string, nullable: true}
+        setup: {type: string}
+        image: {type: string, nullable: true}
     Run:
       type: object
       additionalProperties: false
@@ -881,6 +913,9 @@ components:
         state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
         no_node: {type: boolean}
         silent_since: {type: integer, nullable: true}
+        started_runtime:
+          description: Versions recorded at the first accepted start, or null if unavailable.
+          oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}
@@ -972,9 +1007,37 @@ components:
     DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
     CommitId: {type: string, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$', description: 'A full commit id, never an abbreviation.'}
-    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, reviews], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}}}
+    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, reviews, merges, decisions], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}, merges: {type: array, items: {$ref: '#/components/schemas/PullRequestMerge'}}, decisions: {type: array, items: {$ref: '#/components/schemas/ForgeDecision'}}}}
+    ForgeFinding:
+      type: object
+      additionalProperties: false
+      required: [priority, location, reason, resolved]
+      properties:
+        priority: {type: string, enum: [P0, P1, P2, P3]}
+        location: {type: string, minLength: 1}
+        reason: {type: string, minLength: 1}
+        resolved: {type: boolean}
+    ForgeDecision:
+      type: object
+      additionalProperties: false
+      required: [run, head, author, at, base_tip, automated_review, linked_issue, dev_green, manifesto_freeze, findings, preview, paths, cancelled]
+      properties:
+        run: {type: string, format: uuid}
+        head: {$ref: '#/components/schemas/CommitId'}
+        author: {type: string}
+        at: {type: string, format: date-time}
+        base_tip: {type: string, nullable: true}
+        automated_review: {type: boolean, nullable: true}
+        linked_issue: {type: boolean, nullable: true}
+        dev_green: {type: boolean, nullable: true}
+        manifesto_freeze: {type: boolean, nullable: true}
+        findings: {type: array, nullable: true, items: {$ref: '#/components/schemas/ForgeFinding'}}
+        preview: {type: string, maxLength: 400}
+        paths: {type: array, nullable: true, items: {type: string}}
+        cancelled: {type: boolean}
     PullRequestRun: {type: object, additionalProperties: false, required: [run, head], description: 'A run checked on this pull request and the commit it reported as the end of its branch, in the order the runs were recorded; a run that waits for a verdict is here and has no review yet.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}}}
-    PullRequestCheck: {type: object, additionalProperties: false, required: [run, name, head, passed, detail, at], description: 'One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core''s own words and is null for a check that passed.', properties: {run: {type: string, format: uuid}, name: {type: string, enum: [pushed, changes, merges]}, head: {$ref: '#/components/schemas/CommitId'}, passed: {type: boolean}, detail: {type: string, nullable: true}, at: {type: integer}}}
+    PullRequestCheck: {type: object, additionalProperties: false, required: [run, name, head, base_tip, passed, detail, at], description: 'One check of one run, as it ran on the head that run pushed against the base at base_tip; a result is never read for another run, another head or another base. base_tip is null for a check kept before the core recorded it, and such a check never counts toward a merge. The detail is in the core''s own words and is null for a check that passed.', properties: {run: {type: string, format: uuid}, name: {type: string, enum: [pushed, changes, merges]}, head: {$ref: '#/components/schemas/CommitId'}, base_tip: {type: string, nullable: true, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$'}, passed: {type: boolean}, detail: {type: string, nullable: true}, at: {type: integer}}}
+    PullRequestMerge: {type: object, additionalProperties: false, required: [run, head, base_tip, merged, refused, at], description: 'What the core did with an approved head, checked again against the base at base_tip. Exactly one of merged and refused is set: merged is the base''s tip that holds the head, refused is the core''s reason for leaving the base as it was. A refused head is checked again once the base moves.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, base_tip: {$ref: '#/components/schemas/CommitId'}, merged: {type: string, nullable: true, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$'}, refused: {type: string, nullable: true}, at: {type: integer}}}
     PullRequestReview: {type: object, additionalProperties: false, required: [run, head, by, verdict, note, at], description: 'The verdict on one run, which names the head that run pushed.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, by: {$ref: '#/components/schemas/PullRequestReviewer'}, verdict: {type: string, enum: [approved, rejected]}, note: {type: string}, at: {type: integer}}}
     PullRequestReviewer: {oneOf: [{type: object, additionalProperties: false, required: [kind], properties: {kind: {type: string, enum: [core]}}}, {type: object, additionalProperties: false, required: [kind, name], properties: {kind: {type: string, enum: [agent]}, name: {type: string}}}]}
     ForgeBranches: {type: object, additionalProperties: false, required: [default, branches], properties: {default: {type: string, nullable: true}, branches: {type: array, items: {$ref: '#/components/schemas/ForgeBranch'}}}}

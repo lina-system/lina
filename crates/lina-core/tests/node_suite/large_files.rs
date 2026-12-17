@@ -35,7 +35,7 @@ pub(super) async fn queued_task(store: &Store, brief: &str) -> (GoalId, TaskId, 
     queue_one(store, "film", opts).await
 }
 
-fn with_store(db: &Database, magpie: &Magpie, fake: &Fake, args: &[&str]) -> Core {
+pub(super) fn with_store(db: &Database, magpie: &Magpie, fake: &Fake, args: &[&str]) -> Core {
     let addr = fake.address();
     let args = [&["--large-files", addr.as_str()], args].concat();
     Core::launch(
