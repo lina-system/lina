@@ -1,14 +1,14 @@
 import { expect, test } from "@playwright/test";
-import { findClippedText, gotoSynthetic } from "./helpers";
+import { findClippedText, gotoSynthetic, phoneViewport } from "./helpers";
 
-test("an agent's notebook shares the detail frame and prepares a request in the same chat", async ({ page }, info) => {
+test("an agent's notebook shares the detail frame and prepares a request in the same chat", async ({ page }) => {
   await gotoSynthetic(page, "#/talk/ag-1");
   const field = page.getByRole("textbox", { name: "메시지", exact: true });
   await field.fill("Draft");
   await page.getByTestId("talk-panel").click();
   const side = page.getByTestId("side-panel");
   await side.getByRole("button", { name: "실험 노트" }).click();
-  await expect(side).toHaveAttribute("data-form", info.project.name === "phone" ? "sheet" : "aside");
+  await expect(side).toHaveAttribute("data-form", phoneViewport(page) ? "sheet" : "aside");
   const ideas = side.getByRole("list", { name: "실험 노트" });
   await expect(ideas.getByRole("button")).toHaveCount(3);
   await ideas.getByText("이미지 크기 줄이기").click();
