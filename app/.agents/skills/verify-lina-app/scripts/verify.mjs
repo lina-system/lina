@@ -470,6 +470,7 @@ async function turnControls(page, step, where) {
     check((await stopped.innerText()).trim() === "중단됨", "the stopped line reads " + (await stopped.innerText()));
     check((await box.getByTestId("write-error").count()) === 0, "a stopped turn reads 답을 받지 못함");
     check((await box.getByTestId("talk-live").count()) === 0, "the typing dots stayed");
+    check((await box.getByTestId("talk-stop").count()) === 0, "the stopped message still offers Stop");
     await field().fill("다시");
     await field().press("Enter");
     await waitCheck(box.getByTestId("talk-live").waitFor({ timeout: 5_000 }), "the next message did not start a turn");

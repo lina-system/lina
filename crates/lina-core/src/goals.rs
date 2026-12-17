@@ -85,6 +85,7 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
+pub(crate) use goal::uncovered;
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
     StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,

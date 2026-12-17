@@ -430,6 +430,34 @@ pub async fn goal_done(
     end(tx, goal, line, "", worked, failed).await
 }
 
+/// A replacement carries the obligation forward even if it too gets dropped.
+pub(crate) async fn uncovered(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Vec<String>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT t.n, t.title, t.done_when FROM goals.tasks t
+         WHERE t.goal_id = $1 AND t.state = 'dropped' AND t.proof <> '[]'::jsonb
+           AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
+                           AND newer.needs->>'replaces' = t.n::text)
+         ORDER BY t.n",
+            &[&goal.0],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            format!(
+                "task {} ({}): {}",
+                r.get::<_, i32>(0),
+                r.get::<_, &str>(1),
+                r.get::<_, &str>(2)
+            )
+        })
+        .collect())
+}
+
 async fn end(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -439,6 +467,16 @@ async fn end(
     failed: &[String],
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
+    let gaps = uncovered(tx, goal).await?;
+    let missing;
+    let line = if gaps.is_empty() {
+        line
+    } else if why == "person" {
+        missing = format!("Missing proof for {}", gaps.join("; "));
+        Some(missing.as_str())
+    } else {
+        return Ok(false);
+    };
     if !exec_hit(tx, DONE, &[&goal.0, &line, &why]).await? {
         return Ok(false);
     }

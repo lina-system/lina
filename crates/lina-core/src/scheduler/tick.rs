@@ -26,6 +26,15 @@ pub async fn tick(store: &Store, now: DateTime<Utc>) -> Batch {
         Ok(turns) => batch.turns = turns,
         Err(error) => store::report(&error),
     }
+    for agent in shared_or(store, crate::world::agent::with_model).await {
+        if let Some(turn) = scoped_or(store, &agent, async |tx| {
+            talk::awaiting::reset(tx, &agent, now.into()).await
+        })
+        .await
+        {
+            batch.turns.push(turn);
+        }
+    }
     for d in shared_or(store, async |tx| scheduler::routines_due(tx, now).await).await {
         let Some(fire) = latest(d.routine.0, &d.cron, &d.zone, d.next_due, now) else {
             continue;

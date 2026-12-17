@@ -51,7 +51,8 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
-        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at
+        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at,
+        t.purpose, t.needs->>'replaces'
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
@@ -859,6 +860,8 @@ fn task_item(rows: &[Row]) -> fit::Item {
     for (i, a) in after.iter().enumerate() {
         let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
     }
+    push_opt(&mut line, "; replaces task ", row.get(20));
+    push_opt(&mut line, "; purpose: ", row.get(19));
     let short = format!("{n}. {} [{state}]", fit::clip(title));
     let mut lines = vec![line];
     for row in rows {

@@ -50,14 +50,11 @@ pub struct Engine {
     pub resume: bool,
 }
 
-/// The kinds of work whose kit `kit` gives a task other than code that names the kind's entry skill.
-const NAMED_KITS: [&str; 2] = ["research", "operations"];
-
-/// The entry skills a goal names on a task to have its run given that kit.
-pub(crate) fn kit_entries() -> impl Iterator<Item = &'static str> {
+/// Translate a planned kind to the same entry points used by saved worker packages.
+pub(crate) fn kit_entries(kind: &str) -> impl Iterator<Item = &'static str> {
     crate::kits::bundled()
         .iter()
-        .filter(|k| NAMED_KITS.contains(&k.kind.as_str()))
+        .filter(move |k| k.kind.as_str() == kind)
         .flat_map(|k| k.skills.entry.iter().map(crate::kits::Name::as_str))
 }
 

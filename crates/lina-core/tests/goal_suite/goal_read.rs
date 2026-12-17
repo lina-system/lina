@@ -7,7 +7,7 @@ use tokio_postgres::NoTls;
 
 const ALPHA: &str = "ALPHAFACTTOKEN";
 const BETA: &str = "BETAFACTTOKEN";
-const SKILL: &str = "vendors-index";
+const SKILL: &str = "swarm";
 
 async fn said(db: &Database, words: &str) -> String {
     let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
@@ -132,7 +132,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         .0;
     let lines: Vec<_> = listed.lines().collect();
     assert!(lines.contains(&format!("- {SKILL}: Name the vendors.").as_str()));
-    assert!(lines.contains(&"- folder-name: A fancy name."), "{listed}");
+    assert!(!listed.contains("folder-name"), "{listed}");
     assert!(
         !listed.contains("fancy-name") && !listed.contains("profile-only"),
         "{listed}"
@@ -184,7 +184,7 @@ async fn a_goal_plans_an_engine_task_that_names_a_skill_its_kit_gives_on_request
         fs::write(dir.join("SKILL.md"), text).unwrap();
     }
     let task = json!({"title": "Review with arena", "purpose": "A reviewed change",
-        "done_when": "the review is in RESULT.md", "proof": [{"kind": "test", "what": "the change's tests"}],
+        "done_when": r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#, "proof": [{"kind": "test", "what": "the change's tests"}],
         "kind": "code", "repo": "https://example.com/o/n.git", "brief": "Review the change.", "skills": ["arena"]});
     let m = keyed(vec![
         ("goal", call_id("call_plan", "plan", json!({"add": [task]}))),
