@@ -1932,6 +1932,7 @@ async fn completed(
     let committed = turn
         .scoped(&services.store, async |tx| {
             if super::complete(tx, turn, &usage).await? {
+                session::limit_over(tx, turn).await?;
                 if rounds_spent {
                     session::rounds_spent(tx, turn).await?;
                 }

@@ -1225,7 +1225,7 @@ export interface components {
                     node?: string;
                     task?: string;
                     todo?: string;
-                    /** @description Scheduled usage limit reset in Unix seconds while the run waits. */
+                    /** @description Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset. */
                     until?: number;
                 }[];
                 /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run. */

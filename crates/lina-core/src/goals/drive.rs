@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::end;
-use crate::goals::run::{Admission, queue_attempt};
+use crate::goals::run::{Admission, LIMIT_WAIT_TOTAL, past_limit_total, queue_attempt};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
 use crate::goals::{
@@ -167,9 +167,13 @@ impl Cursor {
         Ok(ids)
     }
 }
-const GOAL_STATE: &str =
-    "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals
+const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line, state_at,
+        coalesce(limit_until > now(), false) AS limited,
+        limit_waited > make_interval(secs => $3) AND wake_tries >= $4 AS spent
+    FROM goals.goals
     WHERE goal_id = $1 AND agent = public.lina_current_agent() AND conversation_id = $2";
+const LIMIT_LIFTED: &str = "UPDATE goals.goals SET limit_until = NULL WHERE goal_id = $1";
+const WAKE_TURN: &str = "UPDATE goals.goals SET wake_turn = $2 WHERE goal_id = $1";
 const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
 /// Whether the session has a turn on its way, when its last turn began, when its last complete turn began, and when
 /// its last turn ended: as ANSWERED reads them, an answer of the person's after the third, or one the session gave
@@ -241,7 +245,8 @@ const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r
 static ANSWERED: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT w.state_at, (SELECT count(*) FROM talk.turns
-        WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')) AS tries
+        WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')
+            AND NOT {}) AS tries
     FROM goals.todos w, (SELECT
         coalesce(max(created_at) FILTER (WHERE state = 'complete'), '-infinity') AS last_complete_start,
         coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS last_turn_end
@@ -254,6 +259,7 @@ static ANSWERED: LazyLock<String> = LazyLock::new(|| {
             AND w.state_at > t.last_complete_start
             AND {})
     ORDER BY w.state_at DESC LIMIT 1",
+        talk::at_known_limit!("turns"),
         closed_in_this_conversation("w", "$2")
     )
 });
@@ -267,7 +273,8 @@ const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
-/// A task was held for its vault items after the session's last turn began (crate::goals::grounds).
+/// A task was held for its vault items after the session's last turn that could review it began
+/// (crate::goals::grounds).
 const HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = $1
         AND d.data #>> '{secret_grounds,verdict}' = 'held' AND d.at > coalesce($2::timestamptz, '-infinity'))";
 
@@ -293,6 +300,8 @@ enum Driven {
     Turn(Turn),
     Say(Say),
     Pending,
+    /// A stopped goal whose session waits for a model limit: no event says the reset came, so each pass looks again.
+    Limited,
     #[default]
     None,
 }
@@ -652,6 +661,9 @@ pub(crate) async fn pass(
             }
             Ok(Driven::Say(s)) => says.push(s),
             Ok(Driven::Pending) => next.wait_for_turn(&goal.agent, goal.id.0),
+            Ok(Driven::Limited) => {
+                next.retry.insert(goal.id.0);
+            }
             Ok(Driven::None) => {}
             Err(e) => {
                 store::report(&e);
@@ -677,8 +689,13 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
         return Ok(Driven::None);
     };
+    let total = LIMIT_WAIT_TOTAL.as_secs_f64();
+    let tries = i32::try_from(LIMITS.tries).expect("the tries of a goal are few");
     let Some(goal_row) = tx
-        .query_opt(GOAL_STATE, &[&goal.id.0, &goal.conversation])
+        .query_opt(
+            GOAL_STATE,
+            &[&goal.id.0, &goal.conversation, &total, &tries],
+        )
         .await?
     else {
         return Ok(Driven::None);
@@ -699,6 +716,17 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     if pending && goal.state == "stopped" {
         return Ok(Driven::Pending);
     }
+    let last_limited = talk::last_limited(tx, goal.conversation).await?;
+    let limited =
+        goal_row.get("limited") && limit_holds(tx, goal, &row, last_limited.as_ref()).await?;
+    let spent: bool = goal_row.get("spent");
+    // A stop during the wait also stops what the limited turn was woken for. Only what the person says later wakes it.
+    let since = last_limited
+        .filter(|(_, began)| goal.state == "stopped" && Some(*began) == last_turn)
+        .map(|_| goal_row.get::<_, SystemTime>("state_at"));
+    if limited && goal.state == "stopped" {
+        return Ok(Driven::Limited);
+    }
     // Once any session turn exists (owner correction or to-do answer), the goal is no longer
     // model-free and must stay under its goal session instead of auto-settling.
     let no_wake_shell = !pending
@@ -717,7 +745,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             None => None,
         };
         if let Some(reason) = reason {
-            if pending {
+            if pending || limited {
                 return Ok(Driven::None);
             }
             if no_wake_shell || goal_row.get::<_, Option<Uuid>>(4).is_some() {
@@ -738,19 +766,27 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         slots = LIMITS.runs - runs;
     }
-    if !pending {
-        let wake = if session::untold(tx, goal).await? {
+    if !pending && !limited {
+        let wake = if session::untold(tx, goal, spent, since).await? {
             Some(SAID)
+        } else if spent {
+            None
         } else if !no_wake_shell
             && goal.state == "open"
             && tx
-                .query_one(HELD, &[&goal.id.0, &last_turn])
+                .query_one(
+                    HELD,
+                    &[
+                        &goal.id.0,
+                        &talk::last_past_limits(tx, goal.conversation).await?,
+                    ],
+                )
                 .await?
                 .get::<_, bool>(0)
         {
             Some(HELD_WAKE)
         } else {
-            answer_wake(tx, goal).await?
+            answer_wake(tx, goal, since).await?
         };
         if let Some(why) = wake {
             return Ok(Driven::Turn(
@@ -758,6 +794,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             ));
         }
         if !no_wake_shell
+            && !spent
             && goal.state == "open"
             && !session::untold_stalls(tx, goal).await?.is_empty()
         {
@@ -822,11 +859,13 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         .await?
         .ok_or(StoreError::MissingGoalReading(goal.id.0))?;
     match stand.reading {
-        Reading::Running if !pending && goals::goal_wake(tx, goal.id).await? => Ok(Driven::Turn(
-            session::admit_wake(tx, goal, &row, &stand.detail.join("; ")).await?,
-        )),
+        Reading::Running if !pending && goals::goal_wake(tx, goal.id).await? => {
+            let turn = session::admit_wake(tx, goal, &row, &stand.detail.join("; ")).await?;
+            tx.execute(WAKE_TURN, &[&goal.id.0, &turn.id]).await?;
+            Ok(Driven::Turn(turn))
+        }
         // Third wake reads stuck while running; only its end settles it, and the to-do stops further wakes.
-        Reading::Stuck if !pending => Ok(stuck(tx, goal, &row)
+        Reading::Stuck if !pending => Ok(stuck(tx, goal, &row, spent)
             .await?
             .map_or(Driven::None, Driven::Say)),
         _ => Ok(Driven::None),
@@ -880,9 +919,36 @@ async fn held_by_agent(tx: &Transaction<'_>, task: TaskId) -> Result<Option<Agen
     Ok(held.then_some(agent))
 }
 
+/// Whether the known limit that ended the session's last limited turn still stands in the way of a wake. It is that
+/// model's limit: a wake on another model does not wait for it.
+async fn limit_holds(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    row: &Row,
+    last: Option<&(String, SystemTime)>,
+) -> Result<bool, StoreError> {
+    let choice = crate::settings::goal_model(tx).await?;
+    let model = choice
+        .as_ref()
+        .map_or(row.get("model"), |c| c.model.as_str());
+    if last.is_some_and(|(limited, _)| limited == model) {
+        return Ok(true);
+    }
+    goals::lock_exec_event(
+        tx,
+        LIMIT_LIFTED,
+        &[&goal.id.0],
+        goals::Kind::Goal,
+        goal.id.0,
+    )
+    .await?;
+    Ok(false)
+}
+
 async fn answer_wake(
     tx: &Transaction<'_>,
     goal: &Goal,
+    since: Option<SystemTime>,
 ) -> Result<Option<&'static str>, StoreError> {
     let Some(answer) = tx
         .query_opt(ANSWERED.as_str(), &[&goal.id.0, &goal.conversation])
@@ -890,6 +956,9 @@ async fn answer_wake(
     else {
         return Ok(None);
     };
+    if since.is_some_and(|stopped| answer.get::<_, SystemTime>("state_at") < stopped) {
+        return Ok(None);
+    }
     if answer.get::<_, i64>("tries") < LIMITS.tries {
         return Ok(Some(if goal.state == "open" {
             ANSWERED_OPEN
@@ -911,7 +980,15 @@ async fn answer_wake(
     Ok(None)
 }
 
-async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Say>, StoreError> {
+async fn stuck(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    row: &Row,
+    spent: bool,
+) -> Result<Option<Say>, StoreError> {
+    if spent {
+        return ask(tx, goal, row, &past_limit_total()).await;
+    }
     let failed: Option<String> = tx
         .query_opt(FAILED, &[&goal.conversation])
         .await?

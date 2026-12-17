@@ -451,6 +451,7 @@ describe("todos, cards, goals, and agents", () => {
     expect(readingOf(makeGoal({ state: "waiting", goal: { waits: both } }))).toEqual({ state: "waiting", reason: "decision" });
     expect(readingOf(makeGoal({ state: "waiting", goal: { waits: [...both].reverse() } }))).toEqual({ state: "waiting", reason: "decision" });
     expect(readingOf(makeGoal({ state: "waiting", goal: { waits: [both[0]] } }))).toEqual({ state: "waiting", reason: "queued" });
+    expect(readingOf(makeGoal({ state: "waiting", goal: { waits: [{ kind: "queued", until: 1_800_000_000 }] } }))).toEqual({ state: "waiting", reason: "account_limit" });
 
     const ans = makeTodo({ id: "t1", title: "점심은 어디로 할까요?", state: "done", line: "정원 쪽으로 정하셨어요.", todo: { answer: "정원으로 해 주세요.", note: "정원 쪽으로 정하셨어요.", answered_by: "agent", answer_source: "this_turn" } });
     const earlier = makeTodo({ id: "t2", title: ans.title, state: "done", line: "지난번에 정원으로 하자고 하셨어요.", todo: { answer: null, note: "지난번에 정원으로 하자고 하셨어요.", answered_by: "agent", answer_source: "earlier" } });

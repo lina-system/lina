@@ -99,6 +99,7 @@ const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND s
 const DUE_DEFAULT: &str =
     "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1 AND NOT judgement
         AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
+        AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = goals.todos.goal_id AND g.state = 'open' AND g.limit_until > now())
     ORDER BY auto_at, todo_id";
 /// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
 /// still due then, and never one that already went ahead in its goal's session. Never one with evidence: only the person

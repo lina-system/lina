@@ -12,6 +12,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::goals::drive::LIMITS;
+use crate::goals::run::{LIMIT_WAIT_FLOOR, LIMIT_WAIT_TOTAL};
 use crate::goals::run_result::{self, RunResult};
 use crate::goals::stall::{self, Stalled};
 use crate::goals::{self, GoalId, RunId, TaskId, fit};
@@ -99,12 +100,16 @@ const SAID: &str = concat!(
     FROM told ORDER BY told.message_id"
 );
 
-/// Interrupted turns wait for the next turn so owner stop doesn't re-wake; failed turns wake until last `$4` all failed/interrupted.
+/// Interrupted turns wait for the next turn so owner stop doesn't re-wake; failed turns wake until last `$4` all failed/interrupted,
+/// limited ones aside. Words told before wake nothing once the waits are spent (`$5`) or the goal was stopped after them (`$6`).
 const UNTOLD: &str = concat!(
     "SELECT EXISTS (SELECT FROM talk.messages WHERE ",
     undelivered!("'failed'"),
-    " AND (NOT (messages.native ? 'told') OR (SELECT count(*) FROM (SELECT turns.state FROM talk.turns
-        WHERE turns.conversation_id = $3::uuid ORDER BY turns.seq DESC LIMIT $4) AS last WHERE last.state IN ('failed', 'interrupted')) < $4))"
+    " AND ($6::timestamptz IS NULL OR messages.ts >= $6)
+        AND (NOT (messages.native ? 'told') OR NOT $5 AND (SELECT count(*) FROM (SELECT turns.state FROM talk.turns
+        WHERE turns.conversation_id = $3::uuid AND NOT ",
+    talk::at_known_limit!("turns"),
+    " ORDER BY turns.seq DESC LIMIT $4) AS last WHERE last.state IN ('failed', 'interrupted')) < $4))"
 );
 
 /// Agent's goals, or all goals when `$1` is `watch_agent` (lina#1416, lina#1697).
@@ -117,7 +122,7 @@ macro_rules! place {
     () => { "coalesce('goal \"' || g.title || '\" (' || g.goal_id || ')' || coalesce(', task ' || t.n, ''), 'your conversation')" };
 }
 macro_rules! todos {
-    ($cols:expr, $rest:literal) => {
+    ($cols:expr, $rest:expr) => {
         concat!("SELECT ", $cols, " FROM goals.todos w LEFT JOIN goals.goals g ON g.goal_id = w.goal_id LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.keeper = $1 AND ", $rest)
     };
 }
@@ -141,9 +146,17 @@ const OTHERS: &str = concat!(
     " ORDER BY w.created_at, w.todo_id"
 );
 const ANSWERED: &str = concat!(
-    todos!(answered_line!(), "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS DISTINCT FROM $2
+    todos!(
+        answered_line!(),
+        concat!(
+            "w.state = 'done' AND w.ended_by = 'person' AND w.goal_id IS DISTINCT FROM $2
         AND NOT (w.goal_id IS NULL AND coalesce(w.answer, '') = '')
-        AND w.state_at > (SELECT created_at FROM talk.turns WHERE conversation_id = $3::uuid AND turn_id <> $4 ORDER BY seq DESC LIMIT 1)"),
+        AND w.state_at > (SELECT coalesce(max(created_at) FILTER (WHERE NOT ",
+            talk::at_known_limit!("turns"),
+            "), min(created_at))
+            FROM talk.turns WHERE conversation_id = $3::uuid AND turn_id <> $4)"
+        )
+    ),
     " ORDER BY w.state_at, w.todo_id"
 );
 const LIVE_TODOS: &str = concat!(
@@ -304,6 +317,56 @@ pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<()
     let sql = "UPDATE goals.goals SET limit_reason = 'rounds'
         WHERE conversation_id = $1 AND state = 'open' AND limit_reason IS NULL";
     tx.execute(sql, &[&turn.conversation]).await?;
+    Ok(())
+}
+
+/// The turn's goal waits for the reset of the model limit that ended the turn. The turn gives back the try it was
+/// counted as and keeps its place among the wakes, which bound the spend. A wait past the total leaves the goal stuck
+/// instead, and the next wait starts a new total.
+const LIMITED: &str = "WITH wait AS (
+        SELECT goal_id, CASE WHEN limit_waited > make_interval(secs => $5) THEN interval '0' ELSE limit_waited END
+            + greatest($3::timestamptz - greatest(now(), limit_until), make_interval(secs => $4)) AS waited
+        FROM goals.goals WHERE conversation_id = $1 AND state IN ('open', 'stopped')
+    ), judged AS (SELECT goal_id, waited, waited <= make_interval(secs => $5) AS fits FROM wait)
+    UPDATE goals.goals g SET limit_waited = j.waited, limit_until = CASE WHEN j.fits THEN $3::timestamptz END,
+        wake_tries = CASE WHEN NOT j.fits THEN greatest(g.wake_tries, $6)
+            WHEN g.wake_turn = $2 THEN greatest(g.wake_tries - 1, 0) ELSE g.wake_tries END,
+        wakes = g.wakes + CASE WHEN g.wake_turn = $2 THEN 0 ELSE 1 END,
+        final_turn = CASE WHEN j.fits AND g.final_turn = $2 THEN NULL ELSE g.final_turn END
+    FROM judged j WHERE g.goal_id = j.goal_id RETURNING g.goal_id";
+
+pub(crate) async fn limited(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    resets: SystemTime,
+) -> Result<(), StoreError> {
+    goals::lock(tx).await?;
+    let (floor, total) = (
+        LIMIT_WAIT_FLOOR.as_secs_f64(),
+        LIMIT_WAIT_TOTAL.as_secs_f64(),
+    );
+    let tries = i32::try_from(LIMITS.tries).expect("the tries of a goal are few");
+    let params: goals::Params<'_> = &[
+        &turn.conversation,
+        &turn.id,
+        &resets,
+        &floor,
+        &total,
+        &tries,
+    ];
+    if let Some(goal) = goals::query_opt_col(tx, LIMITED, params).await? {
+        goals::event(tx, goals::Kind::Goal, goal).await?;
+    }
+    Ok(())
+}
+
+/// A completed turn ends the wait: the session can answer again, and the next limit starts a new total.
+pub(crate) async fn limit_over(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
+    let waited = "SELECT goal_id FROM goals.goals WHERE conversation_id = $1 AND limit_waited > interval '0'";
+    if let Some(goal) = goals::query_opt_col(tx, waited, &[&turn.conversation]).await? {
+        let over = "UPDATE goals.goals SET limit_until = NULL, limit_waited = interval '0' WHERE goal_id = $1";
+        goals::lock_exec_event(tx, over, &[&goal], goals::Kind::Goal, goal).await?;
+    }
     Ok(())
 }
 
@@ -811,12 +874,15 @@ pub(crate) async fn words_holding(
         .collect())
 }
 
-pub(crate) async fn untold(tx: &Transaction<'_>, goal: &Goal) -> Result<bool, StoreError> {
+pub(crate) async fn untold(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    spent: bool,
+    since: Option<SystemTime>,
+) -> Result<bool, StoreError> {
     let (g, c) = goal_ids(goal);
-    Ok(tx
-        .query_one(UNTOLD, &[&goal.agent.as_str(), &g, &c, &LIMITS.tries])
-        .await?
-        .get(0))
+    let params: goals::Params<'_> = &[&goal.agent.as_str(), &g, &c, &LIMITS.tries, &spent, &since];
+    Ok(tx.query_one(UNTOLD, params).await?.get(0))
 }
 
 pub(crate) fn one_line(text: &str) -> String {
