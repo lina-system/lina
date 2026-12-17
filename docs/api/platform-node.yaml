@@ -799,6 +799,14 @@ components:
                 stdout_matches: {type: boolean}
             - type: object
               additionalProperties: false
+              required: [kind, exit_code, stdout_matches, reason]
+              properties:
+                kind: {type: string, enum: [offline_command]}
+                exit_code: {type: integer, nullable: true}
+                stdout_matches: {type: boolean}
+                reason: {type: string, minLength: 1, maxLength: 256, description: Socket denial with the namespace setup step and errno. No command output.}
+            - type: object
+              additionalProperties: false
               required: [kind, sha256, json_matches]
               properties:
                 kind: {type: string, enum: [file]}

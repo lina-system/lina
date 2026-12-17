@@ -117,6 +117,29 @@ fn passed() -> Value {
     json!({"kind": "command", "exit_code": 0, "stdout_matches": true})
 }
 
+#[tokio::test]
+async fn offline_checks_keep_the_setup_reason_and_the_command_verdict() {
+    let h = Harness::new("offline_checks").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let reason = "sockets denied: lo SIOCSIFFLAGS failed (errno 1)";
+    for (code, state) in [(0, "proven"), (23, "rejected")] {
+        let (_, run) = command_run(&h.store).await;
+        let end = report(&node, run, MATCHING).await;
+        let check = request(&node, run, &end, COMMAND).await;
+        let observation = json!({
+            "kind": "offline_command", "exit_code": code, "stdout_matches": true, "reason": reason
+        });
+        let answer = reply(&check, observation);
+        post(&node, run, "check", &answer, StatusCode::NO_CONTENT).await;
+        let (cause, ..) = h.reaches(run, state).await;
+        assert!(cause.contains(reason), "{cause}");
+        if code != 0 {
+            assert!(cause.contains("code 23"), "{cause}");
+        }
+    }
+}
+
 async fn missing(h: &Harness, run: RunId) -> Vec<String> {
     h.shared(async |tx| goals::proof_missing(tx, run).await)
         .await

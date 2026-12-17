@@ -139,7 +139,12 @@ pub(super) fn with_branch_check(found: Found, spec: &str, evidence: &Evidence) -
         return match check::evaluate(&condition, &Observation::Node(reading)) {
             check::Outcome::Failed(why) => Found::Rejected(why),
             check::Outcome::Unavailable(why) => Found::Unverified(format!("{cause}. {why}")),
-            check::Outcome::Passed => found,
+            check::Outcome::Passed => match reading {
+                check::Reading::OfflineCommand { reason, .. } => {
+                    Found::Unverified(format!("{cause}. {reason}"))
+                }
+                _ => found,
+            },
         };
     }
     found
@@ -355,12 +360,24 @@ pub async fn one(
                         uploads.push((name, artifact));
                     }
                 }
+                let ended = match &evidence {
+                    Evidence::Ready(check::Reading::OfflineCommand { reason, .. }) => {
+                        format!("{}. {reason}", end.cause)
+                    }
+                    _ => end.cause.to_owned(),
+                };
                 return Ok(Some(Rerunning {
                     kit,
-                    ended: end.cause.to_owned(),
+                    ended,
                     uploads,
                 }));
             }
+            let found = match (found, evidence) {
+                (Found::Proven, Evidence::Ready(check::Reading::OfflineCommand { reason, .. })) => {
+                    Found::ProvenOn(format!("command passed. {reason}"))
+                }
+                (found, _) => found,
+            };
             goals::run_check(tx, run, found.as_check()).await?;
             Ok(None)
         })

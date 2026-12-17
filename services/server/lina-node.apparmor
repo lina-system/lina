@@ -1,0 +1,5 @@
+abi <abi/4.0>,
+
+profile lina-node /usr/local/bin/lina-node flags=(unconfined) {
+    userns,
+}
