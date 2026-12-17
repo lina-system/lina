@@ -11,6 +11,7 @@ use crate::model::Call;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::{Found, Page};
+use crate::talk::lists;
 use crate::talk::split::{self, Cut, Splitter};
 
 #[derive(Clone, Debug)]
@@ -238,19 +239,36 @@ pub fn uid(agent: &AgentId, conversation: Uuid, id: &str, index: usize) -> Strin
     )
 }
 
+/// The first bubble of an answer carries the text of all its bubbles, as the person sees them: one message each.
+fn with_shown(rows: Vec<Derived>) -> Vec<(Derived, Option<Vec<String>>)> {
+    let bubbles: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Derived::Assistant { content, .. } => Some(content.clone()),
+            Derived::Tool { .. } => None,
+        })
+        .collect();
+    let mut shown = Some(bubbles);
+    rows.into_iter().map(|row| (row, shown.take())).collect()
+}
+
 #[rustfmt::skip]
 pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: Option<Rows>, lines: &[String]) -> Result<(), StoreError> {
     // Conversation queries filter by hyphenated UUID text, matching core message rows.
     let (conv, agent, turn) = (session.id.to_string(), session.agent.as_str(), rows.map(|r| r.turn));
     let (cut, scope) = (rows.map(|r| r.cut), rows.and_then(|r| r.scope()));
     let row_uid = |id: &str, idx| uid(&session.agent, session.id, &named(scope, id), idx);
-    for row in lines.iter().flat_map(|line| derive(line, cut)) {
+    for row in lines.iter().flat_map(|line| with_shown(derive(line, cut))) {
         match row {
-            Derived::Assistant { id, bubble, content, calls } => {
+            (Derived::Assistant { id, bubble, content, calls }, shown) => {
                 let (u, calls) = (row_uid(&id, bubble), (!calls.is_empty()).then_some(Json(calls)));
-                tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await?;
+                let added = tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await? == 1;
+                if added && let (Some(shown), Some(turn)) = (shown, turn) {
+                    let shown: Vec<_> = shown.into_iter().enumerate().map(|(n, text)| (row_uid(&id, n), text)).collect();
+                    lists::sent(tx, &session.agent, session.id, turn, shown).await?;
+                }
             }
-            Derived::Tool { id, call_id, name, content, failed, found } => {
+            (Derived::Tool { id, call_id, name, content, failed, found }, _) => {
                 let u = row_uid(&id, 0);
                 let native = (failed || found.is_some()).then(|| {
                     let mut native = serde_json::Map::new();

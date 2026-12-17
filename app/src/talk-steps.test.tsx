@@ -76,7 +76,7 @@ test("a reopened chat draws the steps the history keeps with a reply, and only t
   const steps = await waitFor(() => talk.getByTestId("tool-steps"));
   expect(talk.getAllByTestId("tool-steps")).toHaveLength(1);
   expect(steps.className).toContain("is-one");
-  expect(steps.textContent).toBe("파일 보기notes.md1.2초");
+  expect(steps.textContent).toBe("파일 보기 · notes.md1.2초");
   expect(steps.closest("[data-testid=talk-reply]")?.textContent).toContain(kept.content.split("\n")[0].slice(0, 10));
 });
 

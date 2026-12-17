@@ -35,8 +35,8 @@ Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill 
   and handle the PR, even from the submitting account. Never infer approval from authorship.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
-- **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge
-  commits (`docs/development/delivery.md`).
+- **PRs:** merge commits via the queue; merge `dev` into a branch only per
+  [delivery](docs/development/delivery.md#keeping-a-branch-current-trial).
 
 ## Code Review Rules
 

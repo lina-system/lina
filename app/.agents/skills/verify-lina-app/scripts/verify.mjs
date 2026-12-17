@@ -1391,6 +1391,18 @@ const drivers = {
       const thread = page.getByTestId("goal-thread");
       await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
+      // The header: the title renames in place and gives way to its field; the progress button leads to the goal's detail.
+      const head = page.locator(".thread-head");
+      await head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" }).click();
+      const name = page.getByRole("textbox", { name: "목표 이름" });
+      check((await name.inputValue()) === "릴리스 노트 정리", "the name field does not hold the goal's title");
+      check((await page.getByTestId("goal-rename").getByRole("button").allInnerTexts()).join(" ") === "취소 저장", "the name field lacks 취소 and 저장");
+      await name.press("Escape");
+      await head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" }).waitFor();
+      await head.getByRole("link", { name: "진행 상황과 결과물" }).click();
+      await page.getByTestId("screen-goal").waitFor();
+      await page.goBack();
+      await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
       await thread.locator("textarea").fill("Release draft");
       await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
       check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
@@ -1558,6 +1570,21 @@ const drivers = {
       check(after === before, "scroll " + after + " after back, " + before + " before");
       await page.setViewportSize({ width: 390, height: 844 });
       return "scroll kept at " + after;
+    });
+    await step("the goal list's header ends with the menu icon, which pushes the root menu; back returns to the list", async () => {
+      await openApp(page, "#/threads");
+      const menu = page.locator(".navbar").getByRole("link", { name: "메뉴" });
+      const [bar, icon] = [await page.locator(".navbar").boundingBox(), await menu.boundingBox()];
+      check(icon.width >= 44 && icon.height >= 44, "the menu icon is " + icon.width + " by " + icon.height);
+      check(icon.x + icon.width / 2 > bar.x + bar.width / 2, "the menu icon is not at the header's right end");
+      check((await menu.innerText()).trim() === "", "the menu icon carries words");
+      await menu.click();
+      await page.waitForFunction(() => location.hash === "#/talk");
+      await page.getByTestId("sidebar").waitFor();
+      await page.goBack();
+      await page.waitForFunction(() => location.hash === "#/threads");
+      await page.getByTestId("goal-list").waitFor();
+      return "목표 → 메뉴 (#/talk) → back → 목표";
     });
     await step("under reduced motion the screens swap at once", async () => {
       await page.emulateMedia({ reducedMotion: "reduce" });
@@ -1866,7 +1893,7 @@ const drivers = {
       check(Math.abs(after - one) < 2, "the empty field is " + after + " px, not " + one);
       return Math.round(one) + " -> " + Math.round(three) + " -> " + Math.round(eight.height) + " px; sent, back to " + Math.round(after);
     });
-    await step("read up while a reply streams: the window stays put, 맨 아래로 shows and returns to the bottom", async () => {
+    await step("read up while a reply streams: the window stays put, 최신 글로 shows and returns to the bottom", async () => {
       const size = page.viewportSize();
       await page.setViewportSize({ width: size.width, height: 480 });
       const scroller = wide ? box().locator(".agent-talk-turns") : page.locator(".phone-main");
@@ -1885,7 +1912,7 @@ const drivers = {
       const label = await jump.getAttribute("aria-label");
       await jump.click();
       await jump.waitFor({ state: "detached", timeout: 3_000 });
-      check((await gap()) <= 48, "맨 아래로 left the window " + (await gap()) + " px from the bottom");
+      check((await gap()) <= 48, "최신 글로 left the window " + (await gap()) + " px from the bottom");
       await page.setViewportSize(size);
       return label + " -> at the bottom";
     });

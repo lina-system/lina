@@ -73,7 +73,9 @@ export const W = {
   restorable: "복원 가능",
   environment: "내 환경", chooseGoal: "목표 지정", waitingFor: (count: number) => `기다리는 것 ${count}`,
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",
-  toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
+  // What the empty field shows: who the message goes to, an agent or a goal.
+  talkFieldTo: (name: string) => `${name}에게 메시지`, talkFieldGoal: (title: string) => `${title}에 메시지`,
+  toLatest: (unseen: number) => (unseen ? `최신 글로 ${unseen}` : "최신 글로"),
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),
   talkBusy: "에이전트가 바쁨", talkDown: "에이전트 연결 안 됨", talkNoAgent: "맡은 에이전트 없음",
   assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함", talkUnsent: "보내지 못함", talkUnsentTurn: "보내지 못한 메시지", talkResend: "다시 보내기",
@@ -230,7 +232,7 @@ export const SOURCE_WORD: Readonly<Record<string, string>> = {
 
 export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
 export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 필요", feedback: "승인 필요" };
-export const CODE_WORD = { copy: "복사", copied: "복사됨" } as const;
+export const CODE_WORD = { copy: "복사", copyCode: "코드 복사", copied: "복사됨" } as const;
 // How long a tool step took (src/kit/steps.tsx): `0.9초`.
 export const stepTook = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 // A step once it is over, named by what it was (src/kit/steps.tsx); STEP_WORD says the same while it runs.

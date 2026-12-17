@@ -67,7 +67,7 @@ export function layoutMessages(agent: string, now: number, user: (id: string, te
     card(LAYOUT_IDS.ask, now - 20 * MIN),
     withTools(bot(`layout-5-${agent}`, "결과는 가족 메일로 보낼게요.", now - 11 * MIN), [
       { ...used("l-c5", "web_search", "searching_the_web", "restic 백업 실패 다시 시도", 2400), ...found([{ title: "Troubleshooting - restic documentation", url: "https://restic.readthedocs.io/en/stable/077_troubleshooting.html" }, { title: "Retry a failed backup", url: "https://forum.restic.net/t/retry-a-failed-backup/4120" }, { title: "restic check and prune on a schedule", url: "https://example.com/blog/restic-schedule" }]) },
-      { ...used("l-c6", "read", "reading_a_page", "https://restic.net/docs/repos", 1100), ...found([{ url: "https://restic.readthedocs.io/en/stable/045_working_with_repos.html" }]) },
+      { ...used("l-c6", "read", "reading_a_page", "https://restic.net/docs/repos/working-with-repositories/checking-integrity-and-consistency?highlight=check+read-data-subset+prune+forget+keep-daily+keep-weekly", 1100), ...found([{ url: "https://restic.readthedocs.io/en/stable/045_working_with_repos.html" }]) },
     ]),
     committed(card(LAYOUT_IDS.waiting, now - 10 * MIN), "처리하기"),
     user(`layout-6-${agent}`, "보내기 전에 받는 사람만 다시 알려 줘요.", now - 5 * MIN),
