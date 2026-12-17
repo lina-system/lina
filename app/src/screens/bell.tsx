@@ -44,8 +44,8 @@ const rowOf = (n: Notice, unreadAtOpen: ReadonlySet<string>, now: number) => (
   <><span class={unreadAtOpen.has(n.id) || !n.read ? "notice-dot is-unread" : "notice-dot"} aria-hidden="true" /><span class="lines"><span class="title" data-testid="notice-line">{noticeLine(n)}</span><span class="time">{clockAt(n.at, now)}</span></span></>
 );
 
-/** A row with a target opens its chat card and leaves the list; a row without one stays text. */
-export function NoticeList({ notices: { shown, unreadAtOpen }, onOpen }: { notices: ReturnType<typeof useNotices>; onOpen: () => void }) {
+/** With `onOpen`, a row with a target opens its chat card and leaves the list; the work-only bell has no chats and passes none. */
+export function NoticeList({ notices: { shown, unreadAtOpen }, onOpen }: { notices: ReturnType<typeof useNotices>; onOpen?: () => void }) {
   const { now, store } = useApp();
   return (
     <>
@@ -53,7 +53,7 @@ export function NoticeList({ notices: { shown, unreadAtOpen }, onOpen }: { notic
         <ul class="rows" aria-label={W.bell}>
           {shown.map((n) => (
             <li key={n.id} class="row notice-row" data-testid="notice">
-              {n.item_id ? <a href={href({ name: "talks", card: n.item_id })} onClick={(e) => { void store.source.markNoticesRead(n.id); onOpen(); linkClick(e); }}>{rowOf(n, unreadAtOpen, now)}</a> : <div class="row-body">{rowOf(n, unreadAtOpen, now)}</div>}
+              {onOpen && n.item_id ? <a href={href({ name: "talks", card: n.item_id })} onClick={(e) => { void store.source.markNoticesRead(n.id); onOpen(); linkClick(e); }}>{rowOf(n, unreadAtOpen, now)}</a> : <div class="row-body">{rowOf(n, unreadAtOpen, now)}</div>}
             </li>
           ))}
         </ul>
@@ -69,7 +69,7 @@ function BellPopover({ onClose }: { onClose: () => void }) {
       <div class="sheet-scrim" aria-hidden="true" onClick={onClose} />
       <div class="popover" role="dialog" aria-label={W.bell} data-testid="notices" onScroll={notices.onScroll}>
         <div class="popover-bar"><h2 class="popover-title">{W.bell}</h2><div class="popover-tools"><button type="button" class="text-button is-plain" onClick={onClose} data-testid="close-notices">{W.close}</button></div></div>
-        <NoticeList notices={notices} onOpen={onClose} />
+        <NoticeList notices={notices} />
       </div>
     </>
   );
