@@ -87,13 +87,20 @@ function reader({ allow = [SITE], unknown = [], judge } = {}) {
   return Object.assign(read, { asked, judged, got });
 }
 
-function folder(body) {
+// A report that lists each source of the file, for the tests about everything else.
+const listing = (body) => (Array.isArray(body?.sources) ? body.sources : []).map((s) => {
+  const period = typeof s?.period_start === 'string' ? `${s.period_start} to ${s.period_end}` : 'unknown';
+  return `| ${s?.title} | ${s?.published_on ?? 'unknown'} | ${period} | ${String(s?.read_at).slice(0, 10)} |`;
+}).join('\n');
+
+function folder(body, report = listing(body)) {
   const dir = mkdtempSync(join(tmpdir(), 'sourcechk-'));
   temps.push(dir);
   writeFileSync(join(dir, 'sources.json'), JSON.stringify(body));
+  writeFileSync(join(dir, 'report.md'), report);
   return dir;
 }
-const run = (body, read = reader()) => main([], { cwd: folder(body), read });
+const run = (body, read = reader(), report) => main([], { cwd: folder(body, report), read });
 
 const source = (id, path, extra = {}) => ({
   id, title: `Harbor Town ${id}`, url: `${SITE}${path}`,
@@ -332,6 +339,35 @@ test('dates follow the source record: a local publication day, an inclusive peri
     const { code, out } = await run(only('report', '/report.html', extra), read);
     assert.equal(code, 2, name);
     assert.equal(out.result, 'invalid', name);
+    assert.deepEqual(read.asked, [], name);
+  }
+});
+
+test('the report lists every source with its three times, an unknown one as unknown', async () => {
+  const body = {
+    sources: [
+      source('report', '/report.html', { title: 'Rain | Harbor Town' }),
+      source('notes', '/notes.txt', { published_on: null, period_start: null, period_end: null }),
+    ],
+    claims: [{ id: 'rain', evidence: [RAIN] }],
+  };
+  const dated = '| Rain \\| Harbor Town | 2025-03-14 | 2024-01-01 to 2024-12-31 | 2026-12-10 |';
+  const undated = '| Harbor Town notes | unknown | unknown | 2026-12-10 |';
+  const head = '| Source | Published | Covers | Read |\n| --- | --- | --- | --- |';
+  assert.equal((await run(body, reader(), [head, dated, undated].join('\n'))).code, 0);
+
+  const wrong = {
+    'no row for the undated source': [[dated], 'notes', undated],
+    'the read day given as the publication date': [[dated, '| Harbor Town notes | 2026-12-10 | unknown | 2026-12-10 |'], 'notes', undated],
+    'an unknown time left empty': [[dated, '| Harbor Town notes | | | 2026-12-10 |'], 'notes', undated],
+    'no covered period': [['| Rain \\| Harbor Town | 2025-03-14 | unknown | 2026-12-10 |', undated], 'report', dated],
+  };
+  for (const [name, [rows, id, needed]] of Object.entries(wrong)) {
+    const read = reader();
+    const { code, out } = await run(body, read, [head, ...rows].join('\n'));
+    assert.equal(code, 2, name);
+    assert.equal(out.problems.length, 1, name);
+    assert.ok(out.problems[0].startsWith(`${id}: `) && out.problems[0].endsWith(needed), out.problems[0]);
     assert.deepEqual(read.asked, [], name);
   }
 });

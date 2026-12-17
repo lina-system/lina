@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Check a research report's sources file: each source opens, each quoted value is in its source,
-// and each computed value matches its recomputation.
-// Usage: from the result folder, node check.mjs (it reads ./sources.json and takes no arguments).
+// Check a research report against its sources file: the report lists each source with its three times, each source
+// opens, each quoted value is in its source, and each computed value matches its recomputation.
+// Usage: from the result folder, node check.mjs (it reads ./sources.json and ./report.md and takes no arguments).
 // Prints one JSON result. Exit codes: 0 passed; 1 failed; 2 invalid input or usage.
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -133,7 +133,7 @@ function parse(raw) {
     if (typeof s.read_at !== 'string' || !TIMESTAMP.test(s.read_at) || !validDate(s.read_at.slice(0, 10)) || Number.isNaN(Date.parse(s.read_at))) {
       fail(s.id, '"read_at" is a timestamp with its offset, such as 2026-12-10T09:30:00+09:00');
     }
-    sources.set(s.id, { id: s.id, url: url.href });
+    sources.set(s.id, { id: s.id, url: url.href, title, published, start, end, readAt: s.read_at });
   });
   if (!raw.claims.length) fail('claims', 'lists no claim, so there is nothing to check');
   const claims = [];
@@ -185,6 +185,21 @@ function parse(raw) {
     claims.push({ id: c.id, evidence: items, calc });
   });
   return problems.length ? { problems } : { input: { sources: [...sources.values()], claims } };
+}
+
+// The report's table has one row per source: its title, the day it was published, the period it covers and the day it
+// was read, with "unknown" for a time the document does not state. Gives each source whose row is missing.
+function unlisted(sources, report) {
+  const rows = report.split('\n').map((line) => normalize(line).split(/ ?(?<!\\)\| ?/).join(' | ').trim());
+  return sources.flatMap(({ id, title, published, start, end, readAt }) => {
+    const period = start === null ? 'unknown' : `${start} to ${end}`;
+    const name = normalize(title).replaceAll('|', '\\|');
+    const needed = `| ${name} | ${published ?? 'unknown'} | ${period} | ${readAt.slice(0, 10)} |`;
+    const at = rows.indexOf(needed);
+    if (at < 0) return [`${id}: report.md needs this row in its table of sources: ${needed}`];
+    rows.splice(at, 1);
+    return [];
+  });
 }
 
 // Arithmetic over named evidence values: numbers, names, + - * / and parentheses.
@@ -367,6 +382,14 @@ export async function main(argv, { cwd, read }) {
   }
   const parsed = parse(raw);
   if (parsed.problems) return invalid(parsed.problems);
+  let report;
+  try {
+    report = readFileSync(join(cwd, 'report.md'), 'utf8');
+  } catch (err) {
+    return invalid([`cannot read report.md: ${err.message}`]);
+  }
+  const missing = unlisted(parsed.input.sources, report);
+  if (missing.length) return invalid(missing);
   const out = await check(parsed.input, read);
   return { code: out.result === 'passed' ? 0 : 1, out };
 }
