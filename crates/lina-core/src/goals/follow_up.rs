@@ -557,10 +557,12 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     {
         return false;
     }
-    // A question word inside an `-면` clause is a condition (`뭐가 잘못되면 ...`), not the question.
-    if after
-        .split_last()
-        .is_some_and(|(_, inner)| inner.iter().any(|w| w.ends_with('면')))
+    // A question word inside an `-면` clause is a condition (`뭐가 잘못되면 ...`), not the question; `어떻게 설정하면` and `왜` still ask.
+    let how = word.starts_with("어떻게") || word.starts_with('왜');
+    if !how
+        && after
+            .split_last()
+            .is_some_and(|(_, inner)| inner.iter().any(|w| w.ends_with('면')))
     {
         return false;
     }
@@ -725,6 +727,7 @@ mod tests {
             "담당자가 누구신지 표로 보여 줘",
             "담당자가 누구셨는지 표로 보여 줘",
             "이 도구가 몇 개의 오류를 잡아 줄 수 있습니까?",
+            "어떻게 설정하면 오류를 잡아 줄 수 있습니까?",
             "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
             "얼마나 빨리 고쳐 줄 수 있어요?",
             "이거 뭐였나",
