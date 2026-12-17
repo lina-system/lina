@@ -293,17 +293,6 @@ button.steps-row { position: relative; min-height: 26px; }
 .talk-bubble .md-table tbody tr:nth-child(even) td { background: var(--chat-block); }
 .talk-bubble .md-table :is(th, td).is-number { text-align: right; }
 
-/* A card's buttons in the chat: round, outlined, their words in the accent; 36 px tall with a pointer and a full
-   target on a phone. A question's wrap in a row, the recommended one first, filled and marked with a star; an
-   approval's two split the card, approving first and filled. */
-.item-card-star { display: none; }
-:is(.talk-card, .talk-dock) > .item-card .item-card-tiles:not(.is-pictures) { display: flex; flex-wrap: wrap; gap: 8px; }
-:is(.talk-card, .talk-dock) > .item-card .item-card-tiles:not(.is-pictures) .item-card-tile { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 16px; border-radius: var(--r-pill); background: none; color: var(--accent); font-size: 13px; }
-.stack :is(.talk-card, .talk-dock) > .item-card .item-card-tiles:not(.is-pictures) .item-card-tile { min-height: var(--hit); }
-:is(.talk-card, .talk-dock) > .item-card .item-card-tiles .item-card-tile.is-recommended, :is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tiles .item-card-tile:first-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
-:is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile { flex: 1; }
-:is(.talk-card, .talk-dock) .item-card-tile.is-recommended .item-card-star { display: block; flex: none; width: 14px; height: 14px; fill: currentColor; }
-
 @media (prefers-reduced-motion: reduce) { .step-shimmer, .step-icon.is-running { animation: none; } }
 
 /* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. A flat

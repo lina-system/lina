@@ -256,7 +256,7 @@ test.describe("turn controls, approvals and secret writes", () => {
           if (view === "todos") await page.locator('[data-id="ap-mcp"] .todo-decision').click();
           const card = page.locator('[data-testid="item-card"][data-item="ap-mcp"]:visible');
           await expect(card).toBeVisible();
-          await expect(card.locator(".item-card-tile")).toHaveText(["거절", "승인"]);
+          await expect(card.locator(".item-card-tile")).toHaveText(["승인", "거절"]);
           await card.screenshot({ path: info.outputPath("connection.png"), animations: "disabled" });
           const visible = await card.innerText();
           for (const field of ["https://reports.example.invalid/mcp", "reports 연결", "ag-1만 사용", "OAuth 로그인 필요", "계정 work", "신뢰하지 않음", "지원 권한 rows.read, sheets.read", "요청 권한 미지정", "제공자 기본 권한 알 수 없음", fixture === "mcp-cost" ? "0.05 USD" : "비용 알 수 없음"]) {
@@ -283,20 +283,20 @@ test.describe("turn controls, approvals and secret writes", () => {
       await expect(cards.nth(0).locator(".item-card-status")).toContainText("test-vault");
       await expect(cards.nth(2).locator(".item-card-status")).toContainText("test-vault · mira.ops · 7일 유효 · 한 번만 열림");
       for (const [at, bad] of [[0, /secret_delete|approve|reject/], [1, /find -delete|reject/], [2, /secret_share|approve|reject/]] as const) {
-        await expect(cards.nth(at).locator(".item-card-tile")).toHaveText(["거절", "승인"]);
+        await expect(cards.nth(at).locator(".item-card-tile")).toHaveText(["승인", "거절"]);
         await expect(cards.nth(at)).not.toContainText(bad);
       }
       await cards.nth(2).scrollIntoViewIfNeeded();
       await page.screenshot({ path: info.outputPath("approval-todo.png"), animations: "disabled" });
     });
 
-    test("a declined approval of the history is folded to one line, before and after a reload", async ({ page }) => {
+    test("a declined approval of the history is folded to its title and the answer under it, before and after a reload", async ({ page }) => {
       const now = Math.floor(Date.now() / 1000);
       await serveCore(page, { talk: { agent: "ag-1", session_id: "app-ag-1", messages: [{ id: "m_h0", role: "user", content: "[LINA app]\n\n어디까지 왔어요?", timestamp: now - 120 }, { id: "m_h1", role: "assistant", content: "변경 목록을 모으는 중이에요.", timestamp: now - 100 }, { id: "call_2", role: "approval", content: "git force push (rewrites remote history)", timestamp: now - 60, question: { options: ["approve", "reject"], recommend: null, state: "answered", answer: "reject", answered_by: "person", answered_at: now - 50 } }, { id: "m_h2", role: "assistant", content: "올리지 않았어요.", timestamp: now - 40 }] } });
       await page.goto("/app/#/talk/ag-1");
       const talk = page.getByTestId("agent-talk");
       const conversation = () => talk.locator("[data-testid=talk-mine], [data-testid=talk-reply], [data-testid=talk-answered]").allInnerTexts();
-      const checkFolded = async () => { await expectTexts([[talk.getByTestId("talk-answered"), "승인 · 거절"]]); await expectVisible(talk.getByRole("group", { name: "승인 · 거절" })); await expectCounts([[talk.getByTestId("talk-reply"), 2]]); };
+      const folded = talk.getByTestId("talk-answered"), checkFolded = async () => { await expectTexts([[folded.locator(".item-card-title"), "승인"], [folded.locator(".item-card-answer"), "거절"]]); await expectVisible(talk.getByRole("group", { name: "승인 · 거절" })); await expectCounts([[talk.getByTestId("talk-reply"), 2]]); };
       await checkFolded();
       const before = await conversation();
       expect(before).toHaveLength(4);
@@ -308,6 +308,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     test("a goal's decision rows read its secret writes by the app's labels", async ({ page }, info) => {
       await serveCore(page, { routes: [...LIST_ROUTES, ["item", "G1"]], mutate: (_s, bodies) => { (bodies.get(routePath("item", "G1")) as Item & { goal: { decisions: unknown[] } }).goal.decisions = [{ sentence: null, data: { kind: "vault_write", action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 }, { sentence: null, data: { kind: "vault_write", action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 }]; } });
       await page.goto("/app/#/items/G1");
+      await page.getByRole("tab", { name: "질문·승인" }).click();
       await expect(page.getByTestId("item-decided").getByTestId("decision-row").locator(".decision-text")).toHaveText(["비밀 정보 추가 · Staging DB · username, password · Team Ops", "비밀 정보 보관 · Old DB · Team Ops · 복원 가능"]);
       await page.screenshot({ path: `captures/secret-write-${info.project.name}.png`, animations: "disabled" });
     });

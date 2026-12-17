@@ -320,7 +320,7 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
     await page.setViewportSize(SIZES[2].viewport);
     await openLayout(page, false);
     const phone = await read();
-    expect(phone).toMatchObject({ beside: false, under: true, split: true, radius: "20px" });
+    expect(phone).toMatchObject({ beside: false, under: true, split: true, radius: "14px" });
     expect(phone.tall).toBeGreaterThanOrEqual(44);
   });
 });

@@ -23,10 +23,9 @@
 .todos .todo-row .title { font-size: 14px; }
 .todos .todo-row:has(.decision-panel) { margin-block: 6px; box-shadow: var(--shadow-open); }
 .todos .todo-row + .todo-row .lines::before { display: none; }
-.todos .todo-line { padding-left: 0; }
+.todos .row > .todo-line { padding-left: 0; }
 .todos .todo-line > .row-button { padding: 4px 8px 4px 0; gap: 8px; }
-.todos .todo-line > .item-card-ring { margin-inline: 8px; }
-.todos .todo-line > .item-card-mark { margin-inline: 12px; }
+.todos .todo-line > :is(.item-card-ring, .item-card-mark) { margin-inline: 12px; }
 .todos .todo-line .is-checkbox::after { content: ""; position: absolute; inset: -14px; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
 .todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: 12px; font-weight: 600; }
@@ -38,7 +37,13 @@
 .todos .decision-panel { grid-template-columns: minmax(0, 1fr); padding: 0 14px 10px var(--touch-min); color: var(--label-2); }
 .todos .canon-actions { flex-wrap: wrap; color: var(--accent); }
 .todos .canon-actions button { overflow-wrap: anywhere; }
-.todos .item-card-tile { min-height: var(--touch-min); }
+/* The open row already says whose question it is and what it asks, so its card is the buttons alone; an approval keeps
+   what it approves. */
+.todos .decision-panel > .item-card { border: 0; border-radius: 0; overflow: visible; }
+.todos .decision-panel .item-card-row { padding: 0 0 8px; }
+.todos .decision-panel .item-card:not(.is-approval) > .item-card-row { display: none; }
+.todos .decision-panel .item-card-tiles { padding: 0 0 4px; }
+.todos .decision-panel .item-card-rest { margin: 4px 0; }
 .todos .list-section { margin-top: 24px; }
 .todos .list-section .section-head { padding: 0; }
 @media (hover: hover) {

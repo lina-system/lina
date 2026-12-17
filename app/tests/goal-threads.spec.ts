@@ -73,7 +73,8 @@ test("a goal correction has its own receipt and checked file in ordinary chat", 
   await page.goto(APP + "&cards=demo#/talk/ag-1");
   const question = page.locator('[data-testid="item-card"][data-item="c-ask-1"]');
   await question.getByRole("button",{name:"친구까지",exact:true}).click();
-  await expect(question).toContainText("가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지");
+  await expect(question.locator(".item-card-title")).toHaveText("가족 앨범을 누구까지 볼 수 있게 할까요?");
+  await expect(question.locator(".item-card-answer")).toHaveText("친구까지");
 });
 
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
@@ -291,21 +292,21 @@ test("a narrow goal list returns to the previous scroll position and the full De
   expect(await date.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
-test("on a phone the goal list's header ends with a menu icon that pushes the root menu, and back returns to the list", async ({ page }) => {
+for (const [name, hash, shown] of [["goal list", "#/threads", "goal-list"], ["goal thread", "#/threads/ag-1/G1", "goal-thread"]] as const) test(`on a phone the ${name}'s header ends with a menu icon that pushes the root menu, and back returns to the ${name}`, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${APP}#/threads`);
-  const bar = page.locator(".navbar"), menu = bar.getByRole("link", { name: "메뉴" });
-  await expect(list(page)).toBeVisible();
+  await page.goto(`${APP}${hash}`);
+  const bar = page.locator(".navbar"), menu = bar.getByRole("link", { name: "메뉴" }), screen = page.getByTestId(shown);
+  await expect(screen).toBeVisible();
   const [edge, back, icon] = [(await bar.boundingBox())!, (await bar.getByTestId("back").boundingBox())!, (await menu.boundingBox())!];
   // A 44 px icon at the header's right end, level with the back control, with no words of its own.
   expect({ wide: icon.width, tall: icon.height, level: Math.abs(back.y - icon.y) < 0.5, fromEnd: Math.round(edge.x + edge.width - icon.x - icon.width), words: (await menu.innerText()).trim() }).toEqual({ wide: 44, tall: 44, level: true, fromEnd: 8, words: "" });
   await menu.click();
   await expect(page).toHaveURL(/#\/talk$/);
   await expect(page.getByTestId("sidebar")).toBeVisible();
-  await expect(list(page)).toHaveCount(0);
+  await expect(screen).toHaveCount(0);
   await page.goBack();
-  await expect(page).toHaveURL(/#\/threads$/);
-  await expect(list(page)).toBeVisible();
+  await expect.poll(() => new URL(page.url()).hash).toBe(hash);
+  await expect(screen).toBeVisible();
 });
 
 test("reading a goal preserves the ordinary chat's message position", async ({ page }) => {
