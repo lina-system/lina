@@ -167,7 +167,7 @@ const CURRENT: &str = "SELECT
         AND paths IS NOT NULL ORDER BY decision DESC LIMIT 1) AS allowed,
     EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
         JOIN goals.goals g USING (goal_id)
-        JOIN goals.pull_requests p USING (task_id)
+        JOIN goals.pull_requests p ON p.task_id=t.task_id
         JOIN goals.forge_decisions d ON d.run_id=r.run_id AND d.head=r.head
         WHERE r.run_id=$1 AND p.head=$2 AND r.head=$2 AND p.base=$4 AND p.repo=$5
           AND r.pull_request='/forge/pulls/' || p.pull_request_id::text
