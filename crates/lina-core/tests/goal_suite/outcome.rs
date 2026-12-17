@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 19] = [
+const MORE: [&str; 20] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -30,6 +30,7 @@ const MORE: [&str; 19] = [
     "06d9f874-c9a0-4b1c-9e43-9ab9a8f7e6d0",
     "17eaa985-dab1-4c2d-8f54-abcab9a8f7e1",
     "28fbba96-ebc2-4d3e-9065-bcdbcab9a8f2",
+    "390ccba7-fcd3-4e4f-a176-cdecdbcab9a3",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -185,6 +186,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "How many rows did you include",
         "이거 맞아",
         "이거 맞아?",
+        "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -231,6 +233,107 @@ async fn a_polite_korean_title_change_opens_one_linked_goal_on_a_fresh_item() {
         assert_eq!(goal_count(&s).await, before + 1, "{words}");
         assert_eq!(goal_state(&s, goal).await, "done", "{words}");
     }
+}
+
+#[tokio::test]
+async fn a_korean_question_ending_in_na_on_a_closed_goal_opens_no_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_ko_na_question").await;
+    let before = goal_count(&s).await;
+    for (id, words) in [(FIRST, "이거 뭐였나"), (SECOND, "담당자가 누구였나")] {
+        correct(&core, goal, id, words).await;
+        settle(&s, goal).await;
+        assert_eq!(
+            followed_by(&core, goal).await,
+            Vec::<Value>::new(),
+            "{words}"
+        );
+    }
+    assert_eq!(goal_count(&s).await, before);
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
+async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal() {
+    let said = [
+        ("outcome_ko_anyone", "누구나 읽기 쉽게 바꿔 주세요"),
+        ("outcome_ko_some", "몇몇 오류를 고쳐 주세요"),
+        ("outcome_ko_distorted", "왜곡된 이미지를 고쳐 줄 수 있어요?"),
+        ("outcome_ko_distortion", "왜곡을 제거해 주실 수 있습니까?"),
+        (
+            "outcome_ko_nobody",
+            "누구도 오해하지 않게 바꿔 줄 수 있어요?",
+        ),
+        (
+            "outcome_ko_nowhere",
+            "어디에도 오류가 없도록 고쳐 주실 수 있나요?",
+        ),
+        (
+            "outcome_ko_as_always",
+            "언제나처럼 제목을 4월로 바꿔 줄 수 있어요?",
+        ),
+        (
+            "outcome_ko_anyone_sees",
+            "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
+        ),
+        (
+            "outcome_ko_quoted_title",
+            "제목을 \"어떻게 시작할까\"로 바꿔 주실 수 있어요?",
+        ),
+        (
+            "outcome_ko_quoted_word",
+            "제목의 \"누구\"를 \"담당자\"로 바꿔 줄 수 있어요?",
+        ),
+    ];
+    for (name, words) in said {
+        let (_db, s, _m, core, goal) = closed(name).await;
+        let before = goal_count(&s).await;
+        for _ in 0..2 {
+            correct(&core, goal, FIRST, words).await;
+            settle(&s, goal).await;
+        }
+        let after = followed_by(&core, goal).await;
+        assert_eq!(after.len(), 1, "{words}: {after:?}");
+        let next = next_goal(&core, &after[0]).await;
+        assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+        assert!(
+            next["direction"].as_str().unwrap().contains(words),
+            "{next}"
+        );
+        assert_eq!(goal_count(&s).await, before + 1, "{words}");
+        assert_eq!(goal_state(&s, goal).await, "done", "{words}");
+    }
+}
+
+#[tokio::test]
+async fn a_korean_question_with_a_question_word_opens_no_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_ko_doubled").await;
+    let before = goal_count(&s).await;
+    let said = [
+        (FIRST, "뭐뭐 수정했어"),
+        (SECOND, "어디어디 바꿨어"),
+        (MORE[0], "뭐뭐 수정했는지 표로 보여 줘"),
+        (MORE[1], "왜 이미지가 왜곡됐어"),
+        (MORE[2], "이 결과가 뭐죠"),
+        (MORE[3], "가격이 얼마죠"),
+        (MORE[4], "담당자가 누구세요"),
+        (
+            MORE[5],
+            "제목을 \"시작\"으로 바꾸면 어떤 오류를 잡아 줄 수 있습니까?",
+        ),
+        (MORE[6], "누구도 모르는 오류를 어떻게 찾아 줄 수 있어요?"),
+        (MORE[7], "언제 제목을 4월로 바꿔 줄 수 있어요?"),
+    ];
+    for (id, words) in said {
+        correct(&core, goal, id, words).await;
+        settle(&s, goal).await;
+        assert_eq!(
+            followed_by(&core, goal).await,
+            Vec::<Value>::new(),
+            "{words}"
+        );
+    }
+    assert_eq!(goal_count(&s).await, before);
+    assert_eq!(goal_state(&s, goal).await, "done");
 }
 
 #[tokio::test]
@@ -313,6 +416,15 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[11], regenerate).await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 14);
+
+    correct(&core, goal, MORE[12], "몇몇 오류를 고쳐 주세요").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 15);
+
+    let anyone = "누구나 읽기 쉽게 바꿔 주실 수 있어요?";
+    correct(&core, goal, MORE[13], anyone).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 16);
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
