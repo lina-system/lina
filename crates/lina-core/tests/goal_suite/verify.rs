@@ -461,7 +461,11 @@ fn research_uploads(figure: &str) -> [(&'static str, Vec<u8>); 3] {
         "claims": [{"id": "c1", "evidence": [{"source": "s1", "quote": quote, "value": figure}]}]
     });
     [
-        ("report.md", format!("{quote}.").into_bytes()),
+        (
+            "report.md",
+            format!("{quote}.\n\n| Harbor Town Water Report | unknown | unknown | 2026-12-10 |\n")
+                .into_bytes(),
+        ),
         ("sources.json", sources.to_string().into_bytes()),
         (
             "page.html",
