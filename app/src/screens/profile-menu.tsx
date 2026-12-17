@@ -28,14 +28,19 @@ function Notices({ onBack }: { onBack: () => void }) {
 }
 
 function Menu({ opener, dnd, onClose }: { opener: HTMLElement; dnd: ReturnType<typeof useDndStatus>; onClose: () => void }) {
-  const { store } = useApp(), ref = useRef<HTMLDialogElement>(null), [reading, setReading] = useState(false), theme = useTheme();
+  const { store } = useApp(), ref = useRef<HTMLDialogElement>(null), [reading, setReading] = useState(false), theme = useTheme(), wasReading = useRef(false);
   const unread = store.get("notices")?.unread;
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => { dialog.close(); opener.focus({ preventScroll: true }); };
   }, [opener]);
-  useLayoutEffect(() => { ref.current!.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true }); }, [reading]);
+  // Opening lands on the do-not-disturb switch. The notices land on their way back, and leaving them returns to their row.
+  useLayoutEffect(() => {
+    const menu = ref.current!, marked = menu.querySelector<HTMLElement>("[data-focus]");
+    (reading || wasReading.current ? marked : menu.querySelector<HTMLElement>("[role=switch]:not(:disabled)") ?? marked)?.focus({ preventScroll: true });
+    wasReading.current = reading;
+  }, [reading]);
   useResize(() => ref.current, () => place(ref.current!, opener), [opener]);
   useLayoutEffect(() => {
     const again = () => place(ref.current!, opener);

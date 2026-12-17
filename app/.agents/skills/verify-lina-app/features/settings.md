@@ -10,7 +10,7 @@ The profile menu, opened from the owner's button at the foot of the menu, holds 
 
 ## Intended behavior
 
-No do-not-disturb control and no light or dark control stands outside the profile menu. Its `방해 금지` switch is on while quiet and shows `HH:MM까지` for a timed period; switching it changes the state without opening another dialog. The owner's button carries a small mark only while quiet, and its name then ends with `방해 금지 켜짐`. `화면 모드` offers `라이트` and `다크`: until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint. The hours editor saves a pair of times or clears both. The goal and subagent rows allow an owner device to choose a model and effort. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status.
+No do-not-disturb control and no light or dark control stands outside the profile menu. The menu opens with the keyboard on its `방해 금지` switch, which is on while quiet and shows `HH:MM까지` for a timed period; switching it changes the state without opening another dialog. The owner's button carries a small mark only while quiet, and its name then ends with `방해 금지 켜짐`. `화면 모드` offers `라이트` and `다크`: until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint. The hours editor saves a pair of times or clears both. The goal and subagent rows allow an owner device to choose a model and effort. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status.
 
 ## Sub-features
 
@@ -27,7 +27,7 @@ Select the owner's button at the foot of the menu (the rail on a wide window, th
 
 Preconditions: disposable synthetic instance, full app.
 
-- **Quiet.** Run `drive settings`. Check that no do-not-disturb control shows before the profile menu opens. Open the menu and use the switch twice. Check its state after each use, the mark on the owner's button while it is on, and that no second dialog opens.
+- **Quiet.** Run `drive settings`. Check that no do-not-disturb control shows before the profile menu opens. Open the menu: the switch has the keyboard. Use it twice. Check its state after each use, the mark on the owner's button while it is on, and that no second dialog opens.
 - **Scheme.** In the same menu choose `다크`, then `라이트`. Check the page's scheme after each.
 - **Hours.** Follow the menu's `설정` row, enter the two times and save. Confirm the values remain and the clear action appears.
 - **Models and usage.** Check the goal choices, embedding name, totals and connections at both widths.

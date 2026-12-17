@@ -54,6 +54,7 @@
 .stack .app-sidebar .nav-agents { gap: 0; padding: 0 12px 10px; }
 .stack .app-sidebar .nav-agents a { min-height: 64px; padding: 7px 16px; border-bottom: var(--line) solid var(--separator); border-radius: 0; }
 .stack .app-sidebar .nav-agents .nav-label { font-weight: 630; }
+.stack .app-sidebar .nav-agents .sub { font-weight: 400; }
 .stack .sidebar-foot { display: flex; align-items: center; gap: 4px; padding: 7px 12px; border-top: var(--line) solid var(--separator); }
 .stack .sidebar-foot > .nav-group { flex: none; flex-direction: row; order: 1; padding: 0; }
 .stack .sidebar-foot .nav-row a { justify-content: center; width: var(--touch-min); padding: 0; border-radius: var(--r-ctl); color: var(--label-2); }
@@ -61,4 +62,5 @@
 .stack .sidebar-foot .nav-label { display: none; }
 .stack .sidebar-foot .person-face { flex: 1; width: auto; min-width: 0; min-height: 48px; gap: 12px; padding: 0 8px; font-size: 17px; font-weight: 630; }
 .stack .sidebar-foot .person-face .mark { width: 31px; height: 31px; font-size: 14px; }
+.stack .sidebar-foot .person-face > .icon { width: 16px; height: 16px; color: inherit; }
 .stack .sidebar-foot .person-unread { box-shadow: 0 0 0 2px var(--bg); }

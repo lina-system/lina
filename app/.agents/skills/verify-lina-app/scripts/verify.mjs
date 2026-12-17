@@ -1231,6 +1231,8 @@ const drivers = {
       const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
       check(!await toggle.count(), "do-not-disturb shows outside the profile menu");
       await person.click();
+      await toggle.waitFor();
+      check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
       for (const active of [true, false]) {
         await toggle.click();
         await page.locator('[data-testid="dnd-toggle"][aria-checked="' + active + '"]').waitFor();

@@ -1,5 +1,5 @@
 /* The wide layout of the full app: the rail on the mat, then the goal list and the content in one frame. */
-.split[data-rail] { --rail: 180px; --rail-box: 164px; --rail-item: clamp(34px, (100dvh - 131px) / 17, 37px); --goals: 0px; --sidebar-width: calc(var(--rail) + var(--goals)); position: relative; grid-template-columns: var(--rail) minmax(0, 1fr); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) 0; background: var(--sidebar); }
+.split[data-rail] { --rail: 180px; --rail-box: 164px; --rail-item: 44px; --goals: 0px; --sidebar-width: calc(var(--rail) + var(--goals)); position: relative; grid-template-columns: var(--rail) minmax(0, 1fr); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) 0; background: var(--sidebar); }
 .split[data-rail=compact] { --rail: 72px; --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 131px) / 17, 44px); }
 .split[data-rail]:has(> .goal-list) { --goals-wide: 270px; --goals: var(--goals-wide); grid-template-columns: var(--rail) var(--goals) minmax(0, 1fr); }
 @media (max-width: 1120px) { .split[data-rail]:has(> .goal-list) { --goals-wide: 244px; } }
@@ -16,21 +16,30 @@
 .split[data-rail] .app-sidebar :is(.goal-menu, .nav-group, .sidebar-foot) { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 0; }
 .split[data-rail] .app-sidebar :is(.nav-row :is(a, button), .goal-menu button, .person-face) { position: relative; display: flex; align-items: center; justify-content: center; width: var(--rail-box); height: var(--rail-item); min-height: 0; padding: 0; gap: 0; border-radius: var(--r-block); font-size: 14px; font-weight: 520; transition: background-color var(--motion); }
 .split[data-rail] .goal-menu button:hover { background: var(--hover); }
-.split[data-rail] .goal-menu button:first-child { height: var(--toolbar); }
+.split[data-rail] .goal-menu button:first-child { height: var(--toolbar); border-radius: var(--r-ctl); }
+.split[data-rail=compact] .goal-menu button:first-child { width: 44px; }
 .split[data-rail] .app-sidebar :is(.nav-icon, .person-mark) { width: 32px; color: inherit; }
 .split[data-rail] .app-sidebar .nav-icon > .icon { width: 19px; height: 19px; stroke-width: 1.65; }
 .split[data-rail=expanded] .app-sidebar :is(.nav-row :is(a, button), .goal-menu button, .person-face) { justify-content: flex-start; gap: 10px; padding: 0 8px; border-radius: var(--r-ctl); text-align: left; }
-.split[data-rail=expanded] .app-sidebar .person-mark { justify-items: center; }
+.split[data-rail] .app-sidebar .person-mark { justify-items: center; }
 .split[data-rail=compact] .app-sidebar :is(.nav-label, .person-face > .one-line, .talk-preview) { display: none; }
-.split[data-rail] .nav-talk-head { width: calc(100% - 26px); height: var(--line); margin: 6px auto 9px; background: var(--edge); }
+.split[data-rail] .nav-talk-head { width: calc(100% - 26px); height: var(--line); margin: 15px auto 8px; background: var(--edge); }
 .split[data-rail] .nav-talk-head > .nav-head { display: none; }
 .split[data-rail] .sidebar-scroll { scrollbar-width: none; }
-.split[data-rail] .sidebar-foot { padding-top: 5px; }
+.split[data-rail] .sidebar-foot { padding-block: 8px; }
+/* A window 900 px tall or less tightens the rail, and the expanded rail's rows step down with it. */
+@media (max-height: 900px) {
+  .split[data-rail=expanded] { --rail-item: 37px; }
+  .split[data-rail] .nav-talk-head { margin-top: 11px; }
+  .split[data-rail] .sidebar-foot { padding-block: 5px; }
+}
+@media (max-height: 725px) { .split[data-rail=expanded] { --rail-item: 34px; } }
 /* An agent's conversation keeps its face and its marks: who is running, who waits on the owner, what is unread. */
 .split[data-rail=compact] .app-sidebar .nav-row a:has(> .nav-lines) { height: var(--touch-min); }
 .split[data-rail=compact] .nav-row .mark { width: 30px; height: 30px; font-size: 14px; }
 .split[data-rail=compact] .nav-row :is(.nav-lines, .count-pair) { position: absolute; top: 3px; right: 3px; width: auto; }
-.split[data-rail=compact] .nav-row .count-pair .count { font-size: var(--text-small); }
+.split[data-rail] .nav-row .count-pair .count { font-size: var(--text-small); }
+.split[data-rail] .nav-lines .sub { font-weight: 400; }
 .split[data-rail=compact] .talk-running { position: absolute; top: 1px; right: 27px; }
 .split[data-rail=compact] .nav-lines .talk-wait { position: absolute; top: 0; right: 0; }
 .split[data-rail=compact] .nav-lines .talk-unseen { position: absolute; top: 28px; right: 0; }
@@ -77,13 +86,13 @@
 .goal-list .goal-fold { width: 28px; min-width: 28px; border-radius: var(--r-ctl); }
 .goal-fold > .icon { width: 18px; height: 18px; transition: transform var(--motion); }
 .goal-fold[aria-expanded=true] > .icon { transform: rotate(90deg); }
-.goal-list .goal-agent a { flex: 1; min-width: 0; gap: 9px; min-height: 35px; padding: 0 9px 0 4px; border-radius: var(--r-ctl); }
+.goal-list .goal-agent a { flex: 1; min-width: 0; gap: 9px; min-height: 35px; padding: 0 9px 0 4px; }
 .goal-agent .mark { width: 23px; height: 23px; font-size: 11px; }
 .goal-agent b { font-weight: 650; }
 .goal-agent small { margin-left: auto; color: var(--label-2); font-size: 12px; }
 .goal-branch { margin-left: 13px; padding-left: 6px; border-left: var(--line) solid var(--flat-rule); }
 .goal-row { margin-block: 1px; border-radius: var(--r-row); transition: background-color var(--motion); }
-.goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 1; min-width: 0; gap: 5px; min-height: 35px; padding: 4px 5px 4px 12px; font-size: 13px; font-weight: 520; line-height: 1.35; letter-spacing: -0.025em; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 1; min-width: 0; gap: 5px; min-height: 35px; padding: 4px 5px 4px 12px; font-size: 13px; font-weight: 520; line-height: 1.3; letter-spacing: -0.025em; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .goal-row span { overflow-wrap: anywhere; }
 .goal-row small { color: var(--label-2); font-size: 11.8px; font-weight: 400; white-space: nowrap; }
 .goal-row .is-decision { color: var(--orange-text); font-weight: 570; }
@@ -133,9 +142,9 @@
 .stack .app-sidebar .goal-menu > .icon { width: 20px; height: 20px; }
 .stack .navbar > .toolbar-name { flex: 1; margin-inline: 6px; font-size: 17px; font-weight: 650; letter-spacing: -0.025em; }
 /* A wide phone layout keeps the list a 600 px column on the page. */
-.stack .phone-main:has(> .goal-list) { background: var(--bg); }
+.stack .phone-main:has(> .goal-list) { padding-bottom: 0; background: var(--bg); }
 .stack .goal-list { width: 100%; max-width: 600px; min-height: 100%; margin-inline: auto; padding-top: 4px; font-size: var(--text-body); }
-.stack .goals-body { overflow: visible; padding: 0 8px 24px; }
+.stack .goals-body { overflow: visible; padding: 0 8px calc(var(--phone-end) + 24px); }
 .stack .goal-list button, .stack .goal-agent a { min-height: var(--touch-min); min-width: var(--touch-min); }
 .stack .goal-filters { gap: 6px; margin-block: 4px 10px; padding: 0 6px; }
 .stack .goal-filters button { width: var(--touch-min); min-height: 48px; border-radius: var(--r-box); }
