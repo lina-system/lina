@@ -408,7 +408,7 @@ async fn a_worker_without_a_grant_or_a_revoked_goal_gets_no_source() {
             ];
             args.extend(super::owner_args(d.forge.parent().unwrap()));
             let refs: Vec<_> = args.iter().map(String::as_str).collect();
-            d.core = super::Core::launch(&d._db, &d._m, &[], &refs);
+            d.core = super::Core::launch(&d._db, &d.m, &[], &refs);
             assert_eq!(links(&d, d.goal, Some(id)).await, before);
         }
         let (_, _, _, brief) = work(&d, id, worker).await;

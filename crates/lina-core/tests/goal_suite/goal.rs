@@ -1153,6 +1153,30 @@ async fn the_persons_words_reach_an_existing_goal() {
 }
 
 #[tokio::test]
+async fn a_goal_turn_that_ends_with_a_completed_answer_leaves_the_goal_open_with_its_owner() {
+    let (_db, s, goal, conv, m, core) = tell_init("goal_turn_done", |_| {
+        vec![("goal", text("Done. Everything you asked for is finished."))]
+    })
+    .await;
+    talk(&core, DELIVERY).await;
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+
+    assert_eq!(turn_states(&s, conv).await, ["complete"]);
+    let sql = "SELECT g.state FROM goals.goals g WHERE g.goal_id = $1";
+    let held: String = sq1(&s, "alpha", sql, &[&goal.0]).await;
+    let receipts: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM goals.handoff_receipts",
+        &[],
+    )
+    .await;
+    assert_eq!((held.as_str(), receipts), ("open", 0));
+    reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
+}
+
+#[tokio::test]
 async fn a_failed_wake_keeps_the_persons_words_for_the_next() {
     let replies = vec![
         ("goal", failed()),
