@@ -127,6 +127,22 @@ pub async fn correct(
     })
 }
 
+/// Attach a new line to the exact current claim. Stale, hidden and duplicate inputs add nothing.
+pub async fn support(
+    tx: &Transaction<'_>,
+    claim: ClaimId,
+    line_id: i64,
+    origin_key: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT memory.support_claim($1,$2,$3)",
+            &[&claim.0, &line_id, &origin_key],
+        )
+        .await?
+        .get(0))
+}
+
 fn claim(row: Row) -> Claim {
     let due = match row.get::<_, Option<SystemTime>>(1) {
         Some(at) => Due::Time {

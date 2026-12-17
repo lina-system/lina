@@ -128,8 +128,13 @@ async fn private_claims_hide_from_peers_and_reject_foreign_lines() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE));
-    let _: Uuid = q1!(app, WRITE, id, "2026-03-06", line(&c, "a").await, "own");
+    let claim: Uuid = q1!(app, WRITE, id, "2026-03-06", line(&c, "a").await, "own");
+    let support = "SELECT memory.support_claim($1,$2,'foreign')";
+    let added: bool = q1!(app, support, claim, foreign);
+    assert!(!added);
     batch!(app, "SET lina.agent_id='b'");
+    let added: bool = q1!(app, support, claim, foreign);
+    assert!(!added);
     let hidden: Option<Uuid> = q1!(app, MAKE, page, "Original", "demo");
     assert_eq!(hidden, None);
     assert_eq!(cnt!(app, "memory.milestone_due($1,'infinity')", id), 0);

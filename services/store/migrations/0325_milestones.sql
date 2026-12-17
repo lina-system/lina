@@ -125,6 +125,22 @@ BEGIN
     RETURN NEXT;
 END $$;
 
+-- Corroboration is tied to the exact claim the caller checked. It cannot move a due date.
+CREATE FUNCTION memory.support_claim(claim uuid, line_id bigint, origin_key text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    scope text;
+BEGIN
+    SELECT l.agent_id INTO scope FROM memory.lines l
+        WHERE l.line_id = $2 AND l.agent_id IN ('*', public.lina_current_agent()) FOR SHARE;
+    PERFORM 1 FROM memory.claims c
+        WHERE c.claim_id = $1 AND c.agent_id = scope AND c.replaced_at IS NULL FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    INSERT INTO memory.claim_evidence(claim_id, line_id, agent_id, origin_key)
+        VALUES ($1, $2, scope, $3) ON CONFLICT DO NOTHING;
+    RETURN FOUND;
+END $$;
+
 CREATE FUNCTION memory.milestone_due(milestone uuid, known_at timestamptz)
 RETURNS TABLE(claim_id uuid, due_at timestamptz, due_date date, zone text, state text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -147,6 +163,6 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION memory.milestone_for, memory.milestone_candidates, memory.correct_milestone,
-    memory.milestone_due, memory.current_milestone FROM PUBLIC;
+    memory.support_claim, memory.milestone_due, memory.current_milestone FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.milestone_for, memory.milestone_candidates, memory.correct_milestone,
-    memory.milestone_due, memory.current_milestone TO lina_app;
+    memory.support_claim, memory.milestone_due, memory.current_milestone TO lina_app;

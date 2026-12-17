@@ -1,5 +1,5 @@
 use super::{MAKE, WRITE, db_init, line, owner, project, store};
-use lina_core::memory::milestones::{self, Correction, Due, Milestone};
+use lina_core::memory::milestones::{self, ClaimId, Correction, Due, Milestone};
 use uuid::Uuid;
 
 async fn wait_for_lock(c: &impl tokio_postgres::GenericClient, pid: i32) {
@@ -65,16 +65,22 @@ async fn the_last_of_two_concurrent_deletions_rechecks_evidence_after_locking() 
     let id: Uuid = q1!(c, MAKE, project(&c, false).await, "Original", "demo");
     let (a, b) = (line(&c, "*").await, line(&c, "*").await);
     let claim: Uuid = q1!(c, WRITE, id, "2026-03-06", a, "first");
-    ex!(
-        c,
-        "INSERT INTO memory.claim_evidence(claim_id,line_id,origin_key) VALUES ($1,$2,'independent')",
-        claim,
-        b
-    );
+    let s = store(&db, 1).await;
+    sh!(&s, |tx| {
+        assert!(milestones::support(tx, ClaimId(claim), b, "independent").await?);
+        assert!(!milestones::support(tx, ClaimId(claim), b, "duplicate").await?);
+        Ok(())
+    });
     batch!(c, "BEGIN");
     let delete = "DELETE FROM memory.lines WHERE line_id=$1";
     assert_eq!(ex!(c, delete, a), 1);
     assert_eq!(cnt!(c, "memory.claims"), 1);
+    let surviving: Uuid = q1!(
+        c,
+        "SELECT claim_id FROM memory.milestone_due($1,'infinity')",
+        id
+    );
+    assert_eq!(surviving, claim);
     assert_eq!(cnt!(c, "memory.claim_evidence WHERE line_id=$1", b), 1);
     let pid: i32 = q1!(other, "SELECT pg_backend_pid()");
     tokio::join!(
