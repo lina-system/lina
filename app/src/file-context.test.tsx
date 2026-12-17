@@ -231,3 +231,22 @@ test("only a matching committed version links a source, and opening it rechecks 
   expect(await links.findByText("출처를 열 수 없음")).toBeTruthy();
   expect(links.queryByText(/private|S1/)).toBeNull();
 });
+
+test("a Desk search with no match offers one button that empties the query and refocuses the field; a failed one offers none", async () => {
+  const source = new SyntheticSource();
+  const app = await openApp("#/desk", { source });
+  const search = within(await app.findByTestId("desk-search"));
+  const field = search.getByRole("textbox"), submit = search.getByRole("button", { name: "검색" });
+  source.deskSearch = async () => ({ kind: "failed", denied: false, offline: false, at: 1 });
+  fireEvent.input(field, { target: { value: "zzfail" } });
+  fireEvent.click(submit);
+  await search.findByText("읽기 실패");
+  expect(search.queryByRole("button", { name: "검색어 지우기" })).toBeNull();
+
+  source.deskSearch = async () => ({ kind: "data", at: 1, data: { hits: [] } });
+  fireEvent.click(submit);
+  fireEvent.click(await search.findByRole("button", { name: "검색어 지우기" }));
+  expect((field as HTMLInputElement).value).toBe("");
+  expect(document.activeElement).toBe(field);
+  expect(search.queryByText("결과 없음")).toBeNull();
+});

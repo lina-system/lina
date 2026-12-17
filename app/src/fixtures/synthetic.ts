@@ -161,12 +161,12 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       if (holed) holed.title = "정산 Sheet 표 한 번 손보기: lina-app#12(지난 판 되돌림) 이후 마무리";
     }
   }
-  // A done goal's finish, read from its tasks as the core reads it (lina#109).
+  // A done goal's finish, read from its tasks as the core reads it (lina#109, lina#55).
   for (const { id, line, goal } of rows.filter((row): row is GoalItem => row.kind === "goal" && row.state === "done")) {
     const checked = (state: Run["state"]) => rows.filter((row): row is TaskItem => row.kind === "task" && row.goal_id === id && row.task.runs.some((each) => each.state === state))
-      .map(({ id: task, title, task: { n, done_when } }) => ({ task, n, title, done_when }));
+      .map(({ id: task, title, task: { n, done_when, runs } }) => ({ task, n, title, done_when, pull_request: runs.find((each) => each.state === state)!.pull_request }));
     goal.finish = {
-      proven: checked("proven"), not_proven: checked("accepted"), expected: goal.expected, result: line,
+      proven: checked("proven"), not_proven: checked("accepted"), delegated: [], expected: goal.expected, result: line,
       decisions: goal.decisions.flatMap(({ origin, sentence, data }, at) => (origin === "person" ? [] : [{ decision: at + 1, origin, sentence, data }])),
     };
   }

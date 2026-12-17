@@ -11,6 +11,7 @@ import { containsText } from "../text-match";
 import { dateClock } from "../time";
 import { BrandIcon, DoneIcon, FolderIcon, NodeIcon, SearchIcon, SlidersIcon } from "../ui/icons";
 import { InstallLabel } from "../ui/install-label";
+import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
 import { navOrder } from "../ui/canon/nav-order";
 import { useSideNav } from "../ui/side-nav";
@@ -91,7 +92,7 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
   useDismiss(true, onClose);
   const names = new Map(model.agents.map((a) => [a.id, a.name])), talks = remote?.kind === "found" ? remote.matches.filter((m) => names.has(m.agent)) : [];
   return createPortal(
-    <div class="search-back" data-testid="search-palette" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div class="search-back" data-testid="search-palette" data-search onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div class="search-palette" role="dialog" aria-label={W.search}>
         <div class="search-bar"><KoreanInput label={W.search} value={text} onValue={setText} inline autoFocus /><button type="button" class="text-button is-plain" onClick={onClose} data-testid="search-close">{W.close}</button></div>
         {rows.length || matches.length || talks.length ? (
@@ -104,7 +105,7 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         ) : null}
         {work?.kind === "failed" ? <p class="search-note" role="status" data-testid="work-search-failed">{work.offline ? W.offline : W.readFailed()}</p> : null}
         {remote?.kind === "failed" ? <p class="search-note" role="status" data-testid="search-failed">{remote.offline ? W.offline : W.readFailed()}</p> : null}
-        {work?.kind === "found" && remote?.kind === "found" && !rows.length && !matches.length && !talks.length ? <p class="empty" data-testid="search-none">{W.searchNone}</p> : null}
+        {work?.kind === "found" && remote?.kind === "found" && !rows.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
       </div>
     </div>,
     document.body,
