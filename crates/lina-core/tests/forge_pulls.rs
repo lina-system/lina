@@ -1728,6 +1728,48 @@ async fn an_approved_head_merges_into_the_base_only_while_its_checks_hold() {
 }
 
 #[tokio::test]
+async fn a_source_push_after_merge_checks_prevents_publication() {
+    let mut c = Ctx::setup("source_push").await;
+    let base = c.main_tip();
+    let (run, head, link) = c.checked_run(&base, "b", "checked").await;
+    let branch = c.pull_request(&link).await.branch;
+    c.accept(run).await;
+
+    // The merger reads the ticket freely but can only save its candidate after all checks.
+    let (locked, start) = oneshot::channel();
+    let later = c.shared(async |tx| {
+        tx.query_one(
+            "SELECT FROM goals.forge_queue WHERE run_id=$1 FOR UPDATE",
+            &[&run.0],
+        )
+        .await?;
+        locked.send(()).unwrap();
+        let waiting = "SELECT FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while tx.query_opt(waiting, &[]).await?.is_none() {
+            assert!(Instant::now() < deadline, "merger never reached the ticket");
+        }
+        Ok(c.push_branch(&head, &branch, "c", "later"))
+    });
+    let (later, ()) = tokio::join!(later, async {
+        start.await.unwrap();
+        c.restart_merger().await;
+    });
+    assert_eq!(tip(&c.forge_dir, "album", &branch), Some(later));
+    let main = c.main_tip();
+    assert_eq!(main, base, "checked {head}, parents {:?}", c.parents(&main));
+    assert!(c.pull_request(&link).await.merges.is_empty());
+
+    c.drive().await;
+    let refused = merges(&c.pull_request(&link).await);
+    assert!(
+        matches!(&refused[..], [(h, Err(why))] if *h == head && why.starts_with("required check red: pushed")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_moved_base_is_checked_again_and_a_new_conflict_leaves_it_where_it_was() {
     let mut c = Ctx::setup("merge_moved").await;
     let start = c.main_tip();
