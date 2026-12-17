@@ -195,7 +195,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                         "description": "What the result must bring, numbered in this order; the worker answers each number in its result, and accept is refused without it",
                         "items": obj!({
                             "kind": {"type": "string", "enum": ["test", "source", "picture", "file", "branch"], "description": "test: use a command check in done_when. Report passed N, failed 0, by COMMAND with N > 0. The core must observe that exact command pass on this run. source: where and when values from the web or a file were read, never a push, a commit or a diff. picture: an uploaded image. file: another uploaded file. branch: the pushed branch of a code task on a repository of the person's Forge. The node pushes after the worker's report, so the core itself checks the head, changes and pull request in its Forge record and the worker reports nothing for it."},
-                            "what": {"type": "string", "description": "Which one, in a sentence, e.g. 'the date tests of the parser pass' or 'each price with the page it was read on'"}
+                            "what": {"type": "string", "description": "Which one, e.g. 'the date tests of the parser pass'. For a source on a code task, name the material as 'web: release notes' or 'upload: rates.csv'. The node checks local playbook steps and skips in the memo's Steps section. Keep them out of proof."}
                         }, "kind", "what")
                     },
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
@@ -665,6 +665,12 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         }
         ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture, a file or a branch", task.title));
         ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture, file or branch", task.title));
+        if matches!(task.kind, AddKind::Code) {
+            for proof in task.proof.iter().filter(|p| p.kind == goals::ProofKind::Source) {
+                ensure!(matches!(proof.what.trim().split_once(':'), Some(("web" | "upload", item)) if !item.trim().is_empty()),
+                    "For a code source, name the web material or uploaded file in what, e.g. 'web: release notes' or 'upload: rates.csv'. Remove local steps and skips from proof. The node checks them in the memo's Steps section.");
+            }
+        }
         ensure!(matches!(task.kind, AddKind::Code) || !names_branch(&task.proof), format!("only a code task pushes a branch to prove, and '{}' is not one", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
         let bad_n = |m: String| err(format!("the needs of '{}': {m}", task.title));
@@ -920,6 +926,38 @@ mod tests {
         for ((extra, why), got) in refusals.iter().zip(got) {
             let refused = got.err().unwrap_or_else(|| panic!("{extra} was planned"));
             assert!(refused.contains(why), "{extra}: {refused}");
+        }
+    }
+
+    #[test]
+    fn code_sources_must_identify_a_web_or_uploaded_source_before_dispatch() {
+        let plan = |kind: &str, what: &str| {
+            let input: Vec<Add> = serde_json::from_value(json!([{
+                "title": "Update rates", "purpose": "Refresh rates", "brief": "Record the steps.",
+                "kind": kind, "repo": "https://example.org/rates.git", "done_when": "Rates match",
+                "proof": [{"kind": "source", "what": what}]
+            }]))
+            .unwrap();
+            tasks(&input)
+        };
+        for what in [
+            "each playbook skill step run or adapter skip",
+            "web: ",
+            "upload:",
+        ] {
+            let Err(why) = plan("code", what) else {
+                panic!("dispatched a code task with {what}");
+            };
+            assert!(why["error"].as_str().unwrap().contains("Steps"));
+        }
+        for (kind, what) in [
+            ("code", "web: central bank exchange rates"),
+            ("code", "upload: rates.csv"),
+            ("research", "where each rate was read"),
+        ] {
+            let task = plan(kind, what).unwrap().remove(0);
+            assert_eq!(task.proof[0].kind, goals::ProofKind::Source);
+            assert_eq!(task.proof[0].what, what);
         }
     }
 

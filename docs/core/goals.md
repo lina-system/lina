@@ -65,7 +65,7 @@ A task goes to its run by one handoff contract (lina#167, `crates/lina-core/src/
 | `replaces` | Number of the task whose result needs new proof. | Optional. Use the latest done or dropped task in this goal. |
 | `purpose` | What to reach, in the person's words. | Required, not blank. |
 | `done_when` | A condition for review or one [typed check](#typed-checks) encoded as a JSON string. | Required. `plan` refuses blank or empty conditions, unknown check names, extra fields and more than one check in an object. |
-| `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture`, `file` or `branch`. | Required, at least one item, each with a `what`. |
+| `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture`, `file` or `branch`. | Required, at least one item, each with a `what`. For a `source` on a new code task, start `what` with `web:` or `upload:` and name the material. Local playbook steps and skips belong in the memo's `Steps` section. |
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
 | `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
