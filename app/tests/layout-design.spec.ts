@@ -79,6 +79,8 @@ test.describe("drawn design", () => {
 
   test("a settings row is at least 52 px tall, so a label and its second line fit", async ({ page }) => {
     await gotoSynthetic(page, "#/settings");
+    // The model rows arrive with a later read, and they hold the selects WebKit draws at its own height.
+    await expect(page.getByTestId("model-use-goal")).toBeVisible();
     const heights = await page.locator(".settings .rows > .row").evaluateAll((rows) => rows.filter((row) => row.getClientRects().length > 0).map((row) => row.getBoundingClientRect().height));
     expect(heights.length).toBeGreaterThan(5);
     expect(Math.min(...heights)).toBeGreaterThanOrEqual(52);
