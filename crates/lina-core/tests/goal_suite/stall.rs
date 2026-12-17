@@ -1111,7 +1111,7 @@ async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activi
     let todo = open_todo(&s, "alpha", new_todo(Some(goal), "Which order?")).await;
     let _core = driver(&db, &m);
     shared(&s, async |tx| {
-        goals::runs_stall(tx, at_unix(t + 3600), STALL).await
+        goals::runs_stall(tx, at_unix(t + 120), STALL).await
     })
     .await;
     answer(todo).await;
