@@ -478,4 +478,6 @@ async fn a_source_judgment_that_arrives_after_the_revoke_changes_what_the_worker
     assert!(!brief.contains(PATH) && !brief.contains("springstone") && !brief.contains("`source "));
     assert_eq!(links(&d, d.goal, Some(id)).await, after);
     assert_eq!(hostile.requests(), 1);
+    assert_eq!(d.m.requests().len(), 0, "the running core asked a model");
+    crate::model_free::core_asked_no_judge(&d._db).await;
 }

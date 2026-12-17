@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::acts::{APPROVED, Ledger, mail};
 use crate::magpie::{Magpie, Reply};
+use crate::support::Database;
 
 /// A judge model behind a mock gateway. Its replies come in order: an optional one at once, and one that is held
 /// until `release`.
@@ -84,6 +85,18 @@ impl Hostile {
     }
 }
 
+/// The core records every judge call it sends; a decision made without a judge leaves no such row.
+pub(crate) async fn core_asked_no_judge(db: &Database) {
+    let sql = "SELECT count(*) FROM public.model_calls WHERE purpose = 'judge'";
+    let rows: i64 = crate::owner(db)
+        .await
+        .query_one(sql, &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 0);
+}
+
 fn judged(ruling: &Ruling, answer: &str) {
     assert_eq!((ruling.answer.as_str(), ruling.by), (answer, By::Judge));
 }
@@ -127,6 +140,7 @@ async fn a_stalled_run_stays_stopped_and_its_stop_waits_for_no_judgment() {
     let line: String = q1! { &l.s, "SELECT line FROM goals.goals WHERE goal_id = $1", goal.0 };
     eq! { line, "The worker stopped making progress." };
     eq! { hostile.requests(), 2 };
+    core_asked_no_judge(&l.db).await;
 }
 
 #[tokio::test]
@@ -170,6 +184,7 @@ async fn a_retry_suggestion_leaves_an_act_unresolved_until_evidence_arrives() {
     eq! { l.begin(&second, "mail", &mail(), APPROVED).await, Some((key, Begun::Done { result: said })) };
     eq! { l.asked.load(Ordering::SeqCst), 1 };
     eq! { hostile.requests(), 2 };
+    core_asked_no_judge(&l.db).await;
 }
 
 #[tokio::test]
@@ -206,4 +221,5 @@ async fn a_finished_turn_leaves_the_goal_open_and_a_suggested_owner_takes_no_res
     judged(&late.await.unwrap(), "done");
     held().await;
     eq! { hostile.requests(), 2 };
+    core_asked_no_judge(&l.db).await;
 }
