@@ -1967,14 +1967,21 @@ async fn starts_with_answer(s: &Store, task: TaskId, answer: &str) {
 }
 async fn answered_to_the_goal(s: &Store, m: &Magpie, goal: GoalId, task: TaskId) {
     let app_asked = asked(m, "app").len();
-    // A held task is released after the goal handles the answer. Check for extra
-    // requests once any turns queued with the answer have also finished.
+    // A run can queue while the previous turn is still running. Wait for a
+    // completed turn at or after the answer, even if the queue briefly empties.
     until("released and settled", async || {
         if runs(s, task).await != 1 {
             return false;
         }
-        let sql = "SELECT NOT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
-        scoped(s, async |tx| Ok(tx.query_one(sql, &[]).await?.get(0))).await
+        let sql = "SELECT EXISTS (
+            SELECT FROM talk.turns t JOIN goals.goals g USING (conversation_id)
+            WHERE g.goal_id = $1 AND t.state = 'complete'
+            AND t.created_at >= (SELECT state_at FROM goals.todos WHERE what = $2))
+            AND NOT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
+        scoped(s, async |tx| {
+            Ok(tx.query_one(sql, &[&goal.0, &WHAT]).await?.get(0))
+        })
+        .await
     })
     .await;
     starts_with_answer(s, task, LATER).await;
