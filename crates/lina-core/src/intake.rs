@@ -23,6 +23,7 @@ pub use rules::{
     quote_for_session, routine_proposal_name, select_todo_agent, select_work_plan,
 };
 
+use crate::events;
 use crate::goals::handoff::{self, Handed};
 use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
 use crate::model::Magpie;
@@ -724,6 +725,9 @@ pub(crate) async fn commit_prepared(
                 existing.decision.deduplicated = true;
                 return Ok(Ok((existing, None)));
             }
+            // The lock of the events comes before the conversation's row, the order the goal driver keeps: the other
+            // way round deadlocks with a goal's end told in the same conversation (lina#1726).
+            tx.execute(events::LOCK, &[]).await?;
 
             let (placement, pinned_node_id) =
                 if matches!(route, Route::NewGoal | Route::AttachGoal | Route::OwnerTodo) {
