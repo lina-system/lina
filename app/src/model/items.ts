@@ -40,6 +40,7 @@ export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state:
   if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !waits.some((w) => w.kind === "todo")) {
     const queued = waits.find((w) => w.kind === "queued");
     if (queued) {
+      if (!queued.task) return { state: "waiting", reason: "account_limit" };
       const task = tasks.find((e) => e.goal_id === item.id && e.title === queued.task);
       const latest = task && latestRun(task);
       return { state: "waiting", reason: latest?.no_node ? "no_node" : "queued" };

@@ -25,9 +25,9 @@ const LIMIT: &str = "usage limit";
 /// The cause of a run the core stopped for writing no activity (crate::goals::stall).
 pub(super) const STALLED: &str = "stalled";
 const PIN_HOLD: &str = "interval '5 minutes'";
-const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
+pub(super) const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
 // Allow four five-hour reset windows, but stop before a multi-day wait.
-const LIMIT_WAIT_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const LIMIT_WAIT_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The conditions of a new attempt. The person's answers are not in its brief (lina#573), so they are a condition of
 /// their own.
@@ -1156,6 +1156,13 @@ pub async fn run_waits(
     Ok(true)
 }
 
+pub(super) fn past_limit_total() -> String {
+    format!(
+        "{LIMIT}: its waits for the limit to reset would pass {} hours in all",
+        LIMIT_WAIT_TOTAL.as_secs() / 3600
+    )
+}
+
 async fn end_past_limit_total(
     tx: &Transaction<'_>,
     run: RunId,
@@ -1166,10 +1173,7 @@ async fn end_past_limit_total(
     if !exec_hit(tx, LIMIT_SPENT, &[&run.0, &claim.0, &until, &floor]).await? {
         return Ok(false);
     }
-    let cause = format!(
-        "{LIMIT}: its waits for the limit to reset would pass {} hours in all",
-        LIMIT_WAIT_TOTAL.as_secs() / 3600
-    );
+    let cause = past_limit_total();
     let spent = Move::to(&[State::Running], State::Unverified)
         .cause(Some(cause.as_str()))
         .claim(claim);

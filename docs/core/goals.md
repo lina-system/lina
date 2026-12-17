@@ -42,6 +42,7 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
    - **Start tasks:** queue ready `planned` tasks (dependencies done, no open to-do, none of the to-dos in `held_by` open or answered after the goal session's last turn that handles an answer) while active runs `< live = 3`. A task that names vault items waits without a run until the person's words on the goal name them ([secrets.md](secrets.md#worker-runs-and-current-limits)); the goal session is woken once when one is held.
    - **Wake:** wake the goal session when `reading == running`.
    - **Stuck:** `3` consecutive wakes with no record change mark the goal `stuck` and open a `stuck:<goal>` to-do (`change`/`stop`, `change` recommended).
+   - **Model limit:** a session whose turn met a limit with a known reset is not woken before it ([A goal session at a usage limit](#a-goal-session-at-a-usage-limit)).
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
@@ -365,6 +366,17 @@ When a worker hits a quota or rate limit, the [node](nodes.md#current-worker-too
 - **Read.** A future reset appears in the goal detail in UTC and in `goal.waits[].until` and `task.runs[].limit_until` as Unix seconds. A regular queue or expired wait has no `until` and a null `limit_until`. A run stopped at the 24-hour limit retains `limit_until`. The app's goal plan shows a waiting step with the local time it resumes, in its row and in the live line under the plan.
 
 On upgrade, a queued run with cause `usage limit` keeps its existing reset time. Only the latest wait is available to count toward the total. Other queue delays do not count.
+
+### A goal session at a usage limit
+
+When a limit with a known reset ends a turn of the goal session, the goal waits for that reset (lina#1677). The core stores the wait in the transaction that fails the turn, so it survives a restart.
+
+- **Wait.** The goal reads `waiting`, its detail gives the reset in UTC, and `goal.waits[]` holds a `queued` entry with `until` and no `task`. The core wakes the session for nothing before the reset. A question whose wait for the person ends meanwhile stays open until then. Runs of the goal go on. The person can still write in the goal's conversation, and a turn that completes ends the wait. So does a change of the goal's model.
+- **Count.** The limited turn gives back its place among the three tries, for a wake without progress, an answer and the person's words alike. It keeps its place among the 60 wakes.
+- **Resume.** At the reset the next pass wakes the session once, with the record as it is then. What the limited turn was woken for still counts as untold. If the goal was stopped during the wait, only what the person says or answers after the stop wakes it. An open question or a closed goal holds as it does without a limit.
+- **Stop.** The waits since the session last completed a turn add up as a run's do: at least one minute each, 24 hours in all. A wait that would pass the total leaves the goal `stuck`, and its question gives that cause once. A later change to the goal or new words from the person start a new total.
+
+A limit without a known reset and every other failure count as before.
 
 ## Run verification (`RESULT.md`)
 

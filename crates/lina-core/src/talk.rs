@@ -215,6 +215,50 @@ pub(crate) async fn pending_owner_references(
         .collect())
 }
 
+/// Turn `t` met a model limit with a known reset. It began no review, so no count of failed tries holds it (lina#1677).
+macro_rules! at_known_limit {
+    ($t:literal) => {
+        concat!(
+            "(",
+            $t,
+            ".state = 'failed' AND ",
+            $t,
+            ".cause IS NOT DISTINCT FROM 'limit' AND ",
+            $t,
+            ".resets_at IS NOT NULL)"
+        )
+    };
+}
+pub(crate) use at_known_limit;
+
+/// The model of the conversation's last turn that met a known limit, and when that turn began.
+pub(crate) async fn last_limited(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<Option<(String, std::time::SystemTime)>, StoreError> {
+    const LIMITED: &str = concat!(
+        "SELECT t.model, t.created_at FROM talk.turns t WHERE t.conversation_id = $1 AND ",
+        at_known_limit!("t"),
+        " ORDER BY t.seq DESC LIMIT 1"
+    );
+    Ok(tx
+        .query_opt(LIMITED, &[&conversation])
+        .await?
+        .map(|r| (r.get(0), r.get(1))))
+}
+
+/// When the conversation's last turn that no known limit ended began.
+pub(crate) async fn last_past_limits(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+) -> Result<Option<std::time::SystemTime>, StoreError> {
+    const PAST: &str = concat!(
+        "SELECT max(t.created_at) FROM talk.turns t WHERE t.conversation_id = $1 AND NOT ",
+        at_known_limit!("t")
+    );
+    Ok(tx.query_one(PAST, &[&conversation]).await?.get(0))
+}
+
 /// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
 /// message id, and `{conversation}` is a bound parameter or expression for the conversation.
 pub(crate) fn turn_of_message_complete(message: &str, conversation: &str) -> String {
@@ -297,8 +341,13 @@ pub(crate) async fn stalls_quoted(
     conversation: Uuid,
     marks: &[i64],
 ) -> Result<Vec<i64>, StoreError> {
-    let q = "SELECT mark FROM unnest($2::bigint[]) AS mark WHERE EXISTS (SELECT FROM talk.messages
-        WHERE conversation_id = $1 AND native -> 'stalls' @> to_jsonb(mark))";
+    let q = concat!(
+        "SELECT mark FROM unnest($2::bigint[]) AS mark WHERE EXISTS (SELECT FROM talk.messages m
+            JOIN talk.turns t ON t.turn_id = m.turn_id
+        WHERE m.conversation_id = $1 AND m.native -> 'stalls' @> to_jsonb(mark) AND NOT ",
+        at_known_limit!("t"),
+        ")"
+    );
     let rows = tx.query(q, &[&conversation.to_string(), &marks]).await?;
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
@@ -982,6 +1031,9 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_u
             {
                 if follow_up && !turn.routine {
                     awaiting::defer(tx, turn).await?;
+                }
+                if let Some(resets) = failure.cause.resets() {
+                    goal::limited(tx, turn, resets).await?;
                 }
                 events::append(tx, &turn.agent).await?;
             }

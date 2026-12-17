@@ -64,6 +64,8 @@ mod ground_wait;
 mod handoff;
 #[path = "goal_suite/handoff_contract.rs"]
 mod handoff_contract;
+#[path = "goal_suite/limit_wait.rs"]
+mod limit_wait;
 #[path = "goal_suite/outcome.rs"]
 mod outcome;
 #[path = "goal_suite/outward.rs"]
