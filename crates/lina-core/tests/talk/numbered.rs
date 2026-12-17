@@ -63,7 +63,7 @@ async fn a_numbered_reply_is_written_on_the_list_it_answers_and_on_no_other() {
     ] {
         own(&db, what).await;
     }
-    let both = format!("{MORNING}\n\n{EVENING}");
+    let both = format!("{MORNING}[next]{EVENING}");
     let (m, core) = gated(
         "numbered_lists",
         &db,
