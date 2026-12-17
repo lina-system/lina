@@ -563,7 +563,7 @@ fn question_word(word: &str, after: &[&str]) -> bool {
         && !closed
         && !after
             .first()
-            .is_some_and(|counter| counter.starts_with('개'))
+            .is_some_and(|counter| counter.starts_with('개') && !counter.starts_with("개만"))
     {
         return false;
     }
@@ -876,6 +876,8 @@ mod tests {
             "몇 줄만 더 추가해 줄 수 있어요?",
             "몇 가지 오타를 고쳐 줄 수 있어요?",
             "누가 다시 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
+            "몇 개만 더 추가해 줄 수 있어요?",
+            "몇 개만 지워 줄 수 있어요?",
             "어떤 환경에서도 실행되게 고쳐 줄 수 있어요?",
             "어느 환경에서나 실행되게 고쳐 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
