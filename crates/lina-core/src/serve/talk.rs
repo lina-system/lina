@@ -91,7 +91,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/agents/{agent}/talk/stop", post(stop))
         .route("/agents/{agent}/talk/references", get(references))
         .route(
-            "/agents/{agent}/talk/messages/{message}/images/{position}",
+            "/agents/{agent}/talk/messages/{message}/pictures/{position}",
             get(picture),
         )
         .route("/talk/search", post(search))
