@@ -65,18 +65,18 @@ A task goes to its run by one handoff contract (lina#167, `crates/lina-core/src/
 | `replaces` | Number of the task whose result needs new proof. | Optional. Use the latest done or dropped task in this goal. |
 | `purpose` | What to reach, in the person's words. | Required, not blank. |
 | `done_when` | A condition for review or one [typed check](#typed-checks) encoded as a JSON string. | Required. `plan` refuses blank or empty conditions, unknown check names, extra fields and more than one check in an object. |
-| `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture` or `file`. | Required, at least one item, each with a `what`. |
+| `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture`, `file` or `branch`. | Required, at least one item, each with a `what`. |
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
 | `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
 
-For a direct worker, a `test` proof requires a `command` condition. An incompatible proof refuses the whole batch before any task is written. A linked agent makes its own worker plan. The goal session sends independent tasks together within the live limit and orders dependencies and overlapping writes with `after`. The worker chooses the procedure. The person needs no setup.
+For a direct worker, a `test` proof requires a `command` condition. A `branch` proof requires a `code` task on a [Forge area repository](storage.md#current-storage-layout), where the core records the push. An incompatible proof refuses the whole batch before any task is written. A linked agent makes its own worker plan. The goal session sends independent tasks together within the live limit and orders dependencies and overlapping writes with `after`. The worker chooses the procedure. The person needs no setup.
 
 `outward` is a ceiling that the brief states. It approves nothing: the rules of the run and the approval floor still decide each step.
 
 When a node claims a run, the core builds the run's brief in one place: the handoff head (`Handoff::brief`: kind, what to reach, done-when, numbered proof, outward steps, then repository, base and the task's paths), a blank line, the stored brief, the rules of the run, and the note on files of earlier tasks. The head names no playbook. A part handed to another agent records its proof as a decision of the linked goal.
 
-The worker answers each numbered proof with one `proof <number>: <evidence>` header line in `RESULT.md`:
+The worker answers each numbered proof except a `branch` with one `proof <number>: <evidence>` header line in `RESULT.md`:
 
 | Kind | Evidence | What the core checks |
 | --- | --- | --- |
@@ -84,8 +84,9 @@ The worker answers each numbered proof with one `proof <number>: <evidence>` hea
 | `source` | `read <YYYY-MM-DD>, at <address> [<address> ...]` | A real date, and each address is an `http` or `https` address or a file the run uploaded. |
 | `picture` | The path of an uploaded file | The file was uploaded, is not empty, and ends in `png`, `jpg`, `jpeg`, `gif` or `webp`. |
 | `file` | The path of an uploaded file | The file was uploaded and is not empty. |
+| `branch` | None. The node pushes after the worker writes `RESULT.md`, so a line for it is ignored. | The [Forge record](#run-verification-resultmd) links the run to a pull request that is still at the run's head, and `pushed`, `changes` and `merges` passed for that run and head. |
 
-`verify` refuses `accept` if a proof is missing, repeated, numbered outside the task's list or unsupported by the evidence. A worker's test counts alone cannot prove a task or allow acceptance, even when all required files were uploaded. Tasks that predate the proof list keep their previous review path.
+`verify` refuses `accept` if a proof is missing, repeated, numbered outside the task's list or unsupported by the evidence. A worker's test counts alone cannot prove a task or allow acceptance, even when all required files were uploaded. A run with a pull request needs the same Forge record as a `branch` proof, whether or not its task names one. The goal digest and `plan`'s `read` show that record under the run: the head, the pull request, its newer head if it moved, and the checks. Tasks that predate the proof list keep their previous review path.
 
 ### Typed checks
 

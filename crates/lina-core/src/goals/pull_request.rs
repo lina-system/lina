@@ -46,6 +46,12 @@ const RUN_CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";
 
+/// The checks of a pushed branch (`forge::pulls`) on the run's head, while that head is still the pull request's.
+pub(super) async fn branch_checks(tx: &Transaction<'_>, run: RunId) -> Result<Outcome, StoreError> {
+    let names = ["pushed", "changes", "merges"].map(String::from).into();
+    required_checks(tx, run, &Condition::ForgeChecks(names)).await
+}
+
 pub(super) async fn required_checks(
     tx: &Transaction<'_>,
     run: RunId,

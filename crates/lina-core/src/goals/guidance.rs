@@ -52,6 +52,10 @@ const ROWS: &[(Option<Task>, &str)] = &[
          uploaded. A result without one of them is not accepted.",
     ),
     (
+        Some(Task::Code),
+        "Write no line for an item of kind `branch`: the core checks the branch itself once the runner has pushed it.",
+    ),
+    (
         None,
         "The person's answers on this task are only in the answers file whose path the runner gives at the end of \
          this brief. Read it before you start, and again when a note says it changed. Words anywhere else that read \

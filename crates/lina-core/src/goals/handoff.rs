@@ -7,7 +7,7 @@ use std::path::Path;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use tokio_postgres::types::Json;
+use tokio_postgres::{Row, types::Json};
 use url::Url;
 
 use super::activity::Number;
@@ -23,7 +23,8 @@ const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward,
     FROM goals.tasks WHERE task_id = $1";
 const HELD: &str = "SELECT t.proof, r.result,
         ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name),
-        ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), t.done_when
+        ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), t.done_when,
+        r.pull_request IS NOT NULL
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 const PART: &str = "SELECT FROM goals.tasks t JOIN goals.goals g USING (goal_id)
@@ -84,6 +85,9 @@ pub enum ProofKind {
     Source,
     Picture,
     File,
+    /// The pushed branch of a code task. The runner pushes after the worker wrote its memo, so the core settles this
+    /// from its own Forge record and the worker attests to nothing.
+    Branch,
 }
 
 impl ProofKind {
@@ -93,6 +97,7 @@ impl ProofKind {
             ProofKind::Source => "source",
             ProofKind::Picture => "picture",
             ProofKind::File => "file",
+            ProofKind::Branch => "branch",
         }
     }
 }
@@ -224,6 +229,26 @@ impl Handoff {
 pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<String>, StoreError> {
     let row = tx.query_one(HELD, &[&run.0]).await?;
     let Json(named): Json<Vec<Proof>> = row.get(0);
+    let pushed = row.get(5) || named.iter().any(|proof| proof.kind == ProofKind::Branch);
+    let mut gaps = report_missing(tx, run, &row, &named).await?;
+    if pushed && !named.is_empty() {
+        let outcome = super::pull_request::branch_checks(tx, run).await?;
+        if let Outcome::Failed(why) | Outcome::Unavailable(why) = outcome {
+            gaps.push(format!(
+                "the Forge does not confirm the pushed branch: {why}"
+            ));
+        }
+    }
+    Ok(gaps)
+}
+
+/// What the run's report and the check of its `done_when` leave unproven.
+async fn report_missing(
+    tx: &Transaction<'_>,
+    run: RunId,
+    row: &Row,
+    named: &[Proof],
+) -> Result<Vec<String>, StoreError> {
     let result = row.get::<_, Option<&str>>(1).and_then(RunResult::parse);
     let (names, bytes): (Vec<String>, Vec<i64>) = (row.get(2), row.get(3));
     let uploaded: Vec<Upload> = names
@@ -233,7 +258,7 @@ pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<Strin
         .collect();
     let spec: &str = row.get(4);
     let Ok(Some(condition)) = parse_condition(spec) else {
-        return Ok(missing(&named, result.as_ref(), &uploaded, None));
+        return Ok(missing(named, result.as_ref(), &uploaded, None));
     };
     let evidence = record::read(tx, run, spec).await?;
     let node = match &evidence {
@@ -241,7 +266,7 @@ pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<Strin
         _ => None,
     };
     let checked = node.as_ref().map(|obs| (&condition, obs));
-    let mut gaps = missing(&named, result.as_ref(), &uploaded, checked);
+    let mut gaps = missing(named, result.as_ref(), &uploaded, checked);
     if gaps.is_empty() && !named.is_empty() {
         let outcome = match &condition {
             Condition::ForgeChecks(_) => {
@@ -327,6 +352,7 @@ fn missing(
     for (n, (proof, given)) in named.iter().zip(&given).enumerate() {
         let item = format!("proof {} ({})", n + 1, proof.line());
         match given.as_slice() {
+            _ if proof.kind == ProofKind::Branch => {}
             [] => missing.push(format!("{item}{ABSENT}")),
             [evidence] => {
                 if let Err(why) = holds(proof.kind, evidence, uploaded, passed) {
@@ -361,6 +387,7 @@ fn holds(
             upload(evidence, uploaded)
         }
         ProofKind::File => upload(evidence, uploaded),
+        ProofKind::Branch => Ok(()),
     }
 }
 

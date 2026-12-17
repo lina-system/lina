@@ -220,6 +220,9 @@ fn add(done_when: &str, extra: Value) -> Value {
     }
     json!({"add": [task]})
 }
+fn branch_proof(kind: &str) -> Value {
+    json!({"kind": kind, "repo": "https://example.com/owner/name.git", "proof": [{"kind": "branch", "what": "the change"}]})
+}
 fn file_proof() -> Value {
     json!({"proof": [{"kind": "file", "what": "the vendor list"}]})
 }
@@ -473,6 +476,14 @@ async fn a_task_with_no_proof_or_no_done_when_a_check_can_decide_is_refused_and_
                 json!({"proof": [{"kind": "file", "what": "the vendor list"}], "outward": ["push"], "agent": "beta"}),
             ),
             "takes no outward",
+        ),
+        (
+            add("vendors.md lists five vendors", branch_proof("other")),
+            "only a code task pushes a branch to prove",
+        ),
+        (
+            add("The parser reads dates", branch_proof("code")),
+            "is not one of the person's Forge",
         ),
     ];
     let kept = [
