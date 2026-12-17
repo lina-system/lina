@@ -25,6 +25,16 @@
 | Does the browser host complete the fixture tasks? | [Browser task suite and scorer](../core/browser.md) |
 | Where does a turn spend time? | [`turn_path` benchmark](../core/bench.md) |
 
+## Add a talk test
+
+Create `crates/lina-core/tests/talk/<name>.rs` with a valid Rust module name.
+Use `use super::*;` for the shared harness. The `engine_talk` target picks up the
+file as a top-level module on the next build. Put new helpers and child modules
+in a subdirectory and declare them from their parent.
+
+Format the file directly with `rustfmt --edition 2024 crates/lina-core/tests/talk/<name>.rs`.
+`cargo fmt` may miss modules declared through the generated include.
+
 ## Check the documentation map
 
 Run `python3 scripts/ci/check_arch_doc_links.py` at the repository root. The [link checker](../../scripts/ci/check_arch_doc_links.py) compares heading positions, line counts, and links in both architecture editions.

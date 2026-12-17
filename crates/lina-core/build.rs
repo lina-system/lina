@@ -86,10 +86,39 @@ fn parts(manifest: &Path, folder: &str) -> String {
     array
 }
 
-fn main() {
+fn talk_modules(manifest: &Path, out: &Path) -> std::io::Result<()> {
+    let directory = manifest.join("tests/talk");
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut modules = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "rs") && entry.file_type()?.is_file() {
+            modules.push(path);
+        }
+    }
+    modules.sort();
+    let mut declarations = String::new();
+    for path in modules {
+        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            panic!("invalid talk module name: {path:?}");
+        };
+        // The root imports harness first. compact and awaiting own recall and reset.
+        if matches!(name, "harness" | "recall" | "reset") {
+            continue;
+        }
+        declarations += &format!("#[path = {path:?}]\nmod {name};\n");
+    }
+    fs::write(out.join("talk_modules.rs"), declarations)
+}
+
+fn main() -> std::io::Result<()> {
     println!("cargo:rustc-env=LINA_VERSION={}", build_version());
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    if cfg!(all(feature = "engine", feature = "test-tools")) {
+        talk_modules(&manifest, &out)?;
+    }
     for folder in ["how", "what"] {
         fs::write(
             out.join(format!("{folder}_parts.rs")),
@@ -124,5 +153,5 @@ fn main() {
     }
     array += "]\n";
 
-    fs::write(out.join("migrations.rs"), array).unwrap();
+    fs::write(out.join("migrations.rs"), array)
 }
