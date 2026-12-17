@@ -188,7 +188,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "items": obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
-                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"timeout_secs\":30}} (optional stdout pattern). Also forge_checks (names), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
+                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"then\":[[\"make\",\"lint\"]],\"timeout_secs\":30}}. Put every additional check in then, one argument list per test proof in order. Omit then for one command. Optional stdout pattern applies to the first command. Also forge_checks (names), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
                     "proof": {
                         "type": "array",
                         "minItems": 1,
@@ -658,6 +658,10 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         if task.agent.is_none() && !matches!(condition, Some(goals::check::Condition::Command { .. }))
             && let Some(i) = task.proof.iter().position(|p| p.kind == goals::ProofKind::Test) {
             return Err(err(format!("task '{}' proof {} needs a command in done_when to check the test", task.title, i + 1)));
+        }
+        if task.agent.is_none() && let Some(goals::check::Condition::Command { then, .. }) = &condition {
+            let tests = task.proof.iter().filter(|proof| proof.kind == goals::ProofKind::Test).count();
+            ensure!(tests == 0 || tests == then.len() + 1, "Give one test proof per command in order, with the first argument list in argv and the rest in then.");
         }
         ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture, a file or a branch", task.title));
         ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture, file or branch", task.title));

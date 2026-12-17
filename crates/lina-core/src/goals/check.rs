@@ -19,6 +19,8 @@ pub enum Condition {
     NonemptyFiles(Vec<String>),
     Command {
         argv: Vec<String>,
+        #[serde(default)]
+        then: Vec<Vec<String>>,
         timeout_secs: NonZeroU32,
         #[serde(default, deserialize_with = "pattern")]
         stdout: Option<Regex>,
@@ -117,7 +119,9 @@ pub fn parse_condition(text: &str) -> Result<Option<Condition>, String> {
         {
             return Err("nonempty_files needs relative file names".into());
         }
-        Condition::Command { argv, .. } if !command(argv) => {
+        Condition::Command { argv, then, .. }
+            if !command(argv) || !then.iter().all(|args| command(args)) =>
+        {
             return Err(
                 "command needs an argv list starting with a test program, without a shell".into(),
             );

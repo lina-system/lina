@@ -66,6 +66,30 @@ async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
 }
 
 #[tokio::test]
+async fn command_check_runs_each_program_and_stops_on_failure() {
+    let work = TempDir::new("check-sequence");
+    let spec = json!({"command": {
+        "argv": ["touch", "first"],
+        "then": [["grep", "absent", "first"], ["touch", "last"]],
+        "timeout_secs": 5
+    }});
+    let reading = check(work.path(), spec).await;
+    if unsealed() {
+        assert!(matches!(reading, Reading::Unavailable { .. }));
+        return;
+    }
+    assert!(work.path().join("first").exists());
+    assert!(!work.path().join("last").exists());
+    assert!(matches!(
+        reading,
+        Reading::Command {
+            exit_code: Some(1),
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
 async fn checks_refuse_a_linked_work_folder_and_cannot_write_outside_work() {
     let dir = TempDir::new("check-work");
     let work = dir.path().join("work");
