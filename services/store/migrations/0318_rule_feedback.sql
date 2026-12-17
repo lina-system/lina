@@ -2,12 +2,31 @@
 ALTER TABLE memory.corrections
     ALTER COLUMN message_uid DROP NOT NULL,
     ALTER COLUMN said DROP NOT NULL,
-    ADD COLUMN decision_id bigint UNIQUE REFERENCES permissions.decisions(decision_id),
+    ADD COLUMN decision_id bigint UNIQUE,
     ADD COLUMN reason_uid text,
     ADD CONSTRAINT correction_source CHECK (CASE WHEN about = 'card'
         THEN decision_id IS NOT NULL AND message_uid IS NULL AND said IS NULL
         ELSE decision_id IS NULL AND message_uid IS NOT NULL AND said IS NOT NULL END);
 CREATE UNIQUE INDEX corrections_work_message ON memory.corrections(agent_id, message_uid) WHERE about = 'work';
+
+-- Decisions are permanent (0281). Check the answer itself, including who declined and where.
+CREATE FUNCTION memory.check_decline() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND OLD.decision_id IS DISTINCT FROM NEW.decision_id THEN
+        RAISE EXCEPTION 'a correction keeps its original decision' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.about = 'card' AND NOT EXISTS (
+        SELECT FROM permissions.decisions d
+        WHERE d.decision_id = NEW.decision_id AND d.kind = 'approval_answer' AND d.choice = 'reject'
+          AND d.agent_id = NEW.agent_id AND d.conversation_id = NEW.conversation_id
+    ) THEN
+        RAISE EXCEPTION 'card feedback needs its declined approval' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER check_decline BEFORE INSERT OR UPDATE OF decision_id, agent_id, conversation_id, about
+    ON memory.corrections FOR EACH ROW EXECUTE FUNCTION memory.check_decline();
 
 ALTER TABLE memory.standing_rules
     ADD COLUMN reason text NOT NULL DEFAULT '',
