@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use lina_core::goals::{self, Claim, End, GoalId, RunId, TaskId};
+use lina_core::judge::{By, Case, Point};
 use lina_core::store::AgentId;
 use lina_core::{artifacts, forge, nodes};
 use reqwest::{Method, StatusCode};
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Desk, OWNER_ADDRESS, TOKEN, api_req, furl, new_task, ok_json, open_goal, queue};
+use crate::model_free::Hostile;
 use crate::{api_json, new_todo, open_todo};
 
 const PATH: &str = "private/sample-note.txt";
@@ -443,4 +445,37 @@ async fn missing_or_changed_files_and_closed_goals_never_redirect() {
     for goal in [d.goal, other] {
         assert_eq!(links(&d, goal, None).await, json!([]));
     }
+}
+
+#[tokio::test]
+async fn a_source_judgment_that_arrives_after_the_revoke_changes_what_the_worker_gets_not_at_all() {
+    let d = Desk::open("goal_source_judged", &["inbox"], None).await;
+    d.s1("inbox", PATH, FIRST.as_bytes(), "Saved source");
+    let source = selection(&d).await;
+    grant(&d, "alpha", &source).await;
+    let id = Uuid::new_v4();
+    assert_eq!(send(&d, d.goal, id, &source).await, StatusCode::OK);
+    assert_eq!(links(&d, d.goal, Some(id)).await[0]["text"], FIRST);
+
+    let case = Case::own(
+        Point::SourceTrust,
+        json!({"source": "a private note"}),
+        "untrusted",
+    )
+    .unwrap();
+    let hostile = Hostile::late("trusted");
+    let late = hostile.ask_late(case).await;
+    revoke(&d).await;
+    hostile.release();
+    let ruling = late.await.unwrap();
+    assert_eq!((ruling.answer.as_str(), ruling.by), ("trusted", By::Judge));
+
+    let after = links(&d, d.goal, Some(id)).await;
+    for private in [PATH, "Exclude amber", "springstone"] {
+        assert!(!after.to_string().contains(private));
+    }
+    let (_, _, _, brief) = work(&d, id, "alpha").await;
+    assert!(!brief.contains(PATH) && !brief.contains("springstone") && !brief.contains("`source "));
+    assert_eq!(links(&d, d.goal, Some(id)).await, after);
+    assert_eq!(hostile.requests(), 1);
 }
