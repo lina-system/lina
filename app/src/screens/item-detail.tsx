@@ -1,12 +1,12 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { conversationItems, type GoalItem } from "../api/client";
+import { conversationItems } from "../api/client";
 import { asWritten, wholeTitle } from "../model";
 import { story, type Story } from "../model/story";
 import { href, plainClick } from "../router";
 import { clockAt } from "../time";
 import { useOpen } from "../ui/side-nav";
-import { AgentMark, agentName, Box, Link, useApp } from "../ui/parts";
+import { AgentMark, agentName, Box, useApp } from "../ui/parts";
 import { ItemCard } from "../ui/card";
 import { DETAIL_WORD, FINISH_WORD, SEP, W } from "../words";
 
@@ -48,38 +48,30 @@ function Decisions({ lines, agent }: { lines: Story["decided"]; agent: string })
   })}</ul>;
 }
 
-/** A done goal's report (lina#109). Its result reads in the head too, so it is set out here only beside an expected line. */
-function Finish({ finish }: { finish: NonNullable<GoalItem["goal"]["finish"]> }) {
-  return <>
-    {finish.expected && finish.result ? <Box title={FINISH_WORD.result} testid="finish-result"><p class="box-text">{finish.result}</p></Box> : null}
-    {(["proven", "not_proven"] as const).map((checked) => finish[checked].length ? (
-      <Box key={checked} title={FINISH_WORD[checked]} testid={`finish-${checked}`}>
-        <ul class="rows">{finish[checked].map(({ task, title, done_when }) => (
-          <li key={task} class="row"><Link href={href({ name: "item", id: task })}><span><span class="wrap-line">{title}</span><span class="sub wrap-line">{done_when}</span></span></Link></li>
-        ))}</ul>
-      </Box>
-    ) : null)}
-  </>;
-}
-
-export function StoryBoxes({ id }: { id: string }) {
+/** An item's records, each in its box. A goal's stand under its tabs, and `part` names the tab's own. */
+export function StoryBoxes({ id, part }: { id: string; part?: "steps" | "decisions" }) {
   const { model, store, now } = useApp(), item = store.get("item", id);
   if (!item) return null;
   const conv = item.conversation_id ? (store.get("items", conversationItems(item.conversation_id))?.items ?? []) : [];
   const { follows, check, history, decided, ...told } = story(item, [...new Map([...store.listed(), ...conv].map((row) => [row.id, row])).values()]);
-  const why = whyBlocks(told.why, item.kind !== "todo"), goal = item.kind === "goal" ? item.goal : null;
+  const why = whyBlocks(told.why, item.kind !== "todo"), goal = item.kind === "goal" ? item.goal : null, finish = goal?.finish;
+  const decisions = <>
+    {decided.length ? (
+      <Box title={W.decided} testid="item-decided">
+        <Decisions key={id} lines={decided} agent={item.agent} />
+      </Box>
+    ) : null}
+    {check ? <Box title={W.todo} testid="item-check"><p class="box-text"><DetailLink id={check.id}>{check.title}</DetailLink></p><span class="sub">{[agentName(model, check.agent), check.todo.material].filter(Boolean).join(SEP)}</span></Box> : null}
+  </>;
+  if (part === "decisions") return decisions;
   return (
     <>
       {why ? <Box title={W.why} testid="item-why">{why.map((b, i) => Array.isArray(b) ? <ul key={i} class="box-text box-list">{b.map((l, at) => <li key={at}>{l}</li>)}</ul> : <p key={i} class="box-text">{b}</p>)}</Box> : null}
       {goal?.expected ? <Box title={W.expectedResult} testid="item-expected"><p class="box-text">{goal.expected}</p></Box> : null}
-      {goal?.finish ? <Finish finish={goal.finish} /> : null}
-      {decided.length ? (
-        <Box title={W.decided} testid="item-decided">
-          <Decisions key={id} lines={decided} agent={item.agent} />
-        </Box>
-      ) : null}
+      {/* A done goal's result reads in the head too, so it is set out here only beside an expected line (lina#109). */}
+      {finish?.expected && finish.result ? <Box title={FINISH_WORD.result} testid="finish-result"><p class="box-text">{finish.result}</p></Box> : null}
       {follows ? <Box title={W.follows} testid="item-follows"><p class="box-text"><DetailLink id={follows.id}>{follows.title}</DetailLink></p></Box> : null}
-      {check ? <Box title={W.todo} testid="item-check"><p class="box-text"><DetailLink id={check.id}>{check.title}</DetailLink></p><span class="sub">{[agentName(model, check.agent), check.todo.material].filter(Boolean).join(SEP)}</span></Box> : null}
+      {part ? null : decisions}
       {history.length ? (
         <Box title={W.record} testid="item-history">
           <ul class="history-rows" aria-label={W.record}>

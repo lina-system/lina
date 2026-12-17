@@ -1,3 +1,28 @@
+/* A goal's detail under its head: a strip of five tabs, ruled off below, that stays at the top of its frame. */
+.goal-detail-tabs { position: sticky; top: 0; z-index: 2; display: flex; gap: 2px; margin-inline: calc(-1 * var(--inset)); padding: 0 8px; overflow-x: auto; border-bottom: var(--line) solid var(--separator); background: var(--bg); scrollbar-width: none; }
+.side-panel .goal-detail-tabs { top: var(--toolbar); }
+.goal-detail-tabs button { position: relative; flex: none; min-height: var(--touch-min); padding: 0 10px; border-radius: 0; color: var(--label-2); font-size: 13px; }
+.goal-detail-tabs button[aria-selected="true"] { color: var(--label); font-weight: 650; }
+.goal-detail-tabs button[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: var(--accent); }
+.goal-detail-tabs button:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+.goal-detail-panel { padding-top: 14px; }
+/* The line for a tab with nothing in it stands only where nothing else does. */
+.goal-detail-panel > .empty { margin: 0; padding: 6px 0; font-size: 13px; }
+.goal-detail-panel > .empty:not(:only-child) { display: none; }
+.goal-detail-panel > .item-card + .item-card { margin-top: 8px; }
+.goal-detail-panel > .item-card:has(+ .box) { margin-bottom: 14px; }
+.goal-detail-panel > .goal-plan { margin-top: 0; }
+.goal-keeping { display: grid; gap: 6px; margin: 14px 0 18px; }
+.goal-keeping:empty { display: none; }
+.goal-worker > .mark { flex: none; width: 28px; height: 28px; font-size: 13px; }
+.goal-worker > small { flex: none; white-space: nowrap; }
+.plan-proofs { margin: 0; padding: 0; list-style: none; }
+.plan-proof { padding: 10px 0; font-size: 13px; }
+.plan-proof + .plan-proof { border-top: var(--line) solid var(--separator); }
+.plan-proof > a:first-child { display: block; font-weight: 600; }
+.plan-proof > a:first-child > span { display: block; }
+.plan-proof .sub { font-weight: 400; }
+
 .goal-plan { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin-block: 8px; }
 .goal-plan summary { cursor: pointer; }
 .goal-plan ol { margin: 0; padding: 0; list-style: none; }

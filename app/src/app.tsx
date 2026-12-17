@@ -79,10 +79,9 @@ function itemWants(id: string, store: Store): Want {
 }
 
 function wantsFor(route: Route, store: Store): Want {
-  if (route.name === "goal" || route.name === "item") return itemWants(route.id, store);
+  if (route.name === "goal" || route.name === "item" || route.name === "thread") return itemWants(route.id, store);
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];
-  if (route.name === "thread") return [["item", route.id], ["reports", route.id]];
   if (route.name === "talks" && route.card) return [["item", route.card]];
   if (route.name === "talk" && route.side?.kind === "agent") return [["items", agentFinalItems(route.id)], ["automations", route.id]];
   if (route.name === "talk" && route.side?.kind === "automation") return [["automations", route.id]];

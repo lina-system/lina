@@ -8,7 +8,7 @@ import { href, linkClick, type Route } from "../router";
 import { CardMark, useCards } from "../ui/card";
 import { ActivityIcon, ChevronIcon } from "../ui/icons";
 import { AgentMark, ErrorLine, useApp } from "../ui/parts";
-import { STATE_WORD, THREAD_WORD as T, W } from "../words";
+import { SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
 import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
 import { GoalOutputs } from "./results";
@@ -57,12 +57,14 @@ export function GoalThread({ route: { id, agent } }: { route: Address }) {
 }
 
 /**
- * What stands after a goal's latest answer: how far it is, with its ring, its count and what it is doing now, then
- * what waits on the owner, each a row that opens its detail; under them the goal's reports and files as cards.
+ * What stands after a goal's latest answer: how far it is, with its ring, its count and what it is doing now, what
+ * waits on the owner, then the goal it follows and those that follow it; under them its reports and files as cards.
  */
 function ThreadContext({ goal }: { goal: GoalItem }) {
   const { model } = useApp(), cardFor = useCards(), { tasks_verified: done, tasks_planned: planned } = goalCounts(goal);
   const todos = model.todos.rows.filter((todo) => todo.goal_id === goal.id);
+  const linked = [[goal.goal.follows, T.earlier], ...goal.goal.followed_by.map((id) => [id, T.later])]
+    .flatMap(([id, word]) => { const item = id ? model.items.get(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
   return <div class="thread-context">
     <ul class="flat-rows">
       <li><a class="flat-row" href={href({ name: "goal", id: goal.id })} onClick={linkClick} data-testid="thread-progress">
@@ -73,6 +75,11 @@ function ThreadContext({ goal }: { goal: GoalItem }) {
       {todos.map((todo) => <li key={todo.id}><a class="flat-row" href={href({ name: "item", id: todo.id })} onClick={linkClick}>
         <span class={cardFor(todo).mark.kind === "question" ? "item-card-mark is-question" : "item-card-mark"} aria-hidden="true" />
         <span class="flat-row-text"><strong>{todo.title}</strong><small>{W.todos}</small></span>
+        <ChevronIcon />
+      </a></li>)}
+      {linked.map(({ item, word }) => <li key={item.id}><a class="flat-row" href={href({ name: "thread", id: item.id, agent: item.agent })} onClick={linkClick} data-testid="thread-linked">
+        <CardMark card={cardFor(item)} />
+        <span class="flat-row-text"><strong>{item.title}</strong><small>{[word, goalProgress(item)].join(SEP)}</small></span>
         <ChevronIcon />
       </a></li>)}
     </ul>

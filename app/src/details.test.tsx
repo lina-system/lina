@@ -9,8 +9,8 @@ import { CARD_IDS, generateScene, MANY_FINISHED } from "./fixtures/synthetic";
 import { buildRecordLists } from "./model/items";
 import { story } from "./model/story";
 import { isFrame, navigate, parse } from "./router";
-import { openApp, typeText } from "./test/helpers";
-import { FINISH_WORD, stateLabel, W } from "./words";
+import { openApp, openGoalTab, typeText } from "./test/helpers";
+import { FINISH_WORD, GOAL_TAB_WORD, runWord, SEP, stateLabel, W } from "./words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -125,6 +125,7 @@ describe("item and goal details, runs, purpose and rename", () => {
     goal.goal.decisions = [ordinary, ...["Which wood?", "Change the wood", "Restore the wood"].map((sentence) => ({ ...ordinary, sentence, held_todo: question.id }))];
     const view = await openApp("#/goals/G7", { source });
     const decisions = await waitFor(() => view.getByTestId("item-decided"));
+    await openGoalTab(view, "decisions");
     expect(decisions.textContent).toContain(ordinary.sentence);
     expect(view.container.textContent).not.toContain("wood");
     fireEvent.click(within(decisions).getByTestId("open-decision"));
@@ -214,14 +215,39 @@ describe("item and goal details, runs, purpose and rename", () => {
     const result = await waitFor(() => done.getByTestId("finish-result"));
     expect(result.textContent).toBe(`${FINISH_WORD.result}앨범 12개를 가족 폴더에 올림`);
     expect(result.previousElementSibling).toBe(done.getByTestId("item-expected"));
+    await openGoalTab(done, "proof");
     const listed = (id: string) => within(done.getByTestId(id)).getAllByRole("link").map((link) => [link.getAttribute("href"), ...[...link.querySelectorAll(".wrap-line")].map((line) => line.textContent)]);
     expect(listed("finish-proven")).toEqual([["#/items/k-201", "앨범 목록 만들기", "앨범마다 날짜와 장수가 있음"]]);
     expect(listed("finish-not_proven")).toEqual([["#/items/k-202", "날짜별로 나누기", "사진이 모두 날짜별 앨범에 있음"]]);
     // `finish.decisions` does not say which question was never shown, so the report keeps the goal's own list, which does.
+    await openGoalTab(done, "decisions");
     const decided = within(done.getByTestId("item-decided"));
     expect(decided.getAllByTestId("decision-row").map((row) => [row.dataset.origin, row.querySelector(".decision-text")?.textContent])).toEqual([["agent", chosen.sentence]]);
     expect(decided.getByTestId("open-decision")).toBeTruthy();
     expect(done.container.textContent).not.toContain(unshown.sentence);
+  });
+
+  test("a goal's detail shows one tab at a time: its progress first, each worker by its step and run, and one word where a tab is empty", async () => {
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+    const source = new SyntheticSource({ cards: true }), view = await openApp("#/goals/G9", { source });
+    const tabs = view.getAllByRole("tab"), shown = () => view.getAllByRole("tabpanel").map((panel) => panel.getAttribute("aria-label"));
+    expect(tabs.map((tab) => tab.textContent)).toEqual(Object.values(GOAL_TAB_WORD));
+    expect(shown()).toEqual([GOAL_TAB_WORD.steps]);
+    await openGoalTab(view, "workers");
+    expect(shown()).toEqual([GOAL_TAB_WORD.workers]);
+    const steps = source.scene.rows.filter((row): row is TaskItem => row.kind === "task" && row.goal_id === "G9" && row.task.runs.length > 0);
+    const rows = within(view.getByRole("tabpanel")).getAllByRole("link");
+    expect(steps.length).toBeGreaterThan(0);
+    expect(new Map(rows.map((row) => [row.getAttribute("href"), [row.querySelector("strong")?.textContent, row.lastElementChild?.textContent]]))).toEqual(new Map(steps.map((step) => [`#/items/${step.id}`, [step.title, runWord(step.task.runs.at(-1)!)]])));
+    for (const row of rows) expect(row.querySelector("small")?.textContent).toMatch(new RegExp(`^Pesk${SEP}`));
+    // The arrow keys move along the strip, round its ends, and take the focus with them.
+    fireEvent.keyDown(tabs[2], { key: "ArrowRight" });
+    expect([shown(), document.activeElement]).toEqual([[GOAL_TAB_WORD.decisions], tabs[3]]);
+    view.unmount();
+
+    const empty = await openApp("#/goals/G1");
+    await openGoalTab(empty, "results");
+    expect(empty.getByRole("tabpanel").textContent).toBe(W.empty);
   });
 
   test("goal inline rename saves title, skips empty input, Escape cancels, and maps server refusals", async () => {
@@ -289,6 +315,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     const run = task.task.runs[0];
     run.artifacts = ["photo1.png", "photo2.png"];
     const view = await openApp(`#/talk/ag-1/items/${id}`, { source, wide: false });
+    if (card.kind === "goal") await openGoalTab(view, "results");
     const results = within(await view.findByTestId("item-results"));
     expect(view.store.listed().some((row) => row.id === task.id)).toBe(false);
     results.getByRole("link", { name: "photo1.png" }).click();
@@ -296,6 +323,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     await waitFor(() => expect(window.location.hash).toBe(`#/talk/ag-1/runs/${run.run}/photo2.png`));
     view.getByTestId("side-back").click();
     await view.findByTestId("item-results");
+    if (card.kind === "goal") expect(view.getByRole("tab", { selected: true }).textContent).toBe(GOAL_TAB_WORD.results);
   });
 
   test("a to-do opens only its own task's run, with no site for an absent link", async () => {
@@ -324,6 +352,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
       { ...current, attempt: 2, artifacts: ["a b/notes.md"], pull_request: "https://example.test/pull/7" },
     ];
     const view = await openApp("#/items/G9", { source });
+    await openGoalTab(view, "results");
     const results = within(await view.findByTestId("item-results"));
     expect(results.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
       "#/runs/first/a%20b/notes.md", `#/runs/${current.run}/a%20b/notes.md`, "https://example.test/pull/7",
@@ -389,6 +418,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     task.task.runs = [{ ...task.task.runs[0], artifacts: ["plan.png", "gone.png"], pull_request: null }];
     vi.spyOn(source, "runFile").mockImplementation(async (_run, name) => name === "plan.png" ? { ok: true, kind: "large", size: 10, url: "/thumb/plan.png" } : { ok: false, status: 404 });
     const view = await openApp("#/items/G9", { source });
+    await openGoalTab(view, "results");
     const results = within(await view.findByTestId("item-results"));
     const plan = await results.findByRole("link", { name: "plan.png" });
     await waitFor(() => expect(plan.querySelector("img.result-thumb")?.getAttribute("src")).toBe("/thumb/plan.png"));

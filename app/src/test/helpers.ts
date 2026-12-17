@@ -8,6 +8,7 @@ import type { Source } from "../data/source";
 import { Store } from "../data/store";
 import { SyntheticSource } from "../data/synthetic-source";
 import type { PushHost } from "../push";
+import { GOAL_TAB_WORD } from "../words";
 
 export const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"] };
 
@@ -27,6 +28,11 @@ export async function openApp<S extends Source = SyntheticSource>(hash = "#/", o
     await waitFor(() => expect(view.container.querySelector("[data-testid=detail-loading]")).toBeNull());
   }
   return Object.assign(view, { store, source });
+}
+
+/** One tab of a goal's detail, opened by a press on it; what the other tabs hold is hidden. */
+export async function openGoalTab(view: { findByRole(role: string, options: { name: string }): Promise<HTMLElement> }, tab: keyof typeof GOAL_TAB_WORD): Promise<void> {
+  fireEvent.click(await view.findByRole("tab", { name: GOAL_TAB_WORD[tab] }));
 }
 
 /** The profile menu, opened from the owner's button: the notices, do-not-disturb and the scheme are in it. */

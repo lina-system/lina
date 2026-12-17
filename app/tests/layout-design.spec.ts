@@ -235,7 +235,7 @@ test.describe("bottom strip and detail frame", () => {
         await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
         const strip = (await page.locator(".bottombar").boundingBox())!;
         expect(await onTop(page, "[data-testid=freshness-line]")).toBe(true);
-        const last = body.locator("article.detail > *").last();
+        const last = body.locator("article.detail > :not([hidden])").last();
         await expect.poll(async () => { const b = (await last.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(strip.y);
       });
 

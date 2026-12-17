@@ -190,6 +190,8 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
 export const runWord = (run: Pick<Run, "state" | "mid_state">) => (run.mid_state ? READING_WORD[run.mid_state] : RUN_STATE_WORD[run.state]);
 // The parts of `goal.finish`: what the core checked by itself reads apart from what the goal's agent judged (lina#109).
 export const FINISH_WORD = { result: "실제 결과", proven: "자동 검증", not_proven: "에이전트 판단" } as const;
+/** The tabs of a goal's detail, in their order. */
+export const GOAL_TAB_WORD = { steps: "진행", proof: "근거", workers: "워커", decisions: "질문·승인", results: "결과물" } as const;
 
 export const FILE_WORDS = {
   recent: "최근 파일", download: "파일 받기", columns: { name: "파일", author: "수정자", date: "수정일", size: "크기", type: "종류" },
@@ -264,6 +266,6 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 export const THREAD_WORD = {
   list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기", show: "목표 열기", hide: "목표 닫기", pin: "목표 고정", unpin: "고정 해제",
   decision: "내 결정", all: "전체", agents: "전체 에이전트", reset: "모든 에이전트", clear: "필터 해제", filter: "목표만 보기",
-  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };
