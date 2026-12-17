@@ -256,6 +256,8 @@ jobs:
           sudo grep -Fx 'lina-node (unconfined)' /sys/kernel/security/apparmor/profiles
       - name: Run Rust tests
         # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
+        env:
+          LINA_REQUIRE_NETNS: "1"
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
 
   engine_talk:

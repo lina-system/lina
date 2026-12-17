@@ -353,6 +353,69 @@ async fn a_command_starts_an_installed_runtime_by_name_and_reads_nothing_beside_
     );
 }
 
+#[cfg(target_os = "linux")]
+const DENIED_SOCKETS: &str = r#"
+import errno, socket, sys
+for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):
+    try:
+        socket.socket(family)
+    except OSError as error:
+        assert error.errno == errno.EACCES
+    else:
+        raise AssertionError(family)
+sys.exit(23)
+"#;
+
+#[cfg(target_os = "linux")]
+async fn assert_listener_check(work: &Path, probe: &str, stdout: &str) {
+    use lina_core::goals::check::{Outcome, evaluate};
+
+    // Check the fallback in the same child that reports the setup failure.
+    let probe = format!(
+        "import socket\ntry:\n    socket.socket().close()\nexcept PermissionError:\n    {}\n{probe}",
+        DENIED_SOCKETS.trim().replace('\n', "\n    ")
+    );
+    let spec = json!({"command": {
+        "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": stdout
+    }});
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    let (reading, failure) = observe(work, &[], &Runtimes::default(), &condition).await;
+    let required = std::env::var("LINA_REQUIRE_NETNS").as_deref() == Ok("1");
+    if unsealed() {
+        assert_eq!(
+            reading,
+            Reading::Unavailable {
+                reason: UNSEALED.into()
+            }
+        );
+        assert_eq!(failure, None);
+        assert!(!required, "LINA_REQUIRE_NETNS=1: {UNSEALED}");
+        return;
+    }
+    if let Some(reason) = failure {
+        let diagnostic = regex::Regex::new(
+            r"^sockets denied: (unshare|lo socket|lo SIOCGIFFLAGS|lo SIOCSIFFLAGS|uid_map|setgroups|gid_map|Landlock bind) failed \(errno [1-9][0-9]*\)$",
+        )
+        .unwrap();
+        assert!(diagnostic.is_match(&reason), "{reason}");
+        let expected = format!("the checked command exited with code 23. {reason}");
+        let submitted = reading.with_network_failure(Some(reason));
+        assert_eq!(
+            evaluate(&condition, &Observation::Node(&submitted)),
+            Outcome::Failed(expected.clone())
+        );
+        assert!(!required, "LINA_REQUIRE_NETNS=1: {expected}");
+        return;
+    }
+    assert_eq!(
+        reading,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+}
+
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn a_check_can_exchange_bytes_with_its_own_loopback_servers() {
@@ -373,16 +436,7 @@ for family, address in [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')]
             assert client.recv(6, socket.MSG_WAITALL) == b'answer'
 print('exchanged')
 "#;
-    let spec = json!({"command": {
-        "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": "^exchanged"
-    }});
-    assert_eq!(
-        check(work.path(), spec).await,
-        Reading::Command {
-            exit_code: Some(0),
-            stdout_matches: true,
-        }
-    );
+    assert_listener_check(work.path(), probe, "^exchanged").await;
 }
 
 #[tokio::test]
@@ -435,16 +489,7 @@ for family, local, outside in [(socket.AF_INET, '127.0.0.1', '192.0.2.1'),
                     raise AssertionError(operation)
 print('denied')
 "#;
-    let spec = json!({"command": {
-        "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": "^denied"
-    }});
-    assert_eq!(
-        check(work.path(), spec).await,
-        Reading::Command {
-            exit_code: Some(0),
-            stdout_matches: true,
-        }
-    );
+    assert_listener_check(work.path(), probe, "^denied").await;
 }
 
 #[tokio::test]
@@ -453,18 +498,7 @@ async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
     use lina_core::goals::check::{Outcome, evaluate};
 
     let work = TempDir::new("check-denied-unshare");
-    let probe = r#"
-import errno, socket, sys
-for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):
-    try:
-        socket.socket(family)
-    except OSError as error:
-        assert error.errno == errno.EACCES
-    else:
-        raise AssertionError(family)
-sys.exit(23)
-"#;
-    let spec = json!({"command": {"argv": ["python3", "-c", probe], "timeout_secs": 5}});
+    let spec = json!({"command": {"argv": ["python3", "-c", DENIED_SOCKETS], "timeout_secs": 5}});
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
     // Apply only to this test thread and its children, including on userns-capable CI.
     let filter = [
