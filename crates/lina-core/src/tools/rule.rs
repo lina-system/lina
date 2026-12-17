@@ -84,7 +84,12 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, args: Args) -> Result<Value, Too
             ON CONFLICT (agent_id,message_uid) WHERE about='work' DO NOTHING",&[&ctx.conv,&uid,&words,&args.reason]).await?;
         return Ok(json!({"corrected":true}));
     }
-    if matches!(args.action, Action::Explain) {
+    let explaining = matches!(args.action, Action::Explain);
+    if explaining
+        || (matches!(args.action, Action::Add | Action::Change)
+            && args.card.is_some()
+            && !args.reason.is_empty())
+    {
         ensure!(
             !args.reason.trim().is_empty(),
             "Give the reason they stated."
@@ -97,7 +102,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, args: Args) -> Result<Value, Too
             )
             .await?;
         ensure!(changed == 1, "List the declined cards first.");
-        return Ok(json!({"explained":args.card}));
+        if explaining {
+            return Ok(json!({"explained":args.card}));
+        }
     }
     let ending = matches!(args.action, Action::End);
     let text = if ending {

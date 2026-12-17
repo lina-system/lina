@@ -66,7 +66,7 @@ async fn work_correction_is_one_owner_message_even_on_a_second_call() {
 #[tokio::test]
 async fn volunteered_reason_reaches_the_decline_and_its_rule() {
     let r = rs! {
-        rcall!("call_derive",rule {"action":"add","text":LOCAL,"card":ID}), says("Saved."),
+        rcall!("call_derive",rule {"action":"add","text":LOCAL,"card":ID,"reason":"wrong name"}), says("Saved."),
         rcall!("call_why",rule {"action":"explain","card":ID,"reason":"the old signature expired"}), says("Understood.")
     };
     let (db, _, core) = start_alpha("rule_reason", r);
@@ -80,7 +80,16 @@ async fn volunteered_reason_reaches_the_decline_and_its_rule() {
         &[&ID],
     )
     .await;
-    say_ok(&core, LOCAL).await;
+    say_ok(
+        &core,
+        &format!("I declined because of the wrong name. {LOCAL}"),
+    )
+    .await;
+    assert_eq!(
+        q1::<String>(&db, "SELECT c.reason FROM memory.corrections c JOIN memory.standing_rules r USING (correction_id)
+            JOIN talk.messages m ON m.uid=c.reason_uid WHERE c.reason=r.reason AND strpos(m.content,c.reason)>0", &[]).await,
+        "wrong name"
+    );
     say_ok(&core, "I declined because the old signature expired.").await;
     let sql = "SELECT r.\"check\",c.\"check\" FROM memory.standing_rules r JOIN memory.corrections c USING (correction_id)
         JOIN talk.messages m ON m.uid=c.reason_uid WHERE c.reason='the old signature expired' AND r.reason=c.reason
