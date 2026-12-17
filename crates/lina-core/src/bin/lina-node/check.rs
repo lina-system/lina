@@ -496,7 +496,11 @@ async fn command(
         .env("TMPDIR", &temp.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if cfg!(test) {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .process_group(0)
         .kill_on_drop(true)
         .spawn();
