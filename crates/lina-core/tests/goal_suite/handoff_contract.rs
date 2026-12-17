@@ -15,6 +15,124 @@ fn add(done_when: &str, extra: Value) -> Value {
 fn file_proof() -> Value {
     json!({"proof": [{"kind": "file", "what": "the vendor list"}]})
 }
+
+#[tokio::test]
+async fn handoff_dropping_the_report_does_not_let_the_table_prove_it() {
+    let (_db, s) = store("contract_uncovered").await;
+    let (goal, _) = reviewed_goal(&s, "Vendor table").await;
+    let mut report = new_task("Price report", other());
+    report.proof.push(Proof {
+        kind: ProofKind::File,
+        what: "report.md".into(),
+    });
+    shared(&s, async |tx| {
+        let ids = goals::plan_change(tx, goal, &[report], &[]).await?;
+        goals::plan_change(tx, goal, &[], &[(ids[0], "Change worker")]).await?;
+        assert!(!goals::goal_done(tx, goal, Some("Ready"), &[], &[]).await?);
+        assert_eq!(
+            goals::goal_done_by_person(tx, goal).await?,
+            goals::Marked::Done
+        );
+        Ok(())
+    })
+    .await;
+    let line: String = q1(
+        &s,
+        "SELECT line FROM goals.goals WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert!(line.contains("Price report"), "{line}");
+}
+
+#[tokio::test]
+async fn handoff_correction_keeps_the_table_but_delivers_only_the_new_report() {
+    let (db, s) = store("contract_revision").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let tasks = ["table.csv", "old.md"].map(|name| {
+        let mut t = new_task(name, other());
+        t.tool = Some("lina-engine".into());
+        t.done_when = json!({"nonempty_files":[name]}).to_string();
+        t.proof.push(Proof {
+            kind: ProofKind::File,
+            what: name.into(),
+        });
+        t
+    });
+    let (goal, _, _) = open_goal(&s, "alpha", "Check prices", "Correct the report", &tasks).await;
+    let mut correction = add(r#"{"nonempty_files":["new.md"]}"#, file_proof());
+    correction["add"][0]["replaces"] = json!(2);
+    correction["add"][0]["purpose"] = json!("old.md");
+    let m = keyed(vec![
+        ("goal", call("plan", correction)),
+        ("goal", text("The report needs a correction.")),
+        ("goal", done("The table and corrected report are ready.")),
+        ("goal", text("Delivered.")),
+        ("app", text("Delivered.")),
+    ]);
+    let core = driver(&db, &m);
+    let runner = Runner::engine(&core, &token);
+    for _ in 0..3 {
+        let given = runner.take().await;
+        let n: i32 = q1(
+            &s,
+            "SELECT n FROM goals.tasks WHERE task_id=$1",
+            &[&given.task.0],
+        )
+        .await;
+        if n == 3 {
+            assert_eq!(goal_state(&s, goal).await, "open");
+        }
+        let name = ["table.csv", "old.md", "new.md"][n as usize - 1];
+        runner.upload(&given, name, b"prices").await;
+        runner.exit(&given,&format!("result: done\nstands: Prices.\nnext: Deliver.\nartifacts: {name}\nproof 1: {name}\n")).await;
+    }
+    until("corrected goal did not close", async || {
+        goal_state(&s, goal).await == "done"
+    })
+    .await;
+    let finish = item(&core, goal.0).await;
+    let current = finish["goal"]["finish"]["proven"].as_array().unwrap();
+    assert_eq!(current.iter().map(|t| &t["n"]).collect::<Vec<_>>(), [1, 3]);
+}
+
+#[tokio::test]
+async fn handoff_selects_the_kit_by_kind_and_refuses_a_procedure_or_impossible_test() {
+    let mut valid = add("Compare prices", file_proof());
+    valid["add"][0]["kind"] = json!("research");
+    let mut invalid = add(r#"{"nonempty_files":["list.csv"]}"#, file_proof());
+    invalid["add"][0]["proof"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"test","what":"price tests"}));
+    let mut procedure = add("Compare prices", file_proof());
+    procedure["add"][0]["skills"] = json!(["technical-writing"]);
+    let replies = vec![
+        ("goal", call_id("bad_test", "plan", invalid)),
+        ("goal", call_id("procedure", "plan", procedure)),
+        ("goal", call_id("research", "plan", valid)),
+        ("goal", text("Planned.")),
+    ];
+    let (db, s) = store("contract_kind").await;
+    open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let home = temp_dir("contract_kind");
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills");
+    std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
+    let m = keyed(replies);
+    let _core = driver_home(&db, &m, &home);
+    wait_asked(&m, "goal", 4).await;
+    let turns = asked(&m, "goal");
+    let error = tool_result(&turns[1], "bad_test");
+    assert!(error.to_string().contains("proof 2"), "{error}");
+    assert!(tool_result(&turns[2], "procedure")["error"].is_string());
+    assert_eq!(tool_result(&turns[3], "research")["tasks"][0]["n"], 1);
+    let task = TaskId(q1(&s, "SELECT task_id FROM goals.tasks", &[]).await);
+    let brief = shared(&s, async |tx| {
+        Ok(goals::handoff::Handoff::of(tx, task).await?.brief())
+    })
+    .await;
+    assert!(brief.starts_with("Kind of work: research\n"), "{brief}");
+}
 async fn planning(
     name: &str,
     replies: Vec<(&'static str, Reply)>,
