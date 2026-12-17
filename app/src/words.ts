@@ -195,7 +195,7 @@ export const FILE_VERSION_WORD = {
   label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
   person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",
   mine: "내 초안", changed: "새 버전 있음", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
-  restoreFailed: "새 버전이 있어 복원하지 못함",
+  restoreFailed: "새 버전이 있어 복원하지 못함", downloadVersion: "이 버전 받기",
   saveOver: "최신 버전 위에 저장", reopen: "새 버전 있음 · 다시 열기 필요", denied: "이 기기에 변경 권한 없음",
 } as const;
 

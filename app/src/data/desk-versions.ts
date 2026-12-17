@@ -8,10 +8,12 @@ export type Lookup = Schema["ArtifactLookup"];
 export type Version = Schema["DeskVersion"];
 type Commit = Schema["DeskCommit"];
 export type Revision = { kind: "create" } | { kind: "edit"; etag: string };
+export type Download = { ok: true; blob: Blob } | { ok: false; status: number };
 
 export interface VersionSource {
   history(file: Address): Promise<ReadResult<Schema["DeskHistory"]>>;
   diff(file: Address, from: string, to: string): Promise<ReadResult<Schema["DeskDiff"]>>;
+  download(file: Address, commit: string): Promise<Download>;
   save(file: Address, content: Blob, revision: Revision): Promise<WriteResult<Commit>>;
   restore(file: Schema["DeskRestore"], etag: string): Promise<WriteResult<Commit>>;
   accept(file: Address): Promise<WriteResult<Lookup>>;
@@ -54,11 +56,25 @@ export function versionSource(
       return typeof data.commit === "string" ? { ok: true, data } : failed(0);
     } catch { return failed(0); }
   }
+  async function download({ repo, path }: Address, commit: string): Promise<Download> {
+    const headers = authorize({});
+    if (!headers) return { ok: false, status: 401 };
+    try {
+      let response = await request(deskFilePath(repo, path, commit), { headers, credentials: "same-origin", redirect: "error" });
+      if (response.ok && (response.headers.get("Content-Type") ?? "").startsWith("application/vnd.lina.large-file+json")) {
+        const { url } = await response.json();
+        if (typeof url !== "string" || !url.trim()) return { ok: false, status: 0 };
+        response = await request(url, { credentials: "omit", redirect: "error" });
+      }
+      return response.ok ? { ok: true, blob: await response.blob() } : { ok: false, status: response.status };
+    } catch { return { ok: false, status: 0 }; }
+  }
   return {
     history: ({ repo, path }) => read(`${base}/history?${new URLSearchParams({ repo, path })}`),
     diff: ({ repo, path }, from, to) => read(`${base}/diff?${new URLSearchParams({ repo, path, from, to })}`),
     restore: (file, ifMatch) => post(`${base}/restore`, file, { ifMatch }),
     accept: (file) => post(`${base}/accept`, file),
+    download,
     save,
   };
 }

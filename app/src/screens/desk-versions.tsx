@@ -37,6 +37,12 @@ export function DeskVersions(props: FileProps) {
 
 type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; source: Source };
 
+function versionName(path: string, number: number) {
+  const name = path.slice(path.lastIndexOf("/") + 1), dot = name.lastIndexOf(".");
+  const at = dot > 0 ? dot : name.length;
+  return `${name.slice(0, at)}-${REPORT_WORD.version(number)}${name.slice(at)}`;
+}
+
 export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged }: VersionProps) {
   const [panel, setPanel] = useState<Panel>({ kind: "closed" });
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -72,6 +78,19 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     } else setError(result.status === 401 || result.status === 403 ? V.denied : W.saveFailed);
     setBusy(false);
   }
+  async function download(commit: string, number: number) {
+    setBusy(true);
+    setError("");
+    const result = await api.download(address, commit);
+    if (result.ok) {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(result.blob);
+      link.download = versionName(path, number);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 0);
+    } else setError(W.readFailed());
+    setBusy(false);
+  }
   const close = () => show({ kind: "closed" });
   return (
     <section class="desk-versions" aria-label={V.label} aria-busy={busy}>
@@ -87,7 +106,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
         {panel.kind !== "editing" && <button disabled={busy} aria-expanded={panel.kind === "history"} onClick={() => panel.kind === "history" ? close() : show({ kind: "history", etag })}>{REPORT_WORD.history}</button>}
       </div>
       {panel.kind === "editing" && <Editor name={path.slice(path.lastIndexOf("/") + 1)} panel={panel} busy={busy} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
-      {panel.kind === "history" && <History api={api} file={address} text={text} busy={busy} restore={(commit) => write(() => api.restore({ repo, path, commit }, panel.etag))} />}
+      {panel.kind === "history" && <History api={api} file={address} text={text} busy={busy} restore={(commit) => write(() => api.restore({ repo, path, commit }, panel.etag))} download={download} />}
       {error && <p role="alert">{error}</p>}
     </section>
   );
@@ -118,7 +137,7 @@ function Editor({ name, panel, busy, setPanel, cancel, retry, save }: {
   </>;
 }
 
-function History({ file, api, text, busy, restore }: { file: Address; api: VersionSource; text: boolean; busy: boolean; restore: (commit: string) => void }) {
+function History({ file, api, text, busy, restore, download }: { file: Address; api: VersionSource; text: boolean; busy: boolean; restore: (commit: string) => void; download: (commit: string, number: number) => void }) {
   const [versions, setVersions] = useState<Version[] | null>(null), [selected, select] = useState<Version | null>(null);
   useEffect(() => {
     let current = true;
@@ -134,7 +153,10 @@ function History({ file, api, text, busy, restore }: { file: Address; api: Versi
     </div>
     {selected === v && <>
       {text && <Diff api={api} file={file} from={v.commit} to={versions[0].commit} />}
-      <button class="version-restore" disabled={busy} onClick={() => restore(v.commit)}>{V.restoreAsNew}</button>
+      <div class="version-actions">
+        <button disabled={busy} onClick={() => download(v.commit, versions.length - index)}>{V.downloadVersion}</button>
+        <button class="version-restore" disabled={busy} onClick={() => restore(v.commit)}>{V.restoreAsNew}</button>
+      </div>
     </>}
   </li>)}</ol>;
 }
