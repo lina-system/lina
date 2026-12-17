@@ -58,7 +58,7 @@ async fn only_the_current_checked_table_applies_the_exclusion() {
     let mut independent = new_task("Prices", other());
     independent.tool = table.tool.clone();
     independent.done_when = r#"{"nonempty_files":["prices.csv"]}"#.into();
-    let (goal, _, ids) = open_goal(
+    let (goal, conv, ids) = open_goal(
         &s,
         "alpha",
         "Review woods",
@@ -90,6 +90,7 @@ printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\
             ("goal", text("Retry the review.")),
             ("goal", text("Ready.")),
             ("goal", text("Ready.")),
+            ("goal", text("The review is ready.")),
         ],
     );
     let core = driver(&db, &m);
@@ -165,6 +166,10 @@ printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\
 
     // The same revision may have been saved by a later wake citing the original
     // message. Change only its saving turn, leaving the instruction and proof intact.
+    // With every run ended the driver wakes the goal three times, then reads it as stuck. A message sent before the
+    // third wake ends can steer a wake instead of opening its own turn.
+    wait_asked(&m, "goal", 6).await;
+    wait_settled(&s, conv).await;
     talk_item(&core, goal.0, "What is the status?").await;
     let later: Uuid = sq1(
         &s,

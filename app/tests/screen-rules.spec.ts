@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { gotoSynthetic, onPhone, settledAnimations } from "./helpers";
+import { gotoSynthetic, phoneViewport, settledAnimations } from "./helpers";
 
 // lina#68: one detail frame, one-line history rows, neutral work wording, one in-progress line per goal.
 
@@ -19,8 +19,8 @@ const CLOCK_ROW = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · [^\n]+$/;
 const AGENT_VOICE = /(?:[어아해예에이게래네군지]요|죠|세요|까요|니다|니까|십시오)(?=[\s.!?,·"]|$)|(?:^|\s)(?:제가|저는|저희|드릴)/;
 
 for (const { kind, query = "", hash, content, open } of DETAILS) {
-  test(`a ${kind} opens in the one detail frame`, async ({ page }, info) => {
-    const form = onPhone(info) ? "sheet" : "panel";
+  test(`a ${kind} opens in the one detail frame`, async ({ page }) => {
+    const form = phoneViewport(page) ? "sheet" : "panel";
     await gotoSynthetic(page, hash, query);
     if (open) await open(page);
     const frame = page.locator("[data-frame]");

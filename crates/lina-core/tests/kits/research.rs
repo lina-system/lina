@@ -118,7 +118,10 @@ fn bundle() -> BTreeMap<String, Vec<u8>> {
         <p>Rainfall in 2024 was <b>1,240</b>&nbsp;mm, up from 1,100 mm in 2023.</p></body></html>";
     let notes = "Field notes.\nThe survey counted   412 wells\nacross the district.\n";
     let report = "# Harbor Town water\n\nRainfall in 2024 was 1,240 mm (Harbor Town Water Report, date unknown, \
-        read 2026-12-10), 140 mm more than in 2023. The survey counted 412 wells (Field notes, read 2026-12-10).\n";
+        read 2026-12-10), 140 mm more than in 2023. The survey counted 412 wells (Field notes, read 2026-12-10).\n\n\
+        | Source | Published | Covers | Read |\n| --- | --- | --- | --- |\n\
+        | Harbor Town Water Report | unknown | unknown | 2026-12-10 |\n\
+        | Field notes | unknown | unknown | 2026-12-10 |\n";
     [
         ("report.md", report.as_bytes().to_vec()),
         ("sources.json", sources_file(|_| {}).into_bytes()),
@@ -178,6 +181,19 @@ async fn a_bundle_without_a_required_artifact_is_refused() {
             Verdict::Refused(vec![format!("{name} was not uploaded")])
         );
     }
+}
+
+#[tokio::test]
+async fn a_report_that_passes_the_read_day_off_as_the_publication_date_is_refused() {
+    let report = String::from_utf8(bundle().remove("report.md").unwrap()).unwrap();
+    let passed_off = report.replace("| Field notes | unknown |", "| Field notes | 2026-12-10 |");
+    assert_ne!(passed_off, report);
+    let Verdict::Refused(problems) = rerun(with("report.md", Some(passed_off.as_bytes()))).await
+    else {
+        panic!("a source's unknown publication date must read as unknown");
+    };
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("s2: "), "{problems:?}");
 }
 
 #[tokio::test]

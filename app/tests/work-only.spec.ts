@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { phoneViewport } from "./helpers";
 
 /**
  * The work-only dist (`npm run build:work`, then `LINA_WORK_ONLY=1 npx playwright test tests/work-only.spec.ts`).
@@ -8,7 +9,7 @@ test.skip(process.env.LINA_WORK_ONLY !== "1", "work-only dist");
 
 const APP = "/app/?source=synthetic";
 
-test("work-only home has no talk, status or agent-ops, and a hidden address opens home", async ({ page }, info) => {
+test("work-only home has no talk, status or agent-ops, and a hidden address opens home", async ({ page }) => {
   await page.goto(`${APP}#/`);
   await expect(page.locator("[data-lina-mode=work]")).toBeVisible();
   await expect(page.getByTestId("tabs")).toHaveCount(0);
@@ -17,7 +18,7 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   await expect(page.getByTestId("screen-todos")).toBeVisible();
 
   // On a phone the lists live in the header 메뉴 sheet (chrome-qa9); wide keeps the sidebar on screen.
-  const phone = info.project.name === "phone";
+  const phone = phoneViewport(page);
   if (phone) await page.getByRole("button", { name: "메뉴" }).click();
   const nav = phone ? page.getByRole("dialog", { name: "메뉴" }) : page.getByTestId("sidebar");
   await expect(nav.getByTestId("nav-settings")).toHaveCount(0);

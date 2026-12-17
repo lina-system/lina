@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskSearch as Found } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { href, linkClick } from "../router";
+import { NoMatch } from "../ui/no-match";
 import { useApp } from "../ui/parts";
 import { FILE_WORDS, W } from "../words";
 import "./desk-search.css";
@@ -45,22 +46,22 @@ export function DeskSearch() {
   };
 
   return (
-    <section class="desk-search" data-testid="desk-search">
+    <section class="desk-search" data-testid="desk-search" data-search>
       <form class="desk-search-form" role="search" onSubmit={(event) => void submit(event)}>
         <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} inline />
         <button type="submit" class="text-button" disabled={!text.trim()}>{W.search}</button>
         {text || search.kind !== "idle" ? <button type="button" class="text-button is-plain" onClick={clear}>{W.cancel}</button> : null}
       </form>
-      <Results search={search} brain={store.get("desk")?.brain?.repo ?? null} />
+      <Results search={search} brain={store.get("desk")?.brain?.repo ?? null} onClear={clear} />
     </section>
   );
 }
 
-function Results({ search, brain }: { search: Search; brain: string | null }) {
+function Results({ search, brain, onClear }: { search: Search; brain: string | null; onClear: () => void }) {
   switch (search.kind) {
     case "idle": return null;
     case "searching": return <p class="empty" role="status" aria-busy="true">{W.loading}</p>;
-    case "none": return <p class="empty" role="status">{W.searchNone}</p>;
+    case "none": return <NoMatch onClear={onClear} />;
     case "failed": return <p class="empty" role="status">{W.readFailed()}</p>;
     case "hits":
       return (
