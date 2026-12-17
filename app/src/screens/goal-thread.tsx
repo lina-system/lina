@@ -61,10 +61,10 @@ export function GoalThread({ route: { id, agent } }: { route: Address }) {
  * waits on the owner, then the goal it follows and those that follow it; under them its reports and files as cards.
  */
 function ThreadContext({ goal }: { goal: GoalItem }) {
-  const { model } = useApp(), cardFor = useCards(), { tasks_verified: done, tasks_planned: planned } = goalCounts(goal);
+  const { model, store } = useApp(), cardFor = useCards(), { tasks_verified: done, tasks_planned: planned } = goalCounts(goal);
   const todos = model.todos.rows.filter((todo) => todo.goal_id === goal.id);
   const linked = [[goal.goal.follows, T.earlier], ...goal.goal.followed_by.map((id) => [id, T.later])]
-    .flatMap(([id, word]) => { const item = id ? model.items.get(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
+    .flatMap(([id, word]) => { const item = id ? store.item(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
   return <div class="thread-context">
     <ul class="flat-rows">
       <li><a class="flat-row" href={href({ name: "goal", id: goal.id })} onClick={linkClick} data-testid="thread-progress">
