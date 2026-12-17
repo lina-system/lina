@@ -295,7 +295,7 @@ pub(crate) async fn stalls_quoted(
 ) -> Result<Vec<i64>, StoreError> {
     let q = "SELECT mark FROM unnest($2::bigint[]) AS mark WHERE EXISTS (SELECT FROM talk.messages
         WHERE conversation_id = $1 AND native -> 'stalls' @> to_jsonb(mark))";
-    let rows = tx.query(q, &[&conversation, &marks]).await?;
+    let rows = tx.query(q, &[&conversation.to_string(), &marks]).await?;
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
