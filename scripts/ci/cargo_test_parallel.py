@@ -54,7 +54,8 @@ def _run(binary: Run) -> tuple[str, int, float, bytes]:
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
     if code == 0 and extra[:1] == ["--exact"]:
-        passed = {match[1].decode() for match in re.finditer(rb"^test (.+?) \.\.\. ok$", output, re.MULTILINE)}
+        # libtest adds the panic annotation to results but omits it from --list.
+        passed = {match[1].decode() for match in re.finditer(rb"^test (.+?)(?: - should panic)? \.\.\. ok$", output, re.MULTILINE)}
         expected = set(extra[1:])
         if not expected or passed != expected:
             print(f"::error::Exact test selection mismatch: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")

@@ -128,6 +128,9 @@ def test_an_exact_batch_must_pass_every_selected_test() -> None:
     assert finished(0, partial, ["--exact", "first", "second"]) == 1
     assert finished(0, partial, ["--exact", "second"]) == 1
     assert finished(0, partial, ["--exact", "first"]) == 0
+    panic = b"test first - should panic ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored"
+    assert finished(0, panic, ["--exact", "first"]) == 0
+    assert finished(0, panic, ["--exact", "first", "second"]) == 1
 
 
 def test_empty_exact_selection_cannot_pass_by_running_the_whole_binary() -> None:
