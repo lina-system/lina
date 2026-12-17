@@ -1693,6 +1693,18 @@ const drivers = {
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
       return "ag-4, no work panel, no sidebar";
     });
+    await step("send to one goal and read its receipt without claiming a result", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await box().getByTestId("choose-goal").click();
+      await box().getByTestId("goal-options").getByText("릴리스 노트 정리", { exact: true }).click();
+      await box().getByRole("textbox", { name: "메시지" }).fill("검토 표에서 소나무를 빼 주세요");
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      const line = box().getByTestId("talk-mine").filter({ hasText: "검토 표에서 소나무를 빼 주세요" });
+      const receipt = await text(line.getByTestId("talk-delivery"));
+      check(receipt === "읽음" && !(await box().getByTestId("talk-target").count()), "receipt or target changed: " + receipt);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `goal-receipt-${page.viewportSize().width}.png`) });
+      return receipt;
+    });
     await step("preview a saved page and cancel without sending or changing the earlier draft", async () => {
       await openApp(page, "#/talk/ag-1");
       const field = box().getByRole("textbox"), mine = box().getByTestId("talk-mine");

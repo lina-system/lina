@@ -104,6 +104,7 @@ export interface ThreadLine {
   readonly steps?: readonly StepView[]; readonly label?: string; readonly attached?: readonly Shown[];
   /** The person's message to one of the agent's goals (lina#793): no turn of the chat. */
   readonly toGoal?: true;
+  readonly outcome?: AgentTalkHistory["messages"][number]["outcome"];
 }
 type MessageRef = NonNullable<AgentTalkHistory["messages"][number]["ref"]>;
 export type ThreadPart =
@@ -385,6 +386,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                     {line.state === "unsent" && <div class="talk-unsent" data-testid="talk-unsent"><span class="sub">{W.talkUnsent}</span><button type="button" class="text-button" data-testid="talk-resend" disabled={!!line.toGoal && (!agent || line.ref?.kind !== "item" || goalStatus(store, agent, line.ref.id) !== "open")} onClick={() => onResend?.(line.key)}>{W.talkResend}</button></div>}
                     {line.state === "stopped" && <span class="sub" data-testid="talk-stopped-turn">{STATE_WORD.stopped}</span>}
                     {line.ref?.kind === "item" ? <GoalPointer id={line.ref.id} /> : null}
+                    {line.toGoal && line.outcome?.delivery && <GoalDelivery outcome={line.outcome} />}
                   </div>
                 ) : (
                   <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" data-search-hit={message && line.id === message.id ? "" : undefined} aria-busy={line.state === "streaming" ? "true" : undefined}>
@@ -537,7 +539,7 @@ export function keptLines(history: AgentTalkHistory): ThreadLine[] {
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
     const shown = m.role === "user" ? shownOfHistory(m) : [], attached = shown.length ? { attached: shown } : {};
     // A message to a goal keeps one key from send to history: its row holds the goal's button, and a redraw drops a press.
-    return { key: m.to_goal && m.id ? m.id : `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(m.to_goal ? { toGoal: true as const } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
+    return { key: m.to_goal && m.id ? m.id : `h${index}`, mine: m.role === "user", text: m.role === "user" ? userText(m) : words, at: m.timestamp, state: m.role === "user" && m.state === "interrupted" ? "stopped" : "kept", ...id, ...(m.ref ? { ref: m.ref } : {}), ...(m.to_goal ? { toGoal: true as const, outcome: m.outcome } : {}), ...(asked ? { asked } : {}), ...steps, ...label, ...attached };
   });
   const carded = new Set(lines.flatMap((line, i) => (!history.messages[i].answers && drawnAsCard(line) && line.ref.kind === "item" ? [line.ref.id] : [])));
   const kept = lines.map((line, i) => {
@@ -897,6 +899,12 @@ function goalName(item: Item | undefined): string {
 const quoteOf = (quote: { readonly goal: string | null; readonly toggle: (goal: string) => void }, id: string): CardQuote => ({ quoted: quote.goal === id, toggle: () => quote.toggle(id) });
 
 /** Under the person's message to one goal: that goal, which opens it. Its reply is read there. */
+function GoalDelivery({ outcome }: { outcome: NonNullable<ThreadLine["outcome"]> }) {
+  const open = useOpen(), proof = outcome.proof_ref, state = outcome.delivery;
+  if (state === "applied" && proof) return <button type="button" class="talk-to-goal one-line" data-testid="talk-delivery" onClick={() => open({ kind: "result", run: proof.run, path: proof.file })}>{W.goalDelivery.applied}{SEP}{proof.file}</button>;
+  return state && <span class="sub" data-testid="talk-delivery">{W.goalDelivery[state]}</span>;
+}
+
 function GoalPointer({ id }: { id: string }) {
   const { store } = useApp(), open = useOpen(), item = store.listed().find((row) => row.id === id) ?? store.get("item", id);
   return <button type="button" class="talk-to-goal one-line" data-testid="talk-to-goal" onClick={() => open({ kind: "item", id })}>{goalName(item)}</button>;

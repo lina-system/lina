@@ -176,7 +176,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     },
                     "outward": {"type": "array", "items": {"type": "string", "enum": ["push", "pull_request", "comment"]}, "description": "The outward steps the task allows; none when left out. It allows and approves nothing by itself: the rules of the run and the person's approval still decide each step. Not on a part handed to an agent"},
                     "kind": {"type": "string", "enum": ["code", "research", "operations", "other"], "description": "Use code for a branch checked by its forge, research for a sourced report, operations for a checked operational change, other for remaining work."},
-                    "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Repeat its purpose and specify the corrected condition and proof."},
+                    "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Drop pending work in this call. Repeat its purpose. For an owner's file correction cite their decision in this call, use a file condition checking the corrected content, and upload that file."},
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
@@ -357,7 +357,6 @@ async fn change(
         );
         revised.push(n);
     }
-    let takers = takers(tx, goal.id, &goal.agent, add).await?;
     if !args.add.is_empty() {
         tx.execute(events::LOCK, &[]).await?;
         let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
@@ -390,6 +389,17 @@ async fn change(
             .await?;
         cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
     }
+    // A turn can process several messages and call plan more than once. Never attribute an
+    // unrelated call (or an ambiguous set of decisions) to the turn's first message.
+    if let Some(&message) = cited.iter().flatten().next()
+        && cited.iter().flatten().all(|id| *id == message)
+    {
+        for task in &mut fresh {
+            task.needs.instruction = Some(message);
+        }
+    }
+    let add = fresh.as_slice();
+    let takers = takers(tx, goal.id, &goal.agent, add).await?;
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {

@@ -331,11 +331,33 @@ pub(crate) async fn outcome(
         uncertain |= !s.unknown.is_empty();
     }
     let results = goal_attempts::results(tx, goal, &turns, desk).await?;
-    Ok(Some(json!({
+    let (delivery, proof) = match attempts.last().and_then(|a| a["state"].as_str()) {
+        Some("failed" | "interrupted") => ("stopped", None),
+        Some("complete") => {
+            // A later goal wake can explicitly cite this message without reading it again.
+            // Keep the reader history separate from the turns eligible to prove the work.
+            let completed: Vec<Uuid> = tx
+                .query_one(
+                    "SELECT ARRAY(SELECT turn_id FROM talk.turns WHERE conversation_id=$1 AND state='complete')",
+                    &[&conversation],
+                )
+                .await?
+                .get(0);
+            goal_attempts::steering(tx, goal, message, &completed, desk).await?
+        }
+        Some("running") => ("delivered", None),
+        _ => ("queued", None),
+    };
+    let mut outcome = json!({
+        "delivery":delivery,
         "goal": goal,
         "attempts": attempts,
         "saved": {"added": added, "dropped": dropped, "decided": decided},
         "uncertain": uncertain,
         "results": results,
-    })))
+    });
+    if let Some(proof) = proof {
+        outcome["proof_ref"] = proof;
+    }
+    Ok(Some(outcome))
 }
