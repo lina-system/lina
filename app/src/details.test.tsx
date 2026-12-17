@@ -203,11 +203,11 @@ describe("item and goal details, runs, purpose and rename", () => {
     for (const id of ["finish-result", "finish-proven", "finish-not_proven"]) expect(open.queryByTestId(id)).toBeNull();
     open.unmount();
 
-    const task = (n: number, title: string, done_when: string) => ({ task: `k-20${n}`, n, title, done_when });
+    const task = (n: number, title: string, done_when: string) => ({ task: `k-20${n}`, n, title, done_when, pull_request: null });
     Object.assign(goal, { state: "done", line: "앨범 12개를 가족 폴더에 올림" });
     goal.goal.finish = {
       proven: [task(1, "앨범 목록 만들기", "앨범마다 날짜와 장수가 있음")], not_proven: [task(2, "날짜별로 나누기", "사진이 모두 날짜별 앨범에 있음")],
-      expected: goal.goal.expected, result: goal.line,
+      delegated: [], expected: goal.goal.expected, result: goal.line,
       decisions: [chosen, unshown].map(({ origin, sentence, data }, at) => ({ decision: at + 1, origin, sentence, data })),
     };
     const done = await openApp("#/goals/G7", { source: new SyntheticSource({ scene: source.scene }) });

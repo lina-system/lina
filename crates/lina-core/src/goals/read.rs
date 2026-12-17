@@ -93,22 +93,32 @@ macro_rules! item_select {
                             'reserved', trim_scale(reserved / 1000000)::text,
                             'left', trim_scale((budget - used - reserved) / 1000000)::text,
                             'results', results) FROM goals.goal_spend WHERE goal_id = g.goal_id),
-                        -- What the core proved and what the goal's agent accepted are kept apart (lina#109): a done
-                        -- task is in the list of the one run that finished it; a task its sub-goal ended has no such run.
+                        -- What the core proved, what the goal's agent accepted and what a linked goal finished are kept
+                        -- apart (lina#109, lina#55): a done task is in the list of the one run that finished it, or, with
+                        -- no such run, in `delegated` with the linked goal that ended it. A run's pull request is the one
+                        -- it submitted; a merge after the end is never read here, so it leaves the finish as it was.
                         -- The person's own end writes no line, so the line it keeps is a working one, not a result.
                         'finish', CASE WHEN g.state = 'done' THEN json_build_object(
                             'proven', coalesce((SELECT json_agg(json_build_object(
-                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
-                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
-                                AND EXISTS (
-                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')), '[]'),
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when,
+                                        'pull_request', r.pull_request) ORDER BY t.n)
+                                FROM goals.tasks t CROSS JOIN LATERAL (SELECT r.pull_request FROM goals.runs r
+                                    WHERE r.task_id = t.task_id AND r.state = 'proven' ORDER BY r.state_at DESC LIMIT 1) r
+                                WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)), '[]'),
                             'not_proven', coalesce((SELECT json_agg(json_build_object(
-                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
-                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
-                                AND EXISTS (
-                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'accepted')), '[]'),
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when,
+                                        'pull_request', r.pull_request) ORDER BY t.n)
+                                FROM goals.tasks t CROSS JOIN LATERAL (SELECT r.pull_request FROM goals.runs r
+                                    WHERE r.task_id = t.task_id AND r.state = 'accepted' ORDER BY r.state_at DESC LIMIT 1) r
+                                WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)), '[]'),
+                            'delegated', coalesce((SELECT json_agg(json_build_object(
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when,
+                                        'goal', l.goal_id) ORDER BY t.n)
+                                FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'done'
+                                WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)), '[]'),
                             'expected', g.expected,
                             'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
                             'decisions', coalesce((SELECT json_agg(json_build_object(
