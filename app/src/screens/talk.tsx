@@ -1033,6 +1033,12 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       readApplied.current = token; setChecked(message); setHistoryError(false); setLoaded(true);
       const nextFlight = historyFlight(result.data), ids = new Set(kept.flatMap((l) => (l.id === undefined ? [] : [l.id])));
       const drop = (list: readonly Sent[]) => { for (const t of list) boxNow.turns.splice(boxNow.turns.indexOf(t), 1); };
+      // A reset reply has no local stream. Its running opener now belongs to history.
+      const resumed = boxNow.turns.find((t) => t.state === "failed" && t.id === nextFlight.opening);
+      if (resumed) {
+        drop([resumed]);
+        setError((line) => line === (resumed.error ?? W.talkFailed) ? null : line);
+      }
       const dropped = nextFlight.streaming || nextFlight.queued ? [] : boxNow.turns.filter((t) => t.restored && t.id !== null && !ids.has(t.id));
       drop(dropped);
       // A message nobody answered that the history holds did reach the core: the history's entry is the message, with the reply it has.
