@@ -2,13 +2,12 @@ import type { ComponentChildren } from "preact";
 import type { ActivityLine, Run } from "../api/client";
 import { dateClock } from "../time";
 import { STEP_DONE_WORD, STEP_WORD } from "../words";
-import { A } from "./words";
+import { A, stepWord } from "./words";
 
 const only = <K extends ActivityLine["kind"]>(lines: readonly ActivityLine[], kind: K) =>
   lines.filter((line): line is Extract<ActivityLine, { kind: K }> => line.kind === kind);
 const latest = <T extends { seq: number }>(rows: readonly T[], key: (row: T) => string) =>
   [...new Map(rows.map((row) => [key(row), row] as const)).values()].sort((a, b) => a.seq - b.seq);
-const named = (words: Readonly<Record<string, string>>, name: string) => Object.hasOwn(words, name) ? words[name] : name;
 
 function Address({ address, label = address }: { address: string; label?: string }) {
   const url = URL.parse(address);
@@ -52,7 +51,7 @@ export function ActivityDetails({ lines, run }: { lines: readonly ActivityLine[]
   return (
     <div class="act">
       {words && <p class="act-words">{words.data.text}</p>}
-      {active.length > 0 && <ul class="act-list">{active.map(({ data }) => <Row key={data.id} main={named(STEP_WORD, data.name)} sub={data.intent} />)}</ul>}
+      {active.length > 0 && <ul class="act-list">{active.map(({ data }) => <Row key={data.id} main={stepWord(STEP_WORD, data.name)} sub={data.intent} />)}</ul>}
       <Proof end={only(lines, "end").at(-1)?.data} run={run} />
       {(files.length > 0 || test) && <Block title={A.changes}>
         {files.map(({ data }) => <Row key={data.path} main={<code>{data.path}</code>} side={A.fileDelta(data.added, data.removed)} />)}
@@ -76,7 +75,7 @@ export function ActivityDetails({ lines, run }: { lines: readonly ActivityLine[]
         <summary>{A.raw}</summary>
         <ol class="act-list">
           {lines.map((line) => {
-            if (line.kind === "step") return <Row key={line.seq} main={named(STEP_DONE_WORD, line.data.name)} sub={line.data.intent}
+            if (line.kind === "step") return <Row key={line.seq} main={stepWord(STEP_DONE_WORD, line.data.name)} sub={line.data.intent}
               side={line.data.failed ? A.failed : line.data.phase === "start" ? A.started : A.done} failed={line.data.failed === true} />;
             if (line.kind === "command") return <li key={line.seq} class="act-row"><code class="act-main">{line.data.command}</code>
               {line.data.tail.length > 0 && <pre class="act-tail">{line.data.tail.join("\n")}</pre>}</li>;

@@ -7,7 +7,7 @@ import { Store } from "../data/store";
 import { SyntheticSource } from "../data/synthetic-source";
 import { latestRun } from "../model/items";
 import { openApp, settle } from "../test/helpers";
-import { RUN_STATE_WORD, W } from "../words";
+import { RUN_STATE_WORD, STEP_DONE_WORD, STEP_WORD, W } from "../words";
 import { ActivityDetails } from "./Details";
 import { activityBatch, appendActivity } from "./lines";
 import { WorkerActivity } from "./WorkerActivity";
@@ -230,6 +230,16 @@ test("activity reads and stop use the app token, a fresh cursor request and the 
     expect(request.headers.get("X-Lina-Token")).toBe("fixture");
     expect(request.headers.has("If-None-Match")).toBe(false);
   }
+});
+
+test("the engine's tools read as the chat's steps, while they run and in the record", () => {
+  const { run } = scene();
+  const step = (seq: number, id: string, name: string, phase: "start" | "end"): ActivityLine =>
+    ({ seq, at, kind: "step", data: { id, name, phase, intent: null, failed: phase === "end" ? false : null } });
+  const view = render(<ActivityDetails run={run} lines={[step(1, "a", "read", "end"), step(2, "b", "bash", "start"), step(3, "c", "Inspect", "start")]} />);
+  const [now, record] = [...view.container.querySelectorAll(".act-list")].map((list) => [...list.querySelectorAll(".act-main")].map((row) => row.textContent));
+  expect(now).toEqual([STEP_WORD.running_a_command, "Inspect"]);
+  expect(record).toEqual([STEP_DONE_WORD.reading_a_file, STEP_DONE_WORD.running_a_command, "Inspect"]);
 });
 
 test("the last usage per model, sources and proof are visible with raw output folded and unsafe addresses inert", () => {
