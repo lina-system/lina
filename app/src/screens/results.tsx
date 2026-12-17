@@ -8,7 +8,7 @@ import { previewOf } from "../model/desk";
 import { href } from "../router";
 import { Box, Link, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
-import { REPORT_WORD, RUN_STATE_WORD, SEP, W } from "../words";
+import { REPORT_WORD, runWord, SEP, W } from "../words";
 import { DeskFileScreen } from "./desk-file";
 import { useAddress, type Content } from "./desk-media";
 import { GoalSourceLinks } from "./goal-sources";
@@ -78,7 +78,7 @@ export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) 
     results={JSON.stringify(tasks.flatMap(({ task }) => task.runs.map(({ run, state, artifacts }) => [run, state, artifacts])))} />;
   const groups = tasks.flatMap(({ title, task }) => task.runs
     .filter((run) => run.artifacts.length || runLink(run))
-    .map((run) => ({ run, label: [title, RUN_STATE_WORD[run.state]].filter(Boolean).join(SEP) })));
+    .map((run) => ({ run, label: [title, runWord(run)].filter(Boolean).join(SEP) })));
   return <>{sources}{groups.length > 0 && <Box title={W.results} testid="item-results">{groups.map(({ run, label }) => {
     if (groups.length === 1) return <RunRows key={run.run} run={run} />;
     const repeated = groups.some((other) => other.run !== run && other.label === label &&

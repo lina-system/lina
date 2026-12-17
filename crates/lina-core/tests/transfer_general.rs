@@ -1135,7 +1135,7 @@ async fn exercise(name: &str, mode: Case) {
             .execute(partial_call, &[&turn, &json!({"total_tokens":1})])
             .await
             .unwrap();
-        let mut partial = json!({"tokens":35,"cost":15,"at_least":true,"failed_calls":0,
+        let mut partial = json!({"tokens":35,"tokens_at_least":false,"cost":15,"at_least":true,"failed_calls":0,
             "missing_price":[],"missing_tokens":[],"missing_sessions":[]});
         assert_eq!(receipt(goal), partial);
         admin
@@ -1143,6 +1143,7 @@ async fn exercise(name: &str, mode: Case) {
             .await
             .unwrap();
         partial["cost"] = json!(16);
+        partial["tokens_at_least"] = json!(true);
         assert_eq!(receipt(goal), partial);
         let unmeasured = "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort,ended_at,usage)
             SELECT gen_random_uuid(),agent_id,conversation_id,'complete','test','medium',now(),$2

@@ -25,6 +25,8 @@ export const workState = (state: Item["state"]): WorkState => WORK_STATES[state]
 export const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
 
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
+  const held = item.kind === "task" && (item.state === "running" || item.state === "waiting") ? latestRun(item)?.mid_state : null;
+  if (held) return { state: held === "progress_stalled" ? "in_progress" : "waiting", reason: held };
   // A task's open to-do is in its detail and comes first; without one, a delivered run that nothing checked reads as
   // such whether the record calls the task running or, once no run is active, waiting.
   if (item.kind === "task" && (item.state === "running" || (item.state === "waiting" && item.detail.length === 0))) {
