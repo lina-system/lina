@@ -1571,6 +1571,21 @@ const drivers = {
       await page.setViewportSize({ width: 390, height: 844 });
       return "scroll kept at " + after;
     });
+    await step("the goal list's header ends with the menu icon, which pushes the root menu; back returns to the list", async () => {
+      await openApp(page, "#/threads");
+      const menu = page.locator(".navbar").getByRole("link", { name: "메뉴" });
+      const [bar, icon] = [await page.locator(".navbar").boundingBox(), await menu.boundingBox()];
+      check(icon.width >= 44 && icon.height >= 44, "the menu icon is " + icon.width + " by " + icon.height);
+      check(icon.x + icon.width / 2 > bar.x + bar.width / 2, "the menu icon is not at the header's right end");
+      check((await menu.innerText()).trim() === "", "the menu icon carries words");
+      await menu.click();
+      await page.waitForFunction(() => location.hash === "#/talk");
+      await page.getByTestId("sidebar").waitFor();
+      await page.goBack();
+      await page.waitForFunction(() => location.hash === "#/threads");
+      await page.getByTestId("goal-list").waitFor();
+      return "목표 → 메뉴 (#/talk) → back → 목표";
+    });
     await step("under reduced motion the screens swap at once", async () => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await openApp(page, "#/");
