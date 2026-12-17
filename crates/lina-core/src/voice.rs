@@ -1,6 +1,7 @@
 //! `lina-core voice check`: scores an agent's answers against its persona (docs/core/voice.md).
 
 pub(crate) mod checks;
+mod variety;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{self, Component, Path, PathBuf};
@@ -32,6 +33,7 @@ use crate::talk::{self, Admission, Target};
 use crate::wire::before;
 use crate::wire::lines::{self, Conversation};
 use checks::{Check, ConversationCheck};
+use variety::{Spread, Variety};
 
 const POOL_SIZE: usize = 2;
 const ANSWERS: usize = 8;
@@ -169,6 +171,7 @@ struct Set {
     rubric: Vec<String>,
     situations: Vec<SituationSpec>,
     long: Option<LongSpec>,
+    variety: Option<Variety>,
     answer_to_questions: Option<String>,
 }
 
@@ -306,6 +309,7 @@ enum Kind {
     Taste,
     Long,
     After,
+    Variety,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -638,6 +642,8 @@ struct Scores<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     long: Option<LongRecord>,
     situations: Vec<Situation<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    variety: Vec<Spread<'a>>,
 }
 
 pub async fn check(run: Run) -> Result<(), VoiceError> {
@@ -681,7 +687,13 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         turns: Vec::new(),
     };
     let scored = tokio::select! {
-        scored = score(&services, &engine, &owner, &persona, &set, &mut transcript) => scored,
+        scored = async {
+            let (situations, long) =
+                score(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
+            let spreads =
+                vary(&services, &engine, &owner, &persona, &set, &mut transcript).await?;
+            Ok::<_, VoiceError>((situations, long, spreads))
+        } => scored,
         lost = lock.lost() => return Err(lost.into()),
     };
     let agent = set.agent.id.0.as_str();
@@ -691,7 +703,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
             .expect("turns are plain strings and booleans");
         fs::write(run.output.join(format!("{agent}.turns.json")), json + "\n")?;
     }
-    let (situations, long) = scored?;
+    let (situations, long, variety) = scored?;
     let fresh: Vec<&Scored> = situations.iter().filter_map(|s| s.fresh.as_ref()).collect();
     let after: Vec<&Scored> = situations
         .iter()
@@ -714,6 +726,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         total,
         long,
         situations,
+        variety,
     })
     .expect("scores are numbers and plain strings");
     fs::create_dir_all(&run.output)?;
@@ -1038,6 +1051,60 @@ async fn score<'a>(
     let record = result?;
     retired?;
     Ok((situations, Some(record)))
+}
+
+/// Asks each group's prompts `runs` times in each of its states, every time on a new agent.
+async fn vary<'a>(
+    services: &Services,
+    engine: &Engine,
+    owner: &Client,
+    persona: &str,
+    set: &'a Set,
+    transcript: &mut Transcript,
+) -> Result<Vec<Spread<'a>>, VoiceError> {
+    let Some(variety) = &set.variety else {
+        return Ok(Vec::new());
+    };
+    let tag = &Uuid::new_v4().simple().to_string()[..8];
+    let compare = Compare {
+        model: &services.model,
+        set,
+        session: format!("voice-{tag}-read"),
+    };
+    let line = set.answer_to_questions.as_deref();
+    let mut spreads = Vec::new();
+    for group in &variety.groups {
+        for state in &group.states {
+            let held = format!("{}\n\n{}", persona.trim_end(), state.text);
+            let label = format!("{}-{}", group.id.0, state.id.0);
+            let (mut replies, mut feelings) = (Vec::new(), Vec::new());
+            for run in 1..=variety.runs {
+                for (at, prompt) in group.prompts.iter().enumerate() {
+                    let id = AgentId::new(format!("voice-{tag}-{label}-{at}-{run}"));
+                    let context = Context::all(&[]);
+                    make_agent(
+                        &services.store,
+                        owner,
+                        &id,
+                        &set.agent,
+                        &held,
+                        None,
+                        &context,
+                    )
+                    .await?;
+                    let said = ask(services, engine, &id, prompt, line).await;
+                    retire_agent(owner, &id).await?;
+                    transcript.note(Some(&label), Kind::Variety, Some(run), &said);
+                    if let Ok(said) = said {
+                        feelings.extend(variety::read(&compare, &said.messages).await);
+                        replies.push(said.messages);
+                    }
+                }
+            }
+            spreads.push(Spread::of(group, state, variety.runs, &replies, &feelings));
+        }
+    }
+    Ok(spreads)
 }
 
 async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Option<Scored> {

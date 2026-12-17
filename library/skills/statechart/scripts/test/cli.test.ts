@@ -373,7 +373,7 @@ test(
     const { java, pidFile } = sleepyJava(fakes);
     const child = startCommand(path.join(corpus, "DieHard"), parent, { java, tmpdir });
     const exited = once(child, "exit");
-    while (!fs.existsSync(pidFile)) await sleep(20);
+    while (!fs.existsSync(pidFile) || !read(pidFile)) await sleep(20);
     child.kill("SIGKILL");
     await exited;
     await assertGone(Number(read(pidFile)));
@@ -447,7 +447,7 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
         return {
           dir: path.join(corpus, "DieHard"),
           ...fake,
-          reached: () => fs.existsSync(fake.pidFile),
+          reached: () => fs.existsSync(fake.pidFile) && !!read(fake.pidFile),
         };
       });
       await assertGone(Number(read(pidFile)));
@@ -484,7 +484,15 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
       signalWhile(signal, () => ({
         dir: gridCase(150),
         reached: (parent) => {
-          for (const f of fs.readdirSync(parent, { recursive: true, encoding: "utf8" }))
+          let files: string[];
+          try {
+            files = fs.readdirSync(parent, { recursive: true, encoding: "utf8" });
+          } catch (error) {
+            // The command moves its draft folder away after it wrote the last file.
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+            throw error;
+          }
+          for (const f of files)
             if (
               path.basename(f) === "chart.mmd" &&
               fs.statSync(path.join(parent, f), { throwIfNoEntry: false })?.size
