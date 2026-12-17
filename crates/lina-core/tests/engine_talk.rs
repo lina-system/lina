@@ -88,6 +88,8 @@ mod mixed_input;
 mod model_uses;
 #[path = "talk/nightly.rs"]
 mod nightly;
+#[path = "talk/numbered.rs"]
+mod numbered;
 #[path = "talk/others.rs"]
 mod others;
 #[path = "talk/pages.rs"]

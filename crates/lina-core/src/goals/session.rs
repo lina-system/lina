@@ -685,7 +685,11 @@ async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Va
         } else {
             todos.iter().map(|(_, l)| format!("- {l}")).collect()
         };
-        section(&mut words, "Your open to-dos:", open);
+        section(
+            &mut words,
+            "Your open to-dos (when you number them for the person, start each line with the title as it is here):",
+            open,
+        );
     }
     section_bullets(&mut words, "The person answered:", &texts(&answered));
     Ok(Some((
