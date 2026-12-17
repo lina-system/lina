@@ -12,8 +12,10 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 
 - A direct link opens the folders that contain the file. Closing the preview leaves those folders open.
 - Search finds file names, file contents and Brain pages. Each result includes its repository and path.
-- A file shows its draft or final status, related work, runs and citing Brain pages. It links to tools that can read it and checks access again when opening a tool.
-- Selecting a result from a goal or linked to-do opens that run's file. The original file links back to the same work.
+- The file list: a head of sort words with no fill, then one row per file with its name, who changed it (a face and the name), the date, the size and the kind; a Desk 660 px wide or less folds each row into two lines.
+- A file shows its folders above its name and, after its size and kind, `초안` or `최종본`. Under `연결` it lists its related work, runs and citing Brain pages, one row each. It links to tools that can read it and checks access again when opening a tool.
+- A file with a history shows every version as a button, oldest first, the newest reading `vN 현재`, and a line naming the one shown (its number, who saved it, when). An earlier version opens a compare with the newest: a count of lines added and removed, then the lines with `+` or `-`. The actions under it are `vN 복원` (it restores as a new version) and `비교 닫기`, and a download for each of the two versions; with no compare open they are `편집` or `새 버전 올리기`, `최종 승인` on a draft, and `vN 받기`.
+- Selecting a result from a goal or linked to-do opens that run's file. Its `데스크에서 열기` button opens the Desk file, which links back to the same work.
 - A file with no preview shows its name, size and reason. Retry requests the file again when its address is missing or the read fails.
 - When the download service reports an expired address, Retry requests a new one. A refused address or an unexplained 403 stops the download without requesting another address. A refused app token returns the user to sign-in.
 
@@ -23,6 +25,7 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 - `folders` reveals a nested text file.
 - `retry` reads a large file again.
 - `context` finds a contract and follows its links to a Brain page, a goal and a linked to-do.
+- `versions` lists a file's versions and compares an earlier one.
 
 ## How to get to it (user POV)
 
@@ -39,10 +42,12 @@ Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 - **Retry.** Open `media` and select `session.wav`. Retry and check that the missing address message returns.
 - **Context.** Search for `Backup schedule` to find `brain/client.md`. Search for `contract.pdf` and distinguish `home` from `inbox`. Open `inbox/G3/contract.pdf`, check its final mark and follow the link to the citing page. From the file, visit the goal and the linked to-do in turn. In each detail, select the second result and follow its original file link back to the inbox PDF.
 
+- **Versions.** Open `#/desk/studio/notes/mix/take-1.txt` with `&desk=versions` (the synthetic Desk then keeps a history for `take-1.txt` and `plan.md`). Check the buttons `v1`, `v2`, `v3 현재`. Choose `v1`: the compare reads `v1 → v3 · 추가 2줄 · 삭제 2줄` and `v1 복원` shows. `비교 닫기` takes the compare away.
+
 ## Gotchas
 
 The synthetic audio file has a size but no address. Use a playable file to check the waveform.
 
 ## Not goals
 
-This drive does not edit files, restore versions or change access. The file view tests cover a tool losing read access after its link appears.
+This drive does not edit files, restore a version or change access. The file view tests cover a tool losing read access after its link appears.

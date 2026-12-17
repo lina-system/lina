@@ -27,6 +27,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       settings: settings && SETTINGS_SCRIPTS.includes(settings) ? (settings as SettingsScript) : null,
       reports: params.get("reports") === "demo",
       cards: params.get("cards") === "demo",
+      deskVersions: params.get("desk") === "versions",
       chats: params.get("chats") === "demo",
       attached: params.get("attached") === "demo",
       layout: params.get("chat") === "layout" || params.get("chat") === "long",

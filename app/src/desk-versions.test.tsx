@@ -1,7 +1,8 @@
 import { fireEvent, render, waitFor } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { HttpSource } from "./data/http-source";
-import { VersionPanel } from "./screens/desk-versions";
+import { SyntheticSource } from "./data/synthetic-source";
+import { diffRows, fileState, VersionPanel } from "./screens/desk-versions";
 
 const address = { repo: "inbox", path: "song & draft.md" };
 const etag = `"${"a".repeat(40)}"`, next = `"${"b".repeat(40)}"`;
@@ -36,7 +37,8 @@ test("a stale edit keeps the draft and uses the version actually compared on exp
 test("create cannot replace an existing file and a revoked write leaves the chosen upload intact", async () => {
   const writes: RequestInit[] = [], changed = vi.fn();
   const source = new HttpSource("web", { fetch: async (_, init) => {
-    if (init) writes.push(init);
+    if (init?.method !== "PUT") return new Response(null, { status: 403 });
+    writes.push(init);
     return new Response(null, { status: writes.length === 1 ? 412 : 403 });
   } });
   const upload = new File([new Uint8Array([0, 255, 1])], "track.bin");
@@ -67,12 +69,12 @@ test("history compares an older agent version with the newest edit and restores 
     return saved();
   } });
   const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={changed} />);
-  fireEvent.click(view.getByRole("button", button("버전 기록")));
-  await view.findByText(/에이전트 · Writer/);
-  expect(view.getByText(/사람 · Editor/)).toBeTruthy();
-  fireEvent.click(view.getByRole("button", button("최신과 비교")));
+  expect((await view.findByTestId("version-line")).textContent).toMatch(/^v2 · 사람 · Editor · /);
+  expect(view.getAllByRole("button").filter((b) => b.hasAttribute("aria-pressed")).map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["v1", "false"], ["v2 현재", "true"]]);
+  fireEvent.click(view.getByRole("button", button("v1")));
   await view.findByText("old to new");
-  fireEvent.click(view.getByRole("button", button("새 버전으로 복원")));
+  expect(view.getByTestId("version-line").textContent).toMatch(/^v1 · 에이전트 · Writer · /);
+  fireEvent.click(view.getByRole("button", button("v1 복원")));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
   expect(JSON.parse(String(requests[0].body))).toEqual({ ...address, commit: "old" });
   expect(new Headers(requests[0].headers).get("If-Match")).toBe(etag);
@@ -85,24 +87,56 @@ test("only an approved lookup for this file can turn its draft mark into final",
   const lookup = { ...address, runs: ["run"], goals: ["goal"], tasks: ["task"], artifacts: [artifact] };
   const final = { ...lookup, artifacts: [{ ...artifact, kind: "final" } as const] };
   const source = new HttpSource("web", { fetch: async (url, init) => {
+    if (new URL(String(url), location.href).pathname.endsWith("/history")) return Response.json({ versions: [] });
     expect(String(url)).toMatch(/\/desk\/accept$/);
     expect(JSON.parse(String(init?.body))).toEqual(address);
     return allowed ? Response.json(final) : new Response(null, { status: 403 });
   } });
   const props = { ...address, file, etag, source, api: source.deskVersions, onChanged: changed };
   const view = render(<VersionPanel {...props} lookup={{ ...lookup, repo: "other" }} />);
-  expect(view.queryByText("초안")).toBeNull();
+  expect(view.queryByRole("button", button("최종 승인"))).toBeNull();
+  expect([{ ...lookup, repo: "other" }, lookup, final].map((each) => fileState(each, address.repo, address.path))).toEqual([null, "draft", "final"]);
   view.rerender(<VersionPanel {...props} lookup={lookup} />);
   fireEvent.click(view.getByRole("button", button("최종 승인")));
   await view.findByRole("alert");
   expect(changed).not.toHaveBeenCalled();
-  expect(view.getByText("초안")).toBeTruthy();
+  expect(view.getByRole("button", button("최종 승인"))).toBeTruthy();
   allowed = true;
   fireEvent.click(view.getByRole("button", button("최종 승인")));
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
   view.rerender(<VersionPanel {...props} lookup={final} />);
-  expect(view.getByText("최종본")).toBeTruthy();
   expect(view.queryByRole("button", button("최종 승인"))).toBeNull();
+});
+
+test("a compare counts the lines added and removed and lists them with their signs", async () => {
+  const diff = ["--- a", "+++ b", "@@ -1,2 +1,3 @@", " first", "-second", "+2nd", "\\ No newline at end of file", "@@ -9,1 +10,2 @@", " tail", "+third", ""].join("\n");
+  expect(diffRows(diff).map((row) => row.sign + row.text)).toEqual(["first", "-second", "+2nd", "gap", "tail", "+third"]);
+  expect(diffRows("not a diff")).toEqual([{ sign: "", text: "not a diff" }]);
+  const source = new HttpSource("web", { fetch: async (url) => new URL(String(url), location.href).pathname.endsWith("/history")
+    ? Response.json({ versions: [{ commit: "new", at: 120, author: { kind: "person", name: "Editor" } }, { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } }] })
+    : Response.json({ diff }) });
+  const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={vi.fn()} />);
+  fireEvent.click(await view.findByRole("button", button("v1")));
+  expect((await view.findByTestId("version-diff-sum")).textContent).toBe("v1 → v2 · 추가 2줄 · 삭제 1줄");
+  expect([...view.getByTestId("version-diff").children].map((row) => [row.getAttribute("data-sign"), row.textContent])).toEqual([[null, "first"], ["-", "-second"], ["+", "+2nd"], ["gap", "⋯"], [null, "tail"], ["+", "+third"]]);
+  fireEvent.click(view.getByRole("button", button("비교 닫기")));
+  expect(view.queryByTestId("version-diff")).toBeNull();
+});
+
+test("the synthetic Desk keeps a history that a compare reads and a restore adds to", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, take = { repo: "studio", path: "notes/mix/take-1.txt" };
+  const versions = async () => { const result = await api.history(take); if (result.kind !== "data") throw new Error("Missing history"); return result.data.versions; };
+  const [newest, , oldest] = await versions();
+  const opened = await source.deskFile(take.repo, take.path);
+  expect(opened.ok && opened.etag).toBe(newest.commit);
+  const diff = await api.diff(take, oldest.commit, newest.commit);
+  expect(diff.kind === "data" && diffRows(diff.data.diff).map((row) => row.sign + row.text)).toEqual(["take 1", "-vocal -2 dB", "-bass flat", "+vocal -3 dB", "+drums +1 dB"]);
+  expect(await api.restore({ ...take, commit: oldest.commit }, oldest.commit)).toMatchObject({ ok: false, status: 412 });
+  expect(await api.restore({ ...take, commit: oldest.commit }, newest.commit)).toMatchObject({ ok: true });
+  expect(await versions()).toHaveLength(4);
+  const restored = await source.deskFile(take.repo, take.path);
+  expect(restored.ok && restored.kind === "bytes" && await restored.blob.text()).toBe("take 1\nvocal -2 dB\nbass flat\n");
+  expect((await new SyntheticSource().deskFile(take.repo, take.path)).ok).toBe(true);
 });
 
 test("only signed headers reach large storage and both commit requests use the same precondition", async () => {
@@ -159,10 +193,8 @@ test("an earlier revision downloads its own bytes under a name that carries its 
   try {
     const source = historySource((commit) => new Response(commit === "old" ? "first line" : "latest"), requests);
     const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={vi.fn()} />);
-    fireEvent.click(view.getByRole("button", button("버전 기록")));
-    await view.findByText(/에이전트 · Writer/);
-    fireEvent.click(view.getByRole("button", button("최신과 비교")));
-    fireEvent.click(await view.findByRole("button", button("이 버전 받기")));
+    fireEvent.click(await view.findByRole("button", button("v1")));
+    fireEvent.click(await view.findByRole("button", button("v1 받기")));
     await waitFor(() => expect(names).toEqual(["song & draft-v1.md"]));
     const [blob] = created.mock.calls[0];
     expect("text" in blob && await blob.text()).toBe("first line");
@@ -180,10 +212,8 @@ test("a revision the server refuses is not saved and the reader sees the failure
   try {
     const source = historySource(() => new Response(null, { status: 403 }), []);
     const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={vi.fn()} />);
-    fireEvent.click(view.getByRole("button", button("버전 기록")));
-    await view.findByText(/에이전트 · Writer/);
-    fireEvent.click(view.getByRole("button", button("최신과 비교")));
-    fireEvent.click(await view.findByRole("button", button("이 버전 받기")));
+    fireEvent.click(await view.findByRole("button", button("v1")));
+    fireEvent.click(await view.findByRole("button", button("v1 받기")));
     expect((await view.findByRole("alert")).textContent).toBe("읽기 실패");
     expect(names).toEqual([]);
   } finally {

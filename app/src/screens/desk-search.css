@@ -10,7 +10,7 @@
 .desk-search-hit:hover, .desk-search-hit:active { background: var(--hover); }
 .desk-search-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .desk-search-path { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-.desk-search-brain { flex: none; padding: 0 6px; border-radius: var(--r-row); background: var(--fill); color: var(--label-2); font-size: var(--text-small); font-weight: 600; }
+.desk-search-brain { flex: none; color: var(--label-2); font-size: var(--text-small); }
 .desk-search-excerpt { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; min-width: 0; color: var(--label-2); font-size: var(--text-small); }
 .desk-search-excerpt > :only-child { grid-column: 1 / -1; }
 .desk-search-line { min-width: 2ch; font-variant-numeric: tabular-nums; text-align: right; }

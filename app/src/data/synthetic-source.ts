@@ -1,6 +1,6 @@
 import { NOTEBOOK } from "../fixtures/notebook";
 import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
-import type { Lookup } from "./desk-versions";
+import type { Lookup, VersionSource } from "./desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
@@ -13,6 +13,7 @@ import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocke
 import type { AccessCan } from "../views/access-model";
 import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
 import { SyntheticAccess } from "./synthetic-access";
+import { SyntheticVersions } from "./synthetic-desk-versions";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "./synthetic-views";
 import { layoutMessages, layoutRows, longMessages } from "../fixtures/chat-layout";
 import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, settingsView, validate, writeRevision } from "./synthetic-settings";
@@ -151,6 +152,12 @@ const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>
   "studio/readme.md": ["text/markdown", "녹음 파일과 메모.\n"],
   "inbox/G1/changes.md": ["text/markdown", "# 변경 목록\n\n- 검색 속도 개선\n- 결제 오류 문구\n"],
   "inbox/quote.pdf": ["application/pdf", syntheticPdf("Studio quote: 2 days, mix included")],
+};
+
+/** With `desk=versions`, these files carry a history: their earlier texts, oldest first, under the text above. */
+const DESK_VERSIONS: Readonly<Record<string, readonly string[]>> = {
+  "studio/notes/mix/take-1.txt": ["take 1\nvocal -2 dB\nbass flat\n", "take 1\nvocal -3 dB\nbass flat\n", DESK_TEXTS["studio/notes/mix/take-1.txt"][1]],
+  "studio/notes/plan.md": ["# 녹음 계획\n\n- 드럼 먼저\n", DESK_TEXTS["studio/notes/plan.md"][1]],
 };
 
 const reportsOf = (scene: Scene) => syntheticReports(scene.now, scene.agents.agents.map((a) => a.id), { item: "k-101" });
@@ -306,6 +313,8 @@ export class SyntheticSource implements Source {
   private readonly connections = new Set<Connection>();
   private readonly talkRefusal: TalkRefusal | null;
   private talkLoses: "lost" | "arrived" | null;
+  readonly deskVersions?: VersionSource;
+  private readonly versionDemo?: SyntheticVersions;
   private readonly reportsDemo: boolean;
   private readonly todoCards: boolean;
   private readonly cardsDemo: boolean;
@@ -327,7 +336,8 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean } = {}) {
+    if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
     this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
     this.longDemo = options.long ?? false;
@@ -396,8 +406,8 @@ export class SyntheticSource implements Source {
     if (key === "studio/media/session.wav" || VIEW_FILES.has(key)) return { ok: true, kind: "large", size: 734003200, url: null };
     const found = DESK_TEXTS[key];
     if (!found) return { ok: false, status: 404 };
-    const blob = new Blob([found[1]], { type: found[0] });
-    return { ok: true, kind: "bytes", size: blob.size, blob };
+    const head = this.versionDemo?.head(repo, path), blob = new Blob([head?.text ?? found[1]], { type: found[0] });
+    return { ok: true, kind: "bytes", size: blob.size, blob, ...(head ? { etag: head.commit } : {}) };
   }
 
   async searchWork(query: string, _signal?: AbortSignal): Promise<WriteResult<WorkSearch>> {

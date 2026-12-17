@@ -4,13 +4,15 @@ import { docBlocks, type DocRules } from "../markdown";
 import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
-import { FILE_WORDS, SEP, W } from "../words";
+import { href, linkClick } from "../router";
+import { FILE_VERSION_WORD, FILE_WORDS, SEP, W } from "../words";
 import { AudioPreview, download, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions } from "./desk-versions";
+import { DeskVersions, fileState } from "./desk-versions";
 import { Header } from "./details";
-import { FileContext, ResultSource } from "./file-context";
+import { FileContext, useResultSource } from "./file-context";
+import { GoalSourceLinks } from "./goal-sources";
 import { useFileLookup } from "./use-file-lookup";
 import "./desk.css";
 
@@ -27,7 +29,7 @@ export function DeskFileScreen(props: FileProps) {
 
 function FileView({ repo, run, path, read, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
-  const lookup = useFileLookup(repo, path, file);
+  const lookup = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
   useEffect(() => {
     let live = true;
@@ -38,35 +40,39 @@ function FileView({ repo, run, path, read, reload, notice }: FileProps & { reloa
     });
     return () => { live = false; };
   }, [store]);
-  const name = path.slice(path.lastIndexOf("/") + 1);
+  const cut = path.lastIndexOf("/"), name = path.slice(cut + 1), state = repo ? fileState(data, repo, path) : null;
   const content = file?.ok && (file.kind === "bytes" ? file.blob : file.url);
   return (
     <article class="detail desk-file" data-testid="screen-file">
-      <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null}>
-        {repo && content && <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} /></RetryPreview.Provider>}
-      </Header>
+      <Header title={name}
+        above={repo ? <p class="file-path" data-testid="file-path">{[repo, ...path.slice(0, Math.max(cut, 0)).split("/").filter(Boolean)].join(" › ")}</p> : null}
+        line={file?.ok ? <>{[sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP)}{state ? <>{SEP}<span class="file-state" data-state={state} data-testid="file-state">{FILE_VERSION_WORD[state]}</span></> : null}</> : null} />
       {notice && <p role="alert">{notice}</p>}
-      {repo && file?.ok && <DeskVersions repo={repo} path={path} file={file} lookup={data} onChanged={reload} />}
-      {data && file?.ok && <FileContext lookup={data} marked={Boolean(file.etag && store.source.deskVersions)} />}
+      {repo && file?.ok && <DeskVersions repo={repo} path={path} file={file} lookup={data} onChanged={reload}
+        download={content ? (label) => <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} label={label} /></RetryPreview.Provider> : undefined} />}
+      {data && file?.ok && <FileContext lookup={data} />}
       {lookup?.kind === "failed" && !lookup.denied && <p class="sub" role="status">{W.readFailed(W.cards)}</p>}
-      {run && file?.ok && <ResultSource run={run} path={path} />}
+      {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
       <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} /></RetryPreview.Provider></div>
+      {origin && file?.ok && <footer class="file-actions file-foot">
+        <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
+      </footer>}
     </article>
   );
 }
 
-function FileDownload({ content, name }: { content: Content; name: string }) {
+function FileDownload({ content, name, label }: { content: Content; name: string; label: string }) {
   const url = useAddress(content);
   if (!url) return null;
   if (typeof content === "string") {
     const address = URL.parse(url, location.href);
     if (!address || !/^https?:$/.test(address.protocol)) return null;
-    if (address.origin !== location.origin) return <ExternalDownload url={url} name={name} />;
+    if (address.origin !== location.origin) return <ExternalDownload url={url} name={name} label={label} />;
   }
-  return <a class="desk-download" href={url} download={name} target="_blank" rel="noreferrer">{FILE_WORDS.download}</a>;
+  return <a class="desk-download" href={url} download={name} target="_blank" rel="noreferrer">{label}</a>;
 }
 
-function ExternalDownload({ url, name }: { url: string; name: string }) {
+function ExternalDownload({ url, name, label }: { url: string; name: string; label: string }) {
   const [state, setState] = useState<"idle" | "loading" | ReturnType<typeof readFailure>>("idle");
   useEffect(() => {
     if (state !== "loading") return;
@@ -86,7 +92,7 @@ function ExternalDownload({ url, name }: { url: string; name: string }) {
     return () => controller.abort();
   }, [state, url, name]);
   return state === "idle"
-    ? <button type="button" class="desk-download" onClick={() => setState("loading")}>{FILE_WORDS.download}</button>
+    ? <button type="button" class="desk-download" onClick={() => setState("loading")}>{label}</button>
     : <PreviewStatus state={state} />;
 }
 

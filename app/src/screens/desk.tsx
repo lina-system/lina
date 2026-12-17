@@ -5,8 +5,8 @@ import { areaKey, deskAncestors, deskNodes, folderKey, kindLabel, repoKey, sizeL
 import { href, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../time";
 import { ReferenceCard } from "../ui/canon/item-actions";
-import { FileIcon, FolderIcon } from "../ui/icons";
-import { useApp } from "../ui/parts";
+import { FolderIcon } from "../ui/icons";
+import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_WORDS, SEP, VIEW_WORD, W } from "../words";
 import { DeskSearch } from "./desk-search";
@@ -86,12 +86,17 @@ const Folder = ({ name, depth, open, empty, onToggle, children }: { name: string
   <li><button type="button" class="desk-row" style={{ "--depth": depth }} aria-expanded={open} onClick={onToggle}><FolderIcon /><span class="desk-name">{name}</span></button>{open ? <ul>{empty ? <li><p class="empty">{W.empty}</p></li> : children}</ul> : null}</li>
 );
 
+function Author({ by }: { by: NonNullable<Extract<DeskNode, { kind: "file" }>["entry"]["changed_by"]> }) {
+  const agent = useApp().model.agents.find((a) => by.kind === "agent" && a.name === by.name);
+  return <span class="desk-author">{by.kind === "person" ? <PersonMark /> : agent ? <AgentMark id={agent.id} /> : null}<span class="one-line">{by.name}</span></span>;
+}
+
 function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { kind: "file" }>; depth: number }) {
   const { selected } = useApp(), to = href({ name: "file", repo, path: node.path });
   const { changed_at, changed_by, size } = node.entry;
   return <li><a href={to} class="desk-row desk-entry" style={{ "--depth": depth }} aria-label={node.name} aria-current={selected === to ? "page" : undefined} onClick={linkClick}>
-    <span class="desk-name"><FileIcon />{node.name}</span>
-    <span>{changed_by?.name}</span>
+    <span class="desk-name">{node.name}</span>
+    <span>{changed_by ? <Author by={changed_by} /> : null}</span>
     <time dateTime={new Date(changed_at * 1000).toISOString()}>{dateClock(changed_at)}</time>
     <span>{size != null && sizeLabel(size)}</span>
     <span>{kindLabel(node.name)}</span>

@@ -30,6 +30,7 @@ test("the file screen reads the mark once on open and once after approval", asyn
   });
   const reads: string[] = [];
   const http = new HttpSource("web", { fetch: async (url) => {
+    if (String(url).startsWith("/api/lina/desk/history?")) return Response.json({ versions: [{ commit: "saved-draft", at: 60, author: { kind: "agent", name: "Writer" } }] });
     if (String(url) === "/api/lina/desk/accept") kind = "final";
     else reads.push(String(url));
     return Response.json(lookup());
@@ -108,10 +109,9 @@ test("saving and restoring on a Desk link each refresh the file and its mark onc
   await app.findByText(edited);
   expect(files).toHaveBeenCalledTimes(2);
   const second = tag();
-  await click("버전 기록");
-  await click("최신과 비교");
+  await click("v1");
   await app.findByText("Compared lines");
-  await click("새 버전으로 복원");
+  await click("v1 복원");
   await waitFor(() => expect(lookups).toHaveBeenCalledTimes(3));
   await app.findByText(original);
   expect(files).toHaveBeenCalledTimes(3);
@@ -135,7 +135,7 @@ test("a stale restore shows the latest file with a warning until the reader rest
   const files = vi.spyOn(source, "deskFile"), lookups = vi.spyOn(source, "deskLookup");
   const app = await openApp("#/desk/inbox/G1/changes.md", { source });
   const restore = async () => {
-    for (const name of ["버전 기록", "최신과 비교", "새 버전으로 복원"]) fireEvent.click(await app.findByRole("button", { name }));
+    for (const name of ["v1", "v1 복원"]) fireEvent.click(await app.findByRole("button", { name }));
   };
   await app.findByText("Initial verse");
   await restore();

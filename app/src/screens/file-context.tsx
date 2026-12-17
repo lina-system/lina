@@ -1,9 +1,11 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { conversationItems } from "../api/client";
 import type { Address, Lookup } from "../data/desk-versions";
 import { WORK_ONLY } from "../mode";
 import { todoTitle } from "../model/todos";
 import { href, linkClick, navigate } from "../router";
+import { ActivityIcon, DocsIcon, DoneIcon, FileIcon, SlidersIcon, TargetIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
 import { hiddenSources, sourceFiles, type ViewRead } from "../views/view-model";
 import { useViews } from "../views/view-route";
@@ -11,7 +13,10 @@ import { FILE_VERSION_WORD, FILE_WORDS as F, SEP, VIEW_WORD, W } from "../words"
 import { GoalSourceLinks } from "./goal-sources";
 import "./file-context.css";
 
-export function FileContext({ lookup, marked }: { lookup: Lookup; marked: boolean }) {
+const Row = ({ icon, label, children }: { icon: ComponentChildren; label: string; children: ComponentChildren }) =>
+  <div class="file-link">{icon}<span class="file-link-text">{children}<small>{label}</small></span></div>;
+
+export function FileContext({ lookup }: { lookup: Lookup }) {
   const { store } = useApp(), views = useViews();
   useEffect(() => {
     const ids = [...lookup.goals, ...lookup.tasks].filter((id) => !store.item(id));
@@ -22,19 +27,20 @@ export function FileContext({ lookup, marked }: { lookup: Lookup; marked: boolea
   const brain = store.get("desk")?.brain?.repo;
   const mixed = artifacts.some((a) => a.kind !== artifacts[0].kind);
   return (
-    <div class="file-context" data-testid="file-context">
+    <section class="file-context" data-testid="file-context">
+      <h2 class="file-context-head">{F.links}</h2>
       {lookup.goals.map((id) => <GoalLinks key={id} id={id} lookup={lookup} />)}
       {artifacts.map((a) => {
         const task = store.item(a.task), run = task?.kind === "task" && task.task.runs.find((r) => r.run === a.run);
         const name = path.slice(a.goal.length + 1);
         if (a.repo !== repo || a.path !== path || !path.startsWith(`${a.goal}/`)) return null;
-        return <div key={a.run} class="file-link"><span>{marked && !mixed ? W.runs : FILE_VERSION_WORD[a.kind]}</span>
+        return <Row key={a.run} icon={<FileIcon />} label={mixed ? FILE_VERSION_WORD[a.kind] : W.runs}>
           <a href={href({ name: "result", run: a.run, path: name })} onClick={linkClick}>{[task?.title, run ? F.run(run.attempt) : name].filter(Boolean).join(SEP)}</a>
-        </div>;
+        </Row>;
       })}
       {brain && brain !== repo ? <Citations repo={repo} path={path} brain={brain} /> : null}
       {views?.map(({ id }) => <UsingView key={id} id={id} repo={repo} path={path} />)}
-    </div>
+    </section>
   );
 }
 
@@ -61,14 +67,14 @@ function UsingView({ id, repo, path }: Address & { id: string }) {
   }, [store, id, repo, path]);
   if (!title) return null;
   const route = { name: "view", id } as const;
-  return <div class="file-link"><span>{VIEW_WORD.view}</span><a href={href(route)} onClick={async (event) => {
+  return <Row icon={<SlidersIcon />} label={VIEW_WORD.view}><a href={href(route)} onClick={async (event) => {
     event.preventDefault();
     const link = event.currentTarget;
     const current = await read();
     if (!link.isConnected || store.denied) return;
     if (current) navigate(route);
     else setTitle("");
-  }}>{title}</a></div>;
+  }}>{title}</a></Row>;
 }
 
 function GoalLinks({ id, lookup }: { id: string; lookup: Lookup }) {
@@ -81,11 +87,11 @@ function GoalLinks({ id, lookup }: { id: string; lookup: Lookup }) {
   const todos = (rows ?? store.listed()).filter((row) => row.kind === "todo" && row.goal_id === id && (!row.task_id || tasks.includes(row.task_id)));
   return <>
     <GoalSourceLinks goal={id} lookup={lookup} />
-    {goal ? <div class="file-link"><span>{W.goals}</span><a href={href({ name: "goal", id })} onClick={linkClick}>{goal.title}</a></div> : null}
-    {todos.map((todo) => <div key={todo.id} class="file-link"><span>{W.todo}</span><a href={href({ name: "item", id: todo.id })} onClick={linkClick}>{todoTitle(todo, goal?.title)}</a></div>)}
+    {goal ? <Row icon={<TargetIcon />} label={W.goals}><a href={href({ name: "goal", id })} onClick={linkClick}>{goal.title}</a></Row> : null}
+    {todos.map((todo) => <Row key={todo.id} icon={<DoneIcon />} label={W.todo}><a href={href({ name: "item", id: todo.id })} onClick={linkClick}>{todoTitle(todo, goal?.title)}</a></Row>)}
     {tasks.map((task) => {
       const item = store.item(task);
-      return item ? <div key={task} class="file-link"><span>{W.cards}</span><a href={href({ name: "item", id: task })} onClick={linkClick}>{item.title}</a></div> : null;
+      return item ? <Row key={task} icon={<ActivityIcon />} label={W.cards}><a href={href({ name: "item", id: task })} onClick={linkClick}>{item.title}</a></Row> : null;
     })}
   </>;
 }
@@ -123,15 +129,16 @@ function Citations({ repo, path, brain }: Address & { brain: string }) {
     return () => abort.abort();
   }, [store, reference, brain]);
   if (!pages) return <p class="sub" role="status">{W.readFailed(F.brain)}</p>;
-  return <>{pages.map((page) => <div key={page} class="file-link"><span>{F.brain}</span><a href={href({ name: "file", repo: brain, path: page })} onClick={linkClick}>{page}</a></div>)}</>;
+  return <>{pages.map((page) => <Row key={page} icon={<DocsIcon />} label={F.brain}><a href={href({ name: "file", repo: brain, path: page })} onClick={linkClick}>{page}</a></Row>)}</>;
 }
 
-export function ResultSource({ run, path }: { run: string; path: string }) {
+/** The Desk file a run's result was saved to, with the goal it belongs to; null until it is found. */
+export function useResultSource(run: string | undefined, path: string): { goal: string; lookup: Lookup } | null {
   const { store } = useApp(), [source, setSource] = useState<{ goal: string; lookup: Lookup } | null>(null);
   const tree = store.get("desk");
   useEffect(() => { if (!WORK_ONLY) store.ensure([["desk"]]); }, [store]);
   useEffect(() => {
-    if (WORK_ONLY || !tree) return;
+    if (WORK_ONLY || !tree || !run) return;
     const abort = new AbortController();
     const task = store.listed().find((row) => row.kind === "task" && row.task.runs.some((r) => r.run === run));
     const repos = [tree.inbox, ...tree.areas.flatMap((area) => area.repos)];
@@ -153,10 +160,5 @@ export function ResultSource({ run, path }: { run: string; path: string }) {
     void resolve();
     return () => abort.abort();
   }, [store, tree, run, path]);
-  if (!source || store.denied) return null;
-  const { repo, path: file } = source.lookup;
-  return <>
-    <div class="file-context file-link"><span>{F.source}</span><a href={href({ name: "file", repo, path: file })} onClick={linkClick}>{repo}/{file}</a></div>
-    <GoalSourceLinks goal={source.goal} lookup={source.lookup} />
-  </>;
+  return store.denied ? null : source;
 }

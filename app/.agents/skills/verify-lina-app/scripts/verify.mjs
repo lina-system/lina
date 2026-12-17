@@ -509,9 +509,10 @@ export async function deskContext(page) {
     const result = page.getByTestId("item-results").getByRole("link").nth(1);
     check(await text(result) === "contract.pdf", "the second result is not the contract");
     await result.click();
-    const source = file.getByRole("link", { name: original, exact: true });
+    const source = file.getByRole("link", { name: "데스크에서 열기", exact: true });
     await source.waitFor();
     check(new URL(page.url()).hash === run, "opened a different run");
+    check((await source.getAttribute("href")) === `#/desk/${original}`, "the result's Desk button opens " + (await source.getAttribute("href")));
     await source.click();
     await work.waitFor();
     await file.locator("canvas").waitFor();
@@ -1223,6 +1224,20 @@ const drivers = {
       return text(file);
     });
     await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
+    await step("a file with a history lists its versions, compares an earlier one and closes the compare", async () => {
+      await openApp(page, "#/desk/studio/notes/mix/take-1.txt", "&desk=versions");
+      const versions = file.getByRole("group", { name: "버전 기록" }).getByRole("button");
+      await versions.nth(2).waitFor();
+      const names = await versions.allInnerTexts();
+      check(JSON.stringify(names) === JSON.stringify(["v1", "v2", "v3 현재"]), "the versions read " + JSON.stringify(names));
+      await versions.first().click();
+      const sum = await text(file.getByTestId("version-diff-sum"));
+      check(sum === "v1 → v3 · 추가 2줄 · 삭제 2줄", "the compare reads " + sum);
+      check((await file.getByRole("button", { name: "v1 복원", exact: true }).count()) === 1, "the earlier version has no restore");
+      await file.getByRole("button", { name: "비교 닫기", exact: true }).click();
+      await file.getByTestId("version-diff").waitFor({ state: "detached" });
+      return names.join(" ") + "; " + sum;
+    });
   },
 
   async settings(page, step) {
