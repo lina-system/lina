@@ -1088,6 +1088,9 @@ async fn answer_todo(
                         "method": "button", "request_turn": request_turn, "forget": forget
                     })).await?;
                     reply["approval_answer_id"] = json!(id);
+                    if choice == REJECT {
+                        crate::memory::corrections::declined(tx, *conversation, id, told.approval.as_ref(), &told.what).await?;
+                    }
                     if let Some(data) = connection {
                         registration = Some((data, *conversation, Some(reply), told.answer, id));
                         continue;

@@ -56,6 +56,7 @@ impl ToolPackage {
                 "kind",
                 "open",
                 "remember",
+                "rule",
                 "search",
                 "todo_open",
             ],
