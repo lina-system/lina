@@ -205,6 +205,12 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         "{}",
         given["brief"]
     );
+    // `task` is the worker engine's tool, and this run is another tool's.
+    assert!(
+        !text(&given["brief"]).contains("`task`"),
+        "{}",
+        given["brief"]
+    );
     assert_eq!(
         (&given["repo"], &given["base"]),
         (&Value::Null, &Value::Null)

@@ -150,6 +150,9 @@ async fn a_later_run_on_another_node_starts_from_the_progress_and_the_acts_and_d
             .contains("Keep PROGRESS.md in the folder you start in")
     );
     assert!(one.brief.contains("with `lina_act` `begin` first"));
+    assert!(one.brief.contains("`task`"), "{}", one.brief);
+    // Only a code run has a method whose steps its result lists.
+    assert!(!one.brief.contains("`Steps`"), "{}", one.brief);
 
     progress(&first, &one, PROGRESS).await;
     let key = approved(&h, &first, &one).await;
