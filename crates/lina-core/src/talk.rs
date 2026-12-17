@@ -15,7 +15,9 @@ pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod input;
 pub(crate) mod kinds;
+pub(crate) mod lists;
 mod notice;
+pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
@@ -801,6 +803,10 @@ pub(crate) async fn admit_owner_turn(
         reply.as_deref().unwrap_or_else(|| input.words()),
     )
     .await?;
+    let applied = match &input.numbered {
+        Some(reply) => lists::heard(tx, agent, conversation, reply).await?,
+        None => None,
+    };
     let turn = match goal::of_conversation(tx, conversation).await? {
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
@@ -808,6 +814,9 @@ pub(crate) async fn admit_owner_turn(
     if let Some(note) = todo::went_ahead_note(&went) {
         let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
         insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+    }
+    if let Some(note) = applied {
+        insert_note(tx, &turn, &note, json!({"note": {"numbered": true}})).await?;
     }
     Ok(turn)
 }

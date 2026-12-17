@@ -11,6 +11,7 @@ use crate::model::Call;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::{Found, Page};
+use crate::talk::lists;
 use crate::talk::split::{self, Cut, Splitter};
 
 #[derive(Clone, Debug)]
@@ -244,11 +245,19 @@ pub(crate) async fn derived(tx: &Transaction<'_>, session: &Conversation, rows: 
     let (conv, agent, turn) = (session.id.to_string(), session.agent.as_str(), rows.map(|r| r.turn));
     let (cut, scope) = (rows.map(|r| r.cut), rows.and_then(|r| r.scope()));
     let row_uid = |id: &str, idx| uid(&session.agent, session.id, &named(scope, id), idx);
-    for row in lines.iter().flat_map(|line| derive(line, cut)) {
+    for (line, row) in lines.iter().flat_map(|line| derive(line, cut).into_iter().map(move |row| (line, row))) {
         match row {
             Derived::Assistant { id, bubble, content, calls } => {
                 let (u, calls) = (row_uid(&id, bubble), (!calls.is_empty()).then_some(Json(calls)));
-                tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await?;
+                let added = tx.execute(ASSISTANT, &[&u, &agent, &conv, &content, &calls, &turn]).await? == 1;
+                // A list can run over several bubbles, so it is read from the whole answer, once.
+                if added && bubble == 0
+                    && let Some(turn) = turn
+                    && let Some(Derived::Assistant { content: whole, .. }) = derive(line, None).first()
+                {
+                    let message = u.rsplit_once(':').map_or(u.as_str(), |(message, _)| message);
+                    lists::sent(tx, &session.agent, session.id, turn, message, whole).await?;
+                }
             }
             Derived::Tool { id, call_id, name, content, failed, found } => {
                 let u = row_uid(&id, 0);

@@ -69,6 +69,8 @@ struct TalkRequest {
     id: Option<Uuid>,
     /// The client id of an earlier message of this conversation this one tries again (lina#827).
     retry_of: Option<Uuid>,
+    /// The history id of the agent's message this one answers: a numbered reply binds to that message's list (lina#7).
+    reply_to: Option<String>,
 }
 
 /// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one,
@@ -430,9 +432,18 @@ async fn said(
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
             }
+            // A reply on a card answers that card, never a list.
+            if (target.item.is_none() || target.direct_goal.is_some())
+                && request.source_quote.is_none()
+                && input.is_plain_text()
+            {
+                input.numbered =
+                    talk::numbered::read(&input.typed(), request.reply_to, device.is_some());
+            }
             let intake_handled = if target.item.is_none()
                 && request.retry_of.is_none()
                 && request.source_quote.is_none()
+                && input.numbered.is_none()
                 && input.is_plain_text()
             {
                 input.owner_device = device.is_some();
@@ -652,12 +663,14 @@ async fn enqueue(
         }
         let alive = waiting.contains_key(&conversation);
         // A message with a stored file is never steered: its row commits here, under the pin.
-        // A new try of an earlier message is never steered: its admission checks what it names.
+        // A new try of an earlier message is never steered: its admission checks what it names. Nor is a numbered reply:
+        // its admission writes it on the list it answers.
         if !posting.after_this
             && alive
             && !target.clarification
             && input.source.is_none()
             && !input.holds_stored_file()
+            && input.numbered.is_none()
             && posting.retry_of.is_none()
         {
             let stops = Stops {

@@ -704,6 +704,8 @@ export interface components {
             id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
+            /** @description The history id of the agent message this one answers (lina#7). A numbered reply such as "1 done, 2 tomorrow" is then written only on a list of that message. Without it, the reply binds to the newest list in the conversation, or to the one it names before a colon. If the numbers do not point into exactly one list, nothing is written. It has no effect on any other message. */
+            reply_to?: string;
             /**
              * Format: uuid
              * @description The id of an earlier message of the person's in the same conversation, which this new message tries again (lina#827): one instruction with it. A goal's turn that reads the new message is told what every earlier attempt at that instruction saved, and its plan does not add again a task an attempt saved under the same title, nor a decision of the same words. Without retry_of a message is a new instruction, whatever its words. A message with retry_of is never steered into a running turn. A retry_of that names no message of the person's in this conversation is refused with 409 retry_of_unknown, and nothing is stored.

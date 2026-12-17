@@ -811,6 +811,79 @@ pub async fn went_ahead(
     decision_add(tx, goal, decision).await
 }
 
+/// An open to-do the person sees, and whether the asking agent keeps it.
+pub(crate) struct OpenTitle {
+    pub todo: TodoId,
+    pub what: String,
+    pub own: bool,
+}
+
+pub(crate) async fn todos_titled(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<OpenTitle>, StoreError> {
+    let sql = "SELECT todo_id, what, keeper = $1 FROM goals.todos
+        WHERE state = 'open' AND shown_at IS NOT NULL AND approval IS NULL";
+    query_map(tx, sql, &[&agent.as_str()], |row| OpenTitle {
+        todo: TodoId(row.get(0)),
+        what: row.get(1),
+        own: row.get(2),
+    })
+    .await
+}
+
+/// The person ends a to-do they may check off, with `words` as its answer. A question or a card is not one.
+pub(crate) async fn todo_check_off(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    words: &str,
+) -> Result<Answered, StoreError> {
+    lock(tx).await?;
+    if query_opt_col::<String>(tx, ROW, &[&todo.0])
+        .await?
+        .as_deref()
+        == Some("open")
+        && !super::read::todo_endable(tx, todo).await?
+    {
+        return Ok(Answered::NotEndable);
+    }
+    todo_answer(tx, todo, Answer::Text(words)).await
+}
+
+/// The day after today where the person is.
+pub(crate) async fn tomorrow(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+) -> Result<NaiveDate, StoreError> {
+    let zone = super::drive::zone_in_tx(tx, keeper).await?;
+    let today = outgoing::now_utc().with_timezone(&outgoing::dispatch::parse_zone(&zone));
+    Ok(today.date_naive() + chrono::Days::new(1))
+}
+
+/// Moves an open to-do's due day, and its notification with it.
+pub(crate) async fn todo_defer(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    due: NaiveDate,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let sql = "SELECT what, why, recommend, material, options FROM goals.todos
+        WHERE todo_id = $1 AND state = 'open' AND approval IS NULL";
+    let Some(row) = tx.query_opt(sql, &[&todo.0]).await? else {
+        return Ok(false);
+    };
+    exec(tx, DUE, &[&todo.0, &Some(due.to_string())]).await?;
+    let options: Vec<String> = row.get(4);
+    let same = Revision {
+        what: row.get(0),
+        why: row.get(1),
+        recommend: row.get(2),
+        material: row.get(3),
+        options: &options,
+    };
+    todo_revise(tx, todo, same).await
+}
+
 fn due_end_of_day(due: Option<NaiveDate>, zone: &str) -> Option<DateTime<Utc>> {
     use chrono::TimeZone as _;
     let tz = outgoing::dispatch::parse_zone(zone);

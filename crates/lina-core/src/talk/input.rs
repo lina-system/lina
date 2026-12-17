@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::numbered::Numbered;
 use super::references::{self, Kind, Reference, Scope};
 use crate::large_files::{
     Bucket, LARGEST, LargeFiles, LargeFilesError, POINTER_LIMIT, Pointer, UsingGuard,
@@ -142,6 +143,8 @@ pub(crate) struct DeskSource {
 pub struct Input {
     pub(crate) owner_device: bool,
     pub(crate) source: Option<DeskSource>,
+    /// The whole message, when it is the person's shorthand for a numbered list (lina#7).
+    pub(crate) numbered: Option<Numbered>,
     client: Client,
     words: String,
     images: Vec<String>,
@@ -251,6 +254,7 @@ impl Input {
             pasted: Vec::new(),
             stored: false,
             source: None,
+            numbered: None,
         }
     }
 
@@ -322,6 +326,7 @@ impl Input {
             parts: taken.parts,
             stored: pin.is_some(),
             source: None,
+            numbered: None,
         };
         Ok((input, pin))
     }

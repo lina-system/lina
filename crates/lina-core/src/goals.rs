@@ -128,7 +128,9 @@ pub use todo::{
     todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
     went_ahead,
 };
-pub(crate) use todo::{approved_mcp, todo_lock_reply};
+pub(crate) use todo::{
+    OpenTitle, approved_mcp, todo_check_off, todo_defer, todo_lock_reply, todos_titled, tomorrow,
+};
 
 macro_rules! id_types {
     ($($name:ident $(($($extra:ident),+))?),* $(,)?) => {
