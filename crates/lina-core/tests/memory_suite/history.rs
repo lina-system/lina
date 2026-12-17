@@ -791,10 +791,10 @@ async fn losing_channel_confirmation_blocks_an_old_version_of_the_fact() {
 
 #[tokio::test]
 async fn a_marked_owner_file_keeps_control_of_the_summary_on_restore() {
-    let db = db_init("brain_marked", &["a"]);
+    let db = db_init("history_marked", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    let forge = repository(&tmp_dir("brain-marked"));
+    let forge = repository(&tmp_dir("history-marked"));
     ex!(
         c,
         "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
