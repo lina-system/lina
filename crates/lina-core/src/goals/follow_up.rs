@@ -557,6 +557,13 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     {
         return false;
     }
+    // A question word inside an `-면` clause is a condition (`뭐가 잘못되면 ...`), not the question.
+    if after
+        .split_last()
+        .is_some_and(|(_, inner)| inner.iter().any(|w| w.ends_with('면')))
+    {
+        return false;
+    }
     let closed = after.iter().any(|w| closes(w, true));
     // A standalone `몇` before a counter means a few (`몇 가지 오타를`); a clause closed by `-지` or a count in `개` makes it ask.
     if word == "몇"
@@ -878,6 +885,8 @@ mod tests {
             "누가 다시 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
             "몇 개만 더 추가해 줄 수 있어요?",
             "몇 개만 지워 줄 수 있어요?",
+            "어떤 오류가 나면 자동으로 재시도하게 고쳐 줄 수 있어요?",
+            "뭐가 잘못되면 오류를 표시하도록 바꿔 줄 수 있어요?",
             "어떤 환경에서도 실행되게 고쳐 줄 수 있어요?",
             "어느 환경에서나 실행되게 고쳐 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
