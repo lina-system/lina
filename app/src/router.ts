@@ -54,6 +54,7 @@ function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | und
   if (rest[0] === "notebook" && rest.length === 2) return { kind: "entry", id: rest[1] };
   if (rest.length === 1 && rest[0] === "settings") return { kind: "agent-settings" };
   if (rest.length === 1 && (rest[0] === "me" || rest[0] === "activity")) return { kind: rest[0] === "me" ? "agent" : "activity" };
+  if (rest[0] === "automations" && rest.length === 1) return { kind: "automations" };
   if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
   if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
   if (rest.length === 2 && rest[0] === "reports") return { kind: "report", id: rest[1], ...versionOf(query) };
@@ -72,6 +73,7 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
   if (side.kind === "entry") return { path: `/notebook/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "agent-settings") return { path: "/settings", query: {} };
   if (side.kind === "activity") return { path: "/activity", query: {} };
+  if (side.kind === "automations") return { path: "/automations", query: {} };
   if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "item") return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "report") return { path: `/reports/${encodeURIComponent(side.id)}`, query: side.version ? { v: String(side.version) } : {} };
@@ -119,7 +121,8 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
 }
 
 const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { thread: { name: "threads" }, setting: { name: "settings" }, file: { name: "desk" }, view: { name: "desk" }, talk: { name: "talks" } };
-export const defaultListFor = (route: Route): Route => DEFAULT_LIST[route.name] ?? { name: "todos" };
+export const defaultListFor = (route: Route): Route =>
+  route.name === "setting" && isFrame(route) ? { name: "setting", page: "devices" } : (DEFAULT_LIST[route.name] ?? { name: "todos" });
 export interface NavState { readonly stack: readonly string[]; readonly scroll: Readonly<Record<string, number>>; }
 const currentHash = () => window.location.hash || href(parse(""));
 const readState = (): NavState => { const s = window.history.state as Partial<NavState> | null; return { stack: s?.stack ?? [currentHash()], scroll: s?.scroll ?? {} }; };

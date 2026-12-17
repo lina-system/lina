@@ -29,7 +29,7 @@
 .profile-row > small + :is(.switch, .icon:last-child) { margin-left: 0; }
 /* The menu's switch is a step smaller than the one a settings row holds. */
 .profile-row > .switch { width: 34px; height: 20px; }
-.profile-row > .switch::after { width: 16px; height: 16px; }
+.profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
 .profile-row[role="switch"][aria-checked="true"] > .switch::after { transform: translateX(14px); }
 .profile-mode { padding-block: 3px; padding-right: 10px; }
 .profile-mode > [role="group"] { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-block); background: var(--bg-2); box-shadow: 0 0 0 var(--line) var(--separator); }
@@ -38,6 +38,6 @@
 /* The notices take the menu's place: their list scrolls under its head and reads the older page at its end. */
 .profile-notices { max-height: 60vh; margin: -7px; padding-bottom: 7px; overflow-y: auto; overscroll-behavior: contain; }
 .profile-notices > .profile-top { position: sticky; top: 0; z-index: 1; margin: 0 0 5px; padding: 7px 7px 6px; background: var(--raised); }
-.profile-notices .rows { margin: 0; border-radius: 0; background: none; }
+.profile-menu .profile-notices .rows { margin: 0; border-radius: 0; background: none; }
 [data-layout="phone"] .profile-menu::backdrop { background: var(--scrim); }
 [data-layout="phone"] .profile-mode button { min-height: var(--touch-min); }

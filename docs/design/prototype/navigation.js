@@ -10,6 +10,8 @@ function parse(route) {
   if (p === 'goals') return { page: p, key: p, route: p }
   if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
     return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
+  const pages = { settings: settingPages, nodes: machines }[p]
+  if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
   const fallback = mobile.matches ? 'menu' : 'desk'
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p)) p = fallback
   if (p === 'scenario' && n === 'studio') return { route: 'scenario/studio', page: p, id: n }

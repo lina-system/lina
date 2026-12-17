@@ -7,6 +7,7 @@ test("an open monitor keeps its outcomes when another device runs it", async () 
   const view = await openApp("#/talk/ag-1/me");
   try {
     const panel = within(await view.findByTestId("side-panel"));
+    fireEvent.click(await panel.findByRole("button", { name: /^반복 작업/ }));
     fireEvent.click(await panel.findByRole("button", { name: /Stock below 10/ }));
     const history = within(await panel.findByRole("list", { name: "실행 기록" }));
     const rows = () => history.getAllByRole("listitem").map((row) => row.textContent);

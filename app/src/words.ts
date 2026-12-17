@@ -31,7 +31,7 @@ const JUST_NOW = "방금";
 export const CRUMB = " › ";
 
 export const W = {
-  noBrowser: "브라우저 없는 기기", deviceLogin: "기기 코드로 로그인", deviceHint: "직접 요청한 코드만 auth.openai.com/codex/device에 입력 · 다른 사람과 공유 금지",
+  noBrowser: "브라우저 없는 기기", deviceLogin: "기기 코드로 로그인", deviceHint: "공유 금지",
   toolMissing: "도구 없음", cancelLogin: "로그인 취소", loginUnverified: "로그인 여부 미확인", signedOut: "로그인되지 않음", loginCheckFailed: "로그인 상태 확인 실패",
   cancelUnconfirmed: "로그인 취소 여부 미확인", retryCancel: "취소 다시 시도",
   loginRequested: "로그인 요청됨", loginCancelled: "로그인 취소됨", loginExpired: "로그인 시간 만료", loginFailed: "로그인 실패",
@@ -123,18 +123,19 @@ export const W = {
   renameGoal: (title: string) => `${title} 이름 바꾸기`, goalTitle: "목표 이름",
   renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표", not_owner_device: "이 기기에서는 바꿀 수 없음" } as Readonly<Record<string, string>>,
   renameFailed: "이름을 바꾸지 못함 · 다시 시도", record: "기록", yesterday: "어제",
-  pushRow: "알림 받기", pushAddToHome: "공유 › 홈 화면에 추가 후 켤 수 있음", pushUnsupported: "이 브라우저는 받을 수 없음",
+  pushRow: "알림 받기", pushAddToHome: "홈 화면에 추가 안 됨", pushUnsupported: "이 브라우저는 받을 수 없음", pushCoreOff: "코어에서 꺼짐",
   pushBlocked: "브라우저에서 알림 차단됨", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
   notebook: "실험 노트", notebookEmpty: "기록 없음", notebookDenied: "실험 노트 접근 권한 없음", notebookFailed: "실험 노트를 읽지 못함",
   verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
   attempts: "시도", noAttempts: "시도 없음", changedSince: "재시도 이유", dropIdea: "버리기", reopenIdea: "다시 열기",
   notebookSource: { file: "파일", web_page: "웹 페이지", tool_result: "도구 결과", pasted_text: "붙여넣은 글", channel_message: "채널 메시지" },
   notebookRequest: (id: string, reopen: boolean) => `실험 노트에서 이 항목을 ${reopen ? "다시 열어 줘" : "버려 줘"}. (${id})`,
-  agentSettings: "에이전트 설정", agentName: "이름", faceColor: "얼굴 색", specialty: "역할", timezone: "시간대",
+  agentSettings: "에이전트 설정", agentRecords: "기록과 설정", agentName: "이름", faceColor: "얼굴 색", otherColor: "다른 색", specialty: "역할", timezone: "시간대",
   tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   dnd: "방해 금지", dndOn: "켜짐", dndOff: "꺼짐", dndStart: "시작", dndEnd: "종료", dndClear: "시간 삭제", dndTime: (time: string) => `${time}까지`,
   profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
-  settings: "설정", settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
+  settings: "설정", settingsUse: "사용 환경", settingsData: "모델과 데이터", settingsManage: "기기와 관리", advanced: "고급", dndNoHours: "방해 금지 시간 없음",
+  settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
   defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",
   toolState: { passing: "정상", failing: "실패" } as Readonly<Record<string, string>>,
@@ -144,26 +145,27 @@ export const W = {
   model: "모델", effort: "생각 깊이",
   effortWord: { none: "없음", minimal: "최소", low: "낮음", medium: "보통", high: "높음", xhigh: "매우 높음" } as Readonly<Record<string, string>>,
   access: "접근 권한", accessWord: { "read-only": "읽기만", "workspace-write": "작업 폴더 쓰기", full: "전체" } as Readonly<Record<string, string>>,
-  command: "명령", rules: "배정 규칙", ruleOther: "그 외", ruleTo: (label: string, runner: string) => `${label} → ${runner}`,
-  edit: "편집", editDone: "완료", ruleAdd: "규칙 추가", ruleLabel: "라벨", ruleSize: "크기", add: "추가",
-  remove: (what: string) => `${what} 삭제`, moveUp: (what: string) => `${what} 위로`, moveDown: (what: string) => `${what} 아래로`,
-  machine: "머신", workMachines: "작업 머신", fileMachines: "파일 머신", myDevices: "내 기기",
+  command: "명령", rules: "배정 규칙", ruleCount: (n: number) => `배정 규칙 ${n}개`, ruleOther: "그 외", ruleTo: (label: string, runner: string) => `${label} → ${runner}`,
+  edit: "편집", ruleAdd: "규칙 추가", ruleLabel: "라벨", ruleSize: "크기", anySize: "모두", add: "추가", up: "위로", delete: "삭제",
+  remove: (what: string) => `${what} 삭제`, moveUp: (what: string) => `${what} 위로`,
+  machine: "기기", workMachines: "일하는 컴퓨터", fileMachines: "파일 보관", myDevices: "내 기기",
+  assignment: "작업 배정", takesWork: "새 작업 받기", tools: "도구", nodeLoad: "작업 / 한도", nodeAssigned: "배정", nodeState: "상태",
   nodes: "노드", nodeJoin: "노드 추가", nodeName: "노드 이름", nodeInvite: "코드 받기", nodeWaiting: "참여 대기", nodeJoined: "참여함",
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
   osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
   errNodeName: "이름이 올바르지 않음", errNodeExists: "이미 참여한 이름", errNoKeeper: "맡을 에이전트 없음",
-  nodeKeeper: "맡은 에이전트", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
+  nodesEmpty: "노드 없음", nodeKeeper: "맡은 에이전트", nodeToken: "토큰", renew: "교체", takeOut: "제거", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 보기", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
-  repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델", modelsOn: (n: number) => `켜진 모델 ${n}개`,
+  repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델",
   quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀", quotaUnknown: "확인 못 함",
   modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`, asOf: (time: string) => `${time} 기준`, noAccount: "계정 없음",
-  history: "기록", allHistory: "모든 기록",
+  history: "기록", changes: "바꾼 기록",
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,
   ruleOrder: "배정 규칙 순서", alias: (name: string) => `${name} 별칭`, modeDefault: (mode: string) => `${mode} 기본`,
-  rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌림 · 되돌리기도 기록에 남음", rollbackConfirm: "이전 설정으로 되돌리기",
+  rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌리기",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
   progressOf: (done: number, planned: number) => `진행 ${done}/${planned}`,
@@ -172,7 +174,7 @@ export const W = {
 
 export const AUTOMATION = {
   monitor: "모니터", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀",
-  title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
+  title: "반복 작업", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
 
@@ -195,7 +197,7 @@ export const GOAL_TAB_WORD = { steps: "진행", proof: "근거", workers: "워�
 
 export const FILE_WORDS = {
   recent: "최근 파일", download: "파일 받기", columns: { name: "파일", author: "수정자", date: "수정일", size: "크기", type: "종류" },
-  search: "파일 검색", brain: "기억", links: "연결", openInDesk: "데스크에서 열기", run: (n: number) => `실행 ${n}`,
+  search: "파일 검색", brain: "기억", links: "연결", openInDesk: "데스크에서 열기", line: (n: number) => `${n}행`, run: (n: number) => `실행 ${n}`,
 } as const;
 
 export const FILE_VERSION_WORD = {

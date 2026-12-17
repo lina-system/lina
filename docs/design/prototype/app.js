@@ -65,18 +65,8 @@ function find() {
 const views = {
   search: () =>
     `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
-  settings: () =>
-    `<div class="page settings">
-      <h2>방해 금지</h2>
-      <div class="row hours"><label>시작<input type="time" value="${quietHours[0]}"></label><label>종료<input type="time" value="${quietHours[1]}"></label>${btn('saveHours', '저장')}</div>
-      <h2>용도별 모델</h2>
-      <div class="row">모델 게이트웨이 <small>연결됨</small></div>
-      <div class="row">목표 <small>담당 기본값</small></div>
-      <div class="row">하위 에이전트 S · M · L <small>상위 작업 따름</small></div>
-      <div class="row">임베딩 <small>색인용</small></div>
-      <h2>토큰 사용량</h2><div class="row">합계 <small>오늘 180 · 이번 주 910 · 이번 달 3,250</small></div>
-      <h2>연결</h2><div class="row">일정 <small>연결됨</small></div></div>`,
-  nodes: () => '<div class="page"><h2>워커</h2><p>편집 · 연결됨</p><p>녹음 · 대기 중</p></div>',
+  settings: settingsView,
+  nodes: nodesView,
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
 }
 const common = {
@@ -145,7 +135,7 @@ function content(route) {
     case 'todo':
       return todo()
     default:
-      return views[p]()
+      return views[p](id)
   }
 }
 function goalButton() {
@@ -180,10 +170,11 @@ function screen(route) {
             ? '스튜디오'
             : large
               ? labels[p]
-              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p]
+              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
   const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick ? composer(route) : ''
   const root = p === 'menu',
-    showBack = mobile.matches || (!large && p !== 'talk') || sub || pick
+    // A settings or node page names its way back in its own column.
+    showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || sub || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
     `<section class="workspace">${root ? '' : `<header class="${large ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? (!m4 ? goalButton() : '') + phoneMenu() : modeButton()}</header>`}<main>${!root && large && mobile.matches ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
@@ -215,6 +206,10 @@ const actions = {
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
   quiet: () => (quiet = !quiet),
+  undo: (step) => (undoing = step === 'ask'),
+  rule: () => {},
+  flag: () => {},
+  add: () => {},
   saveHours: () => {
     const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
     if (times.every(Boolean) && times[0] !== times[1]) quietHours = times

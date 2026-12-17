@@ -36,7 +36,7 @@ async function signIn(page: Page, { origin, owner, token }: Fixture) {
     if (url.origin + url.pathname === callback) return route.fulfill({ body: "Copy this address" });
     return route.abort();
   });
-  await withToken(page, token, origin + "/app/#/settings/oauth");
+  await withToken(page, token, origin + "/app/#/settings/connections");
   const form = page.locator(".oauth-form");
   await form.getByLabel("서버 이름").fill("mail");
   await form.getByRole("button", { name: "로그인", exact: true }).click();

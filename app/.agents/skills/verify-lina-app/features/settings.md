@@ -1,6 +1,6 @@
 # Settings and quiet hours
 
-The profile menu, opened from the owner's button at the foot of the menu, holds the switch for the shared do-not-disturb state and the choice of light or dark. Settings holds the daily hours, model choices, token counts and connection status.
+The profile menu, opened from the owner's button at the foot of the menu, holds the switch for the shared do-not-disturb state and the choice of light or dark. Settings is an index of eight pages in three groups: `알림`, `에이전트`, `모델`, `사용량`, `연결`, `기기`, `기록` and `고급`. Each row shows its page's current value.
 
 ## Platforms
 
@@ -10,7 +10,7 @@ The profile menu, opened from the owner's button at the foot of the menu, holds 
 
 ## Intended behavior
 
-No do-not-disturb control and no light or dark control stands outside the profile menu. The menu opens with the keyboard on its `방해 금지` switch, which is on while quiet and shows `HH:MM까지` for a timed period; switching it changes the state without opening another dialog. The owner's button carries a small mark only while quiet, and its name then ends with `방해 금지 켜짐`. `화면 모드` offers `라이트` and `다크`: until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint. The hours editor saves a pair of times or clears both. The goal and subagent rows allow an owner device to choose a model and effort. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status.
+No do-not-disturb control and no light or dark control stands outside the profile menu. The menu opens with the keyboard on its `방해 금지` switch, which is on while quiet and shows `HH:MM까지` for a timed period; switching it changes the state without opening another dialog. The owner's button carries a small mark only while quiet, and its name then ends with `방해 금지 켜짐`. `화면 모드` offers `라이트` and `다크`: until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint. Settings opens one page at a time in the main column. On a wide window the crumb above the title returns to the parent page; on a phone the head's back control does. `알림` holds the push switch and the hours. The push switch is always drawn: where it cannot be turned on it is disabled, with the reason in one short line. The hours editor saves a pair of times or clears both. On `모델` the goal and subagent rows allow an owner device to choose a model and effort, and one `저장` under them sends every change. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status. On `기록`, `한 단계 되돌리기` asks in its own row; `취소` or Escape leaves the settings as they are. On `고급` each assignment rule has `삭제`, every rule but the first has `위로`, and a new rule is added on the same page.
 
 ## Sub-features
 
@@ -29,8 +29,8 @@ Preconditions: disposable synthetic instance, full app.
 
 - **Quiet.** Run `drive settings`. Check that no do-not-disturb control shows before the profile menu opens. Open the menu: the switch has the keyboard. Use it twice. Check its state after each use, the mark on the owner's button while it is on, and that no second dialog opens.
 - **Scheme.** In the same menu choose `다크`, then `라이트`. Check the page's scheme after each.
-- **Hours.** Follow the menu's `설정` row, enter the two times and save. Confirm the values remain and the clear action appears.
-- **Models and usage.** Check the goal choices, embedding name, totals and connections at both widths.
+- **Hours.** Follow the menu's `설정` row, open `알림`, enter the two times and save. Confirm the values remain, the clear action appears and the index row shows the hours.
+- **Models and usage.** Open `모델`, `사용량` and `연결` from the index. Check the goal choices, embedding name, totals and connections at both widths.
 
 ## Gotchas
 

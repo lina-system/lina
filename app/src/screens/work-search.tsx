@@ -1,10 +1,10 @@
-import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { WorkMatch } from "../api/client";
 import { navigate } from "../router";
-import { AgentMark, useApp } from "../ui/parts";
+import { ActivityIcon, DoneIcon, FileIcon, NoteIcon, ReportIcon, TargetIcon } from "../ui/icons";
+import { agentName, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
-import { WORK_GROUP } from "../words";
+import { SEP, WORK_GROUP } from "../words";
 
 type Search = { query: string } & (
   | { kind: "found"; matches: readonly WorkMatch[] }
@@ -29,6 +29,7 @@ export function useWorkSearch(text: string) {
 }
 
 const group = ({ kind }: WorkMatch) => kind === "run" || kind === "report" ? "result" : kind;
+const KIND_ICON = { goal: TargetIcon, todo: DoneIcon, idea: NoteIcon, task: ActivityIcon, card: DoneIcon, result: ReportIcon, file: FileIcon } as const satisfies Record<ReturnType<typeof group>, unknown>;
 const key = (hit: WorkMatch) => "id" in hit ? hit.id : hit.kind === "idea" ? hit.path : hit.kind === "file" ? `${hit.run}/${hit.path}` : hit.run;
 
 export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[]; onClose: () => void }) {
@@ -62,17 +63,10 @@ export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[
       case "task": case "todo": case "card": return open({ kind: "item", id: hit.id });
     }
   };
-  return <>{Array.from(groups, ([kind, rows]) => (
-    <Fragment key={kind}>
-      <li data-testid="work-group" data-kind={kind}><h2 class="nav-head">{WORK_GROUP[kind]}</h2></li>
-      {rows.map((hit) => {
-        const agent = "agent" in hit ? model.agents.find((a) => a.id === hit.agent) : undefined;
-        return <li key={`${hit.kind}:${key(hit)}`}><button type="button" class="search-row" data-testid="search-row" data-kind={kind} onClick={() => void pick(hit)}>
-          {agent ? <AgentMark id={agent.id} /> : <span class="search-dot" aria-hidden="true" />}
-          {hit.kind === "file" ? <span class="lines"><span class="one-line">{hit.title}</span><span class="sub">{hit.source}</span></span> : <span class="one-line">{hit.title}</span>}
-          {agent ? <span class="sub one-line">{agent.name}</span> : null}
-        </button></li>;
-      })}
-    </Fragment>
-  ))}</>;
+  return <>{Array.from(groups).flatMap(([kind, rows]) => rows.map((hit) => {
+    const from = hit.kind === "file" ? hit.source : "agent" in hit ? agentName(model, hit.agent) : "", Icon = KIND_ICON[kind];
+    return <li key={`${hit.kind}:${key(hit)}`}><button type="button" class="search-row" data-testid="search-row" data-kind={kind} onClick={() => void pick(hit)}>
+      <Icon /><span class="search-lines"><span class="title one-line">{hit.title}</span><span class="sub one-line">{[WORK_GROUP[kind], from].filter(Boolean).join(SEP)}</span></span>
+    </button></li>;
+  }))}</>;
 }

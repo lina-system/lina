@@ -13,6 +13,9 @@ const views = {
     feed: 'feed/0',
     'feed-share': 'feed/0',
     settings: 'settings',
+    'settings-models': 'settings/models',
+    nodes: 'nodes',
+    node: 'nodes/1',
     timeline: 'world/0',
     scenarios: 'scenario',
     'scenario-detail': 'scenario/0',
@@ -28,6 +31,7 @@ const views = {
     'feed-list': 'feed',
     'share-sheet': 'feed/0',
     settings: 'settings',
+    nodes: 'nodes',
     timeline: 'world/0',
   },
 }

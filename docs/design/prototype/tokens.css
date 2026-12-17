@@ -84,9 +84,16 @@
   --text-read: 16px;
   --text-field: var(--text-body);
 
+  /* The arrow of a select the app draws itself: WebKit gives a native one its own height and corners. */
+  --select-arrow: linear-gradient(45deg, transparent 50%, var(--label-2) 50%) right 15px center / 5px 5px no-repeat,
+    linear-gradient(135deg, var(--label-2) 50%, transparent 50%) right 10px center / 5px 5px no-repeat;
+
   --row: 44px;
   --row-dense: 32px;
   --row-tall: 52px; /* a settings row: a label and a second line */
+  --control: 40px; /* a field or a filled button in settings; a phone's is the touch target */
+  --page: 640px; /* the column of a settings page */
+  --page-wide: 850px; /* the settings index, two columns */
   --face-list: 40px;
   --inset: 16px;
   --gap: 12px;
@@ -122,7 +129,7 @@
 
 /* Phone: interface text one step up and small text at 13 px, the least a phone shows; the large title keeps its size. */
 [data-layout="phone"], [data-layout="phone"] ~ .toast-slot, [data-layout="phone"] ~ .settings-sheet {
-  --text-body: 15px; --text-small: 13px; --text-field: var(--text-read); --hit: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --text-body: 15px; --text-small: 13px; --text-field: var(--text-read); --hit: var(--touch-min); --control: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* The dark scheme is the system's until the profile menu chooses one. The choice sits on the root as data-theme

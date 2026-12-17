@@ -2,19 +2,20 @@ import { expect, test, type Locator } from "@playwright/test";
 import { agentFinalItems } from "../src/api/client";
 import { findClippedText, gotoSynthetic, LIST_ROUTES, serveCore } from "./helpers";
 
-async function checkCorners(root: Locator) {
+async function checkCorners(root: Locator, drawn: string) {
   const corners = () => root.locator("ul, ol, li, button").evaluateAll((nodes) => nodes.flatMap((node) => {
     const style = getComputedStyle(node);
     return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
   }));
   const before = await corners();
-  expect(before).toContain("12px");
+  expect(before).toContain(drawn);
   await root.evaluate((node) => {
     node.style.setProperty("--r-box", "6px");
+    node.style.setProperty("--r-block", "5px");
     node.style.setProperty("--r-ctl", "4px");
     node.style.setProperty("--r-row", "2px");
   });
-  expect(await corners()).toEqual(before.map((radius) => radius === "12px" ? "6px" : radius === "8px" ? "4px" : radius === "6px" ? "2px" : "0px"));
+  expect(await corners()).toEqual(before.map((radius) => radius === "12px" ? "6px" : radius === "10px" ? "5px" : radius === "8px" ? "4px" : radius === "6px" ? "2px" : "0px"));
 }
 
 test("the agent page keeps running goals ahead of recent completions and opens the shared item", async ({ page }) => {
@@ -27,13 +28,20 @@ test("the agent page keeps running goals ahead of recent completions and opens t
   await expect(goals.last()).toContainText("온보딩 문서 갱신");
   const settings = side.getByRole("button", { name: "에이전트 설정", exact: true });
   await expect(settings).toHaveCount(1);
+  const routines = side.getByRole("button", { name: /^반복 작업/ });
+  await expect(routines).toContainText("사용 중 2");
+  expect(await findClippedText(side)).toEqual([]);
+  await routines.click();
+  await expect(page).toHaveURL(/#\/talk\/ag-1\/automations$/);
+  await expect(side.getByTestId("side-title")).toHaveText("반복 작업");
   await expect(side.getByRole("button", { name: /아침 요약/ })).toBeVisible();
   expect(await findClippedText(side)).toEqual([]);
+  await side.getByTestId("side-back").click();
   await settings.click();
   await expect(side.getByTestId("side-title")).toHaveText("에이전트 설정");
   await side.getByTestId("side-back").click();
   await expect(goals).toHaveCount(2);
-  await checkCorners(side.locator(".agent-work"));
+  await checkCorners(side.locator(".agent-work"), "10px");
   await goals.last().click();
   await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G4$/);
   await expect(side.getByTestId("side-title")).toHaveText("목표");
@@ -42,7 +50,7 @@ test("the agent page keeps running goals ahead of recent completions and opens t
 });
 
 test("pause, run once while paused and resume in the same agent's history", async ({ page }) => {
-  await gotoSynthetic(page, "#/talk/ag-1/me");
+  await gotoSynthetic(page, "#/talk/ag-1/automations");
   const side = page.getByTestId("side-panel");
   const routine = side.getByRole("button", { name: /아침 요약/ });
   await expect(routine).toContainText("정기 실행");
@@ -59,17 +67,19 @@ test("pause, run once while paused and resume in the same agent's history", asyn
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
   expect(await findClippedText(side)).toEqual([]);
-  await checkCorners(side.getByTestId("automation-detail"));
+  await checkCorners(side.getByTestId("automation-detail"), "12px");
   await side.getByTestId("side-back").click();
   await expect(routine).toContainText("사용 중");
   await expect(routine).toContainText("최근 실행");
   await page.goto("/app/?source=synthetic#/talk/ag-2/me");
   await expect(side.getByRole("heading", { name: "Mirel" })).toBeVisible();
+  await side.getByRole("button", { name: /^반복 작업/ }).click();
+  await expect(side.locator(".agent-work").getByText("없음", { exact: true })).toBeVisible();
   await expect(routine).toHaveCount(0);
 });
 
 test("a monitor shows its condition and keeps earlier outcomes across manual checks", async ({ page }) => {
-  await gotoSynthetic(page, "#/talk/ag-1/me");
+  await gotoSynthetic(page, "#/talk/ag-1/automations");
   const side = page.getByTestId("side-panel");
   const monitor = side.getByRole("button", { name: /Inventory/ });
   await expect(monitor).toContainText("모니터");
@@ -90,7 +100,7 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   await expect(rows.nth(2)).toContainText("사전 확인으로 건너뜀");
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
-  await checkCorners(side.getByTestId("automation-detail"));
+  await checkCorners(side.getByTestId("automation-detail"), "12px");
   await side.getByTestId("side-back").click();
   await expect(monitor).toContainText("사용 중");
 });
@@ -107,7 +117,7 @@ test.describe("routine permissions", () => {
         return true;
       },
     });
-    await page.goto("/app/#/talk/ag-1/me");
+    await page.goto("/app/#/talk/ag-1/automations");
     const side = page.getByTestId("side-panel");
     await side.getByRole("button", { name: /아침 요약/ }).click();
     const history = side.getByRole("list", { name: "실행 기록" });

@@ -24,7 +24,7 @@ import { ViewRoute } from "./views/view-route";
 import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
-import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
+import { SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { SidePanel } from "./screens/side-panel";
 import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
@@ -89,7 +89,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (WORK_ONLY) return [];
   if (route.name === "talks" && route.card) return [["item", route.card]];
   if (route.name === "talk" && route.side?.kind === "agent") return [["items", agentFinalItems(route.id)], ["automations", route.id]];
-  if (route.name === "talk" && route.side?.kind === "automation") return [["automations", route.id]];
+  if (route.name === "talk" && (route.side?.kind === "automations" || route.side?.kind === "automation")) return [["automations", route.id]];
   if (route.name === "talk") {
     // The card a chat opens at is drawn from its item, which the lists may not hold (lina#33).
     const card: Want = route.card ? [["item", route.card]] : [];
@@ -285,12 +285,13 @@ function FrameBody({ route }: { route: Route }) {
 
 function WideShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
   const { model, store } = useApp(), frame = isFrame(route) ? route : null, base = baseOf(route, stack), tab = tabOf(base);
-  const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) || base.name === "thread" ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
-  const detailRoute = frame ?? (isList(route) || route.name === "home" || route.name === "thread" ? null : route), panel = !frame && listRoute.name === "todos" ? (listRoute.panel ?? null) : null;
+  const alone = base.name === "thread" || base.name === "setting";
+  const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) || alone ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
+  const detailRoute = frame ?? (isList(route) || route.name === "home" || alone ? null : route), panel = !frame && listRoute.name === "todos" ? (listRoute.panel ?? null) : null;
   const listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLElement>(null);
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
-    <WideFrame route={listRoute} title={titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null} tools={WORK_ONLY ? <Bell /> : null} panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
+    <WideFrame route={listRoute} title={titleOf(listRoute.name === "setting" ? { name: "settings" } : listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null} tools={WORK_ONLY ? <Bell /> : null} panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
       <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">
@@ -402,7 +403,6 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     else return startLive(store);
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
-  useEffect(() => { if (nav.route.name !== "settings" && nav.route.name !== "setting") settingsEdits.editRules(false); }, [nav.route.name]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
   const first = firstChat(model, store.get("settings")?.lina_agent), settingsPending = store.status("settings") === "pending";
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
@@ -434,6 +434,6 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && tabOf(base) === "talk" && !isFrame(nav.route) ? <TalkShell route={nav.route} drawn={drawn === shown} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
-    </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast />{WORK_ONLY ? null : <RollbackSheet />}</SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
+    </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }

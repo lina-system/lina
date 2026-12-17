@@ -22,9 +22,18 @@ async function openSet(hash: string, opts: { wide?: boolean; source?: SyntheticS
   const synthetic = opts.source ?? makeSrc();
   const view = render(<App store={new Store(synthetic)} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows")).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=device-page] .rows")).not.toBeNull());
   return { view, synthetic };
 }
+
+async function go(view: ReturnType<typeof render>, page: string) {
+  window.location.hash = `#/settings/${page}`;
+  await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe(page));
+}
+const titles = (rows: Iterable<Element>) => Array.from(rows, (row) => row.querySelector(".title")?.textContent);
+const nowOn = (view: ReturnType<typeof render>, page: string) => view.getByTestId(`index-${page}`).querySelector(".sub")?.textContent;
+const historyOf = (view: ReturnType<typeof render>) => view.getAllByTestId("history-row").map((row: Element) => [".title", ".sub"].map((part) => row.querySelector(part)?.textContent));
+const rulesIn = (view: ReturnType<typeof render>) => titles(view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]"));
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -36,18 +45,33 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   test("groups order, model/warning counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");
-    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-dnd", "settings-defaults", "settings-usage", "settings-connections", "settings-work", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
+    expect([...scr.children].map((c) => c.className)).toEqual(["settings-warnings", "settings-groups"]);
+    expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
+      [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
+      [W.settingsData, "#/settings/models", "#/settings/usage", "#/settings/connections"],
+      [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
+    ]);
+    expect(["models", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["model-a · 대체 모델 model-b", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
+    expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
+    await go(view, "models");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
+    expect(titles(view.getAllByTestId("choice"))).toEqual(["model-a", "model-b", "model-c"]);
+    await go(view, "advanced");
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
-    expect([...view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule], [data-testid=rule-other]")].map((r) => r.textContent)).toEqual(["문서 → model-c", "급함 · S → model-d", "그 외 → model-a"]);
+    expect(rulesIn(view)).toEqual(["1. 문서 → model-c", "2. 급함 · S → model-d", "그 외 → model-a"]);
+    await go(view, "devices");
     expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨 · 탐색 실패", "물레방아연결 끊김 · 글결 실패"]);
     expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌연결됨");
-    expect([scr.textContent?.includes("입찰"), view.getByTestId("settings-models").textContent?.includes("켜진 모델 3개"), view.container.querySelector(".settings-foot")]).toEqual([false, true, null]);
-    const hist = view.getAllByTestId("history-row").map((r) => r.querySelector(".title")?.textContent ?? "");
-    expect([hist.length, hist[0], hist[1], hist[2]]).toEqual([3, expect.stringMatching(/^\d\d-\d\d \d\d:\d\d · 바깥 편집 · 모래톱 동시 작업 2 외 1개$/), expect.stringMatching(/ · 앱 · model-c 모델 model-c$/), expect.stringMatching(/ · CLI · 모래톱 추가 외 9개$/)]);
-    expect([scr.dataset.revision, view.queryByTestId("read-only"), view.getByTestId("rollback").hasAttribute("disabled")]).toEqual(["r3", null, false]);
+    expect(view.getByTestId("setting-page").textContent).not.toContain("입찰");
+    await go(view, "history");
+    await waitFor(() => expect(historyOf(view)).toEqual([
+      ["모래톱 동시 작업 2 외 1개", expect.stringMatching(/^\d+월 \d+일 \d\d:\d\d · 바깥 편집$/)],
+      ["model-c 모델 model-c", expect.stringMatching(/ · 앱 · 나침반$/)],
+      ["모래톱 추가 외 9개", expect.stringMatching(/ · CLI$/)],
+    ]));
+    expect(view.getByTestId("rollback").hasAttribute("disabled")).toBe(false);
     view.unmount();
 
     const vMany = (await openSet("#/settings", { source: makeSrc("many-warnings") })).view;
@@ -55,22 +79,24 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(vMany.getByTestId("settings-warning-more").textContent).toBe("외 1개");
     vMany.unmount();
 
-    const vTog = await openSet("#/settings");
+    const vTog = await openSet("#/settings/devices");
     const patchTog = vi.spyOn(vTog.synthetic, "patchSettings");
     fireEvent.click(switchOf(vTog.view, "솔방울 켜기"));
     expect(switchOf(vTog.view, "솔방울 켜기").getAttribute("aria-checked")).toBe("false");
-    await waitFor(() => expect(vTog.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
+    await waitFor(() => expect(vTog.view.getByTestId("setting-page").dataset.revision).toBe("r4"));
     expect(patchTog).toHaveBeenCalledExactlyOnceWith({ devices: { nodes: { "솔방울": { off: true } } } }, "r3");
     expect(vTog.synthetic.scene.settings.revisions[4].devices?.nodes?.["솔방울"].off).toBe(true);
-    await waitFor(() => expect(vTog.view.getAllByTestId("history-row")[0].querySelector(".title")?.textContent).toMatch(/ · 앱 · 솔방울 끔$/));
+    await go(vTog.view, "history");
+    await waitFor(() => expect(historyOf(vTog.view)[0]).toEqual(["솔방울 끔", expect.stringMatching(/ · 앱 · 나침반$/)]));
+    await go(vTog.view, "devices");
     fireEvent.click(switchOf(vTog.view, "솔방울 켜기"));
-    await waitFor(() => expect(vTog.view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
+    await waitFor(() => expect(vTog.view.getByTestId("setting-page").dataset.revision).toBe("r5"));
     expect(vTog.synthetic.scene.settings.revisions[5].devices?.nodes?.["솔방울"]).not.toHaveProperty("off");
     vTog.view.unmount();
 
     const vStep = await openSet("#/settings/device/모래톱");
     const pStep = vi.spyOn(vStep.synthetic, "patchSettings");
-    expect(vStep.view.getByTestId("setting-page").textContent).not.toMatch(/입찰|지정/);
+    expect(vStep.view.getByTestId("device-page").textContent).not.toMatch(/입찰|지정/);
     fireEvent.click(vStep.view.getByRole("button", { name: "동시 작업 늘리기" }));
     expect(vStep.view.getByTestId("stepper-value").textContent).toBe("3");
     await waitFor(() => expect(vStep.synthetic.scene.settings.revisions).toHaveLength(5));
@@ -92,18 +118,18 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     delete noDev.scene.settings.revisions[3].devices;
     const m0 = noDev.scene.devices.nodes[0];
     noDev.scene.devices.nodes.splice(0, noDev.scene.devices.nodes.length, { ...m0, name: "물레방아", joined: true }, { ...m0, name: "솔방울", joined: false, seenAt: null });
-    const vNoDev = (await openSet("#/settings", { source: noDev })).view;
+    const vNoDev = (await openSet("#/settings/devices", { source: noDev })).view;
     expect(within(vNoDev.getByTestId("devices-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["물레방아연결됨"]);
-    expect(vNoDev.getByTestId("settings-devices").textContent).not.toContain("솔방울");
+    expect(vNoDev.getByTestId("setting-page").textContent).not.toContain("솔방울");
     vNoDev.unmount();
 
-    const vMine = await openSet("#/settings");
+    const vMine = await openSet("#/settings/devices");
     expect(within(vMine.view.getByTestId("devices-mine")).getByTestId("row").textContent).toBe("나침반상태만 보기");
     expect(vMine.view.getByTestId("devices-mine").querySelector("a, button, [role=switch]")).toBeNull();
     vMine.view.unmount();
     const vComp = await openSet("#/settings/device/나침반", { source: again(vMine.synthetic) });
-    expect(vComp.view.getByTestId("setting-page").querySelector("button, [role=switch]")).toBeNull();
-    expect(vComp.view.getByTestId("setting-page").textContent).toContain(W.statusOnly);
+    expect(vComp.view.getByTestId("device-page").querySelector("button, [role=switch]")).toBeNull();
+    expect(vComp.view.getByTestId("device-page").textContent).toContain(W.statusOnly);
   });
 
   test("pickers (model, effort, access, fallback, default-runner) and opaque runner title", async () => {
@@ -125,9 +151,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(pEff).toHaveBeenLastCalledWith({ worker: { runners: { claude: { model: "anthropic/model-a:low" } } } }, expect.any(String)));
     vEff.view.unmount();
 
-    const vAcc = await openSet("#/settings/runner/dsh/access", { source: again(vEff.synthetic) });
-    expect(vAcc.view.getAllByRole("radio").map((c) => c.textContent)).toEqual(["읽기만", "작업 폴더 쓰기", "전체"]);
-    fireEvent.click(vAcc.view.getByRole("radio", { name: "작업 폴더 쓰기" }));
+    const vAcc = await openSet("#/settings/runner/dsh", { source: again(vEff.synthetic) });
+    const access = within(vAcc.view.getByTestId("runner-access")).getByRole<HTMLSelectElement>("combobox", { name: `model-d ${W.access}` });
+    expect([...access.options].filter((option) => !option.disabled).map((option) => option.text)).toEqual(["읽기만", "작업 폴더 쓰기", "전체"]);
+    fireEvent.change(access, { target: { value: "workspace-write" } });
     await waitFor(() => expect(vAcc.synthetic.scene.settings.revisions[6].worker?.runners?.dsh.access).toBe("workspace-write"));
     vAcc.view.unmount();
 
@@ -151,17 +178,17 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   });
 
   test("stale 412 toast, concurrent queue drop, 422 revert, 429 halt, routing CRUD/edit mode and rollback sheet", async () => {
-    const vStale = await openSet("#/settings", { source: makeSrc("stale") });
+    const vStale = await openSet("#/settings/devices", { source: makeSrc("stale") });
     fireEvent.click(switchOf(vStale.view, "모래톱 켜기"));
     await waitFor(() => expect(vStale.view.getByTestId("toast").textContent).toBe(W.settingsStale));
     expect(vStale.view.getByTestId("toast").querySelector("button")).toBeNull();
-    await waitFor(() => expect(vStale.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
+    await waitFor(() => expect(vStale.view.getByTestId("setting-page").dataset.revision).toBe("r4"));
     expect(switchOf(vStale.view, "모래톱 켜기").getAttribute("aria-checked")).toBe("true");
     fireEvent.click(switchOf(vStale.view, "모래톱 켜기"));
-    await waitFor(() => expect(vStale.view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
+    await waitFor(() => expect(vStale.view.getByTestId("setting-page").dataset.revision).toBe("r5"));
     vStale.view.unmount();
 
-    const vRace = await openSet("#/settings");
+    const vRace = await openSet("#/settings/advanced");
     const send = vRace.synthetic.patchSettings.bind(vRace.synthetic);
     const elsewhere = again(vRace.synthetic);
     const pRace = vi.spyOn(vRace.synthetic, "patchSettings").mockImplementation(async (b, rev) => {
@@ -169,13 +196,12 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       if (pRace.mock.calls.length === 1) elsewhere.settingsWrittenElsewhere("솔방울");
       return res;
     });
-    fireEvent.click(vRace.view.getByTestId("rules-edit"));
-    fireEvent.click(vRace.view.getByRole("button", { name: "문서 → model-c 아래로" }));
+    fireEvent.click(vRace.view.getByRole("button", { name: "급함 · S → model-d 위로" }));
     fireEvent.click(vRace.view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
     await waitFor(() => expect(vRace.view.getByTestId("toast").textContent).toBe(W.settingsStale));
-    await waitFor(() => expect(vRace.view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
+    await waitFor(() => expect(vRace.view.getByTestId("setting-page").dataset.revision).toBe("r5"));
     expect(pRace).toHaveBeenCalledOnce();
-    expect([...vRace.view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((r) => r.textContent)).toEqual(["급함 · S → model-d", "문서 → model-c"]);
+    expect(rulesIn(vRace.view)).toEqual(["1. 급함 · S → model-d", "2. 문서 → model-c", "그 외 → model-a"]);
     vRace.view.unmount();
 
     const v422 = await openSet("#/settings/runner/claude");
@@ -185,93 +211,102 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(revisionOf(v422.synthetic.scene.settings).id).toBe("r3");
     v422.view.unmount();
 
-    const v429 = await openSet("#/settings");
+    const v429 = await openSet("#/settings/advanced");
     let ans429: (r: WriteResult<SettingsWritten>) => void = () => {};
     const p429 = vi.spyOn(v429.synthetic, "patchSettings").mockImplementationOnce(() => new Promise((r) => (ans429 = r)));
-    fireEvent.click(v429.view.getByTestId("rules-edit"));
     fireEvent.click(v429.view.getByRole("button", { name: "문서 → model-c 삭제" }));
     await waitFor(() => expect(v429.view.queryByRole("button", { name: "문서 → model-c 삭제" })).toBeNull());
     fireEvent.click(v429.view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
     ans429({ ok: false, status: 429, detail: null });
-    await waitFor(() => expect([...v429.view.getByTestId("settings-rules").querySelectorAll("[data-testid=rule] .title")].map((r) => r.textContent)).toEqual(["문서 → model-c", "급함 · S → model-d"]));
+    await waitFor(() => expect(rulesIn(v429.view)).toEqual(["1. 문서 → model-c", "2. 급함 · S → model-d", "그 외 → model-a"]));
     expect(p429).toHaveBeenCalledOnce();
     expect(v429.view.getAllByTestId("write-error").map((l) => l.textContent)).toEqual([W.errTooMany]);
     v429.view.unmount();
 
-    const vRule = await openSet("#/settings");
-    fireEvent.click(vRule.view.getByTestId("rules-edit"));
-    expect(vRule.view.getByRole("button", { name: "문서 → model-c 위로" })).toHaveProperty("disabled", true);
-    fireEvent.click(vRule.view.getByRole("button", { name: "문서 → model-c 아래로" }));
+    const vRule = await openSet("#/settings/advanced");
+    expect(vRule.view.queryByRole("button", { name: "문서 → model-c 위로" })).toBeNull();
+    fireEvent.click(vRule.view.getByRole("button", { name: "급함 · S → model-d 위로" }));
     await waitFor(() => expect(vRule.synthetic.scene.settings.revisions).toHaveLength(5));
     fireEvent.click(vRule.view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
     await waitFor(() => expect(vRule.synthetic.scene.settings.revisions).toHaveLength(6));
     expect(vRule.synthetic.scene.settings.revisions[5].worker?.routing).toEqual([{ name: "docs", when: { labels_any: ["문서"] }, runner: "codex" }]);
     vRule.view.unmount();
 
-    const vNew = await openSet("#/settings/rule-new", { source: again(vRule.synthetic) });
+    const vNew = await openSet("#/settings/advanced", { source: again(vRule.synthetic) });
+    const form = within(vNew.view.getByTestId("rule-form"));
     expect(vNew.view.getByTestId("rule-save")).toHaveProperty("disabled", true);
-    typeText(vNew.view.getByRole("textbox", { name: W.ruleLabel }) as HTMLInputElement, "검토");
-    fireEvent.click(vNew.view.getByRole("button", { name: "M" }));
-    fireEvent.click(vNew.view.getByRole("radio", { name: "model-d" }));
+    typeText(form.getByRole("textbox", { name: W.ruleLabel }) as HTMLInputElement, "검토");
+    fireEvent.change(form.getByRole("combobox", { name: W.ruleSize }), { target: { value: "M" } });
+    fireEvent.change(form.getByRole("combobox", { name: W.workModels }), { target: { value: "dsh" } });
     fireEvent.click(vNew.view.getByTestId("rule-save"));
     await waitFor(() => expect(vNew.synthetic.scene.settings.revisions).toHaveLength(7));
     expect(vNew.synthetic.scene.settings.revisions[6].worker?.routing?.at(-1)).toEqual({ name: "rule-2", when: { labels_any: ["검토"], size: ["M"] }, runner: "dsh" });
+    expect([rulesIn(vNew.view)[1], form.getByRole<HTMLInputElement>("textbox", { name: W.ruleLabel }).value, form.getByRole<HTMLSelectElement>("combobox", { name: W.ruleSize }).value]).toEqual(["2. 검토 · M → model-d", "", ""]);
     vNew.view.unmount();
 
     for (const wide of [false, true]) {
-      const vMode = await openSet("#/settings", { wide });
-      const edit = () => vMode.view.getByTestId("rules-edit");
-      fireEvent.click(edit());
-      expect([edit().textContent, edit().getAttribute("aria-pressed")]).toEqual([W.editDone, "true"]);
-      for (const p of ["#/settings/rule-new", "#/settings/runner/codex", "#/settings"]) {
-        window.location.hash = p;
-        await waitFor(() => expect(vMode.view.container.querySelector(p === "#/settings" ? "[data-testid=screen-settings]" : "[data-testid=setting-page]")).not.toBeNull());
-      }
-      expect(edit().getAttribute("aria-pressed")).toBe("true");
-      window.location.hash = "#/todos";
-      await waitFor(() => expect(vMode.view.queryByTestId("screen-settings")).toBeNull());
+      const vAlways = await openSet("#/settings/advanced", { wide });
+      const controls = () => within(vAlways.view.getByTestId("settings-rules")).getAllByRole("button").map((button) => [button.textContent, button.getAttribute("aria-label")]);
+      const shown = [[W.delete, "문서 → model-c 삭제"], [W.up, "급함 · S → model-d 위로"], [W.delete, "급함 · S → model-d 삭제"]];
+      expect(controls()).toEqual(shown);
+      await go(vAlways.view, "runner/codex");
       window.location.hash = "#/settings";
-      await waitFor(() => expect(vMode.view.getByTestId("screen-settings")).toBeTruthy());
-      expect([edit().textContent, edit().getAttribute("aria-pressed")]).toEqual([W.edit, "false"]);
-      vMode.view.unmount();
+      await waitFor(() => expect(vAlways.view.getByTestId("screen-settings")).toBeTruthy());
+      window.location.hash = "#/todos";
+      await waitFor(() => expect(vAlways.view.queryByTestId("screen-settings")).toBeNull());
+      await go(vAlways.view, "advanced");
+      expect(controls()).toEqual(shown);
+      vAlways.view.unmount();
     }
 
-    const vRb = await openSet("#/settings");
+    const vRb = await openSet("#/settings/history");
     const rbSpy = vi.spyOn(vRb.synthetic, "rollbackSettings");
     fireEvent.click(vRb.view.getByTestId("rollback"));
-    expect([vRb.view.getByTestId("rollback-sheet").getAttribute("role"), vRb.view.getByTestId("rollback-sheet").textContent?.includes(W.rollbackQuestion)]).toEqual(["dialog", true]);
+    expect([vRb.view.getByTestId("rollback-question").getAttribute("role"), vRb.view.getByTestId("rollback-question").textContent?.includes(W.rollbackQuestion)]).toEqual(["alertdialog", true]);
+    expect(document.activeElement).toBe(vRb.view.getByTestId("rollback-cancel"));
     fireEvent.click(vRb.view.getByTestId("rollback-cancel"));
     expect(rbSpy).not.toHaveBeenCalled();
     fireEvent.click(vRb.view.getByTestId("rollback"));
-    expect(vRb.view.getByTestId("rollback-confirm").textContent).toBe("이전 설정으로 되돌리기");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect([vRb.view.queryByTestId("rollback-question"), document.activeElement]).toEqual([null, vRb.view.getByTestId("rollback")]);
+    expect(rbSpy).not.toHaveBeenCalled();
+    fireEvent.click(vRb.view.getByTestId("rollback"));
+    expect(vRb.view.getByTestId("rollback-confirm").textContent).toBe("되돌리기");
     fireEvent.click(vRb.view.getByTestId("rollback-confirm"));
-    await waitFor(() => expect(vRb.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
+    await waitFor(() => expect(vRb.view.getByTestId("setting-page").dataset.revision).toBe("r4"));
     expect(vRb.synthetic.scene.settings.revisions[4]).toEqual(vRb.synthetic.scene.settings.revisions[2]);
     expect(vRb.synthetic.scene.settings.history[3]).toMatchObject({ rev: "r4", base: "r3", rollback_of: "r3", by: { kind: "rollback" } });
-    await waitFor(() => expect(vRb.view.getAllByTestId("history-row")[0].querySelector(".title")?.textContent).toMatch(/ · 되돌리기 · /));
+    await waitFor(() => expect(historyOf(vRb.view)[0][1]).toMatch(/ · 되돌리기 · 나침반$/));
   });
 
   test("readonly mode, empty settings defaults, models-down staleness, live SSE updates, wide crumb & history lines", async () => {
     const sRo = makeSrc("readonly");
     const vRo = await openSet("#/settings", { source: sRo });
-    expect([vRo.view.queryByTestId("read-only"), vRo.view.queryByRole("switch"), vRo.view.queryByTestId("rules-edit"), vRo.view.queryByTestId("rollback")]).toEqual([null, null, null, null]);
+    expect([vRo.view.queryByTestId("read-only"), vRo.view.queryByRole("switch")]).toEqual([null, null]);
     expect([...vRo.view.getByTestId("screen-settings").querySelectorAll("button")].every((c) => c.disabled)).toBe(true);
     vRo.view.unmount();
     for (const wide of [false, true]) {
-      for (const page of ["default-runner", "fallback", "runner/codex/model", "device/모래톱", "rule-new", "models", "history"]) {
+      for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "models", "history"]) {
         const { view } = await openSet(`#/settings/${page}`, { source: again(sRo), wide });
-        await waitFor(() => expect(view.getByTestId("setting-page").querySelector(".rows, .empty")).not.toBeNull());
-        const scopes = [view.getByTestId("setting-page"), ...view.queryAllByTestId("screen-settings")];
+        const scopes = [...view.queryAllByTestId("setting-page"), ...view.queryAllByTestId("device-page")];
+        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form")).not.toBeNull());
+        expect(scopes.map((s) => s.dataset.page)).toContain(page);
         expect(scopes.flatMap((s) => [...s.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input, select, textarea")]).filter((c) => !c.disabled)).toEqual([]);
+        expect([view.queryByTestId("rule-form"), view.queryByTestId("rollback")]).toEqual([null, null]);
         view.unmount();
       }
     }
     expect(sRo.settingsWrites).toEqual([]);
 
     const vEmpty = (await openSet("#/settings", { source: makeSrc("empty") })).view;
-    expect([vEmpty.getByTestId("screen-settings").dataset.revision, vEmpty.getByTestId("rule-other").textContent, vEmpty.getByTestId("rollback").hasAttribute("disabled")]).toEqual(["r0", "그 외 → 자체 모델", true]);
+    expect(vEmpty.getByTestId("screen-settings").dataset.revision).toBe("r0");
+    await go(vEmpty, "models");
     expect(vEmpty.getByTestId("settings-defaults").textContent).toContain("기본 모델자체 모델");
+    await go(vEmpty, "advanced");
+    expect(rulesIn(vEmpty)).toEqual(["그 외 → 자체 모델"]);
     expect(within(vEmpty.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
+    await go(vEmpty, "history");
+    expect(vEmpty.getByTestId("rollback").hasAttribute("disabled")).toBe(true);
     vEmpty.unmount();
 
     const vCl = await openSet("#/settings/runner/lina-engine/model", { source: makeSrc("empty") });
@@ -301,7 +336,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const elsewhere = new SyntheticSource({ scene: sLive.scene });
     elsewhere.settingsWrittenElsewhere("모래톱");
     await waitFor(() => expect(vLive.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
-    await waitFor(() => expect(vLive.view.getAllByTestId("history-row")[0].querySelector(".title")?.textContent).toMatch(/ · 모래톱 동시 작업 3$/));
+    await waitFor(() => expect(nowOn(vLive.view, "history")).toBe("모래톱 동시 작업 3"));
     expect(elsewhere.settingsPatchedElsewhere({ worker: { runners: { dsh: { model: "anthropic/model-a" } } } })).toEqual({ ok: true, rev: "r5" });
     await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다"]));
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
@@ -310,7 +345,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vLive.view.unmount();
 
     const vWide = (await openSet("#/settings/runner/codex/model", { wide: true })).view;
-    expect(vWide.getByTestId("screen-settings")).toBeTruthy();
+    expect(vWide.queryByTestId("screen-settings")).toBeNull();
     expect(vWide.getByTestId("setting-page").querySelector(".settings-crumb")?.getAttribute("href")).toBe("#/settings/runner/codex");
     vWide.unmount();
 

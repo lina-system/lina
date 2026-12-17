@@ -8,11 +8,6 @@ import { W } from "../words";
 import { prepareTalkDraft } from "./talk";
 import "./notebook.css";
 
-export function NotebookButton() {
-  const open = useOpen();
-  return <button class="text-button agent-settings-link" onClick={() => open({ kind: "notebook" })}>{W.notebook}</button>;
-}
-
 function Stamp({ at }: { at: string }) {
   return <time dateTime={at}>{dateClock(Date.parse(at) / 1000)}</time>;
 }

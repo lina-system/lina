@@ -12,6 +12,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Every result row as its kind and the first word of its second line, which is how the one flat list names a kind. */
+const kinds = () => screen.getAllByTestId("search-row").map((row) => [row.dataset.kind, row.querySelector(".sub")?.textContent?.split(" · ")[0]]);
+
 async function palette(source: SyntheticSource) {
   await openApp("#/talk", { source });
   fireEvent.click(screen.getByTestId("chat-search"));
@@ -37,8 +40,7 @@ test("the current response owns the rows even when older work finishes later", a
   expect(search.mock.calls[0][1]?.aborted).toBe(true);
   finish({ ok: true, data: { matches: [] } });
   await first;
-  expect(screen.getAllByTestId("work-group").map((el) => el.dataset.kind)).toEqual(["goal", "idea"]);
-  expect(screen.getAllByTestId("search-row").map((el) => el.dataset.kind)).toEqual(["goal", "goal", "idea"]);
+  expect(kinds()).toEqual([["goal", "목표"], ["goal", "목표"], ["idea", "아이디어"]]);
   type("새 자료");
   expect(screen.queryByTestId("search-row")).toBeNull();
   await screen.findByTestId("work-search-failed");
@@ -64,8 +66,7 @@ test("work and conversation matches share one list, and each opens and comes bac
   type("기록 요");
   await screen.findByText("기록 요약 보냈어요");
   await screen.findByText("백업 기록 요약");
-  expect(screen.getAllByTestId("search-row").map((el) => el.dataset.kind).at(-1)).toBe("talk");
-  expect(screen.getAllByTestId("work-group").map((el) => [el.dataset.kind, el.textContent]).at(-1)).toEqual(["talk", "대화"]);
+  expect(kinds().at(-1)).toEqual(["talk", "대화"]);
   fireEvent.click(screen.getByText("기록 요약 보냈어요"));
   await waitFor(() => expect(location.hash).toContain("message=msg-1"));
   expect(screen.queryByTestId("search-palette")).toBeNull();

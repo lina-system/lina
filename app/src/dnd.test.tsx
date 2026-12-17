@@ -54,7 +54,7 @@ test("do-not-disturb and the scheme are set only in the profile menu, and the ow
 test("editing the hours keeps a timed state that arrived while typing", async () => {
   const source = new SyntheticSource(), write = vi.spyOn(source, "putDnd");
   source.settingsPatchedElsewhere({ dnd: { zone: "UTC" } });
-  const view = await openApp("#/settings", { wide: false, source });
+  const view = await openApp("#/settings/alerts", { wide: false, source });
   const hours = within(await view.findByTestId("settings-dnd"));
   const start = hours.getByLabelText<HTMLInputElement>(W.dndStart), end = hours.getByLabelText<HTMLInputElement>(W.dndEnd);
   await waitFor(() => expect(start.disabled).toBe(false));
@@ -72,7 +72,7 @@ test("editing the hours keeps a timed state that arrived while typing", async ()
 
 test("an earlier hours draft cannot overwrite a schedule saved from another device", async () => {
   const source = new SyntheticSource(), write = vi.spyOn(source, "putDnd");
-  const view = await openApp("#/settings", { wide: false, source });
+  const view = await openApp("#/settings/alerts", { wide: false, source });
   const hours = within(await view.findByTestId("settings-dnd"));
   const start = hours.getByLabelText<HTMLInputElement>(W.dndStart);
   await waitFor(() => expect(start.disabled).toBe(false));
@@ -91,7 +91,7 @@ test("saving restored hours keeps a manual release made on another device while 
   const source = new SyntheticSource(), write = vi.spyOn(source, "putDnd");
   const schedule = { daily_start: "22:30", daily_end: "06:15", zone: "UTC" };
   source.settingsPatchedElsewhere({ dnd: schedule });
-  const view = await openApp("#/settings", { wide: false, source });
+  const view = await openApp("#/settings/alerts", { wide: false, source });
   const hours = within(await view.findByTestId("settings-dnd"));
   const start = hours.getByLabelText<HTMLInputElement>(W.dndStart);
   await waitFor(() => expect(start.value).toBe(schedule.daily_start));

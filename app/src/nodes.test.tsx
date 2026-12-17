@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 
 const COMMAND = `lina-node join ${window.location.origin} ${NODE_INVITE_CODE}`;
-const nodeRows = (view: { getAllByTestId: (id: string) => HTMLElement[] }) => view.getAllByTestId("node-row").map((r) => r.textContent);
+const nodeRows = (view: { getAllByTestId: (id: string) => HTMLElement[] }) => view.getAllByTestId("node-row").map((r) => Array.from(r.querySelectorAll("a > span"), (cell) => cell.textContent).join("|"));
 
 async function openSheet(source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
   const view = await openApp("#/nodes", { source });
@@ -51,7 +51,8 @@ describe("nodes screen", () => {
   test("lists the work nodes with their connection and each failing tool's failure, and a row opens the node's page", async () => {
     const view = await openApp("#/nodes");
     await waitFor(() => expect(view.getAllByTestId("node-row")).toHaveLength(3));
-    expect(nodeRows(view)).toEqual(["모래톱연결됨", "솔방울연결됨 · 탐색 로그인 필요", "물레방아연결 끊김 · 글결 시간 초과"]);
+    expect(nodeRows(view)).toEqual(["모래톱|2 / 2|켜짐|연결됨", "솔방울|1 / 1|켜짐|연결됨 · 탐색 로그인 필요", "물레방아|0 / 1|켜짐|연결 끊김 · 글결 시간 초과"]);
+    expect(view.getAllByTestId("node-row")[0].querySelector("a")!.getAttribute("aria-label")).toBe(`모래톱 · ${W.nodeLoad} 2 / 2 · ${W.nodeAssigned} 켜짐 · 연결됨`);
     fireEvent.click(view.getAllByTestId("node-row")[1].querySelector("a")!);
     expect(window.location.hash).toBe("#/settings/device/%EC%86%94%EB%B0%A9%EC%9A%B8");
   });
@@ -67,13 +68,13 @@ describe("join a node", () => {
     await waitFor(() => expect(view.getByTestId("node-command").textContent).toBe(COMMAND));
     expect(spy).toHaveBeenCalledExactlyOnceWith("새 노드");
     expect(view.getByTestId("node-waiting").textContent).toBe(`${W.nodeWaiting} · ${W.nodeValid("10분")}`);
-    await waitFor(() => expect(nodeRows(view)).toContain(`새 노드${W.nodeWaiting}`));
+    await waitFor(() => expect(nodeRows(view)).toContain(`새 노드|||${W.nodeWaiting}`));
     fireEvent.click(view.getByTestId("node-copy"));
     await waitFor(() => expect(written).toEqual([COMMAND]));
     await act(async () => source.nodeJoins("새 노드"));
     await waitFor(() => expect(view.getByTestId("node-sheet").dataset.step).toBe("joined"), { timeout: 3000 });
     expect([view.getByTestId("node-joined").textContent, view.getByTestId("node-measured").textContent]).toEqual([`새 노드 · ${W.nodeJoined}`, "리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개"]);
-    expect(nodeRows(view)).toContain("새 노드연결됨");
+    expect(nodeRows(view)).toContain("새 노드|0 / 1|켜짐|연결됨");
   });
 
   test("the route's refusal is shown in words and the sheet stays on the name", async () => {
@@ -122,7 +123,7 @@ describe("change a node from its page", () => {
     typeName(view, "모래톱/둘");
     fireEvent.click(view.getByTestId("node-save"));
     await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain("모래톱/둘"));
-    expect([view.getAllByTestId("node-name"), view.container.querySelector(".detail-title")?.textContent]).toEqual([[expect.anything()], "모래톱/둘"]);
+    expect([view.getAllByTestId("node-name"), view.getByTestId("device-page").querySelector(".detail-title")?.textContent]).toEqual([[expect.anything()], "모래톱/둘"]);
   });
 
   test.each(["모래톱/", "/둘//셋"])("a new name %s keeps its slashes in the address, the page and the list's link", async (name) => {
@@ -131,7 +132,7 @@ describe("change a node from its page", () => {
     typeName(view, name);
     fireEvent.click(view.getByTestId("node-save"));
     await waitFor(() => expect(window.location.hash).toBe(device(name)));
-    await waitFor(() => expect(view.container.querySelector(".detail-title")?.textContent).toBe(name));
+    await waitFor(() => expect(view.getByTestId("device-page").querySelector(".detail-title")?.textContent).toBe(name));
     expect(view.getByTestId("node-name").textContent).toContain(name);
     await act(async () => { window.location.hash = "#/nodes"; });
     await waitFor(() => expect(view.getAllByTestId("node-row").flatMap((r) => [...r.querySelectorAll("a")].map((a) => a.getAttribute("href")))).toContain(device(name)));
@@ -207,7 +208,7 @@ describe("change a node from its page", () => {
     const node = source.scene.devices.nodes.find((n) => n.name === "모래톱")!;
     node.joined = false;
     const view = await openApp("#/nodes", { source });
-    await waitFor(() => expect(nodeRows(view)).toContain(`모래톱${W.nodeWaiting}`));
+    await waitFor(() => expect(nodeRows(view)).toContain(`모래톱|||${W.nodeWaiting}`));
     fireEvent.click(view.getAllByTestId("node-row").find((r) => r.textContent?.startsWith("모래톱"))!.querySelector("a")!);
     expect(window.location.hash).toBe(device("모래톱"));
     await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain("모래톱"));

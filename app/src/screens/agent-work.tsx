@@ -1,10 +1,13 @@
+import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { agentFinalItems, type Automation, type AutomationAction, type GoalItem } from "../api/client";
 import type { Store } from "../data/store";
 import { itemLine, itemWords } from "../model";
+import type { SideItem } from "../side";
 import { dateClock } from "../time";
 import { CardMark, useCards } from "../ui/card";
-import { useApp } from "../ui/parts";
+import { ActivityIcon, NoteIcon, SlidersIcon } from "../ui/icons";
+import { Disclosure, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import { AUTOMATION, SEP, W } from "../words";
 import "./agent-work.css";
@@ -33,41 +36,63 @@ function ReadState({ status, empty }: { status: ReturnType<Store["status"]>; emp
   return <p class="sub">{status === "pending" ? W.loading : status === "missing" ? W.notFound : empty}</p>;
 }
 
+function Row({ item, children }: { item: SideItem; children: ComponentChildren }) {
+  const open = useOpen();
+  return <li class="row"><button type="button" class="row-button" onClick={() => open(item)}>{children}<Disclosure /></button></li>;
+}
+
+function automationLine(status: ReturnType<Store["status"]>, automations: readonly Automation[]): string {
+  if (status === "pending") return W.loading;
+  if (status !== "ok") return W.readFailed();
+  const on = automations.filter((each) => each.state === "on"), runs = on.flatMap((each) => each.next_run ?? []);
+  return [on.length ? `${AUTOMATION.on} ${on.length}` : automations.length ? AUTOMATION.off : W.empty, runs.length && `${AUTOMATION.next} ${dateClock(Math.min(...runs))}`].filter(Boolean).join(SEP);
+}
+
 export function AgentWork({ agent }: { agent: string }) {
-  const { model, store } = useApp(), open = useOpen(), cardFor = useCards();
+  const { model, store } = useApp(), cardFor = useCards();
   const active = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals.map((line) => line.item) ?? [];
   active.sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || b.since - a.since);
   const recent = agentFinalItems(agent);
   const done = (store.get("items", recent)?.items ?? [])
     .filter((item): item is GoalItem => item.kind === "goal" && item.agent === agent && item.state === "done")
     .sort((a, b) => b.since - a.since);
-  const goals = [...active, ...done], automations = store.get("automations", agent)?.automations ?? [];
+  const goals = [...active, ...done];
   const goalStatus = store.status("items") === "ok" ? store.status("items", recent) : store.status("items");
-  const status = store.status("automations", agent);
   return (
     <div class="agent-work">
-      <h3 class="section-head">{W.goals}</h3>
-      <ul class="rows" aria-label={W.goals}>
-        {goals.map((goal) => (
-          <li key={goal.id} class="row">
-            <button class="row-button" onClick={() => open({ kind: "item", id: goal.id })}>
+      <section>
+        <h3>{W.goals}</h3>
+        <ul class="rows" aria-label={W.goals}>
+          {goals.map((goal) => (
+            <Row key={goal.id} item={{ kind: "item", id: goal.id }}>
               <CardMark card={cardFor(goal)} />
               <span class="lines">
                 <span class="title wrap-line">{goal.title}</span>
                 <span class="sub wrap-line">{goal.state === "done" ? `${W.done}${SEP}${dateClock(goal.since)}` : itemWords(itemLine(model, goal))}</span>
               </span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      {(!goals.length || goalStatus !== "ok") && <ReadState status={goalStatus} empty={W.empty} />}
-      <h3 class="section-head">{AUTOMATION.title}</h3>
+            </Row>
+          ))}
+        </ul>
+        {(!goals.length || goalStatus !== "ok") && <ReadState status={goalStatus} empty={W.empty} />}
+      </section>
+      <section>
+        <h3>{W.agentRecords}</h3>
+        <ul class="rows" aria-label={W.agentRecords}>
+          <Row item={{ kind: "automations" }}><ActivityIcon /><span class="lines"><span class="title">{AUTOMATION.title}</span><span class="sub wrap-line">{automationLine(store.status("automations", agent), store.get("automations", agent)?.automations ?? [])}</span></span></Row>
+          <Row item={{ kind: "notebook" }}><NoteIcon /><span class="lines title">{W.notebook}</span></Row>
+          <Row item={{ kind: "agent-settings" }}><SlidersIcon /><span class="lines title">{W.agentSettings}</span></Row>
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+export function Automations({ agent }: { agent: string }) {
+  const { store } = useApp(), status = store.status("automations", agent), automations = store.get("automations", agent)?.automations ?? [];
+  return (
+    <div class="agent-work">
       <ul class="rows" aria-label={AUTOMATION.title}>
-        {automations.map((automation) => (
-          <li key={automation.id} class="row">
-            <button class="row-button" onClick={() => open({ kind: "automation", id: automation.id })}><Summary automation={automation} showLast /></button>
-          </li>
-        ))}
+        {automations.map((automation) => <Row key={automation.id} item={{ kind: "automation", id: automation.id }}><Summary automation={automation} showLast /></Row>)}
       </ul>
       {(!automations.length || status !== "ok") && <ReadState status={status} empty={W.empty} />}
     </div>
@@ -88,32 +113,34 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
     setRequest(result.ok ? "idle" : "failed");
   }
   return (
-    <section class="agent-work" data-testid="automation-detail">
-      <div class="automation-summary">
+    <div class="agent-work" data-testid="automation-detail">
+      <section class="automation-summary">
         <Summary automation={automation} />
         {automation.next_run !== null && <span class="sub">{AUTOMATION.next}{SEP}{dateClock(automation.next_run)}</span>}
         <div class="automation-actions">
-          <button class="text-button" disabled={request === "pending"} onClick={() => void change(toggle)}>{AUTOMATION[toggle]}</button>
-          <button class="text-button" disabled={request === "pending"} onClick={() => void change("run")}>{AUTOMATION.run}</button>
+          <button type="button" class={toggle === "resume" ? "is-filled" : undefined} disabled={request === "pending"} onClick={() => void change(toggle)}>{AUTOMATION[toggle]}</button>
+          <button type="button" disabled={request === "pending"} onClick={() => void change("run")}>{AUTOMATION.run}</button>
         </div>
         {request === "failed" && <span role="alert">{W.writeFailed}</span>}
-      </div>
-      <h3 class="section-head">{AUTOMATION.history}</h3>
-      {automation.fires.length ? (
-        <ol class="rows" aria-label={AUTOMATION.history}>
-          {automation.fires.map((fire) => (
-            <li class="row" key={fire.turn ?? fire.slot}>
-              <div class="row-body">
-                <span class="lines">
-                  <span class="wrap-line">{dateClock(fire.at)}{fire.outcome && `${SEP}${AUTOMATION[fire.outcome]}`}</span>
-                  {fire.outcome === "failed" && fire.reason && <span class="sub wrap-line">{fire.reason}</span>}
-                  {fire.missed > 0 && <span class="sub">{AUTOMATION.missed(fire.missed)}</span>}
-                </span>
-              </div>
-            </li>
-          ))}
-        </ol>
-      ) : <p class="sub">{W.empty}</p>}
-    </section>
+      </section>
+      <section>
+        <h3>{AUTOMATION.history}</h3>
+        {automation.fires.length ? (
+          <ol class="rows" aria-label={AUTOMATION.history}>
+            {automation.fires.map((fire) => (
+              <li class="row" key={fire.turn ?? fire.slot}>
+                <div class="row-body">
+                  <span class="lines">
+                    <span class="wrap-line">{dateClock(fire.at)}{fire.outcome && `${SEP}${AUTOMATION[fire.outcome]}`}</span>
+                    {fire.outcome === "failed" && fire.reason && <span class="sub wrap-line">{fire.reason}</span>}
+                    {fire.missed > 0 && <span class="sub">{AUTOMATION.missed(fire.missed)}</span>}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ol>
+        ) : <p class="sub">{W.empty}</p>}
+      </section>
+    </div>
   );
 }

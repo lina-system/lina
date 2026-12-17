@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { agentTalkPath, routePath, type RouteName } from "../src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, dragBy, escapeUntilGone, expectCounts, expectTexts, expectVisible, findClippedText, gotoSynthetic, phoneViewport, serveCore, settledAnimations, visibleLines } from "./helpers";
@@ -387,25 +387,26 @@ test("a window too narrow for the chat and the sidebar shows the sheet form", as
   await expect(side(page)).toHaveAttribute("data-form", "aside");
 });
 
-test("agent settings follow the shared control radius on every corner", async ({ page }) => {
+test("agent settings follow the shared radii on every corner", async ({ page }) => {
   await page.goto(CHAT);
   await byId(page, "talk-panel").click();
   const entry = side(page).getByRole("button", { name: "에이전트 설정", exact: true });
   await expect(entry).toBeVisible();
-  const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-ctl").trim());
-  expect(radius).toMatch(/^[4-8]px$/);
-  await expect(entry).toHaveCSS("border-radius", radius);
-  const alternate = radius === "6px" ? "4px" : "6px";
-  const setRadius = (value: string) => page.evaluate((r) => document.documentElement.style.setProperty("--r-ctl", r), value);
-  await setRadius(alternate);
-  await expect(entry).toHaveCSS("border-radius", alternate);
+  const follows = async (token: string, controls: Locator, count: number) => {
+    await expect(controls).toHaveCount(count);
+    const radius = await page.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(), token);
+    expect(radius, token).toMatch(/^(?:[4-9]px|10px|50%)$/);
+    for (const value of [radius === "6px" ? "4px" : "6px", radius]) {
+      await page.evaluate(([name, r]) => document.documentElement.style.setProperty(name, r), [token, value]);
+      for (const control of await controls.all()) await expect(control).toHaveCSS("border-radius", value);
+    }
+  };
+  await follows("--r-block", entry, 1);
   await entry.click();
-  const controls = side(page).getByTestId("side-body").locator("input, button");
-  await expect(controls).toHaveCount(8);
-  for (const value of [alternate, radius]) {
-    await setRadius(value);
-    for (const control of await controls.all()) await expect(control).toHaveCSS("border-radius", value);
-  }
+  const body = side(page).getByTestId("side-body");
+  await follows("--r-block", body.locator("input:not([type=radio], [type=color]), select, button[type=submit]"), 6);
+  await follows("--r-ctl", body.getByRole("button", { name: "대화로 바꾸기" }), 1);
+  await follows("--r-round", body.locator("label:has([type=radio], [type=color])"), 7);
 });
 
 test("screen text: the list, the search, the chat's head and the sidebar's agent page and activity add no sentence", async ({ page }, info) => {
@@ -427,29 +428,34 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const result = await new SyntheticSource({ now }).read("automations", "ag-1");
   if (result.kind !== "data") throw new Error("Missing synthetic routines");
   const [routine, monitor] = result.data.automations;
-  const runTimes = await page.evaluate(({ fires, next_run }) => {
-    const stamp = (at: number) => {
-      const date = new Date(at * 1000);
-      return `${date.getMonth() + 1}월 ${date.getDate()}일 ${date.toTimeString().slice(0, 5)}`;
-    };
-    return [`최근 실행 · ${stamp(fires[0].at)}`, ...(next_run === null ? [] : [`다음 실행 · ${stamp(next_run)}`])];
-  }, routine);
+  const stamps = await page.evaluate((times) => times.map((at) => {
+    const date = new Date(at * 1000);
+    return `${date.getMonth() + 1}월 ${date.getDate()}일 ${date.toTimeString().slice(0, 5)}`;
+  }), [Math.min(...[routine, monitor].flatMap((each) => each.next_run ?? [])), routine.fires[0].at, monitor.fires[0].at]);
   const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
-  const agentLabels = new Set([...LABELS, "실험 노트", "자동화", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", "매일 08:00 Asia/Seoul", ...runTimes]);
+  const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
+    search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
+    agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트"],
+    routines: ["반복 작업", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", "매일 08:00 Asia/Seoul", ...stamps.slice(1).map((at) => `최근 실행 · ${at}`)],
+  };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
   await byId(page, "talk-panel").click();
   await expect(side(page).getByRole("button", { name: "에이전트 설정", exact: true })).toHaveCount(1);
-  await expect(side(page).getByRole("list", { name: "자동화", exact: true })).toContainText(routine.name);
+  const routinesRow = side(page).getByRole("button", { name: /^반복 작업/ });
+  await expect(routinesRow).toContainText(stamps[0]);
   const agent = await visibleLines(side(page));
+  await routinesRow.click();
+  await expect(side(page).getByRole("list", { name: "반복 작업", exact: true })).toContainText(routine.name);
+  const routines = await visibleLines(side(page));
   await sideId(page, "side-close").click();
   await byId(page, "doing-line").click();
   await expectVisible(sideId(page, "side-activity"));
   const activity = await visibleLines(side(page));
   await sideId(page, "side-goal").first().getByRole("button").click();
-  const seen = { list, search, head, agent, activity, item: await visibleLines(sideId(page, "side-head")) };
+  const seen = { list, search, head, agent, routines, activity, item: await visibleLines(sideId(page, "side-head")) };
   for (const [surface, words] of Object.entries(seen)) {
-    const labels = surface === "agent" ? agentLabels : LABELS;
+    const labels = new Set([...LABELS, ...(surfaceLabels[surface] ?? [])]);
     expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
   }
   console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);

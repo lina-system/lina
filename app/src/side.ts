@@ -4,6 +4,7 @@ export type SideItem =
   | { readonly kind: "notebook" }
   | { readonly kind: "entry"; readonly id: string }
   | { readonly kind: "activity" }
+  | { readonly kind: "automations" }
   | { readonly kind: "automation"; readonly id: string }
   /** A goal, a to-do, or a card: the one item screen. */
   | { readonly kind: "item"; readonly id: string }
@@ -33,6 +34,7 @@ export function sameSide(a: SideItem | undefined, b: SideItem | undefined): bool
 
 export function under(item: SideItem): SideStack {
   if (item.kind === "entry") return [AGENT_PAGE, { kind: "notebook" }, item];
+  if (item.kind === "automation") return [AGENT_PAGE, { kind: "automations" }, item];
   return item.kind === "agent" ? [AGENT_PAGE] : [AGENT_PAGE, item];
 }
 

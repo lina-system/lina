@@ -50,10 +50,10 @@ test("Desk search distinguishes identical paths and finds text on Brain pages", 
     fireEvent.click(search.getByRole("button", { name: "검색" }));
   };
   submit("Backup schedule");
-  expect(await search.findByText("brain/client.md")).toBeTruthy();
+  expect(await search.findByRole("link", { name: /^client\.md\s*기억 · brain\/client\.md/ })).toBeTruthy();
   submit("contract.pdf");
-  expect((await search.findByRole("link", { name: "inbox/G3/contract.pdf" })).getAttribute("href")).toBe(file);
-  fireEvent.click(search.getByRole("link", { name: "home/G3/contract.pdf" }));
+  expect((await search.findByRole("link", { name: /^contract\.pdf\s*inbox\/G3\/contract\.pdf$/ })).getAttribute("href")).toBe(file);
+  fireEvent.click(search.getByRole("link", { name: /^contract\.pdf\s*home\/G3\/contract\.pdf$/ }));
   const other = await app.findByTestId("file-context");
   expect(location.hash).toBe("#/desk/home/G3/contract.pdf");
   expect(other.querySelector("a")).toBeNull();
@@ -188,7 +188,7 @@ test("a refused file read cannot load its work or memory", async () => {
   const box = within(await app.findByTestId("desk-search"));
   fireEvent.input(box.getByRole("textbox"), { target: { value: "contract.pdf" } });
   fireEvent.click(box.getByRole("button", { name: "검색" }));
-  const link = await box.findByRole("link", { name: "inbox/G3/contract.pdf" });
+  const link = await box.findByRole("link", { name: /^contract\.pdf\s*inbox\/G3\/contract\.pdf$/ });
   source.deskFile = async () => ({ ok: false, status: 403 });
   const lookup = vi.spyOn(source, "deskLookup"), search = vi.spyOn(source, "deskSearch");
   fireEvent.click(link);

@@ -489,14 +489,14 @@ export async function deskContext(page) {
   const openContract = async () => {
     await openApp(page, "#/desk");
     await find("contract.pdf");
-    await search.getByRole("link", { name: "home/G3/contract.pdf", exact: true }).waitFor();
-    await search.getByRole("link", { name: original, exact: true }).click();
+    await search.getByRole("link", { name: "contract.pdf home/G3/contract.pdf", exact: true }).waitFor();
+    await search.getByRole("link", { name: `contract.pdf ${original}`, exact: true }).click();
     await file.locator("canvas").waitFor();
     check(new URL(page.url()).hash === `#/desk/${original}`, "opened a different contract");
   };
   await openApp(page, "#/desk");
   await find("Backup schedule");
-  await search.getByText("brain/client.md", { exact: true }).waitFor();
+  await search.getByText("기억 · brain/client.md", { exact: true }).waitFor();
   await openContract();
   await file.getByText("최종본", { exact: true }).waitFor();
   await context.getByRole("link", { name: "client.md", exact: true }).click();
@@ -531,7 +531,7 @@ const drivers = {
     for (const [hash, content] of [
       ["#/goals/G1", "screen-goal"], ["#/items/k-101", "screen-item"], ["#/cards/k-105", "screen-item"],
       ["#/runs/00000000-0000-4000-8000-000000000009/백업 기록 요약", "screen-file"],
-      ["#/reports/rep_3a7c0e5f9b21", "report"], ["#/settings/device/모래톱", "setting-page"], ["#/items/T2", "screen-item"],
+      ["#/reports/rep_3a7c0e5f9b21", "report"], ["#/settings/device/모래톱", "device-page"], ["#/items/T2", "screen-item"],
       ["#/todos?detail=G1", "screen-goal"], ["#/todos?detail=T3", "screen-item"],
     ]) {
       await step(`open ${hash} in the shared detail frame`, async () => {
@@ -977,12 +977,16 @@ const drivers = {
         await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
       };
       await settings();
-      const edits = { 이름: "Elm", "얼굴 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
-      for (const [label, value] of Object.entries(edits)) await side().getByLabel(label, { exact: true }).fill(value);
-      const color = side().getByLabel("얼굴 색"), save = side().getByRole("button", { name: "저장" });
-      await color.fill("#12");
+      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
+      // A select's label also holds the words of its options, so it is found by its role and name.
+      const input = (label) => label === "생각 깊이" ? side().getByRole("combobox", { name: label, exact: true }) : side().getByLabel(label, { exact: true });
+      for (const [label, value] of Object.entries(edits)) {
+        if (label === "생각 깊이") await input(label).selectOption(value); else await input(label).fill(value);
+      }
+      const name = side().getByLabel("이름", { exact: true }), color = side().getByLabel("다른 색", { exact: true }), save = side().getByRole("button", { name: "저장" });
+      await name.fill(" ");
       await save.click();
-      const refusal = side().getByText("color: the color must be # and six hexadecimal digits, as #1a2b3c");
+      const refusal = side().getByText("display_name: the name must not be empty");
       await refusal.waitFor();
       if (!wide) {
         await side().getByTestId("side-body").evaluate((body) => body.scrollTop = body.scrollHeight);
@@ -992,16 +996,16 @@ const drivers = {
         }), "the refused edit cannot be reviewed and saved at the bottom");
         await save.click();
         await refusal.waitFor();
-        check(await color.inputValue() === "#12", "lost the refused colour");
+        check(await name.inputValue() === " " && await color.inputValue() === "#325680", "lost the refused edit");
         check(await save.evaluate((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)"), "save lost its background after a tap");
       }
-      await color.fill(edits["얼굴 색"]);
+      await name.fill(edits["이름"]);
       await save.click();
       await page.getByTestId("agent-talk-name").filter({ hasText: "Elm" }).waitFor();
       await side().getByTestId("side-close").click();
       await side().waitFor({ state: "detached" });
       await settings();
-      for (const [label, value] of Object.entries(edits)) check(await side().getByLabel(label, { exact: true }).inputValue() === value, label);
+      for (const [label, value] of Object.entries(edits)) check(await input(label).inputValue() === value, label);
       await side().getByRole("button", { name: "대화로 바꾸기" }).click();
       await side().waitFor({ state: "detached" });
       check(await field.evaluate((input) => input === document.activeElement && input.value === "Draft"), "lost the draft or focus");
@@ -1042,6 +1046,8 @@ const drivers = {
       await goals.last().click();
       await waitFor(() => location.hash === "#/talk/ag-1/items/G4");
       await side().getByTestId("side-back").click();
+      await side().getByRole("button", { name: /^반복 작업/ }).click();
+      await waitFor(() => location.hash === "#/talk/ag-1/automations");
       await side().getByRole("button", { name: /아침 요약/ }).click();
       const fires = side().getByRole("list", { name: "실행 기록" }).getByRole("listitem");
       await fires.first().waitFor();
@@ -1294,15 +1300,28 @@ const drivers = {
     });
     await step("save the two daily times and inspect model choices and usage", async () => {
       await page.getByTestId("profile-settings").click();
+      const back = page.viewportSize().width <= 900 ? page.getByTestId("back") : page.locator(".settings-crumb");
+      const section = async (name) => {
+        await page.getByTestId("index-" + name).getByRole("link").click();
+        await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
+      };
+      await section("alerts");
       const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
       await times.first().fill("22:15");
       await times.last().fill("07:10");
       await hours.locator('button[type="submit"]').click();
       await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
       check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
+      await back.click();
+      check((await page.getByTestId("index-alerts").innerText()).includes("22:15~07:10"), "the index does not show the hours");
+      await section("models");
       await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
       check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
+      await back.click();
+      await section("usage");
       await page.getByTestId("usage-total").waitFor();
+      await back.click();
+      await section("connections");
       await page.getByTestId("settings-connections").waitFor();
       return "hours saved, model choices, totals and connections visible";
     });
@@ -1322,7 +1341,7 @@ const drivers = {
     await step("a row opens the node's own page", async () => {
       await rows().first().getByRole("link").click();
       const frame = page.getByTestId("detail-frame");
-      await frame.getByTestId("setting-page").waitFor();
+      await frame.getByTestId("device-page").waitFor();
       check(await page.getByTestId("screen-nodes").isVisible(), "the detail replaced the node list");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
@@ -2099,7 +2118,7 @@ const drivers = {
       const seen = [];
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
-        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "row"]]) {
+        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-models"]]) {
           await openApp(page, hash);
           await page.getByTestId(drawn).first().waitFor();
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
@@ -2702,14 +2721,14 @@ const drivers = {
       check(await input.evaluate((el) => document.activeElement === el), "the search field has no focus");
       await input.fill(query);
       for (const [kind, title] of expected) {
-        const heading = palette.locator('[data-testid=work-group][data-kind="' + kind + '"]');
-        await heading.waitFor({ state: "visible" });
-        check((await heading.innerText()).trim(), "empty " + kind + " heading");
-        await row(kind, title).waitFor({ state: "visible" });
+        await row(kind, title).first().waitFor({ state: "visible" });
+        const line = await row(kind, title).first().locator(".sub").innerText();
+        check(line.split(" · ")[0] === KIND[kind], "the " + kind + " row's second line reads " + line);
       }
       return palette.getByTestId("search-row").allInnerTexts();
     };
     const row = (kind, title) => palette.locator('[data-testid=search-row][data-kind="' + kind + '"]').filter({ hasText: title });
+    const KIND = { goal: "목표", todo: "내 할 일", task: "작업", card: "카드", result: "작업 결과", file: "파일" };
     const backup = [["goal", "백업 주기 점검"], ["task", "백업: 지난 기록 살펴보기"], ["task", "백업: 복구 연습 준비하기"], ["result", "지난 한 달 기록을 살펴봄"], ["file", "백업 기록 요약"]];
     for (const [query, kind, title, id] of [["백업", "task", "백업: 지난 기록 살펴보기", "k-105"], ["검색", "goal", "검색 속도 개선", "G5"], ["검색", "card", "자주 쓰는 검색어 열 개 확인 필요", "T12"], ["문구 확인", "todo", "공지 문구 확인", "T3"]]) {
       await step("search for " + query + " and open the " + kind, async () => {
@@ -2721,7 +2740,7 @@ const drivers = {
         return hashOf(page);
       });
     }
-    await step("check the groups for 백업", async () => (await find("백업", backup)).join(" / "));
+    await step("check the kinds listed for 백업", async () => (await find("백업", backup)).join(" / "));
     await step("open the file 백업 기록 요약 and go back", async () => {
       await find("기록 요", [["file", "백업 기록 요약"]]);
       const before = await hashOf(page);

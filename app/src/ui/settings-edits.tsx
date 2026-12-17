@@ -23,8 +23,6 @@ export class SettingsEdits {
   private nextId = 1;
   private rolling = false;
   private savingDnd = false;
-  private asking = false;
-  private editing = false;
   private basis: string | null = null;
   private pending = 0;
   version = 0;
@@ -63,11 +61,7 @@ export class SettingsEdits {
     }
   }
   get rollingBack() { return this.rolling; }
-  get askingRollback() { return this.asking; }
-  get editingRules() { return this.editing && this.writable; }
 
-  askRollback(asking: boolean): void { this.asking = asking && this.writable && !this.rolling; this.notify(); }
-  editRules(editing: boolean): void { if (this.editing !== editing) { this.editing = editing; this.notify(); } }
   settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
   error(key: string) { return this.errors.get(key); }
 
@@ -81,7 +75,6 @@ export class SettingsEdits {
   }
 
   rollback(): Promise<void> {
-    this.asking = false;
     if (!this.writable || this.rolling) return Promise.resolve();
     this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
     return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => {}).then(() => {

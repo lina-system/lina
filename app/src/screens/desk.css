@@ -8,7 +8,7 @@
 .desk-cards .canon-ref-text > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .desk-cards .canon-ref-text .canon-ref-line { white-space: normal; overflow-wrap: anywhere; }
 .desk-cards .canon-ref-text :is(small, .canon-ref-line) { display: block; color: var(--label-2); font-size: var(--text-small); }
-.desk .view-list, .desk .desk-search-list { margin: 0 var(--inset); border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bg); }
+.desk .view-list { margin: 0 var(--inset); border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bg); }
 .desk .view-list { margin-bottom: var(--inset); }
 .desk-scroll { overflow-x: auto; background: var(--bg); }
 .desk-table { min-width: 600px; --desk-columns: 2fr 1fr 1.2fr 0.8fr 0.9fr; }
