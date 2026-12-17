@@ -125,7 +125,7 @@ pub async fn runs_stall(
     // A quiet run is the run-level rule's alone: its parts add no notice of their own, so it wakes the session once.
     for row in tx.query(PARTS, &[&now, &wake]).await? {
         if !quiet_runs.contains(&row.get("run_id")) {
-            mark_part(tx, &row).await?;
+            mark_part(tx, &row, stall.wake).await?;
         }
     }
     Ok(())
@@ -133,7 +133,7 @@ pub async fn runs_stall(
 
 /// Records one `part_stalled` decision for each quiet spell of a part. It stops nothing, starts nothing again and fails
 /// nothing: the goal session decides, and the run's own clock and recovery stay as they are.
-async fn mark_part(tx: &Transaction<'_>, row: &Row) -> Result<(), StoreError> {
+async fn mark_part(tx: &Transaction<'_>, row: &Row, wake: Duration) -> Result<(), StoreError> {
     let (goal, run, seq) = (
         GoalId(row.get("goal_id")),
         RunId(row.get("run_id")),
@@ -150,6 +150,7 @@ async fn mark_part(tx: &Transaction<'_>, row: &Row) -> Result<(), StoreError> {
         "kind": "part_stalled", "run_id": run.0, "task_id": row.get::<_, Uuid>("task_id"),
         "part": row.get::<_, &str>("id"), "agent": row.get::<_, Option<&str>>("agent"), "seq": seq,
         "claim_at_us": row.get::<_, i64>("claim_us"), "since_us": row.get::<_, i64>("since"), "quiet_seconds": row.get::<_, i64>("quiet"),
+        "wake_seconds": wake.as_secs(),
     });
     let decision = Decision {
         content: Content::Data(&data),
@@ -231,7 +232,8 @@ const LAST: &str = "SELECT seq, kind, data::text, at FROM goals.run_activity
     WHERE run_id = $1 AND kind <> 'usage' ORDER BY seq DESC LIMIT $2";
 
 /// Each `part_stalled` mark whose part is still quiet: its run is running under the claim the mark was made in, and that
-/// claim has no newer row of the part. A row of another claim does not end the pause.
+/// claim has no newer row of the part. A row of another claim does not end the pause. A to-do on the task that opened
+/// after the mark holds it, and once none is open the mark stands again `wake_seconds` after the last one moved.
 const PARTS_STANDING: &str =
     "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, d.decision_id, d.data->>'part',
         a.seq, a.kind, a.data::text, a.at
@@ -244,6 +246,11 @@ const PARTS_STANDING: &str =
       AND NOT EXISTS (SELECT FROM goals.run_activity n WHERE n.run_id = r.run_id AND n.seq > a.seq
           AND n.kind IN ('subagent', 'retry') AND n.data->>'id' = d.data->>'part'
           AND n.data->>'claim_at_us' = d.data->>'claim_at_us')
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id = r.run_id AND e.claim = r.claim AND e.state = 'pending')
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id
+          AND ((w.state = 'open' AND NOT goals.went_ahead(w.todo_id))
+            OR ((extract(epoch FROM w.state_at) * 1000000)::bigint > (d.data->>'since_us')::bigint
+              AND w.state_at > now() - make_interval(secs => (d.data->>'wake_seconds')::float8))))
     ORDER BY t.n, d.decision_id";
 
 /// A run of the goal, or one part of it, that is still quiet on the decision `mark`.

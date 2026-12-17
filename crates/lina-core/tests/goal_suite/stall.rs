@@ -1056,9 +1056,40 @@ async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activi
             .filter(|r| opened_with(r).contains("part B of run"))
             .collect::<Vec<_>>()
     };
+    let answer = async |todo: TodoId| {
+        let before = asked(&m, "goal").len();
+        shared(&s, async |tx| {
+            assert!(goals::todo_close(tx, todo, Some("table"), EndedBy::Person, None).await?);
+            Ok(())
+        })
+        .await;
+        until("the answer did not wake the session", async || {
+            asked(&m, "goal").len() > before
+        })
+        .await;
+        wait_settled(&s, conv).await;
+    };
+    // A question on the task opens after the mark and before any turn told it.
+    drop(core);
     shared(&s, async |tx| {
         goals::runs_stall(tx, at_unix(t), STALL).await
     })
+    .await;
+    let card = NewTodo {
+        task: Some(tasks[0]),
+        ..new_todo(Some(goal), "Send the vendor the order?")
+    };
+    let held = open_todo(&s, "alpha", card).await;
+    let core = driver(&db, &m);
+    answer(todo).await;
+    assert_eq!(woken().len(), 0, "the open question holds the notice");
+    answer(held).await;
+    assert_eq!(woken().len(), 0, "the answer starts the part's clock again");
+    exec(
+        &s,
+        "UPDATE goals.todos SET state_at = now() - interval '21 minutes' WHERE todo_id = $1",
+        &[&held.0],
+    )
     .await;
     until("the quiet part did not wake its goal session", async || {
         woken().len() == 1
@@ -1077,19 +1108,13 @@ async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activi
     assert!(!reason.contains("part A"), "{reason}");
     wait_settled(&s, conv).await;
     drop(core);
-    let before = asked(&m, "goal").len();
+    let todo = open_todo(&s, "alpha", new_todo(Some(goal), "Which order?")).await;
     let _core = driver(&db, &m);
     shared(&s, async |tx| {
-        goals::runs_stall(tx, at_unix(t + 120), STALL).await?;
-        assert!(goals::todo_close(tx, todo, Some("table"), EndedBy::Person, None).await?);
-        Ok(())
+        goals::runs_stall(tx, at_unix(t + 3600), STALL).await
     })
     .await;
-    until("the answer did not wake the session", async || {
-        asked(&m, "goal").len() > before
-    })
-    .await;
-    wait_settled(&s, conv).await;
+    answer(todo).await;
     assert_eq!(woken().len(), 1, "no later turn quotes the same pause");
     let marks: (i64, i64) = (
         q1(&s, "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND data->>'kind' = 'part_stalled'", &[&goal.0]).await,
