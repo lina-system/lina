@@ -534,7 +534,7 @@ export class Engine {
 			this.#cards?.stream(event.assistantMessageEvent);
 		} else if (event.type === "message_end" && event.message.role === "assistant") {
 			this.#cards?.reconcileCallIds(event.message);
-			this.#answered(event.message);
+			this.#answered(event.message, event.abortedBeforeModel);
 		} else if (event.type === "tool_execution_end" && !event.isError)
 			this.#emitRead(event.toolName, event.toolCallId, event.result);
 	}
@@ -574,10 +574,12 @@ export class Engine {
 		if (event.type === "text_delta") this.#send({ type: "piece", answer, text: event.delta });
 	}
 
-	#answered(message: AssistantMessage): void {
+	#answered(message: AssistantMessage, abortedBeforeModel?: boolean): void {
 		this.#lastAnswer = message;
 		const streaming = this.#streaming;
 		this.#streaming = undefined;
+		// The abort closes the turn, but only a request that started has usage.
+		if (abortedBeforeModel) return;
 		const firstTokenMs = streaming && streaming.answer === message.timestamp ? streaming.firstTokenMs : undefined;
 		this.#sendUsage(message, firstTokenMs);
 	}
@@ -593,7 +595,7 @@ export class Engine {
 	// What it reads is kept under the `task` call that started it, which is the call with a row in the conversation.
 	#subagentEvent({ id, event, size, reasoningEffort }: SubagentEventPayload): void {
 		if (event.type === "message_end" && event.message.role === "assistant") {
-			if (this.#subagents.stopped(id, event.message.stopReason)) return;
+			if (this.#subagents.stopped(id, event.message.stopReason) || event.abortedBeforeModel) return;
 			const selection =
 				size === undefined
 					? "inherit:omitted"
