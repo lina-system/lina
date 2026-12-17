@@ -581,7 +581,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .doing-line > .doing-more, .token-entry > .note.is-inline { flex: none; }
 .row > .todo-line { display: flex; align-items: center; padding-left: var(--inset); }
 .todo-line > .row-button { flex: 1; min-width: 0; padding: 6px var(--inset) 6px 10px; text-align: left; }
-.todo-goal { flex: 0 1 auto; max-width: 30%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: var(--fill); color: var(--label-2); font-weight: 400; }
+.todo-goal { flex: 0 1 auto; max-width: 32%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: var(--fill); color: var(--label-2); font-weight: 400; }
 .goal-status { flex: 0 1 auto; max-width: 45%; }
 .todo-agent-head > button { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: inherit; font: inherit; }
 .todo-panel { display: flex; flex-direction: column; padding: 0; overflow: hidden; }

@@ -9,6 +9,7 @@ import { dayLabel } from "../time";
 import { CHECK_TOGETHER, useActions } from "../ui/actions";
 import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
+import { LockIcon } from "../ui/icons";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
@@ -62,17 +63,13 @@ export function TodoListScreen() {
       <ul class="rows" aria-label={W.quickAdd}><li class="row quick-add-row" data-testid="todo-quick-add"><QuickAddForm /></li></ul>
       <div class="todo-head">
         <h2>{WORK_GROUP.todo}</h2><span class="sub">{mine.length}</span>
+        {withEvidence.length ? <button type="button" class="todo-evidence-check" disabled={!picked.length || actions.busy(CHECK_TOGETHER)} onClick={() => void actions.checkTogether(picked)} data-testid="todo-evidence-check">{W.checkEvidence(picked.length)}</button> : null}
         <div class="todo-filters">
           <button type="button" aria-pressed={!byGoal} onClick={() => setByGoal(false)}>{W.todoDate}</button>
           <button type="button" aria-pressed={byGoal} onClick={() => setByGoal(true)}>{W.goal}</button>
         </div>
       </div>
-      {withEvidence.length ? (
-        <div class="row" data-testid="todo-evidence-bar">
-          <button type="button" class="text-button" disabled={!picked.length || actions.busy(CHECK_TOGETHER)} onClick={() => void actions.checkTogether(picked)} data-testid="todo-evidence-check">{W.checkEvidence(picked.length)}</button>
-          {checkError !== undefined ? <ErrorLine line={checkError} /> : null}
-        </div>
-      ) : null}
+      {withEvidence.length && checkError !== undefined ? <ErrorLine line={checkError} /> : null}
       {sections.map((group) => (
         <section key={group.id} class="todo-section" data-testid={`todo-group-${group.id}`}>
           <h3 class={group.id === "today" ? "is-orange" : undefined}>{group.title}</h3>
@@ -103,20 +100,19 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
   const talk = () => openChat(row.keeper, row.id);
   const mark = decision ? (
     <button type="button" class="todo-decision" aria-label={DETAIL_WORD.openDecision} aria-expanded={open} onClick={onToggle}>
-      <CardMark card={card} />
-      <span aria-hidden="true">{card.approval ? W.approvalAsked : W.ask}</span>
+      {card.approval ? <LockIcon /> : <CardMark card={card} />}
     </button>
   ) : <CardMark card={card} />;
   return (
     <TodoItemRow testid="todo-row" id={row.id} mark={mark} title={row.title} expanded={question ? undefined : open} onClick={question ? talk : onToggle} error={open && decision ? undefined : actions.cardError(row.id)}
-      trail={<>{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
+      trail={<>{decision ? <span class="todo-kind" data-testid="todo-kind">{card.approval ? W.approvalAsked : W.ask}</span> : null}{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
       {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
       {open ? (
         <div class="decision-panel" data-testid="todo-open">
           {!card.approval && row.note ? <p class="box-text">{row.note}</p> : null}
           {decision ? <ItemCard id={row.id} selected /> : <PreparedLines item={row.item} class="prepared" />}
           <span class="sub">{W.kept(name)}</span>
-          <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
+          <ItemActions onOriginal={() => openItem({ kind: "item", id: row.id })} onDone={card.mark.kind === "checkbox" && !card.mark.ticked ? () => actions.tick(row.id) : undefined} onReply={talk} replyLabel={ROUND9_WORD.talkWith(name)} />
         </div>
       ) : null}
     </TodoItemRow>
