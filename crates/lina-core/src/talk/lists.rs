@@ -128,18 +128,33 @@ impl Reader {
     }
 
     fn text(&mut self, line: &str) {
-        // Bold numbers are plain text to the app, so each shows as it is written.
-        if line.starts_with("**")
-            && let Some((n, text)) = number(&line.replace("**", ""))
-        {
-            return self.put(n, text);
-        }
         self.lead = plain(line)
             .trim_end_matches(':')
             .chars()
             .take(TITLE_CHARS)
             .collect();
         self.open = false;
+    }
+
+    /// Bold numbers are plain text to the app, so each shows as it is written, with the lines that follow it.
+    fn paragraph(&mut self, lines: &[String]) {
+        let mut items: Items = Vec::new();
+        for line in lines {
+            let bare = line.replace("**", "");
+            if line.starts_with("**")
+                && let Some((n, text)) = number(&bare)
+            {
+                items.push((n, text.to_owned()));
+            } else if let Some((_, text)) = items.last_mut() {
+                text.push(' ');
+                text.push_str(line);
+            } else {
+                self.text(line);
+            }
+        }
+        for (n, text) in items {
+            self.put(n, &text);
+        }
     }
 
     fn blocks(&mut self, mut src: Vec<String>) {
@@ -182,33 +197,42 @@ impl Reader {
                 }
                 self.open = false;
             } else {
-                self.text(&line);
+                let start = at;
                 at += 1;
                 while at < src.len() && !src[at].trim().is_empty() && !starts_block(&src, at) {
-                    self.text(&src[at]);
                     at += 1;
                 }
+                self.paragraph(&src[start..at]);
             }
         }
     }
 
-    /// One list block from `at`, numbered when its first line is; returns where it ends.
+    /// One list block from `at`, numbered when its first line is; returns where it ends. An item is all its lines.
     fn items(&mut self, src: &[String], mut at: usize) -> usize {
-        let mut next = number(&src[at]).map(|(n, _)| n);
+        let first = number(&src[at]).map(|(n, _)| n);
+        let mut items: Vec<String> = Vec::new();
         while at < src.len() {
             let line = &src[at];
             let indented = line.starts_with(char::is_whitespace);
-            let (numbered, bullet) = (number(line).map(|(_, t)| t), bullet(line));
-            let own = if next.is_some() { numbered } else { bullet };
+            let (numbered, bullet) = (number(line).map(|(_, text)| text), bullet(line));
+            let own = if first.is_some() { numbered } else { bullet };
             if let Some(text) = own.or(bullet.or(numbered).filter(|_| indented)) {
-                if let Some(n) = next.as_mut() {
-                    self.put(*n, text);
-                    *n += 1;
-                }
-            } else if line.trim().is_empty() || !indented {
+                items.push(text.to_owned());
+            } else if let Some(item) = items
+                .last_mut()
+                .filter(|_| indented && !line.trim().is_empty())
+            {
+                item.push(' ');
+                item.push_str(line.trim());
+            } else {
                 break;
             }
             at += 1;
+        }
+        if let Some(first) = first {
+            for (n, text) in (first..).zip(&items) {
+                self.put(n, text);
+            }
         }
         at
     }
@@ -530,7 +554,10 @@ mod tests {
                 "## **Morning**:\n1. **Call** the plumber (Friday)\n   by phone\n\n2) Pay\n\n```\n1. code\n```\n\
                  Evening\n1. Water\n\nIn 2026. we moved",
                 vec![
-                    list("Morning", &[(1, "Call the plumber (Friday)"), (2, "Pay")]),
+                    list(
+                        "Morning",
+                        &[(1, "Call the plumber (Friday) by phone"), (2, "Pay")],
+                    ),
                     list("Evening", &[(1, "Water")]),
                 ],
             ),
@@ -565,6 +592,13 @@ mod tests {
                     list("Today", &[(1, "Call"), (2, "Water")]),
                     list("Bank", &[(3, "Bank")]),
                 ],
+            ),
+            (
+                "Today:\n1. Call\n   the plumber\n2. Pay\n\n**3.** Water\nthe plants",
+                vec![list(
+                    "Today",
+                    &[(1, "Call the plumber"), (2, "Pay"), (3, "Water the plants")],
+                )],
             ),
             (
                 "Today:\n- Call\n  1. first\n**4.** Pay\n**6. Water**",
