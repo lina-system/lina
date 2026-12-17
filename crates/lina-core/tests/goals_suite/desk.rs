@@ -484,6 +484,33 @@ async fn a_file_is_saved_as_one_commit_read_at_any_version_listed_diffed_and_res
 }
 
 #[tokio::test]
+async fn an_earlier_revision_downloads_as_its_commit_s_blob_and_only_for_a_session_that_names_a_file_it_held() {
+    let d = Desk::open("desk_revision", &["album", "inbox"], Some("album")).await;
+    let draft = "lyrics/draft.md";
+    let before = d.s1("album", "cover.txt", b"cover\n", "Cover");
+    let first = d.s1("album", draft, b"first\n", "Start");
+    let foreign = d.s1("inbox", draft, b"elsewhere\n", "Elsewhere");
+    d.put(&furl("album", draft, None), "second\n").await;
+    let log = d.log("album", "%H");
+    let head = d.blob("album", draft);
+
+    let blob = d.git("album", &["cat-file", "blob", &format!("{first}:{draft}")]);
+    eq! { d.bytes(&furl("album", draft, Some(first.as_str()))).await.0, blob.as_bytes() };
+    eq! { (d.log("album", "%H"), d.blob("album", draft)), (log, head) };
+
+    let anonymous = api_req(Method::GET, &d.core, &furl("album", draft, Some(first.as_str())), None, None);
+    eq! { anonymous.send().await.unwrap().status(), StatusCode::UNAUTHORIZED };
+    for (url, code) in [
+        (furl("nowhere", draft, Some(first.as_str())), "unknown_repo"),
+        (furl("album", draft, Some(before.as_str())), "unknown_file"),
+        (furl("album", draft, Some(foreign.as_str())), "unknown_file"),
+    ] {
+        let (status, code_found, _) = refusal(api_get(&d.core, &url).await).await;
+        eq! { (status, code_found), (StatusCode::NOT_FOUND, json!(code)), "{url}" };
+    }
+}
+
+#[tokio::test]
 async fn undo_a_desk_deletion_preserves_other_edits_and_refuses_a_changed_path() {
     use lina_core::forge::{Author, Change, Forge, Git};
 
