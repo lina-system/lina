@@ -50,6 +50,16 @@ pub fn held_verdict(command: &str, declared: &[&str]) -> Verdict {
     judged(command, declared, true)
 }
 
+/// A held command can select either rule set depending on where it runs.
+pub(crate) fn prepare_shell_rules() {
+    use std::sync::LazyLock;
+
+    LazyLock::force(&HARDLINE_RULES);
+    LazyLock::force(&REACHES_PAST_HOLD);
+    LazyLock::force(&UNHELD_RULES);
+    LazyLock::force(&DANGEROUS_RULES);
+}
+
 fn judged(command: &str, declared: &[&str], held: bool) -> Verdict {
     if parser_limit_exceeded(command) {
         return Verdict::Refused(PARSER_LIMIT);
