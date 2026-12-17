@@ -679,6 +679,44 @@ async fn exit_record(h: &Harness, task: TaskId) -> Value {
 }
 
 #[tokio::test]
+async fn cancelled_worker_exit_survives_a_stale_end_before_stop() {
+    let h = Harness::new("exit_before_stop").await;
+    let (_, task, run) = queued_task(&h, other(), "expired").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let mut poll =
+        json!({"room":1,"claims":[],"facts":super::facts(),"tools":["claude"],"exited":[]});
+    let given = node.poll_and_start(poll.clone()).await;
+    let claim: Uuid = text(&given["run"]["claim"]).parse().unwrap();
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET lease_until=now()-interval '1 second' WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let stale = node
+        .client
+        .post(format!("{}/runs/{}/end-report", node.base, run.0))
+        .bearer_auth(&token)
+        .header("x-lina-claim", claim.to_string())
+        .json(&json!({"claim":claim,"cause":"exit","exit_code":0}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    poll["exited"] = json!([{"run":run.0,"claim_hash":goals::resume::hash(claim.as_bytes())}]);
+    node.poll_and_start(poll).await;
+    assert_eq!(h.run_state(run).await, "running");
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    assert_eq!(exit_record(&h, task).await, true);
+    let next = h.queue_run(task, "next", None).await;
+    assert_eq!(node.poll(1, &[]).await["run"]["run"], json!(next.0));
+}
+
+#[tokio::test]
 async fn cancelled_worker_exit_needs_the_original_assignment_even_after_restart() {
     let mut h = Harness::new("exit_replay").await;
     let (_, task, run) = queued_task(&h, other(), "first").await;

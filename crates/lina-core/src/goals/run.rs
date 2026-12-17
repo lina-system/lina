@@ -344,9 +344,10 @@ const SILENT: &str =
 const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
         exit_claim_hash = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND r.start_accepted
             AND r.runtime_offer->>'tracks_exit' = 'true'
+            AND NOT (r.runtime_offer ? 'exited')
             THEN encode(sha256(uuid_send(r.claim)), 'hex') END,
         exit_confirmed = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND ", super::runtime::started!(), "
-            THEN false END,
+            THEN coalesce(r.runtime_offer ? 'exited', false) END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
@@ -1277,7 +1278,7 @@ pub async fn run_cancel(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreE
     Ok(move_run(tx, target, stopped).await?.is_some())
 }
 
-/// A receipt can settle only the cancelled assignment. It never renews a lease or changes the outcome.
+/// Exit evidence follows one assignment. It never renews a lease or changes the outcome.
 pub(crate) async fn confirm_exit(
     tx: &Transaction<'_>,
     machine: MachineId,
@@ -1296,6 +1297,17 @@ pub(crate) async fn confirm_exit(
         .await?
     {
         emit(tx, Kind::Run, run.0, Some(row.get(0))).await?;
+    } else {
+        // An expired lease can reject the end report before cancellation. Keep the
+        // receipt on the current offer, which is discarded on release or requeue.
+        tx.execute(
+            "UPDATE goals.runs SET runtime_offer = runtime_offer || jsonb_build_object('exited', true)
+             WHERE run_id=$1 AND node_id=$2 AND state='running' AND start_accepted
+               AND runtime_offer->>'tracks_exit' = 'true' AND NOT (runtime_offer ? 'exited')
+               AND encode(sha256(uuid_send(claim)), 'hex')=$3",
+            &[&run.0, &machine.0, &claim_hash],
+        )
+        .await?;
     }
     Ok(())
 }
