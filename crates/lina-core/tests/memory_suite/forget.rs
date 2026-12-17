@@ -841,7 +841,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
 
 #[tokio::test]
 async fn forget_cannot_use_external_words_or_a_proposal_to_disambiguate() {
-    let db = db_init("forget_selection", &["a"]);
+    let db = db_init("forget_selection", &["a", "b"]);
     let c = owner(&db).await;
     let s = store(&db, 2).await;
     let conv = open_conv(&c, "a", "app").await;
@@ -897,6 +897,44 @@ async fn forget_cannot_use_external_words_or_a_proposal_to_disambiguate() {
             "UPDATE talk.turns SET state = 'complete' WHERE turn_id=$1",
             turn
         );
+    }
+    let (turn, msg, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:order",
+        Some("person:owner"),
+        &format!("Forget line:{first}."),
+    )
+    .await;
+    for (agent, role, speaker) in [
+        ("b", "user", "owner"),
+        ("a", "user", "outside"),
+        ("a", "assistant", "agent"),
+    ] {
+        ex!(
+            c,
+            "UPDATE talk.messages SET role=$2, speaker=$3 WHERE message_id=$1",
+            msg,
+            role,
+            speaker
+        );
+        let result = forget::run(
+            &s,
+            None,
+            &AgentId::new(agent),
+            turn,
+            &[TargetRef::Line(first)],
+            Scope::Item,
+        )
+        .await;
+        ok!(
+            matches!(result, Err(ForgetError::Refused { .. })),
+            "{agent} {speaker}: {result:?}"
+        );
+        eq!(cnt!(c, "memory.lines WHERE line_id = ANY($1)", ids), 2);
+        eq!(cnt!(c, "memory.forgotten"), 0);
     }
 }
 

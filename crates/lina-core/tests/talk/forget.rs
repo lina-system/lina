@@ -88,6 +88,31 @@ async fn forget_talk_path_explicit_deictic_and_refusals() {
         let refused = res(&sent[1], "call_beta_bad");
         assert!(refused["error"].is_string() && refused["clarify"] == json!(true));
     }
+    {
+        let db = alpha_db("talk_forget_previous");
+        let (_first, core) = run(&db, rs! { says("Understood.") });
+        say_ok(&core, "Remember the blue folder.").await;
+        drop(core);
+        let uid: String = db_one(&db, "SELECT uid FROM talk.messages WHERE role='user'").await;
+        let reference = format!("msg:{uid}");
+        let (m, core) = run(
+            &db,
+            rs! {
+                rcall!("previous", forget {"refs": [&reference]}), says("Done.")
+            },
+        );
+        say_ok(&core, "Do not keep this.").await;
+        assert_eq!(
+            res(&m.requests()[1], "previous")["forgotten"],
+            json!([reference])
+        );
+        let removed: Vec<String> = db_col(
+            &db,
+            "SELECT uid FROM talk.messages WHERE forgotten_at IS NOT NULL",
+        )
+        .await;
+        assert_eq!(removed, [uid]);
+    }
 }
 
 #[tokio::test]
