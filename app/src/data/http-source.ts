@@ -242,7 +242,7 @@ export class HttpSource implements Source {
   }
 
   cancelRun = (run: string) => this.postEmpty(runCancelPath(run));
-  stopAgentTalk = (agent: string) => this.postEmpty(agentTalkStopPath(agent));
+  stopAgentTalk = (agent: string, message?: string) => this.postEmpty(agentTalkStopPath(agent, message));
 
   private async postEmpty(path: string): Promise<WriteResult<null>> {
     const res = await this.request(path, { method: "POST", accept: "application/json", keepalive: true });

@@ -93,7 +93,7 @@ test.describe("core-backed chat window", () => {
     expect(boxes.font).toMatch(/mono/i);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     if (!phoneViewport(page)) await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText("오늘 정리");
-    expect(await talk.getByTestId("talk-group").evaluateAll((all) => all.map((g) => [g.classList.contains("is-mine") ? "me" : "agent", g.querySelectorAll(".talk-turn").length, g.querySelectorAll(".mark").length, g.querySelectorAll("[data-testid=talk-time]").length].join(":")))).toEqual(["me:1:0:1", "agent:2:1:1", "me:1:0:1", "agent:1:1:1"]);
+    expect(await talk.getByTestId("talk-group").evaluateAll((all) => all.map((g) => [g.classList.contains("is-mine") ? "me" : "agent", g.querySelectorAll(".talk-turn").length, g.querySelectorAll(".mark").length, g.querySelectorAll("[data-testid=talk-time]").length].join(":")))).toEqual(["me:1:0:0", "agent:2:1:1", "me:1:0:0", "agent:1:1:1"]);
     await page.screenshot({ path: info.outputPath(`talk-markdown-${info.project.name}.png`) });
     await reply.locator(".md-table").scrollIntoViewIfNeeded();
     await reply.screenshot({ path: info.outputPath(`talk-markdown-reply-${info.project.name}.png`) });

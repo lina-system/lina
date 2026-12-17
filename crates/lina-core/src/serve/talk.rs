@@ -39,7 +39,7 @@ use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::references::{self, Scope};
-use crate::talk::steer::{Candidate, Outcome, Pending, Steer};
+use crate::talk::steer::{Candidate, Outcome, Pending, Steer, Stops};
 use crate::talk::{self, Admission, Opener, Said, Seen, Target, Turn};
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
@@ -80,7 +80,7 @@ struct Posting {
     retry_of: Option<Uuid>,
 }
 
-type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
+type Waiting = (Turn, UnboundedSender<Frame>, Stops);
 pub(super) type Queues = HashMap<Uuid, VecDeque<Waiting>>;
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -511,9 +511,65 @@ async fn said(
         .into_response())
 }
 
-/// Stops all turns for the agent without taking a lock or hitting the store.
-async fn stop(State(app): AppState, Path(agent): Path<String>) -> StatusCode {
-    let _ = app.stops.send(AgentId::new(agent));
+/// Each conversation keeps its channel through handoff. Only inputs already subscribed
+/// when the opening message matches hear the stop, including the after-this queue.
+#[derive(Default)]
+pub(super) struct Replies(std::sync::Mutex<HashMap<Uuid, Reply>>);
+
+struct Reply {
+    opening: Option<(AgentId, String)>,
+    stops: broadcast::Sender<()>,
+}
+
+impl Replies {
+    fn subscribe(&self, conversation: Uuid) -> broadcast::Receiver<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(conversation)
+            .or_insert_with(|| Reply {
+                opening: None,
+                stops: broadcast::Sender::new(1),
+            })
+            .stops
+            .subscribe()
+    }
+
+    fn begin(&self, turn: &Turn, stops: &Stops) {
+        let mut replies = self.0.lock().unwrap();
+        let reply = replies.get_mut(&turn.conversation).unwrap();
+        if stops.conversation.is_empty() {
+            reply.opening = Some((turn.agent.clone(), turn.message.clone()));
+        }
+    }
+
+    fn end(&self, conversation: Uuid) {
+        let mut replies = self.0.lock().unwrap();
+        replies.get_mut(&conversation).unwrap().opening = None;
+    }
+
+    fn stop(&self, agent: &str, message: &str) {
+        // Compare, consume and notify under the same lock as the change of opener.
+        for reply in self.0.lock().unwrap().values_mut() {
+            if reply
+                .opening
+                .as_ref()
+                .is_some_and(|(a, id)| a.as_str() == agent && id == message)
+            {
+                reply.opening = None;
+                let _ = reply.stops.send(());
+                break;
+            }
+        }
+    }
+}
+
+async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> StatusCode {
+    if let Some(message) = query(&uri, "message_id") {
+        app.replies.stop(&agent, &message);
+    } else {
+        let _ = app.stops.send(AgentId::new(agent));
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -590,6 +646,10 @@ async fn enqueue(
             && !input.holds_stored_file()
             && posting.retry_of.is_none()
         {
+            let stops = Stops {
+                agent: stops,
+                conversation: app.replies.subscribe(conversation),
+            };
             let steer = Steer::new(agent, target, id, input, frames, stops);
             let envelope = Envelope::new(session_id, id.to_string());
             let guard = target.direct_goal.map(|_| steer.pending(conversation));
@@ -635,6 +695,10 @@ async fn enqueue(
             ),
         );
         let envelope = Envelope::new(session_id, id.to_string());
+        let stops = Stops {
+            agent: stops,
+            conversation: app.replies.subscribe(conversation),
+        };
         push(&app, &mut waiting, (turn, frames, stops));
         Ok((receiver, envelope))
     })
@@ -862,6 +926,8 @@ fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
     match waiting.entry(conversation) {
         Entry::Occupied(mut queue) => queue.get_mut().push_back(turn),
         Entry::Vacant(entry) => {
+            // Register before the client can see talk.started.
+            app.replies.begin(&turn.0, &turn.2);
             entry.insert(VecDeque::from([turn]));
             tokio::spawn(work(Arc::clone(app), conversation));
         }
@@ -871,7 +937,11 @@ fn push(app: &Arc<App>, waiting: &mut Queues, turn: Waiting) {
 /// Queues a turn that has no client reading its SSE frames.
 pub(super) fn push_quiet(app: &Arc<App>, waiting: &mut Queues, turn: Turn) {
     let (frames, _) = mpsc::unbounded_channel();
-    push(app, waiting, (turn, frames, app.stops.subscribe()));
+    let stops = Stops {
+        agent: app.stops.subscribe(),
+        conversation: app.replies.subscribe(turn.conversation),
+    };
+    push(app, waiting, (turn, frames, stops));
 }
 
 pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
@@ -1057,11 +1127,13 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                         Some(next) => next,
                         None => {
                             waiting.remove(&conversation);
+                            app.replies.0.lock().unwrap().remove(&conversation);
                             return;
                         }
                     },
                     rest => {
                         waiting.remove(&conversation);
+                        app.replies.0.lock().unwrap().remove(&conversation);
                         drop(rest);
                         return;
                     }
@@ -1143,6 +1215,8 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
         stream: frames.clone(),
         owed: None,
     };
+    app.replies.begin(&turn, &stops);
+    let conversation = turn.conversation;
     let stop = stopped(stops, turn.agent.clone());
     if turn.routine
         && let Err(error) = super::mail_period::produce(app, &turn).await
@@ -1150,7 +1224,10 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
         crate::store::report(&error);
     }
     let change = talk::words(&turn.content).starts_with(talk::transfer_show::PREFIX);
-    talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
+    talk::run::run(&app.services, &app.engine, turn, frames, stop, || {
+        app.replies.end(conversation);
+    })
+    .await;
     if change {
         match talk::transfer_show::dispatch(&app.services.store, &ended.agent, ended.turn).await {
             Ok(Some(next)) => {
@@ -1171,7 +1248,11 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
 async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) -> Option<Waiting> {
     let turn = talk::awaiting::extra(&app.services.store, &agent, conversation, ended).await?;
     let (frames, _) = mpsc::unbounded_channel();
-    Some((turn, frames, app.stops.subscribe()))
+    let stops = Stops {
+        agent: app.stops.subscribe(),
+        conversation: app.replies.subscribe(conversation),
+    };
+    Some((turn, frames, stops))
 }
 
 async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Waiting> {
@@ -1191,6 +1272,7 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Wai
         .expect("only the conversation's task pops its steers");
     let failure = match admitted {
         Ok(Admission::Admitted(turn)) => {
+            app.replies.begin(&turn, &steer.stops);
             let (frames, stops) = steer.opened(conversation, turn.message.clone());
             return Some((turn, frames, stops));
         }
@@ -1218,8 +1300,11 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Wai
     None
 }
 
-async fn stopped(mut stops: broadcast::Receiver<AgentId>, agent: AgentId) {
-    while stops.recv().await.is_ok_and(|stopped| stopped != agent) {}
+async fn stopped(mut stops: Stops, agent: AgentId) {
+    tokio::select! {
+        _ = stops.conversation.recv() => {}
+        () = async { while stops.agent.recv().await.is_ok_and(|stopped| stopped != agent) {} } => {}
+    }
 }
 
 /// A message's picture never changes, so the browser may keep it for as long as it keeps an agent's avatar.

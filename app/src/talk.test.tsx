@@ -7,11 +7,12 @@ import { SEEN_KEY } from "./data/seen";
 import { nowSeconds } from "./data/source";
 import { Store } from "./data/store";
 import { APP_FIRST_LINE, SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
+import { approvalOf } from "./fixtures/approvals";
 import { generateScene, SYNTHETIC_SEED } from "./fixtures/synthetic";
 import { navigate } from "./router";
 import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLine } from "./screens/talk";
-import { FAKE_TIMERS, openApp, openGate, setWide, typeText } from "./test/helpers";
-import { W } from "./words";
+import { FAKE_TIMERS, makeTodo, openApp, openGate, setWide, typeText } from "./test/helpers";
+import { SEP, W } from "./words";
 
 test("choosing the same waiting question again returns to its card without adding history", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
@@ -228,8 +229,9 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     expect(groups[0].querySelector(".mark")).toBeNull();
     expect(groups[1].querySelectorAll(".mark")).toHaveLength(1);
     expect(groups[1].querySelector("[data-testid=talk-name]")?.textContent).toBe(v1.getByTestId("agent-talk-name").textContent);
-    expect(groups.map((g) => g.querySelectorAll("[data-testid=talk-time]").length)).toEqual([1, 1]);
-    expect(groups[1].querySelector("[data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
+    // The owner's message shows no time; the reply's time sits in its name row.
+    expect(groups.map((g) => g.querySelectorAll("[data-testid=talk-time]").length)).toEqual([0, 1]);
+    expect(groups[1].querySelector(".talk-by > [data-testid=talk-time]")?.textContent).toMatch(/^\d\d:\d\d$/);
     vi.useRealTimers();
     v1.unmount();
 
@@ -603,6 +605,42 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     const folded = await liveView.findByRole("group", { name: "앨범 표지는 어느 사진으로 할까요? · 바다" });
     expect(folded.classList.contains("is-folded")).toBe(true);
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
+  });
+
+  test("an approval the history lists as its card and then its entry is drawn once, under its kind label, waiting and answered (lina#551)", async () => {
+    const approval = approvalOf("find-delete"), ID = "ap-once", RULE = "find -delete", LABEL = "처리하기";
+    // As the core lists a call at the approval floor: its card, which carries the turn's kind label (lina#522), then the
+    // call's entry (crates/lina-core/tests/talk/unanswered_card.rs).
+    class Asking extends SyntheticSource {
+      override async agentTalkHistory(agent: string) {
+        const res = await super.agentTalkHistory(agent), todo = this.scene.rows.find((row) => row.id === ID);
+        if (res.kind === "data" && todo?.kind === "todo") res.data.messages = [
+          saidMsg("u-1", "user", "폴더를 정리해 주세요"),
+          { id: "card-1", role: "assistant", content: "", timestamp: AT, ref: { kind: "item", id: ID }, kind_label: LABEL },
+          { ...askedMsg("call_1", "approval", RULE, ["approve", "reject"], null, todo.todo.answer), target: approval.target, code: "find_delete", words: approval.words },
+          saidMsg("a-1", "assistant", "물어봤어요."),
+        ];
+        return res;
+      }
+    }
+    const source = new Asking({ now: Math.floor(Date.now() / 1000) });
+    source.scene.rows.push(makeTodo({ id: ID, title: RULE, agent: "ag-1", since: source.scene.now, todo: { options: ["approve", "reject"], judgement: true, approval } }));
+    // Each part of the chat that draws the approval, with what it holds: a label counts only in the part of its card or line.
+    const drawn = (chat: HTMLElement) => [...chat.querySelectorAll(".talk-card, [data-testid=talk-dock]")]
+      .map((part) => [...part.querySelectorAll(`[data-testid=kind-label], [data-testid=item-card][data-item=${ID}], [data-testid=talk-answered]`)].map((el) => (el.matches("[data-testid=item-card]") ? "card" : el.textContent)))
+      .filter((held) => held.length);
+
+    const view = await openApp("#/talk/ag-1", { source }), chat = view.getByTestId("agent-talk");
+    const card = within(await within(chat).findByTestId("talk-dock")).getByTestId("item-card");
+    expect(drawn(chat)).toEqual([[LABEL, "card"]]);
+    fireEvent.click(within(card).getByRole("button", { name: W.approvalApprove }));
+    await waitFor(() => expect(within(chat).queryByTestId("talk-dock")).toBeNull());
+    expect(drawn(chat)).toHaveLength(1);
+    view.unmount();
+
+    // A reload: another read of everything the scene now holds.
+    const reopened = await openApp("#/talk/ag-1", { source: new Asking({ scene: source.scene }) });
+    await waitFor(() => expect(drawn(reopened.getByTestId("agent-talk"))).toEqual([[LABEL, `${approval.words.text}${SEP}${W.approvalApprove}`]]));
   });
 
   test("the agent sidebar keeps a completed goal after 50 newer completed to-dos", async () => {

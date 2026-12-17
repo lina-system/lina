@@ -133,6 +133,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description With message_id, stop the pending reply opened by that user message and its current queue. A stale, empty or unknown target does nothing. Omitting message_id stops all turns for the agent. */
         post: operations["stopAgentTalk"];
         delete?: never;
         options?: never;
@@ -1015,7 +1016,10 @@ export interface operations {
     };
     stopAgentTalk: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Opening talk.started message_id or the first running user message id in history. */
+                message_id?: string;
+            };
             header?: never;
             path: {
                 agent: string;

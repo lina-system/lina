@@ -64,7 +64,8 @@ const MAIL_SQL: &str = "INSERT INTO talk.messages (uid, source, agent_id, scope,
 const CUT_SQL: &str =
     "SELECT after_turn FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 const ITEM_SQL: &str = "SELECT kind, title, line FROM goals.items WHERE item_id = $1";
-const RAISED_SQL: &str = "SELECT what, options, once_key FROM goals.todos
+const RAISED_SQL: &str =
+    "SELECT what, options, once_key, why, recommend, judgement FROM goals.todos
     WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
 const RUBRIC: &str = "You judge two answers to the same situation. The message is one JSON object: `rubric` is a list \
@@ -323,6 +324,10 @@ struct Said {
     text: String,
     opened: Vec<Opened>,
     questions: usize,
+    /// How many of the questions are judgements.
+    judgements: usize,
+    /// What the agent goes on with when nobody answers, for each question without options.
+    open_recommendations: Vec<String>,
     looked_up_first: bool,
 }
 
@@ -1088,7 +1093,7 @@ async fn ask(
             .collect();
         let (frames, mut received) = mpsc::unbounded_channel();
         let mut asking = false;
-        let run = talk::run::run(services, engine, admitted, frames, future::pending());
+        let run = talk::run::run(services, engine, admitted, frames, future::pending(), || {});
         tokio::join!(run, async {
             while let Some(frame) = received.recv().await {
                 match frame {
@@ -1151,6 +1156,11 @@ async fn ask(
         bubbles,
         opened,
         questions: questions.len(),
+        judgements: questions.iter().filter(|q| q.judgement).count(),
+        open_recommendations: questions
+            .into_iter()
+            .filter_map(|q| q.open_recommendation)
+            .collect(),
         looked_up_first,
     })
 }
@@ -1160,6 +1170,8 @@ struct Raised {
     key: String,
     text: String,
     clarify: bool,
+    judgement: bool,
+    open_recommendation: Option<String>,
 }
 
 async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, String> {
@@ -1182,14 +1194,20 @@ async fn raised(services: &Services, conversation: Uuid) -> Result<Vec<Raised>, 
                     ..
                 })
             );
+            let (why, recommend): (String, String) = (row.get(3), row.get(4));
+            let open_recommendation =
+                (clarify && options.is_empty() && !recommend.is_empty()).then_some(recommend);
             let choices = if clarify { options } else { Vec::new() };
             Raised {
                 text: iter::once(what)
                     .chain(choices)
+                    .chain((!why.is_empty()).then_some(why))
                     .collect::<Vec<_>>()
                     .join("\n"),
                 key,
                 clarify,
+                judgement: row.get(5),
+                open_recommendation,
             }
         })
         .collect())
