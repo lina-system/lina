@@ -1,5 +1,6 @@
 ---
 sources: [sharpen, why, scopechk]
+goal: [1, 2, 3, 4, 5]
 ---
 # Target: plan
 

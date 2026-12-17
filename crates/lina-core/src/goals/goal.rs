@@ -1,6 +1,7 @@
 //! Goals, their lines, and their decisions.
 
 use serde::Serialize;
+use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use super::{
@@ -8,6 +9,7 @@ use super::{
     lock_exec_event, query_col, query_map, query_opt_col, run, touch,
 };
 use crate::outgoing::{self, NewOutgoing, OutgoingError};
+use crate::playbook::Pair;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
@@ -36,6 +38,16 @@ const EXPECT: &str = "WITH old AS (
         FROM old WHERE expected IS NOT NULL)
     UPDATE goals.goals AS g SET expected = $2, changed_at = now(), wake_tries = 0
     FROM old WHERE g.goal_id = old.goal_id";
+const PLAYBOOK: &str =
+    "UPDATE goals.goals SET how = $2, what = $3, changed_at = now(), wake_tries = 0
+    WHERE goal_id = $1 AND (how, what) IS DISTINCT FROM ($2, $3)";
+const RECHECK: &str =
+    "UPDATE goals.tasks SET recheck = true WHERE goal_id = $1 AND state IN ('planned', 'done')";
+const KEEP: &str = "UPDATE goals.tasks SET recheck = false WHERE goal_id = $1 AND n = ANY($2)";
+const TO_RECHECK: &str =
+    "SELECT n FROM goals.tasks t WHERE goal_id = $1 AND recheck AND state IN ('planned', 'done')
+      AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
+                      AND newer.needs->>'replaces' = t.n::text) ORDER BY n";
 const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
@@ -212,6 +224,30 @@ pub async fn goal_expect(
     expected: &str,
 ) -> Result<bool, StoreError> {
     lock_exec_event(tx, EXPECT, &[&goal.0, &expected], Kind::Goal, goal.0).await
+}
+
+/// Sets the method and target the goal plans and checks by. When they change, every task planned before needs its proof
+/// again, but the ones in `keep`, whose result holds under the corrected criteria too. Answers the tasks to recheck.
+pub(crate) async fn goal_playbook(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    pair: &Pair,
+    keep: &[i32],
+) -> Result<Vec<i32>, StoreError> {
+    let what = pair.what.map(|what| what.key.as_str());
+    let params: [&(dyn ToSql + Sync); 3] = [&goal.0, &pair.how.key, &what];
+    if lock_exec_event(tx, PLAYBOOK, &params, Kind::Goal, goal.0).await? {
+        exec(tx, RECHECK, &[&goal.0]).await?;
+    }
+    exec(tx, KEEP, &[&goal.0, &keep]).await?;
+    let rows = tx.query(TO_RECHECK, &[&goal.0]).await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// Whether the task's proof stands on a method or target that was corrected since.
+pub(crate) async fn task_recheck(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
+    let sql = "SELECT recheck FROM goals.tasks WHERE task_id = $1";
+    query_col(tx, sql, &[&task.0]).await
 }
 
 pub(crate) async fn goal_link(
@@ -430,7 +466,8 @@ pub async fn goal_done(
     end(tx, goal, line, "", worked, failed).await
 }
 
-/// A replacement carries the obligation forward even if it too gets dropped.
+/// A replacement carries the obligation forward even if it too gets dropped. A done task whose proof stands on a
+/// corrected method or target is as open as a dropped one.
 pub(crate) async fn uncovered(
     tx: &Transaction<'_>,
     goal: GoalId,
@@ -438,7 +475,8 @@ pub(crate) async fn uncovered(
     let rows = tx
         .query(
             "SELECT t.n, t.title, t.done_when FROM goals.tasks t
-         WHERE t.goal_id = $1 AND t.state = 'dropped' AND t.proof <> '[]'::jsonb
+         WHERE t.goal_id = $1
+           AND (t.state = 'dropped' AND t.proof <> '[]'::jsonb OR t.state = 'done' AND t.recheck)
            AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                            AND newer.needs->>'replaces' = t.n::text)
          ORDER BY t.n",

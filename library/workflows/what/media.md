@@ -1,5 +1,6 @@
 ---
 sources: []
+goal: [1, 2, 3, 4]
 ---
 # Target: media
 

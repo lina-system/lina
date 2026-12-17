@@ -1,5 +1,6 @@
 ---
 sources: [sharpen, principle-prove-it-works, scopechk]
+goal: [2, 3]
 ---
 # Method: work-on
 
