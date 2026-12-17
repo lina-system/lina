@@ -694,14 +694,15 @@ components:
                   origin: { type: string, enum: [person, agent, default] }
                   tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
             finish:
-              description: The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted; a task its sub-goal ended is in neither. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person.
+              description: The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted, each with the pull request that run submitted; `delegated` each done task its linked goal ended, with that goal. A task is in one list. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person.
               type: object
               nullable: true
               additionalProperties: false
-              required: [proven, not_proven, expected, result, decisions]
+              required: [proven, not_proven, delegated, expected, result, decisions]
               properties:
                 proven: { type: array, items: { $ref: '#/components/schemas/FinishTask' } }
                 not_proven: { type: array, items: { $ref: '#/components/schemas/FinishTask' } }
+                delegated: { type: array, items: { $ref: '#/components/schemas/DelegatedTask' } }
                 expected: { type: string, nullable: true }
                 result: { type: string, nullable: true }
                 decisions:
@@ -799,12 +800,26 @@ components:
     FinishTask:
       type: object
       additionalProperties: false
-      required: [task, n, title, done_when]
+      required: [task, n, title, done_when, pull_request]
       properties:
         task: { type: string, format: uuid }
         n: { type: integer }
         title: { type: string }
         done_when: { type: string }
+        pull_request:
+          type: string
+          nullable: true
+          description: The pull request the finishing run submitted, as it was at the end; a later merge does not change it.
+    DelegatedTask:
+      type: object
+      additionalProperties: false
+      required: [task, n, title, done_when, goal]
+      properties:
+        task: { type: string, format: uuid }
+        n: { type: integer }
+        title: { type: string }
+        done_when: { type: string }
+        goal: { type: string, format: uuid, description: The linked goal that ended the task. }
     TaskItem:
       type: object
       additionalProperties: false

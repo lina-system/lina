@@ -926,6 +926,18 @@ export interface components {
             title: string;
             vault: string;
         };
+        DelegatedTask: {
+            done_when: string;
+            /**
+             * Format: uuid
+             * @description The linked goal that ended the task.
+             */
+            goal: string;
+            n: number;
+            /** Format: uuid */
+            task: string;
+            title: string;
+        };
         DeskAccept: {
             path: string;
             repo: string;
@@ -1062,6 +1074,8 @@ export interface components {
         FinishTask: {
             done_when: string;
             n: number;
+            /** @description The pull request the finishing run submitted, as it was at the end; a later merge does not change it. */
+            pull_request: string | null;
             /** Format: uuid */
             task: string;
             title: string;
@@ -1100,7 +1114,7 @@ export interface components {
                 }[];
                 direction: string;
                 expected: string | null;
-                /** @description The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted; a task its sub-goal ended is in neither. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person. */
+                /** @description The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted, each with the pull request that run submitted; `delegated` each done task its linked goal ended, with that goal. A task is in one list. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person. */
                 finish: {
                     decisions: {
                         /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
@@ -1110,6 +1124,7 @@ export interface components {
                         origin: "agent" | "default";
                         sentence: string | null;
                     }[];
+                    delegated: components["schemas"]["DelegatedTask"][];
                     expected: string | null;
                     not_proven: components["schemas"]["FinishTask"][];
                     proven: components["schemas"]["FinishTask"][];
