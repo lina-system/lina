@@ -163,6 +163,9 @@ pub struct TaskNeeds {
     /// Suppresses automatic agent wake-ups after a standalone `shell` task finishes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_wake: bool,
+    /// The only files and folders a code task's branch may change, relative to the repository root; any when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 impl TaskNeeds {
@@ -175,6 +178,7 @@ impl TaskNeeds {
             work_kit: None,
             work_size: None,
             no_wake: false,
+            paths: Vec::new(),
         }
     }
 
@@ -187,6 +191,7 @@ impl TaskNeeds {
             work_kit: None,
             work_size: None,
             no_wake: false,
+            paths: Vec::new(),
         })
     }
 
@@ -201,6 +206,7 @@ impl TaskNeeds {
         self.work_kit = previous.work_kit.clone();
         self.work_size = previous.work_size.clone();
         self.no_wake = previous.no_wake;
+        self.paths = previous.paths.clone();
         self
     }
 }
