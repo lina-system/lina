@@ -1414,6 +1414,270 @@ impl Ctx {
     }
 }
 
+impl Ctx {
+    fn reviewer(&self, magpie: &Magpie) -> Core {
+        let args = server::owner_args(&self.forge_dir);
+        Core::start_with_args(
+            &self.database,
+            magpie,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+
+    async fn restart_merger(&self) {
+        let store = Store::connect(&self.database.app_dsn(), 2).await.unwrap();
+        let forge = Git::new(&forge_url(&self.forge_dir), &self.forge_dir);
+        pulls::drive(&store, &forge, &mut HashMap::new()).await;
+    }
+}
+
+async fn decision(core: &Core, link: &str, body: Value) {
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = reqwest::Client::new()
+        .post(format!("{base}{link}/decision"))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", server::OWNER_ADDRESS)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        response.text().await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn queue_uses_acceptance_order_and_rebuilds_after_a_target_update() {
+    let mut c = Ctx::setup("fifo").await;
+    let start = c.main_tip();
+    let (second, b, link) = c.checked_run(&start, "b", "second").await;
+    let (first, a, _) = c.checked_run(&start, "a", "first").await;
+    c.accept(first).await;
+    c.accept(second).await;
+    let by = AgentId::new("alpha");
+    assert!(
+        !c.shared(
+            async |tx| goals::run_verdict(tx, second, &by, Verdict::Accepted, ACCEPTED).await
+        )
+        .await
+    );
+    let tip = c.push_branch(&start, "main", "other", "outside");
+    c.drive().await;
+    let main = c.main_tip();
+    let parent = c.parents(&main)[0].clone();
+    assert_eq!(c.parents(&parent), [tip, a]);
+    assert_eq!(c.parents(&main), [parent.clone(), b]);
+    assert_eq!(c.pull_request(&link).await.merges[0].base_tip, parent);
+    assert_eq!(
+        [c.main_file("a"), c.main_file("b"), c.main_file("other")],
+        ["first", "second", "outside"]
+    );
+}
+
+#[tokio::test]
+async fn queue_rejects_a_delayed_grant_after_the_first_merge_and_an_outside_push() {
+    let mut c = Ctx::setup("late_grant").await;
+    let start = c.main_tip();
+    let (first, a, _) = c.checked_run(&start, "a", "first").await;
+    let path = "docs/ARCHITECTURE.md";
+    fs::create_dir_all(c.work.join("docs")).unwrap();
+    let (second, b, link) = c.checked_run(&start, path, "second").await;
+    c.accept(first).await;
+    c.accept(second).await;
+    c.drive().await;
+    let parent = c.main_tip();
+    assert_eq!(c.parents(&parent), [start, a]);
+    let by = AgentId::new("alpha");
+    assert!(
+        !c.shared(
+            async |tx| goals::run_verdict(tx, second, &by, Verdict::Accepted, ACCEPTED).await
+        )
+        .await
+    );
+    let tip = c.push_branch(&parent, "main", "other", "outside");
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    let grant =
+        |base: &str| serde_json::json!({"run":second.0,"head":b,"base_tip":base,"paths":[path]});
+    decision(&core, &link, grant(&parent)).await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), tip);
+    decision(&core, &link, grant(&tip)).await;
+    c.drive().await;
+    let main = c.main_tip();
+    assert_eq!(c.parents(&main), [tip.clone(), b]);
+    assert_eq!(
+        [c.main_file("a"), c.main_file(path), c.main_file("other")],
+        ["first", "second", "outside"]
+    );
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let (_, body) = get(base, &link, true).await;
+    assert_eq!(body["merges"].as_array().unwrap().len(), 1);
+    let gate = body["decisions"].as_array().unwrap().last().unwrap();
+    assert_eq!(gate["base_tip"], tip);
+    for name in [
+        "automated_review",
+        "linked_issue",
+        "dev_green",
+        "manifesto_freeze",
+    ] {
+        assert_eq!(gate[name], true, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn queue_reconciles_the_exact_push_even_after_another_target_update() {
+    let mut c = Ctx::setup("receipt").await;
+    let start = c.main_tip();
+    let (run, head, link) = c.checked_run(&start, "b", "two").await;
+    c.accept(run).await;
+    c.database
+        .sh("psql -d pulls_receipt -c 'REVOKE INSERT ON goals.pull_request_merges FROM lina_app'");
+    c.restart_merger().await;
+    let pushed = c.main_tip();
+    assert_eq!(c.parents(&pushed), [start.clone(), head.clone()]);
+    assert!(c.pull_request(&link).await.merges.is_empty());
+    c.database
+        .sh("psql -d pulls_receipt -c 'GRANT INSERT ON goals.pull_request_merges TO lina_app'");
+    let later = c.push_branch(&pushed, "main", "later", "three");
+    c.restart_merger().await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), later);
+    let pr = c.pull_request(&link).await;
+    assert_eq!(merges(&pr), [(head, Ok(pushed))]);
+    assert_eq!(pr.merges[0].base_tip, start);
+}
+
+#[tokio::test]
+async fn queue_cannot_use_a_pass_after_the_criteria_change() {
+    let mut c = Ctx::setup("criteria").await;
+    let start = c.main_tip();
+    let (run, _, _) = c.checked_run(&start, "b", "two").await;
+    c.accept(run).await;
+    c.shared(async |tx| {
+        assert_eq!(tx.execute("UPDATE goals.tasks SET done_when='new condition' WHERE task_id=(SELECT task_id FROM goals.runs WHERE run_id=$1)", &[&run.0]).await?, 1);
+        Ok(())
+    }).await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), start);
+}
+
+#[tokio::test]
+async fn queue_requires_a_frozen_document_decision_and_cancellation_survives_late_approval() {
+    let mut c = Ctx::setup("freeze").await;
+    let start = c.main_tip();
+    fs::create_dir_all(c.work.join("docs")).unwrap();
+    let path = "docs/MANIFESTO.md";
+    let (run, head, link) = c.checked_run(&start, path, "change").await;
+    c.accept(run).await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), start);
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    let grant = serde_json::json!({"run":run.0,"head":head,"base_tip":start,"paths":[path]});
+    decision(&core, &link, grant.clone()).await;
+    decision(
+        &core,
+        &link,
+        serde_json::json!({"run":run.0,"head":head,"base_tip":start,"paths":[]}),
+    )
+    .await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), start);
+    decision(
+        &core,
+        &link,
+        serde_json::json!({"run":run.0,"head":head,"cancel":true}),
+    )
+    .await;
+    decision(&core, &link, grant).await;
+    c.restart_merger().await;
+    assert_eq!(c.main_tip(), start);
+}
+
+#[tokio::test]
+async fn queue_retains_a_late_finding_on_its_revision_across_restart() {
+    let mut c = Ctx::setup("finding").await;
+    let start = c.main_tip();
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let branch = format!("lina/{}", task.0);
+    let old = c.push_branch(&start, &branch, "b", "old");
+    let run = c.run_ended(task, &old, Some(RESULT)).await;
+    c.drive().await;
+    let link = c.seen(run).await.pull_request.unwrap();
+    let by = AgentId::new("alpha");
+    assert!(
+        c.shared(async |tx| goals::run_verdict(tx, run, &by, Verdict::Rejected, "retry").await)
+            .await
+    );
+    let head = c.push_branch(&old, &branch, "b", "new");
+    let new = c
+        .run_ended_with_brief(task, &head, Some(RESULT), "fix it")
+        .await;
+    c.drive().await;
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    let reason = format!(
+        "lost update\n{}\nverdict: blocked",
+        "explanation ".repeat(500)
+    );
+    let finding =
+        serde_json::json!({"priority":"P1","location":"b:1","reason":reason,"resolved":false});
+    decision(
+        &core,
+        &link,
+        serde_json::json!({"run":run.0,"head":old,"approved":true,"findings":[finding]}),
+    )
+    .await;
+    drop(core);
+    let restarted = c.reviewer(&magpie);
+    let base = restarted.agents.strip_suffix("/agents").unwrap();
+    let (_, body) = get(base, &link, true).await;
+    let last = body["decisions"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["head"], old);
+    assert_eq!(last["findings"][0], finding);
+    assert_eq!(last["automated_review"], false);
+    assert!(last["preview"].as_str().unwrap().len() < reason.len());
+    c.drive().await;
+    assert_eq!(c.main_tip(), start);
+    c.accept(new).await;
+    decision(
+        &restarted,
+        &link,
+        serde_json::json!({"run":new.0,"head":head,"approved":true,"findings":[finding]}),
+    )
+    .await;
+    decision(
+        &restarted,
+        &link,
+        serde_json::json!({"run":run.0,"head":old,"approved":true,"findings":[]}),
+    )
+    .await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), start);
+    decision(
+        &restarted,
+        &link,
+        serde_json::json!({"run":new.0,"head":head,"approved":true,"findings":[]}),
+    )
+    .await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), start, "omission cannot resolve a blocker");
+    let mut resolved = finding;
+    resolved["resolved"] = Value::Bool(true);
+    decision(
+        &restarted,
+        &link,
+        serde_json::json!({"run":new.0,"head":head,"approved":true,"findings":[resolved]}),
+    )
+    .await;
+    c.drive().await;
+    assert_eq!(c.parents(&c.main_tip()), [start, head]);
+}
+
 #[tokio::test]
 async fn an_approved_head_merges_into_the_base_only_while_its_checks_hold() {
     let mut c = Ctx::setup("merge").await;

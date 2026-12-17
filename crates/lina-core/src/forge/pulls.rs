@@ -273,11 +273,12 @@ async fn is_ancestor(dir: &Path, commit: &str, of: &str) -> Result<bool, ForgeEr
 /// Merges an approved head into the base as it is now, or says why not. The checks run again on the current base, so
 /// a pass for an earlier base or an earlier head never merges, and the base moves only from the tip they ran on.
 async fn merged(
+    store: &Store,
     forge: &Git,
     ready: &MergeReady,
     listed: &Branches,
     base_tip: &str,
-) -> Result<Merged, ForgeError> {
+) -> Result<Option<Merged>, Unsettled> {
     let (_scratch, work) = fetched(
         forge,
         &ready.repo,
@@ -288,26 +289,63 @@ async fn merged(
         &ready.paths,
     )
     .await?;
-    // The base already holds the head, as after a merge whose record was lost: nothing is merged twice.
+    if commit_at(&work.dir, BASE_REF).await.as_deref() != Some(base_tip) {
+        return Ok(None);
+    }
+    // Reconcile before consulting mutable policy. A later push may already have advanced the base.
+    if let Some((original, candidate)) = &ready.prepared
+        && commit_at(&work.dir, candidate).await.is_some()
+        && is_ancestor(&work.dir, candidate, BASE_REF).await?
+    {
+        store
+            .shared(async |tx| {
+                goals::merge_record(tx, ready, original, &Merged::Into(candidate.clone())).await
+            })
+            .await?;
+        return Ok(None);
+    }
     if is_ancestor(&work.dir, &ready.head, BASE_REF).await? {
-        return Ok(Merged::Into(base_tip.to_owned()));
+        return Ok(Some(Merged::Into(base_tip.to_owned())));
     }
     let (checks, red) = hooks(&work, &ready.branch).await?;
     if let Some(name) = red {
         let detail = checks.last().and_then(|c| c.detail.as_deref());
-        return Ok(Merged::Refused(format!(
+        return Ok(Some(Merged::Refused(format!(
             "required check red: {name}: {}",
             detail.unwrap_or_default()
-        )));
+        ))));
     }
     let tree = match merges(&work).await? {
         Ok(tree) => tree,
         Err(red) => {
-            return Ok(Merged::Refused(format!(
+            return Ok(Some(Merged::Refused(format!(
                 "required check red: merges: {red}"
-            )));
+            ))));
         }
     };
+    // Check the destination independently of the candidate's hooks. External CI
+    // observations for this exact tip are tracked separately (lina#1701).
+    git(
+        &work.dir,
+        &["fsck", "--connectivity-only", "--no-dangling", base_tip],
+    )
+    .await?;
+    // Compare the actual candidate tree with the fetched target. Disabling rename detection
+    // includes both a protected source and a protected destination.
+    let diff = git(
+        &work.dir,
+        &["diff", "--no-renames", "--name-only", "-z", base_tip, &tree],
+    )
+    .await?;
+    let protected: Vec<String> = diff
+        .split(|b| *b == 0)
+        .map(String::from_utf8_lossy)
+        .filter(|p| {
+            (p.starts_with("docs/MANIFESTO") || p.starts_with("docs/ARCHITECTURE"))
+                && p.ends_with(".md")
+        })
+        .map(|p| p.into_owned())
+        .collect();
     let message = format!("Merge branch '{}' into {}", ready.branch, ready.base);
     let commit = line(
         &work.dir,
@@ -328,15 +366,34 @@ async fn merged(
     let lease = format!("--force-with-lease=refs/heads/{}:{base_tip}", ready.base);
     let spec = format!("{commit}:refs/heads/{}", ready.base);
     let url = forge.url(&ready.repo);
-    git(&work.dir, &["push", "--quiet", &lease, &url, &spec]).await?;
-    Ok(Merged::Into(commit))
+    if !store
+        .shared(async |tx| goals::prepare_merge(tx, ready, base_tip, &protected, &commit).await)
+        .await?
+    {
+        return Ok(None);
+    }
+    // Persist the intent first, then serialize the final decision and push with goal edits.
+    store
+        .shared(async |tx| {
+            if !goals::still_current(tx, ready, base_tip, &protected, &commit).await? {
+                return Ok(Ok(None));
+            }
+            if let Err(error) = git(&work.dir, &["push", "--quiet", &lease, &url, &spec]).await {
+                return Ok(Err(Unsettled::Forge(error)));
+            }
+            goals::merge_record(tx, ready, base_tip, &Merged::Into(commit)).await?;
+            Ok(Ok(None))
+        })
+        .await?
 }
 
 async fn merge(store: &Store, forge: &Git, ready: &MergeReady) -> Result<(), Unsettled> {
-    if green_on(&ready.checks).is_none() {
+    if green_on(&ready.checks).is_none()
+        || forge.repo_named(&ready.task_repo).as_ref() != Some(&ready.repo)
+    {
         return Ok(());
     }
-    let writes = forge.lock().await;
+    let _writes = forge.lock().await;
     let listed = forge.branches(&ready.repo).await?;
     let Some(base_tip) = listed
         .tips
@@ -349,8 +406,9 @@ async fn merge(store: &Store, forge: &Git, ready: &MergeReady) -> Result<(), Uns
     if ready.refused_on.as_deref() == Some(base_tip.as_str()) {
         return Ok(());
     }
-    let outcome = merged(forge, ready, &listed, &base_tip).await?;
-    drop(writes);
+    let Some(outcome) = merged(store, forge, ready, &listed, &base_tip).await? else {
+        return Ok(());
+    };
     store
         .shared(async |tx| goals::merge_record(tx, ready, &base_tip, &outcome).await)
         .await?;

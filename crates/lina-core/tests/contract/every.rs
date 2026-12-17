@@ -596,6 +596,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "PUT /desk/file" => bytes(format!("/desk/file?repo=inbox&path={dp}"), bus).read_first(format!("/desk/file?repo=inbox&path={dp}")), bytes(format!("/desk/file?repo=inbox&path={dp}"), bus);
         "goals" "POST /desk/large-file" => with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9_000_000})).making(), with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9})).making();
         "goals" "POST /desk/restore" => with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).read_first(format!("/desk/file?repo=inbox&path={dp}")), with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).making();
+        "goals" "POST /forge/pulls/{id}/decision" => with(format!("/forge/pulls/{pull}/decision"), json!({"run":judged,"head":tip,"cancel":true})), with(format!("/forge/pulls/{pull}/decision"), json!({}));
         "goals" "GET /forge/pulls/{id}" => to(format!("/forge/pulls/{pull}")), to(format!("/forge/pulls/{z}"));
         "goals" "GET /forge/repos/{repo}/branches" => to("/forge/repos/inbox/branches"), to("/forge/repos/nowhere/branches");
         "goals" "GET /desk/views" => to("/desk/views");
