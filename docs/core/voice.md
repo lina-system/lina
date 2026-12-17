@@ -36,7 +36,7 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 | `judgement` | the turn asks one question alone, marked as a judgement |
 | `open_recommendation` (`requests`) | no recommendation of a question without options matches one of the regexes of a request to the person |
 | `first` (`patterns`) | the first sentence of the agent's first message matches one of the regexes |
-| `opener` (`never`) | the first sentence of the agent's first message matches none of the regexes and does not say the person's question back (four words or more, at least four in five of them the question's) |
+| `opener` (`never`) | the first sentence of the agent's first message matches none of the regexes, such as an opener that praises the question or says it back |
 | `closer` (`never`) | the last sentence of its last message matches none of the regexes |
 | `plain` | no message of its own holds a list or a heading |
 | `long.checks: repeat` | no two long-conversation replies share an opening or closing sentence |

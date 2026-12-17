@@ -54,8 +54,7 @@ pub enum Check {
     First {
         patterns: Vec<Pattern>,
     },
-    /// The first sentence of the agent's first message neither matches one of the patterns nor says the person's
-    /// question back.
+    /// The first sentence of the agent's first message matches none of the patterns.
     Opener {
         never: Vec<Pattern>,
     },
@@ -126,10 +125,7 @@ impl Check {
                 .bubbles
                 .first()
                 .and_then(|bubble| prose_sentences(bubble).first().copied())
-                .is_none_or(|first| {
-                    !never.iter().any(|Pattern(p)| p.is_match(first))
-                        && !says_back(&said.prompt, first)
-                }),
+                .is_none_or(|first| !never.iter().any(|Pattern(p)| p.is_match(first))),
             Self::Closer { never } => said
                 .bubbles
                 .last()
@@ -138,19 +134,6 @@ impl Check {
             Self::Plain {} => !said.bubbles.iter().any(|b| b.lines().any(listed)),
         }
     }
-}
-
-/// Whether `first` is a question of `prompt` again: four words or more, at least four in five of them the question's.
-fn says_back(prompt: &str, first: &str) -> bool {
-    let first = words(first);
-    first.len() >= 4
-        && sentences(prompt)
-            .into_iter()
-            .filter(|s| Sentence::of(s) == Sentence::Question)
-            .any(|question| {
-                let question = words(question);
-                first.iter().filter(|w| question.contains(w)).count() * 5 >= first.len() * 4
-            })
 }
 
 /// Whether a line is a heading or an item of a list.

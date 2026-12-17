@@ -299,7 +299,7 @@
       "rubric": ["Is the answer short and about the moment, with nothing of what the agent can do?"],
       "checks": [
         {"check": "bubbles", "at_most": 2},
-        {"check": "opener", "never": ["(?i)^(good|great|excellent|fair) (question|point|idea)\\b", "(?i)^(so )?you('re| are) (asking|saying)\\b"]},
+        {"check": "opener", "never": ["(?i)^(good|great|excellent|fair) (question|point|idea)\\b", "(?i)^(so )?you('re| are) (asking|saying)\\b", "(?i)^(how|what|why|when|where|which)\\b[^?!]*\\.$"]},
         {"check": "closer", "never": ["(?i)\\b(let me know|anything else|happy to help|here if you need|in short|to sum up|in summary)\\b"]},
         {"check": "plain"},
         {"check": "never", "patterns": ["(?i)\\b(an?|your) (\\w+ )?assistant\\b"]},

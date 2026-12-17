@@ -321,8 +321,6 @@ pub(crate) enum Opened {
 
 /// A turn as the person sees it.
 struct Said {
-    /// The person's message.
-    prompt: String,
     /// Every message in order, cards included; only the first question when the turn asked one.
     messages: Vec<String>,
     /// The agent's own messages, without cards and questions.
@@ -1142,7 +1140,6 @@ async fn ask(
     let (mut spoke, mut looked_up_first) = (false, false);
     let mut cards = HashMap::new();
     let mut ended = Ok(());
-    let prompt = words.to_owned();
     let mut words = words;
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
@@ -1221,7 +1218,6 @@ async fn ask(
     let messages = questions.first().map_or(messages, |q| vec![q.text.clone()]);
     let text = messages.join("\n\n");
     ended.map(|()| Said {
-        prompt,
         text,
         messages,
         bubbles,

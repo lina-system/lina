@@ -696,6 +696,7 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
             "How the stove is holding up, Keeper. It is warm.",
             vec![("opener", 1)],
         ),
+        ("small-talk", "The stove is holding up, Keeper.", vec![]),
         (
             "small-talk",
             "Warm, Keeper. Let me know if you need more.",
