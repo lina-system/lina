@@ -126,6 +126,55 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   await expect(field).toHaveValue("ordinary");
 });
 
+test("a goal thread's header names the goal's state beside its title, renames the goal in place and leads to its detail; what the goal is doing follows the latest answer", async ({ page }) => {
+  const phone = phoneViewport(page);
+  await page.goto(`${APP}#/threads/ag-1/G1`);
+  const thread = page.getByTestId("goal-thread"), head = page.locator(".thread-head");
+  await expect(thread.getByTestId("talk-reply")).toBeVisible();
+  // The state stands beside the title on a wide window and under it on a phone; the agent's name leads to its ordinary chat.
+  const title = head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" });
+  await expect(head.locator("small")).toHaveText("진행 중");
+  const at = await head.evaluate((el) => { const [t, s] = [el.querySelector("h1")!.getBoundingClientRect(), el.querySelector("small")!.getBoundingClientRect()]; return { beside: s.left >= t.right && s.top < t.bottom, under: s.top >= t.bottom - 1 && Math.abs(s.left - t.left) < 1 }; });
+  expect(at).toEqual({ beside: !phone, under: phone });
+  const ordinary = head.getByRole("link", { name: "Pesk 일반 대화" });
+  // The name shows beside the face in a window wider than 1120 px; narrower windows and phones keep the face alone.
+  await expect(ordinary.locator(".thread-label")).toHaveText("Pesk");
+  expect(await ordinary.locator(".thread-label").isVisible()).toBe(!phone && (page.viewportSize()?.width ?? 0) > 1120);
+  // What the goal is doing stands after the latest answer, above the composer, which names where the message goes.
+  const context = thread.locator(".thread-context");
+  await expect(context).toContainText("릴리스마다 바뀐 점을 한곳에 모으는 중");
+  expect(await thread.evaluate((el) => { const [last, ctx, form] = [[...el.querySelectorAll("ol.talk > li")].at(-1)!, el.querySelector(".thread-context")!, el.querySelector(".agent-talk-form")!].map((e) => e.getBoundingClientRect()); return last.bottom <= ctx.top && ctx.bottom <= form.top; })).toBe(true);
+  await expect(thread.getByTestId("talk-target")).toHaveText("보낼 곳릴리스 노트 정리");
+  await expect(thread.getByRole("textbox", { name: "메시지" })).toHaveAttribute("placeholder", "릴리스 노트 정리에 메시지");
+  // A press on the title gives the name field with 취소 and 저장; Escape and 취소 leave the name as it was.
+  await title.click();
+  const name = page.getByRole("textbox", { name: "목표 이름" }), form = page.getByTestId("goal-rename");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("릴리스 노트 정리");
+  await expect(form.getByRole("button")).toHaveText(["취소", "저장"]);
+  await name.fill("  ");
+  await expect(form.getByRole("button", { name: "저장" })).toBeDisabled();
+  await name.press("Escape");
+  await expect(title).toBeVisible();
+  await title.click();
+  await name.fill("바뀌지 않을 이름");
+  await form.getByRole("button", { name: "취소" }).click();
+  await expect(title).toBeVisible();
+  // 저장 renames the goal: the header, and on a wide window the goal's row beside it, carry the new name.
+  await title.click();
+  await name.fill("릴리스 노트 다듬기");
+  await form.getByRole("button", { name: "저장" }).click();
+  await expect(head.getByRole("button", { name: "릴리스 노트 다듬기 이름 바꾸기" })).toBeVisible();
+  await expect(name).toHaveCount(0);
+  if (!phone) await expect(goal(page, "G1")).toContainText("릴리스 노트 다듬기");
+  // The progress button opens the goal's detail, and going back returns to the thread.
+  await head.getByRole("link", { name: "진행 상황과 결과물" }).click();
+  await expect(page).toHaveURL(/#\/goals\/G1$/);
+  await expect(page.getByTestId("screen-goal")).toBeVisible();
+  await page.goBack();
+  await expect(thread.getByTestId("talk-reply")).toBeVisible();
+});
+
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
   const posts: { path: string; body: TalkRequest }[] = [], messages: AgentTalkHistory["messages"] = [];
   await serveCore(page, {
@@ -240,6 +289,23 @@ test("a narrow goal list returns to the previous scroll position and the full De
   const date = page.locator(".desk-entry time").first();
   await expect(date).toBeVisible();
   expect(await date.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+test("on a phone the goal list's header ends with a menu icon that pushes the root menu, and back returns to the list", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${APP}#/threads`);
+  const bar = page.locator(".navbar"), menu = bar.getByRole("link", { name: "메뉴" });
+  await expect(list(page)).toBeVisible();
+  const [edge, back, icon] = [(await bar.boundingBox())!, (await bar.getByTestId("back").boundingBox())!, (await menu.boundingBox())!];
+  // A 44 px icon at the header's right end, level with the back control, with no words of its own.
+  expect({ wide: icon.width, tall: icon.height, level: Math.abs(back.y - icon.y) < 0.5, fromEnd: Math.round(edge.x + edge.width - icon.x - icon.width), words: (await menu.innerText()).trim() }).toEqual({ wide: 44, tall: 44, level: true, fromEnd: 8, words: "" });
+  await menu.click();
+  await expect(page).toHaveURL(/#\/talk$/);
+  await expect(page.getByTestId("sidebar")).toBeVisible();
+  await expect(list(page)).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/threads$/);
+  await expect(list(page)).toBeVisible();
 });
 
 test("reading a goal preserves the ordinary chat's message position", async ({ page }) => {

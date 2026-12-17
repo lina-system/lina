@@ -11,7 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{GoalId, TodoId, branch, query_col, query_map, query_opt_col};
-use crate::goals::run_result::RunResult;
+use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -142,7 +142,7 @@ macro_rules! item_select {
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', RUN_LINE,
+                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
@@ -274,6 +274,7 @@ fn goal_progress() -> String {
 fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
         .replace("RUN_LINE", super::activity::RUN_LINE)
+        .replace("MID_STATE", super::stall::MID_STATE)
         .replace("GOAL_PROGRESS", &goal_progress())
 }
 
@@ -427,11 +428,21 @@ impl Item {
             .into_iter()
             .flatten()
         {
-            let result = run.as_object_mut().and_then(|run| run.remove("result"));
-            run["line"] = RunResult::line(
-                run["line"].as_str(),
-                result.as_ref().and_then(Value::as_str),
-            )
+            let mut take = |key| run.as_object_mut().and_then(|run| run.remove(key));
+            let (result, cause) = (take("result"), take("cause"));
+            let result = result.as_ref().and_then(Value::as_str);
+            // A worker's words can claim a success nothing checked; a report that says it is blocked claims none.
+            let blocked = result
+                .and_then(RunResult::parse)
+                .is_some_and(|r| r.result == Outcome::Blocked);
+            run["line"] = if run["state"] == "unverified" && !blocked {
+                cause
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .and_then(super::handoff::proof_line)
+            } else {
+                RunResult::line(run["line"].as_str(), result)
+            }
             .into();
         }
         // An approval to-do carries its words, so every client shows the same line (lina#323).

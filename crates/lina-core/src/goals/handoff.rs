@@ -273,6 +273,25 @@ pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<Strin
     Ok(gaps)
 }
 
+const STRAY: &str = "the result gives `proof ";
+const ABSENT: &str = " is not in the result";
+
+/// What a person reads of an unverified run's stored cause when a proof is why: the core's own words, with none of the
+/// cause or of the proof's text. `None` for any other cause.
+pub(super) fn proof_line(cause: &str) -> Option<String> {
+    let (_, why) = cause.split_once(": ")?;
+    if why.starts_with(STRAY) {
+        return Some("The report names a proof the task does not have.".into());
+    }
+    let (n, rest) = why.strip_prefix("proof ")?.split_once(" (")?;
+    let n: usize = n.parse().ok()?;
+    Some(if rest.ends_with(ABSENT) {
+        format!("Proof {n} is missing.")
+    } else {
+        format!("Proof {n} was not confirmed.")
+    })
+}
+
 fn missing(
     named: &[Proof],
     result: Option<&RunResult>,
@@ -299,7 +318,7 @@ fn missing(
         match number.parse::<usize>() {
             Ok(n) if (1..=named.len()).contains(&n) => given[n - 1].push(evidence.as_str()),
             _ => missing.push(format!(
-                "the result gives `proof {number}`, and the task names proof 1 to {}",
+                "{STRAY}{number}`, and the task names proof 1 to {}",
                 named.len()
             )),
         }
@@ -307,7 +326,7 @@ fn missing(
     for (n, (proof, given)) in named.iter().zip(&given).enumerate() {
         let item = format!("proof {} ({})", n + 1, proof.line());
         match given.as_slice() {
-            [] => missing.push(format!("{item} is not in the result")),
+            [] => missing.push(format!("{item}{ABSENT}")),
             [evidence] => {
                 if let Err(why) = holds(proof.kind, evidence, uploaded, passed) {
                     missing.push(format!("{item} {why}"));

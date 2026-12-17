@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::goals::drive::LIMITS;
 use crate::goals::run_result::{self, RunResult};
+use crate::goals::stall::{self, Stalled};
 use crate::goals::{self, GoalId, RunId, TaskId, fit};
 use crate::memory::briefing;
 use crate::playbook::Pair;
@@ -462,6 +463,21 @@ async fn digest(
     ))
 }
 
+/// The stalled runs no turn of the goal's session quoted yet. The turn that quotes one names its mark in its message, so
+/// neither the time of the mark nor what else woke the session can lose or repeat it.
+pub(super) async fn untold_stalls(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+) -> Result<Vec<Stalled>, StoreError> {
+    let mut stalls = stall::standing(tx, goal.id).await?;
+    if !stalls.is_empty() {
+        let marks: Vec<i64> = stalls.iter().map(|s| s.mark).collect();
+        let quoted = talk::stalls_quoted(tx, goal.conversation, &marks).await?;
+        stalls.retain(|s| !quoted.contains(&s.mark));
+    }
+    Ok(stalls)
+}
+
 async fn wake_turn(
     tx: &Transaction<'_>,
     goal: &Goal,
@@ -477,6 +493,13 @@ async fn wake_turn(
     let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
     let system: String = tx.query_one(STORED, &[&goal.conversation]).await?.get(0);
     let timezone: &str = row.get("timezone");
+    // Every turn quotes the stalls, whatever it was opened for: none would be told after it otherwise.
+    let (mut marks, mut why) = (Vec::new(), why.to_owned());
+    for stalled in untold_stalls(tx, goal).await? {
+        marks.push(stalled.mark);
+        why.push_str("\n\n");
+        why.push_str(&stall::told(tx, &stalled).await?);
+    }
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
@@ -495,7 +518,7 @@ async fn wake_turn(
         uid,
         timezone,
         Said::Relayed(Opener::Goal, &body, &carried.images),
-        Some(json!({"note": {}, "digest": sizes})),
+        Some(json!({"note": {}, "digest": sizes, "stalls": marks})),
     )
     .await?;
     talk::insert_carried(tx, &turn, &carried).await?;

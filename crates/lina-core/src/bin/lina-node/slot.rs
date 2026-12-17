@@ -1013,9 +1013,25 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Writes an executable test script through a child process. A writable fd opened in
+/// this multi-threaded test process can be inherited by another test's fork, and Linux
+/// then rejects execve of the script with ETXTBSY. Shared with the `mac_slot` tests;
+/// `main.rs`'s `test_support` is not part of the `node_suite` build that includes both.
+#[cfg(test)]
+pub(crate) fn write_exec(path: &Path, body: &str) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use super::*;
@@ -1041,11 +1057,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn write_exec(path: &Path, body: &str) {
-        fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn fake_slot_runtime(dir: &Path, state_dir: &Path, log: &Path) -> PathBuf {

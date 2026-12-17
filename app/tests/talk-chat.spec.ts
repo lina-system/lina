@@ -99,7 +99,7 @@ test.describe("core-backed chat window", () => {
     await reply.screenshot({ path: info.outputPath(`talk-markdown-reply-${info.project.name}.png`) });
   });
 
-  test("read up while a reply comes in: the window stays put and 맨 아래로 counts it, then returns to the bottom", async ({ page }, info) => {
+  test("read up while a reply comes in: the window stays put and 최신 글로 counts it, then returns to the bottom", async ({ page }, info) => {
     const [core, talk, phone] = [await openTalkCore(page), page.getByTestId("agent-talk"), phoneViewport(page)];
     const scroller = phone ? page.locator(".phone-main") : talk.locator(".agent-talk-turns");
     const gap = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
@@ -110,10 +110,10 @@ test.describe("core-backed chat window", () => {
     await scroller.evaluate((el) => el.scrollTo(0, 0));
     const moves = await scrollMoves(scroller);
     const jump = talk.getByTestId("talk-jump");
-    await expect(jump).toHaveAttribute("aria-label", "맨 아래로");
+    await expect(jump).toHaveAttribute("aria-label", "최신 글로");
     core.answer();
     await expectCounts([[talk.getByTestId("talk-reply"), 4]]);
-    await expect(jump).toHaveAttribute("aria-label", "맨 아래로 1");
+    await expect(jump).toHaveAttribute("aria-label", "최신 글로 1");
     await expect(jump).toHaveText("1");
     const top = await scroller.evaluate((el) => el.scrollTop);
     if (top !== 0) { const record = info.outputPath("scroll-moves.json"); writeFileSync(record, JSON.stringify(await moves(), null, 2)); await info.attach("scroll-moves", { path: record, contentType: "application/json" }); }
