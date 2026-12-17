@@ -107,6 +107,38 @@ fn read_path(mut path: &str) -> &Path {
     Path::new(path)
 }
 
+fn targets<'a>(call: &'a Value, details: &'a Value) -> Vec<&'a Path> {
+    if let Some(paths) = details["displayReadTargets"].as_array() {
+        // The engine lists failed parts too, even when the overall call succeeded.
+        return paths
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|path| {
+                !details["notes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|note| {
+                        note.strip_prefix("Could not read ")
+                            .and_then(|entry| entry.strip_prefix(*path))
+                            .is_some_and(|rest| rest.starts_with(": "))
+                    })
+            })
+            .map(read_path)
+            .collect();
+    }
+    if let Some(path) = details["meta"]["source"]["value"].as_str() {
+        return vec![Path::new(path)];
+    }
+    details["suffixResolution"]["to"]
+        .as_str()
+        .or_else(|| call["arguments"]["path"].as_str())
+        .map(read_path)
+        .into_iter()
+        .collect()
+}
+
 /// Match calls to their returned results after journal rewrites have been applied.
 pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
     let steps = lines(body)?;
@@ -137,17 +169,18 @@ pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
                 };
                 match call["name"].as_str() {
                     Some("read") => {
-                        let path =
-                            read_path(call["arguments"]["path"].as_str().unwrap_or_default());
-                        if path
-                            .parent()
-                            .is_some_and(|p| p.ends_with("follow-playbook/playbooks"))
-                            && playbook.is_none()
-                        {
-                            playbook = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                        for path in targets(&call, &message["details"]) {
+                            if path
+                                .parent()
+                                .is_some_and(|p| p.ends_with("follow-playbook/playbooks"))
+                                && playbook.is_none()
+                            {
+                                playbook =
+                                    path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+                            }
+                            architect |= playbook.is_some() && path.ends_with("architect/SKILL.md");
+                            debloat |= playbook.is_some() && path.ends_with("debloat/SKILL.md");
                         }
-                        architect |= playbook.is_some() && path.ends_with("architect/SKILL.md");
-                        debloat |= playbook.is_some() && path.ends_with("debloat/SKILL.md");
                     }
                     Some("task") if playbook.is_some() => {
                         edit |= message["details"]["results"]
@@ -220,6 +253,21 @@ mod tests {
         ranged[2] = ranged[2].replace("SKILL.md", "SKILL.md:1-200");
         ranged[6] = ranged[6].replace("SKILL.md", "SKILL.md:raw");
         assert_eq!(verify(memo, &ranged), Ok(()));
+        let mut multiple = journal.clone();
+        multiple[2] = multiple[2].replace("architect/SKILL.md", "architect/SKILL.md;other.md");
+        let mut returned: Value = serde_json::from_str(&multiple[3]).unwrap();
+        returned["message"]["details"] = json!({
+            "displayReadTargets": ["architect/SKILL.md", "other.md"],
+            "notes": ["Note: interpreted as 2 paths: architect/SKILL.md, other.md"]
+        });
+        multiple[3] = returned.to_string();
+        assert_eq!(verify(memo, &multiple), Ok(()));
+        returned["message"]["details"]["notes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Could not read architect/SKILL.md: missing"));
+        multiple[3] = returned.to_string();
+        assert!(verify(memo, &multiple).is_err());
         for i in 0..journal.len() {
             let mut incomplete = journal.clone();
             incomplete.remove(i);
