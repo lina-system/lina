@@ -311,8 +311,12 @@ pub fn evaluate(condition: &Condition, observation: &Observation<'_>) -> Outcome
                 stdout_matches,
             }),
         ) => {
-            if *exit_code != Some(0) {
-                return Failed("the checked command did not exit successfully".into());
+            match exit_code {
+                Some(0) => {}
+                Some(code) => {
+                    return Failed(format!("the checked command exited with code {code}"));
+                }
+                None => return Failed("the checked command ended without an exit code".into()),
             }
             if !stdout_matches {
                 return Failed("the command output did not match".into());
@@ -406,6 +410,12 @@ mod tests {
         assert_eq!(result(Some(0), "ok"), Outcome::Passed);
         assert!(matches!(result(Some(0), "failed"), Outcome::Failed(_)));
         assert!(matches!(result(Some(2), "ok"), Outcome::Failed(_)));
+        let Outcome::Failed(reason) = result(Some(23), "private output") else {
+            panic!("nonzero command must fail");
+        };
+        assert!(reason.contains("23"), "{reason}");
+        assert!(!reason.contains("private output"));
+        assert_ne!(result(None, "ok"), result(Some(23), "ok"));
         assert!(matches!(result(None, "ok"), Outcome::Failed(_)));
         let other = Observation::Command {
             argv: &["make".into()],
