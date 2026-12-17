@@ -7,6 +7,7 @@ Usage: cargo_test_parallel.py --jobs N <cargo test selection, such as --workspac
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -90,6 +91,28 @@ def listed(binary: Binary) -> set[str]:
     result = subprocess.run([executable, "--list"], cwd=folder, check=True, stdout=subprocess.PIPE, text=True)
     return {line.removesuffix(": test") for line in result.stdout.splitlines() if line.endswith(": test")}
 
+def partition(built: list[Binary], shard: str) -> tuple[list[Run], list[Run], str]:
+    """Both runners derive the same split independently of Cargo's artifact order."""
+    index = ("first", "second").index(shard)
+    if len(built) == 1 and built[0][0] == "lina-core engine_talk":
+        names = listed(built[0])
+        ordered = sorted(names)
+        halves = [ordered[::2], ordered[1::2]]
+        if not all(halves) or set(halves[0]) & set(halves[1]) or set().union(*halves) != names:
+            sys.exit("::error::Incomplete talk partition")
+        return [(*built[0], ["--exact", *halves[index]])], [], json.dumps(halves)
+
+    # Leave docs and Clippy on the shorter workspace half. New targets run there too.
+    heavy = {"lina-core node_suite", "lina-core memory_suite", "lina-core lina_core",
+             "lina-core goal_suite", "lina-core todo_suite"}
+    groups: list[list[Binary]] = [[], []]
+    for binary in built:
+        groups[int(binary[0] in heavy)].append(binary)
+    if not all(groups):
+        sys.exit("::error::Empty binary shard")
+    plan = json.dumps([sorted(binary[0] for binary in group) for group in groups])
+    return *schedule(groups[index]), plan
+
 def engine_targets(core: Path) -> list[str]:
     import tomllib
 
@@ -127,20 +150,28 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, required=True)
     args, selection = parser.parse_known_args()
+    shard = os.environ.get("LINA_CI_SHARD", "all")
     engine_batch = selection == ["--engine-only"]
-    if not engine_batch and "--test" not in selection:
+    if shard != "second" and not engine_batch and "--test" not in selection:
         docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(docs.stdout)
         sys.stdout.buffer.flush()
         if count := ignored(docs.stdout):
             print(f"::error::the doc tests ignored {count} tests: none may be skipped (lina#117)")
             return 1
-    parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
+    plan = ""
+    if shard == "all":
+        parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
+    else:
+        parallel, after, plan = partition(build(selection), shard)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         failed = _report(pool.map(_run, parallel))
     failed.extend(_report(map(_run, after)))
     for label in failed:
         print(f"::error::Rust tests failed: {label}")
+    if not failed and "LINA_CI_SHARD" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"plan={shard}-{hashlib.sha256(plan.encode()).hexdigest()}", file=output)
     return 1 if failed else 0
 
 if __name__ == "__main__":

@@ -77,6 +77,33 @@ def test_every_test_binary_cargo_built_runs_once_from_its_package_folder():
 LISTING = "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree"
 
 
+def test_shards_cover_the_same_binaries_despite_different_build_order() -> None:
+    from scripts.ci.cargo_test_parallel import partition
+
+    built = [(f"lina-core {name}", name, ".") for name in ("node_suite", "forge", "new_target")]
+    first, after, plan = partition(built, "first")
+    second, later, other = partition(built[::-1], "second")
+    assert first and second and plan == other
+    assert sorted(first + second) == sorted(schedule(built)[0])
+    assert after + later == [
+        (*built[1], [LISTING, "--exact"])
+    ]
+
+
+def test_talk_shards_cover_the_full_list_once(tmp_path: Path) -> None:
+    from scripts.ci.cargo_test_parallel import partition
+
+    binary = tmp_path / "talk"
+    binary.write_text("#!/bin/sh\n[ \"$1\" = --list ] && printf '%s: test\\n' b a c\n")
+    binary.chmod(0o755)
+    built = [("lina-core engine_talk", str(binary), str(tmp_path))]
+    first, _, plan = partition(built, "first")
+    second, _, other = partition(built, "second")
+    assert plan == other
+    assert all(run[3][0] == "--exact" for run in first + second)
+    assert sorted(name for run in first + second for name in run[3][1:]) == ["a", "b", "c"]
+
+
 def test_the_listing_timing_test_runs_alone_after_the_other_binaries():
     forge = ("lina-core forge", "/repo/target/debug/deps/forge-1", "/repo/crates/lina-core")
     store = ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/crates/lina-core")

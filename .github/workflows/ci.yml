@@ -46,6 +46,7 @@ jobs:
       contents: read
       checks: read # the check runs of a queued pull request head (scripts/ci/queue_tested.py)
     outputs:
+      control: ${{ github.event_name == 'pull_request' && github.head_ref == 'ci/1786-rust-lanes' && (github.run_attempt == '2' || github.run_attempt == '4' || github.run_attempt == '6') }}
       # Merge queue: the checks this entry need not run again, a JSON list of check names.
       tested: ${{ steps.tested.outputs.tested }}
       helper: ${{ steps.classify.outputs.helper }}
@@ -206,12 +207,14 @@ jobs:
     # Required check: format, Clippy and `cargo test --workspace` on Linux, on the `core` lane
     # (any change outside app/ and engine/) and when detect failed (fail open); skipped (which
     # passes) for a change to app/ or engine/ alone.
-    name: Rust tests (Linux)
+    name: Rust workspace A
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.core == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)'))) }}
+    outputs: &shard_output
+      plan: ${{ steps.batch.outputs.plan }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
+    env: &rust_env
       # A CI build starts from scratch and is thrown away: incremental caches are never read, and
       # full debug info in every test binary is most of what the build writes to disk.
       # line-tables-only keeps file:line in a failing test's panic and backtrace. The linker
@@ -220,7 +223,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
-    steps:
+    steps: &rust_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - name: Install the Rust toolchain
         run: rustup toolchain install
@@ -228,20 +231,59 @@ jobs:
         with:
           shared-key: rust-linux
       - name: Check formatting
+        if: github.job == 'rust'
         run: cargo fmt --all -- --check
       - name: Run Clippy
+        if: github.job == 'rust'
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run Rust tests
+        id: batch
+        env:
+          LINA_CI_SHARD: ${{ needs.detect.outputs.control == 'true' && 'all' || github.job == 'rust' && 'first' || 'second' }}
         # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
+
+  rust_b:
+    name: Rust workspace B
+    needs: detect
+    if: ${{ !cancelled() && needs.detect.outputs.control != 'true' && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.core == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs: *shard_output
+    env: *rust_env
+    steps: *rust_steps
+
+  rust_check:
+    name: Rust tests (Linux)
+    needs: [detect, rust, rust_b]
+    if: ${{ always() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.core != 'false' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Verify workspace shards
+        if: always()
+        env:
+          A: ${{ needs.rust.result }}
+          B: ${{ needs.rust_b.result }}
+          FIRST: ${{ needs.rust.outputs.plan }}
+          SECOND: ${{ needs.rust_b.outputs.plan }}
+          CONTROL: ${{ needs.detect.outputs.control }}
+        run: &verify |
+          [[ "$A" == success ]] || exit 1
+          if [[ "$CONTROL" == true ]]; then
+            [[ "$B" == skipped && "$FIRST" == all-* ]]
+          else
+            [[ "$B" == success && "$FIRST" =~ ^first-[a-f0-9]{64}$ && "$SECOND" == "second-${FIRST#first-}" ]]
+          fi
 
   engine_talk:
     # Reuse only the combined check on an identical tree. Both runners build the same engine.
     name: Engine contract (talk)
+    outputs: *shard_output
     needs: detect
     if: &contract_run ${{ !cancelled() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
     runs-on: ubuntu-24.04
@@ -286,19 +328,34 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the contract test
-        if: github.job == 'engine_talk'
+        id: batch
+        if: github.job == 'engine_talk' || github.job == 'engine_talk_b'
         env:
+          LINA_CI_SHARD: ${{ needs.detect.outputs.control == 'true' && 'all' || github.job == 'engine_talk' && 'first' || 'second' }}
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # Engine contract (goal) runs the other six engine-required targets in parallel.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
       - name: Run engine-only cases from the default test targets
+        id: extra
         if: github.job == 'engine_only'
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
 
+  engine_talk_b:
+    name: Engine contract (talk B)
+    needs: detect
+    if: ${{ !cancelled() && needs.detect.outputs.control != 'true' && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    outputs: *shard_output
+    env: *contract_env
+    steps: *contract_steps
+
   engine_only:
     name: Engine contract (engine-only)
+    outputs:
+      extra: ${{ steps.extra.outcome }}
     needs: detect
     if: *contract_run
     runs-on: ubuntu-24.04
@@ -308,29 +365,41 @@ jobs:
 
   engine_contract:
     name: Engine contract
-    needs: [detect, engine_talk, engine_only]
+    needs: [detect, engine_talk, engine_talk_b, engine_only]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require both parts or a deliberate skip of both
+      - name: Require all contract parts or a deliberate skip
         if: always()
         env:
-          TALK: ${{ needs.engine_talk.result }}
+          A: ${{ needs.engine_talk.result }}
+          B: ${{ needs.engine_talk_b.result }}
+          FIRST: ${{ needs.engine_talk.outputs.plan }}
+          SECOND: ${{ needs.engine_talk_b.outputs.plan }}
+          CONTROL: ${{ needs.detect.outputs.control }}
           EXTRA: ${{ needs.engine_only.result }}
+          BATCH: ${{ needs.engine_only.outputs.extra }}
           SKIP: ${{ github.event_name == 'push' || (needs.detect.result == 'success' && (needs.detect.outputs.contract == 'false' || contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
         run: |
-          echo "talk=$TALK engine-only=$EXTRA skip=$SKIP"
-          [[ "$TALK" == success && "$EXTRA" == success ]] ||
-            [[ "$SKIP" == true && "$TALK" == skipped && "$EXTRA" == skipped ]]
+          if [[ "$SKIP" == true && "$A" == skipped && "$B" == skipped && "$EXTRA" == skipped ]]; then
+            exit 0
+          fi
+          [[ "$EXTRA" == success && "$BATCH" == success && "$A" == success ]] || exit 1
+          if [[ "$CONTROL" == true ]]; then
+            [[ "$B" == skipped && "$FIRST" == all-* ]]
+          else
+            [[ "$B" == success && "$FIRST" =~ ^first-[a-f0-9]{64}$ && "$SECOND" == "second-${FIRST#first-}" ]]
+          fi
 
   engine_contract_goal:
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
     # contract, so that job's required list and its time stay as they are while these targets are
     # new on the engine. A required check. Same lane, setup and add-on cache as Engine contract.
-    name: Engine contract (goal)
+    name: Goal contracts A
+    outputs: *shard_output
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -338,7 +407,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # upstream's CI pin
       BUN_VERSION: 1.4.5
-    steps:
+    steps: &goal_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -373,11 +442,40 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the goal, voice, to-do and API contract tests
+        id: batch
         env:
+          LINA_CI_SHARD: ${{ needs.detect.outputs.control == 'true' && 'all' || github.job == 'engine_contract_goal' && 'first' || 'second' }}
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
+
+  goal_b:
+    name: Goal contracts B
+    needs: detect
+    if: ${{ !cancelled() && needs.detect.outputs.control != 'true' && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    outputs: *shard_output
+    env: *contract_env
+    steps: *goal_steps
+
+  goal_check:
+    name: Engine contract (goal)
+    needs: [detect, engine_contract_goal, goal_b]
+    if: ${{ always() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract != 'false' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Verify goal shards
+        if: always()
+        env:
+          A: ${{ needs.engine_contract_goal.result }}
+          B: ${{ needs.goal_b.result }}
+          FIRST: ${{ needs.engine_contract_goal.outputs.plan }}
+          SECOND: ${{ needs.goal_b.outputs.plan }}
+          CONTROL: ${{ needs.detect.outputs.control }}
+        run: *verify
 
   test-image:
     # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests

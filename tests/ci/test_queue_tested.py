@@ -27,7 +27,8 @@ _ENGINE_TEST_JOBS = {
     "engine-test-coding-agent-singleton", "engine-test-coding-agent-runtime", "engine-test-coding-agent-native",
 }
 _ENGINE_JOBS = {"engine-check"} | _ENGINE_NATIVE_JOBS | _ENGINE_TEST_JOBS
-_PARTS = {"engine_talk", "engine_only"}
+_PARTS = {"engine_talk", "engine_talk_b", "engine_only"}
+_PLAN = "a" * 64
 
 
 def _api(*, parents=("dev", "head"), entry_tree="t-head", behind_by=0, runs=None, total=None):
@@ -95,7 +96,8 @@ def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS <= everything
     assert everything - _started(
         '["Rust tests (macOS)", "App (build, test and capture)", "Engine contract", "Engine contract (goal)", "Engine checks", "Engine tests (lina)"]'
-    ) == {"rust-macos", "app", "engine_contract_goal", "engine-check", "engine-test-lina"} | _PARTS
+    ) == {"rust-macos", "app", "engine_contract_goal", "goal_b", "goal_check", "engine-check", "engine-test-lina"} | _PARTS
+    assert everything - _started('["Rust tests (Linux)"]') == {"rust", "rust_b", "rust_check"}
 
 
 @pytest.mark.parametrize(("event", "detect", "lane", "tested", "skip"), [
@@ -113,20 +115,46 @@ def test_engine_contract_verdict(event, detect, lane, tested, skip):
     started = _started(tested, detect, event=event, lanes={**_ALL_LANES, "contract": lane})
     assert started & _PARTS == (set() if skip else _PARTS)
     [step] = gate["steps"]
-    for talk, extra in product(("success", "failure", "cancelled", "skipped"), repeat=2):
+    for talk, second, extra in product(("success", "failure", "cancelled", "skipped"), repeat=3):
         ctx = {
             "github": {"event_name": event},
             "needs": {
                 "detect": {"result": detect, "outputs": {"contract": lane, "tested": tested}},
-                "engine_talk": {"result": talk}, "engine_only": {"result": extra},
+                "engine_talk": {"result": talk, "outputs": {"plan": "first-" + _PLAN}},
+                "engine_talk_b": {"result": second, "outputs": {"plan": "second-" + _PLAN}},
+                "engine_only": {"result": extra, "outputs": {"extra": "success"}},
             },
-            "__status__": {"always": True, "cancelled": "cancelled" in (talk, extra)},
+            "__status__": {"always": True, "cancelled": "cancelled" in (talk, second, extra)},
         }
         assert gha.condition(gate["if"], ctx) and gha.condition(step["if"], ctx)
         env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
         result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
-        expected = talk == extra == "success" or (skip and talk == extra == "skipped")
-        assert result.returncode == (0 if expected else 1), (talk, extra)
+        expected = talk == second == extra == "success" or (skip and talk == second == extra == "skipped")
+        assert result.returncode == (0 if expected else 1), (talk, second, extra)
+
+
+@pytest.mark.parametrize("name", ["Rust tests (Linux)", "Engine contract (goal)", "Engine contract"])
+def test_required_check_rejects_incomplete_or_incompatible_shards(name: str) -> None:
+    [gate] = [job for job in _JOBS.values() if job["name"] == name]
+    _, a, b, *extra = gate["needs"]
+    [step] = gate["steps"]
+    for left, right in product(("success", "failure", "cancelled", "skipped", ""), repeat=2):
+        for plan in ("second-" + _PLAN, "", "first-" + _PLAN, "second-" + "b" * 64):
+            ctx = {
+                "github": {"event_name": "merge_group"},
+                "__status__": {"always": True, "cancelled": "cancelled" in (left, right)},
+                "needs": {
+                    "detect": {"result": "success", "outputs": {**_ALL_LANES, "tested": "[]"}},
+                    a: {"result": left, "outputs": {"plan": "first-" + _PLAN}},
+                    b: {"result": right, "outputs": {"plan": plan}},
+                    **{job: {"result": "success", "outputs": {"extra": "success"}} for job in extra},
+                },
+            }
+            assert gha.condition(gate["if"], ctx) and gha.condition(step["if"], ctx)
+            env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
+            result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
+            expected = left == right == "success" and plan == "second-" + _PLAN
+            assert result.returncode == (0 if expected else 1)
 
 
 def test_lint_runs_on_every_entry():
