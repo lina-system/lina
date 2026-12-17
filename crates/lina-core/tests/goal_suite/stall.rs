@@ -739,3 +739,43 @@ async fn a_run_names_what_holds_it_while_it_is_under_way() {
     );
     assert_eq!(mid().await, "account_limit");
 }
+
+#[tokio::test]
+async fn the_run_line_says_stalled_only_while_the_core_marks_the_run() {
+    let mut q = Quiet::new("stall_line").await;
+    let (s, task, run) = (q.s.clone(), q.task.0, q.run.0);
+    let line = async || {
+        let read = shared(&s, async |tx| goals::item(tx, task, Duration::ZERO).await).await;
+        serde_json::to_value(read).unwrap()["task"]["runs"][0]["line"].take()
+    };
+    let quiet_for = async |minutes: i32| -> SystemTime {
+        let sql = "UPDATE goals.runs SET activity_at = now() - make_interval(mins => $2)
+            WHERE run_id = $1 RETURNING activity_at";
+        q1(&s, sql, &[&run, &minutes]).await
+    };
+    let claimed = "UPDATE goals.runs SET state_at = now() - interval '1 hour' WHERE run_id = $1";
+    exec(&s, claimed, &[&run]).await;
+
+    q.at = quiet_for(21).await;
+    assert_eq!(line().await, "Working, last activity 21 minutes ago.");
+    q.sweep(21).await;
+    assert_eq!(line().await, "Stalled, last activity 21 minutes ago.");
+    q.wrote().await;
+    assert_eq!(line().await, "Working.");
+
+    let declared = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
+        SELECT run_id, 1, 'step', jsonb_build_object('id', 'build', 'name', 'bash', 'phase', 'start',
+            'intent', NULL, 'failed', NULL,
+            'command_until', floor(extract(epoch FROM now() + interval '10 minutes'))::bigint,
+            'claim_at_us', (extract(epoch FROM state_at) * 1000000)::bigint), now() - interval '30 minutes'
+        FROM goals.runs WHERE run_id = $1";
+    exec(&s, declared, &[&run]).await;
+    for minutes in [6, 21] {
+        q.at = quiet_for(minutes).await;
+        q.sweep(minutes.unsigned_abs()).await;
+        assert_eq!(
+            line().await,
+            format!("Waiting for a long command to finish, last activity {minutes} minutes ago.")
+        );
+    }
+}

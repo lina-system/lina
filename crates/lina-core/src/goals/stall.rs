@@ -137,6 +137,7 @@ macro_rules! stalled {
                 (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id))) * 1000000)::bigint"
     };
 }
+pub(super) use stalled;
 
 /// What holds run `r` of task `t` while it is under way, null when nothing does.
 pub(super) const MID_STATE: &str = concat!(

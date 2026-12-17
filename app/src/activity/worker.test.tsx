@@ -111,6 +111,41 @@ test("a new attempt announced while the task is open replaces the shown run and 
   expect(reads.filter(([id]) => id === next.run)).toEqual([[next.run, 0]]);
 });
 
+test("after a disconnect a replaced run's late successful end marks nothing on the run shown in its place", async () => {
+  const { source, task, run } = scene();
+  let socket: ChangeHandlers | undefined;
+  vi.spyOn(source, "changes").mockImplementation((since, handlers) => {
+    socket = handlers;
+    if (!since) queueMicrotask(() => handlers.message({ cursor: "a", events: [] }));
+    return { close() {} };
+  });
+  const late = deferredBatch(), reads: [string, number][] = [];
+  vi.spyOn(source, "runActivity").mockImplementation(async (id, after) => {
+    reads.push([id, after]);
+    if (id !== run.run) return batch(text(1, "next attempt"));
+    return after ? late.promise : batch(text(94, "before the cut"));
+  });
+  const view = await openApp(`#/items/${task.id}`, { source });
+  await waitFor(() => expect(socket).toBeDefined());
+  await view.findByText("before the cut");
+  await act(async () => socket?.closed(false));
+  await waitFor(() => expect(source.changes).toHaveBeenCalledTimes(2), { timeout: 2500 });
+  await act(async () => socket?.message({ cursor: "b", events: [{ source: "goals", kind: "run", id: run.run, at }] }));
+  await waitFor(() => expect(reads).toContainEqual([run.run, 94]));
+  const next = source.attemptQueuedElsewhere(task.id);
+  await act(async () => socket?.message({ cursor: "c", events: [{ source: "goals", kind: "run", id: next.run, at }] }));
+  await view.findByText("next attempt");
+  run.state = "accepted";
+  await act(async () => {
+    late.resolve(batch({ seq: 95, kind: "end", at, data: { pull_request: null, branch: null, files: ["late.md"], pictures: [], numbers: [] } }));
+    await settle();
+  });
+  const shown = within(view.getByRole("region", { name: W.runs }));
+  expect(shown.getByRole("status").textContent).toBe(RUN_STATE_WORD.queued);
+  expect(shown.queryByText("late.md")).toBeNull();
+  expect(reads.filter(([id]) => id === next.run)).toEqual([[next.run, 0]]);
+});
+
 test("run changes abort stale reads and drop previous text, missing and refused runs keep no old activity", async () => {
   const { task, run, source, store } = scene();
   const pending = deferredBatch();
