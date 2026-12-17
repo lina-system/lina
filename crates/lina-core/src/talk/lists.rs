@@ -279,17 +279,24 @@ fn read(bubble: &str, lead: &mut String) -> Vec<(String, Items)> {
     reader.lists
 }
 
-/// The open to-do a line names: the longest title the line starts with, with nothing but punctuation right after it, so
-/// "Call the plumber" does not name a to-do "Call". Two to-dos of that title leave the line unbound
+/// The words of a title or an item without case and inline marks, which the app may draw as emphasis, code or a link.
+fn bare(text: &str) -> String {
+    plain(&text.replace(['*', '_', '[', ']', '~', '\\'], "")).to_lowercase()
+}
+
+/// The open to-do a line names: the longest title the line starts with. Only a detail may follow the title, set off by
+/// one of `DETAIL`, so "Call the plumber" does not name a to-do "Call". Two to-dos of that title leave the line unbound
 /// unless the agent keeps exactly one of them.
 fn named(line: &str, open: &[OpenTitle]) -> Option<Uuid> {
-    let line = line.to_lowercase();
+    const DETAIL: [char; 8] = ['(', ':', ',', '.', ';', '-', '\u{2013}', '\u{2014}'];
+    let line = bare(line);
     let found: Vec<(usize, &OpenTitle)> = open
         .iter()
         .filter_map(|title| {
-            let what = plain(&title.what).to_lowercase();
+            let what = bare(&title.what);
             let rest = line.strip_prefix(&what).filter(|_| !what.is_empty())?;
-            (!rest.trim_start().starts_with(char::is_alphanumeric)).then_some((what.len(), title))
+            let rest = rest.trim_start();
+            (rest.is_empty() || rest.starts_with(DETAIL)).then_some((what.len(), title))
         })
         .collect();
     let longest = found.iter().map(|(len, _)| *len).max()?;
@@ -628,6 +635,20 @@ mod tests {
         );
         assert_eq!(named("Callers list", &open), None);
         assert_eq!(named("Call the bank", &open), None);
+        for shown in [
+            "Call *the plumber*",
+            "Call _the plumber_",
+            "[Call the plumber](https://example.com)",
+        ] {
+            assert_eq!(named(shown, &open), Some(open[1].todo.0), "{shown}");
+        }
+        for shown in [
+            "Call *the bank*",
+            "Call [the bank](https://example.com)",
+            "Call \"the bank\"",
+        ] {
+            assert_eq!(named(shown, &open), None, "{shown}");
+        }
         assert_eq!(named("Pay", &open), None);
     }
 }
