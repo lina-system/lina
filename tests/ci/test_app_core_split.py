@@ -19,6 +19,7 @@ from tests.ci import _gha_expr as gha
 _REPO = Path(__file__).resolve().parents[2]
 _APP_JOBS = {"app", "app-glasses"}
 _CORE_JOBS = {"rust", "rust-macos", "helper-macos"}
+_TALK_JOB = {"core-talk"}
 
 
 def _lanes(paths: list[str], event: str) -> dict[str, str]:
@@ -37,12 +38,12 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
     ctx = {"github": {"event_name": event},
            "needs": {"detect": {"result": detect, "outputs": outputs}},
            "__status__": {"cancelled": False}}
-    return {name for name in _APP_JOBS | _CORE_JOBS if gha.condition(jobs[name].get("if"), ctx)}
+    return {name for name in _APP_JOBS | _CORE_JOBS | _TALK_JOB if gha.condition(jobs[name].get("if"), ctx)}
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_an_app_change_starts_the_apps_jobs_and_no_core_suite(event):
-    assert _started(["app/src/screens/talk.tsx", "app/native/app/src/macos.rs"], event) == _APP_JOBS
+    assert _started(["app/src/screens/talk.tsx", "app/native/app/src/macos.rs"], event) == _APP_JOBS | _TALK_JOB
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
@@ -59,3 +60,19 @@ def test_a_schema_change_starts_both_sides(event):
 
 def test_a_failed_detect_skips_neither_required_side():
     assert {"rust", "app"} <= _started(["app/src/app.tsx"], "pull_request", detect="failure")
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_a_talk_route_change_starts_the_real_core_browser_test_and_no_app_job(event):
+    started = _started(["crates/lina-core/src/serve/talk.rs"], event)
+    assert {"rust", "core-talk"} <= started
+    assert not started & _APP_JOBS
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_another_core_change_starts_no_real_core_browser_test(event):
+    assert "core-talk" not in _started(["crates/lina-core/src/store.rs"], event)
+
+
+def test_a_failed_detect_still_runs_the_real_core_browser_test():
+    assert "core-talk" in _started(["README.md"], "pull_request", detect="failure")

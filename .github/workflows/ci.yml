@@ -5,7 +5,7 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
+# (simulator), Core talk (browser) and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
 # Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
 # It also saves the core tests' Postgres
@@ -66,6 +66,8 @@ jobs:
       library: ${{ steps.classify.outputs.library }}
       # The browser task suite: tests/browser/.
       browser: ${{ steps.classify.outputs.browser }}
+      # The app's browser test against a real core: the app lane and the core's talk routes.
+      talk: ${{ steps.classify.outputs.talk }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -685,6 +687,101 @@ jobs:
         if: failure()
         with:
           name: playwright-failures
+          path: app/test-results/
+          if-no-files-found: ignore
+
+  core-talk:
+    # The app's browser test against a real core and the real engine, with a scripted model (app/tests/core-talk.spec.ts,
+    # scripts/mock-core.sh, docs/core/mock.md): a reload while a turn runs, a reload mid-reply, a picture and a file, a
+    # lost answer. Each test has a core of its own, started from its script. Runs on the `talk` lane (the app, the core's
+    # talk routes, the mock gateway and the script) and when detect failed (fail open); skipped (which passes) otherwise.
+    # Not a required check.
+    name: Core talk (browser)
+    needs: detect
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Core talk (browser)') && (needs.detect.result != 'success' || needs.detect.outputs.talk == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # upstream's CI pin
+      BUN_VERSION: 1.4.5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install packages
+        working-directory: engine
+        run: bun install --frozen-lockfile
+      - name: Restore the add-on built from these sources
+        id: addon
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
+      - name: Build the native add-on
+        if: steps.addon.outputs.cache-hit != 'true'
+        working-directory: engine
+        run: bun run build:native
+      - name: Save the add-on
+        if: steps.addon.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          key: ${{ steps.addon.outputs.cache-primary-key }}
+      - name: Build lina-engine
+        working-directory: engine
+        run: bun --cwd=packages/coding-agent run build
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: engine-contract
+      # scripts/mock-core.sh starts its own throwaway Postgres from the machine's server and pgvector.
+      - name: Install pgvector for the runner's Postgres
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16-pgvector
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install the app and Chromium
+        working-directory: app
+        run: |
+          npm ci
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright install --with-deps chromium
+      - name: Build the app
+        working-directory: app
+        run: npm run build
+      - name: Run core-talk.spec.ts against a core per script
+        env:
+          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+        # One project and one worker: the scripted model answers one conversation. A skipped test fails the step, so
+        # a core that lacks the token or the store cannot pass by skipping.
+        run: |
+          set -euo pipefail
+          talk() {
+            local script=$1 title=$2 json="$RUNNER_TEMP/talk-$(basename "$1").json"
+            PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "app/tests/$script" -- \
+              sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
+            jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
+          }
+          talk reload-steer.mock.json "a reload while a turn runs"
+          talk reload-stream.mock.json "a reload mid-reply"
+          talk attach-reply.mock.json "a picture and a file"
+          talk safe-retry.mock.json "lost its answer"
+
+      # What a failed Playwright test left: its screenshot and its attachments.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: core-talk-failures
           path: app/test-results/
           if-no-files-found: ignore
 
