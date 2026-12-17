@@ -1,0 +1,39 @@
+name: Linux Rust tests
+description: Run workspace tests with the shipped lina-node profile and require private networking.
+
+runs:
+  using: composite
+  steps:
+    - name: Check make before loading the profile
+      shell: bash
+      run: |
+        cargo test --locked -p lina-core --bin lina-node make_writes_in_work_even_when_sockets_are_denied -- --nocapture |
+          tee "$RUNNER_TEMP/offline-check.log"
+        grep -F 'sockets denied:' "$RUNNER_TEMP/offline-check.log"
+        cargo test --locked -p lina-core --bin lina-node offline_check_cannot_trace_parent_or_peer -- --nocapture
+    - name: Load the shipped AppArmor profile for both lina-node executables
+      shell: bash
+      run: |
+        # Namespace setup runs before exec in the unit test harness and in the node
+        # started by integration tests. Use Cargo's exact paths, including the test hash.
+        cargo test --locked --workspace --no-run --message-format=json-render-diagnostics |
+          jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable)' \
+          > "$RUNNER_TEMP/node.jsonl"
+        harness=$(jq -er 'select(.profile.test) | .executable' "$RUNNER_TEMP/node.jsonl")
+        node=$(jq -er 'select(.profile.test == false) | .executable' "$RUNNER_TEMP/node.jsonl")
+        test -x "$harness"
+        test -x "$node"
+        sed "s|/usr/local/bin/lina-node|/{${harness#/},${node#/}}|" services/server/lina-node.apparmor |
+          sudo apparmor_parser -K -r
+    - name: Verify user namespace restrictions and the loaded profile
+      shell: bash
+      run: |
+        sysctl kernel.apparmor_restrict_unprivileged_userns
+        test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+        sudo grep -Fx 'lina-node (unconfined)' /sys/kernel/security/apparmor/profiles
+    - name: Run Rust tests
+      # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
+      shell: bash
+      env:
+        LINA_REQUIRE_NETNS: "1"
+      run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace

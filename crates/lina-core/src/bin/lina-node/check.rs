@@ -249,15 +249,15 @@ impl Drop for Temp {
     }
 }
 
-/// Set up private networking before Landlock seals off the identity maps.
+/// Register after network setup so Landlock does not seal off the identity maps.
 #[cfg(target_os = "linux")]
 fn sealed_command(
-    binary: &Path,
+    cmd: &mut Command,
     work: &Path,
     temp: &Path,
     kept: &[PathBuf],
     runtimes: &[PathBuf],
-) -> Result<(Command, std::io::PipeReader), &'static str> {
+) -> Result<(), &'static str> {
     fn existing(paths: &[&str]) -> Vec<PathBuf> {
         paths
             .iter()
@@ -285,11 +285,9 @@ fn sealed_command(
     let ruleset = lina_core::wire::landlock::sealed(&read, &write)
         .map_err(|_| UNSEALED)?
         .ok_or(UNSEALED)?;
-    let mut cmd = Command::new(binary);
-    let report = network::prepare(&mut cmd).map_err(|_| UNSEALED)?;
     // SAFETY: the Landlock calls are allocation-free syscalls.
     unsafe { cmd.pre_exec(move || ruleset.restrict_with_own_proc()) };
-    Ok((cmd, report))
+    Ok(())
 }
 
 /// Permit only Internet stream sockets in a private network. Keep socketpair for
@@ -314,6 +312,7 @@ fn socket_filter(loopback: bool) -> Vec<libc::sock_filter> {
         libc::BPF_RET | libc::BPF_K,
     );
     let reject = op(ret, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, 0, 0);
+    let forbidden = op(ret, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32, 0, 0);
     let allow = op(ret, libc::SECCOMP_RET_ALLOW, 0, 0);
     let mut filter = vec![
         op(load, 4, 0, 0), // seccomp_data.arch
@@ -324,6 +323,16 @@ fn socket_filter(loopback: bool) -> Vec<libc::sock_filter> {
         reject,
         op(jeq, libc::SYS_io_uring_setup as u32, 0, 1),
         reject,
+        // Offline checks can share the node's UID. Deny process access in both
+        // modes independently of the host's ptrace policy.
+        op(jeq, libc::SYS_ptrace as u32, 0, 1),
+        forbidden,
+        op(jeq, libc::SYS_process_vm_readv as u32, 0, 1),
+        forbidden,
+        op(jeq, libc::SYS_process_vm_writev as u32, 0, 1),
+        forbidden,
+        op(jeq, libc::SYS_pidfd_getfd as u32, 0, 1),
+        forbidden,
         op(jeq, libc::SYS_unshare as u32, 0, 1),
         reject,
         op(jeq, libc::SYS_setns as u32, 0, 1),
@@ -482,31 +491,48 @@ async fn command(
         )
     };
     let temp = Temp::new()?;
-    let sealed = sealed_command(&binary, &writable, &temp.0, kept, &readable)?;
+    let spawn = |mut cmd: Command| {
+        let dir = dir.try_clone()?;
+        // SAFETY: fchdir is async-signal-safe. Pin the same directory across both attempts.
+        unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
+        cmd.args(args)
+            .env_clear()
+            .env("PATH", &search)
+            .env("TMPDIR", &temp.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+    };
     #[cfg(target_os = "linux")]
-    let (mut cmd, report) = sealed;
+    let child = {
+        let launch = |mode| {
+            let mut cmd = Command::new(&binary);
+            let report = network::prepare(&mut cmd, mode).map_err(|_| UNSEALED)?;
+            sealed_command(&mut cmd, &writable, &temp.0, kept, &readable)?;
+            Ok::<_, &'static str>((spawn(cmd), report))
+        };
+        let (child, report) = launch(network::Mode::Private)?;
+        // Only a reported pre-exec failure can start a fresh offline child.
+        if child.is_err()
+            && let Some(report) = report
+            && let Some(reason) = network::failure(report).map_err(|_| UNSEALED)?
+        {
+            failure.get_or_insert(reason);
+            launch(network::Mode::Offline)?.0
+        } else {
+            child
+        }
+    };
     #[cfg(target_os = "macos")]
-    let mut cmd = sealed;
-    // SAFETY: fchdir is async-signal-safe. Use the same directory even if its name is replaced.
-    unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
-    let child = cmd
-        .args(args)
-        .env_clear()
-        .env("PATH", &search)
-        .env("TMPDIR", &temp.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn();
-    drop(cmd);
-    #[cfg(target_os = "linux")]
-    if let Some(reason) = network::failure(report).map_err(|_| UNSEALED)? {
-        failure.get_or_insert(reason);
-    }
-    #[cfg(target_os = "macos")]
-    let _ = failure;
+    let child = {
+        let _ = failure;
+        spawn(sealed_command(
+            &binary, &writable, &temp.0, kept, &readable,
+        )?)
+    };
     let mut child = child.map_err(|_| "the command could not start")?;
     let group = Group::of(&child);
     let mut bytes = Vec::new();
