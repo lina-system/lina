@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { chromium, expect, test, type Page } from "@playwright/test";
-import { APP, gotoSynthetic, settledAnimations } from "./helpers";
+import { APP, gotoSynthetic, phoneViewport, settledAnimations } from "./helpers";
 
 async function openAgentPage(page: Page) {
   await page.getByTestId("talk-panel").click();
@@ -49,7 +49,7 @@ test.beforeAll(() => { mkdirSync("captures", { recursive: true }); });
 
 for (const screen of SCREENS) {
   test(`capture ${screen.id}`, async ({ page }, info) => {
-    const phone = info.project.name === "phone";
+    const phone = phoneViewport(page);
     test.skip(Boolean(screen.wideOnly && phone) || Boolean(screen.phoneOnly && !phone), "not drawn at this width");
     await gotoSynthetic(page, screen.hash, screen.query ?? "", screen.line ?? "");
     await expect(page.locator("[data-testid=screen-title], .detail-head").first()).toBeVisible();
