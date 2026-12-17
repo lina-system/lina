@@ -159,11 +159,7 @@ function sync() {
   if (!history.state) history.replaceState({ depth }, '', '#' + route.route)
   transition(route, stack[depth]?.route.route === route.route ? stack[depth] : {}, prev)
 }
-let themeRule
 function boot() {
-  themeRule = [...$('#tokens').sheet.cssRules].find(
-    (rule) => rule.conditionText === '(prefers-color-scheme: dark)',
-  )
   updateLayout()
   const viewport = window.visualViewport
   const fit = () => {
@@ -191,6 +187,7 @@ function boot() {
   draw(route)
   window.addEventListener('popstate', sync)
   window.addEventListener('hashchange', sync)
+  matchMedia('(max-width:1120px)').addEventListener('change', refresh)
   mobile.addEventListener('change', () => {
     updateLayout()
     fit()

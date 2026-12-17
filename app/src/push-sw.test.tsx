@@ -11,6 +11,7 @@ import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./dat
 import { foldReason } from "./model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
 import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
+import { openProfile } from "./test/helpers";
 import { clock } from "./time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
@@ -48,7 +49,7 @@ async function openBell(source: SyntheticSource, host: PushHost, hash = "#/todos
   window.history.replaceState(null, "", `/app/${hash}`);
   const view = render(<App store={new Store(source)} pushHost={host} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  fireEvent.click(view.getByTestId("bell"));
+  fireEvent.click(within(openProfile(view)).getByTestId("bell"));
   await waitFor(() => expect(within(view.getByTestId("notices")).getByTestId("push-row")).toBeTruthy());
   return { view, row: () => within(view.getByTestId("notices")).getByTestId("push-row") };
 }
@@ -195,7 +196,7 @@ describe("push notifications and bell notices", () => {
     const dev1 = browser();
     const v1 = render(<App store={new Store(s1)} pushHost={dev1.host} />);
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
-    fireEvent.click(v1.getByTestId("bell"));
+    fireEvent.click(within(openProfile(v1)).getByTestId("bell"));
     const lines1 = () => within(v1.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
     await waitFor(() => expect(lines1()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 툴이 실패하기 시작했어요."]));
     await waitFor(() => expect(v1.queryByTestId("bell-dot")).toBeNull());
@@ -207,7 +208,7 @@ describe("push notifications and bell notices", () => {
     const laterRead = vi.spyOn(s1, "markNoticesRead");
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
     expect(laterRead).not.toHaveBeenCalled();
-    fireEvent.click(v1.getByTestId("bell"));
+    fireEvent.click(v1.getByTestId("close-notices"));
     fireEvent.click(v1.getByTestId("bell"));
     await waitFor(() => expect(v1.queryByTestId("bell-dot")).toBeNull());
     expect(laterRead).toHaveBeenCalledTimes(1);
@@ -249,7 +250,7 @@ describe("push notifications and bell notices", () => {
     atEnd(vMany.getByTestId("notices"));
     await waitFor(() => expect(linesM()).toHaveLength(150));
     expect(linesM().at(-1)).toBe("비밀 정보 추가 · 결제 키");
-    fireEvent.click(vMany.getByTestId("bell"));
+    fireEvent.click(vMany.getByTestId("close-notices"));
     expect(vMany.queryByTestId("notices")).toBeNull();
     fireEvent.click(vMany.getByTestId("bell"));
     await waitFor(() => expect(linesM()).toHaveLength(100));

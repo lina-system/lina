@@ -309,6 +309,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   useScrollKeeping({ main: mainRef, detail: sheetRef }, { list: "", detail: sheet ? href(sheet) : "", main: href(screen.name === "talk" ? { name: "talk", id: screen.id } : screen) }, scroll);
   const parent = parentOf(screen, below.length ? below : [href(screen)], WORK_ONLY ? { name: "todos" } : { name: "talks" });
   const isRoot = WORK_ONLY ? screen.name === "todos" && !screen.panel : screen.name === "talks", large = isRoot || isList(screen), chatList = !WORK_ONLY && screen.name === "talks";
+  const goalList = !sheet && screen.name === "threads";
   const talkAgent = !sheet && screen.name === "talk" ? screen.id : null, sideOpen = talkAgent !== null && side.stackOf(talkAgent).length > 0, panel = !sheet && screen.name === "todos" ? (screen.panel ?? null) : null;
   const leavePanel = () => {
     const entry = stack.at(-3);
@@ -336,8 +337,9 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   return (
     <div ref={screenRef} class="stack" data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"} data-side={sideOpen ? sideDrag.height : undefined}>
       {!chatList && (
-        <header class={talkAgent || panel ? "navbar is-talk" : "navbar"}>
+        <header class={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"}>
           {screen.name === "thread" ? <><button type="button" class="tool" aria-label={W.back} onClick={goBack} data-testid="back"><BackIcon /></button><ThreadHead route={screen} /></>
+            : goalList ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={goBack} data-testid="back"><BackIcon /></button><h1 class="toolbar-name" data-testid="screen-title">{W.goals}</h1></>
             : panel ? <TodoPanelHead panel={panel} bar />
             : talkAgent ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={sideOpen ? leavePanel : goBack} data-testid="chat-back"><BackIcon /></button><TalkHead agent={talkAgent} /></>
             : isRoot && !sheet ? <MenuButton current={WORK_ONLY ? undefined : screen} />
@@ -346,7 +348,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
         </header>
       )}
       <main class="phone-main" ref={mainRef}>
-        {large && !panel ? <h1 class={isRoot ? "visually-hidden" : "large-title"} data-testid="screen-title">{titleOf(screen, model, store)}</h1> : null}
+        {large && !panel && !goalList ? <h1 class={isRoot ? "visually-hidden" : "large-title"} data-testid="screen-title">{titleOf(screen, model, store)}</h1> : null}
         {panel ? <TodoPanelBody panel={panel} /> : chatList ? <AppSidebar current={screen} /> : <Screen route={screen} />}
       </main>
       <footer class="bottombar"><span /><Freshness /><span /></footer>

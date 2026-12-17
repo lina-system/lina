@@ -67,6 +67,13 @@ export function useDismiss(open: boolean, onClose: () => void, opts: { ref?: Ref
   }, [open]);
 }
 
+/** A click on a modal dialog's backdrop targets the dialog itself, as does one on its padding, so compare against its box. */
+export function onBackdrop(dialog: HTMLElement | null, e: MouseEvent): boolean {
+  if (!dialog || e.target !== dialog) return false;
+  const box = dialog.getBoundingClientRect();
+  return e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+}
+
 export const Ctx = createContext<AppContext | null>(null);
 export const SeenCtx = createContext<(agent: string) => void>(() => {});
 export const useApp = () => needContext(Ctx, "useApp");
@@ -122,10 +129,12 @@ export function AgentMark({ id }: { id: string | null | undefined }) {
   return <AvatarMark className="mark" style={style} letter={agent.letter} url={url} />;
 }
 
-export function PersonFace() {
-  const settings = useApp().store.get("settings"), name = settings?.person_name || W.me;
-  const url = usePicture(settings?.person_picture === true ? `${BOARD_BASE}/person/avatar` : null);
-  return <div class="person-face" data-testid="person"><AvatarMark className="mark mark-person" letter={Array.from(name)[0] ?? ""} url={url} /><span class="one-line">{name}</span></div>;
+export const personName = (store: Store) => store.get("settings")?.person_name || W.me;
+
+export function PersonMark() {
+  const { store } = useApp();
+  const url = usePicture(store.get("settings")?.person_picture === true ? `${BOARD_BASE}/person/avatar` : null);
+  return <AvatarMark className="mark mark-person" letter={Array.from(personName(store))[0] ?? ""} url={url} />;
 }
 
 export const StateText = ({ state, reason, stop }: { state: WorkState; reason?: string | null; stop?: CardRow["stop"] }) => (

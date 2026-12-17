@@ -4,11 +4,11 @@
 
 The `memory` domain stores two layers ([ARCHITECTURE.md](../ARCHITECTURE.md#work-knowledge-and-client-contract)):
 - **Raw-memory layer:** conversation turns, external channel intake (`channel_*`), raw sources/spans, and agent-private memories in PostgreSQL.
-- **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus database-only person/relationship pages.
+- **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus pages about people and agents that live only in the database.
 
 ## Scopes, RLS, and trust grades
 
-- **Agent scope (`agent_id`).** `Store::scoped` sets transaction-local `lina.agent_id` (`set_config('lina.agent_id', ..., true)`). Each agent reads shared `*` rows plus its own private `<agent>` rows. `lina_app` mutates pages and lines only through `SECURITY DEFINER` routines (`memory.page_for`, `memory.person_page`, `memory.add_line`, `memory.use_line`, `memory.add_channel_line`, `memory.remember_line`, `memory.end_line`, `memory.contest_lines`, `memory.index`, `memory.confirm_line`, `memory.set_compiled`, `memory.confirm_repeated`).
+- **Agent scope (`agent_id`).** `Store::scoped` sets transaction-local `lina.agent_id` (`set_config('lina.agent_id', ..., true)`). Each agent reads shared `*` rows plus its own private `<agent>` rows. `lina_app` mutates pages and lines only through `SECURITY DEFINER` routines (`memory.page_for` (also called by `memory.page_of`), `memory.add_line`, `memory.use_line`, `memory.add_channel_line`, `memory.remember_line`, `memory.end_line`, `memory.contest_lines`, `memory.index`, `memory.confirm_line`, `memory.set_compiled`, `memory.confirm_repeated`).
 - **Person/group isolation (`holder`).** Memory rows carry no `holder` today: there is no `holder` column and no `public.lina_current_holders()` RLS check. Restrictive isolation per person or group (`owner`, `roster:<n>`, `group:<n>`), with cross-holder writes refused, is planned in [#144](https://github.com/lina-system/lina/issues/144).
 - **Trust grades and lineage.** Lines carry trust grades `owner` > `agent` > `external`. `external` facts stay out of briefings until corroborated across independent sources or confirmed by the owner. Protected lines (`owner` grade or `in_file` from Forge markdown) cannot be overwritten by unilateral agent inference. Conflicting lines stay preserved as `contested` (`state`: `current | contested | replaced | ended`), audited in `memory.line_events`. Deleting a source message, channel message, or span cascades to remove dependent lines.
 - **Brain Forge index (`crates/lina-core/src/memory/pages.rs`).** At startup and every 10 seconds, the core checks the optional `brain` repository on `--forge`. It indexes owner pages and writes pending shared refinements even when the Git head has stayed the same.
@@ -43,6 +43,12 @@ The tool checks the size, secret mask, arguments and source message first. It re
 
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
 
+## Pages about people and agents
+
+`memory.page_of(subject, own)` finds or creates a page. The subject includes its kind, so `person:b` and `agent:b` stay separate even when the names match. Agent IDs are case-sensitive. `agent:b` and `agent:B` name different pages. With `own = false`, every agent can read the page. With `own = true`, only the caller can read it. For caller `a`, the private page about agent `b` is `agent:b@a`.
+
+If the person tells `a` that agent `b` handles deliveries, the person refiner can keep that fact on `agent:b`. Agent `c` can find it with `search`. The hit names `page:agent:b`. The original conversation stays private. The store accepts a line on a shared agent page only when every source is a message the person sent to the caller. This also applies when a writer adds sources to a line already there.
+
 ## Frozen session briefing
 
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:
@@ -63,7 +69,7 @@ Goals, to-dos, decisions, search hits, and timestamps stay out of the frozen bri
 A single background task spawned by `lina-core serve` runs six one-shot refiners off the turn path (`next` -> model call without an open DB tx -> `store`), woken at startup, after turns, after `keep`, on 60-minute quiet-timer expiry, and by the 03:00 UTC nightly routine:
 
 1. **Summary (`talk.summaries`):** keeps up to `72,000` chars of newest tail turns (at least one turn), summarizes older ended turn backlogs (`>= 72,000` chars on the regular pass, or any older backlog nightly) into leaf summaries, and merges 4 child summaries per parent depth. Inputs `< 1,500` chars store verbatim.
-2. **Person (`crates/lina-core/src/memory/refine/person.rs`):** extracts and verifies explicit owner/relationship facts in the owner's script once ended owner text reaches `1,500` chars or `>= 4` chars sit quiet for 60 minutes (or nightly backlog), deduplicating against `remember` lines.
+2. **Person (`crates/lina-core/src/memory/refine/person.rs`):** extracts and verifies facts in the owner's script once ended owner text reaches `1,500` chars or `>= 4` chars sit quiet for 60 minutes (or nightly backlog), deduplicating against `remember` lines. The extraction request lists the other agents the core serves by ID and display name. In `about`, `person` selects `person:owner`, including facts about people who share an agent's name. An exact ID selects that agent's shared page if the core still serves it. For agents with the reserved IDs `person` and `us`, `about` takes the object `{"agent":"person"}` or `{"agent":"us"}`. The string `us`, missing values and unknown IDs select `person:owner@<caller>`.
 3. **Extract (`crates/lina-core/src/memory/refine/extract.rs`):** extracts `external`-grade facts from kept external messages in `talk.messages` (`source = 'messages'`) and live external channel rooms (`memory.channel_extract_next`) into `memory.add_line` / `memory.add_channel_line`.
 
    The same queue handles these messages and the sources of completed turns. The transaction that completes a turn adds its ID and agent to `memory.turn_outbox`. After commit the refiner checks the answer's source and span IDs against the original. Without verified citations all sources count as read. It processes cited sources across agents first, then external messages and remaining reads. A shared allowance of 2,000 calls per local day includes retries. Unfinished items wait for a later pass. A worker can reclaim a job after ten minutes. Only the current claim can commit a result.
@@ -138,7 +144,9 @@ Each request that goes out leaves one row in `public.model_calls` with its purpo
 
 A memory needs a matching term or positive cosine similarity with the query. No match gives an empty list. The tool considers up to 50 ranked candidates from `memory.search`. It skips memories already shown and records that do not fit before counting results against `limit` (default 10). Quoted items, goals, to-dos and decisions count toward that limit.
 
-An app conversation tracks returned memory references until the core restarts. Each goal wake starts with fresh context and tracks only the references returned during that wake. A memory appears at most once in that context, even across different queries. `open` can still read a known reference. Goals, to-dos and decisions can appear again.
+An app conversation skips memory references that `search` has already returned. When compaction commits a replacement context, even during a turn, search keeps skipping only the references still present in the stored system prompt, summary or carried messages. It can find the others again under the usual access checks. A failed or skipped replacement changes nothing. A search from the previous context cannot mark a memory as seen in the new one. Restarting the core clears the conversation's search history.
+
+Each goal wake starts with fresh context and tracks only the references returned during that wake. A memory appears at most once in that context, even across different queries. `open` can still read a known reference. Goals, to-dos and decisions can appear again.
 
 `memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, carries `trusted` and `trust_reason`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state, trusted side with reason, and passages.
 
