@@ -617,7 +617,7 @@ async fn authorize_target(
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
     let terms = significant_terms(&lower);
-    if is_deictic(&lower) && terms.is_empty() {
+    if is_deictic(&lower) {
         if let TargetRef::Message(uid) = target
             && order.prev_msg_count == 1
             && order.prev_msg_uid.as_ref() == Some(uid)
@@ -728,7 +728,11 @@ fn has_forget_intent(text: &str) -> bool {
         return false;
     };
     if explicit_refs(object).is_empty() {
-        return !object.contains(':') && !object.trim().is_empty();
+        return !object.contains([':', ',', '.', '!'])
+            && !object.trim().is_empty()
+            && !object
+                .split_whitespace()
+                .any(|word| matches!(word, "not" | "never" | "no" | "and" | "except" | "keep"));
     }
     object.split_whitespace().all(|word| {
         let token = word.trim_end_matches(',');
@@ -772,30 +776,37 @@ fn asks_page(lower: &str) -> bool {
 }
 
 fn is_deictic(lower: &str) -> bool {
+    let lower = lower.strip_prefix("please ").unwrap_or(lower);
     [
-        "do not keep this",
-        "don't keep this",
-        "dont keep this",
-        "forget this",
-        "delete this",
-        "remove this",
-        "erase this",
-        "what i just said",
-        "that last message",
-        "the last message",
-        "my last message",
-        "this message",
-        "that message",
+        "do not keep",
+        "don't keep",
+        "dont keep",
+        "forget",
+        "delete",
+        "remove",
+        "erase",
     ]
     .iter()
-    .any(|p| lower.contains(p))
+    .filter_map(|verb| lower.strip_prefix(verb)?.strip_prefix(' '))
+    .any(|object| {
+        matches!(
+            object,
+            "this"
+                | "what i just said"
+                | "that last message"
+                | "the last message"
+                | "my last message"
+                | "this message"
+                | "that message"
+        )
+    })
 }
 
 fn significant_terms(lower: &str) -> Vec<String> {
     let mut terms = Vec::new();
-    for word in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+    for word in lower.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
         let w = word.trim_matches(['_', '-']);
-        if w.len() >= 3 && !STOPWORDS.contains(&w) && !terms.iter().any(|t| t == w) {
+        if !w.is_empty() && !STOPWORDS.contains(&w) && !terms.iter().any(|t| t == w) {
             terms.push(w.to_owned());
         }
     }

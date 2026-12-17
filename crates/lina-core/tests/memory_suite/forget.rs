@@ -863,6 +863,8 @@ async fn forget_cannot_use_external_words_or_a_proposal_to_disambiguate() {
         ("Forget orchids.".into(), vec![first, second]),
         (format!("Delete line:{first}."), vec![first]),
         ("Forget orchids.".into(), vec![first]),
+        ("Forget blue orchids in LA.".into(), vec![first]),
+        ("Forget orchids, not blue.".into(), vec![first]),
     ]
     .into_iter()
     .enumerate()

@@ -117,6 +117,66 @@ async fn forget_a_unique_memory_by_its_words_but_not_a_second_partial_match() {
 }
 
 #[tokio::test]
+async fn forget_retry_rechecks_access_and_another_reader_keeps_the_line() {
+    let (db, _, _) = start_agents("talk_forget_retry", &["alpha", "beta"], vec![]);
+    page(&db, PAGE, "*", "").await;
+    const MARKER: &str = "Rowan tends a walled garden.";
+    let id = line(&db, PAGE, "agent", MARKER).await;
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut first = true;
+    let m = Magpie::answering(move |_| {
+        if std::mem::take(&mut first) {
+            let _ = gate.recv();
+            return Reply::Cut;
+        }
+        says("Ready.")
+    });
+    let core = Core::start(&db, &m);
+    let response = send(&core, "alpha", "Hello.").await;
+    until_requests(&m, 1).await;
+    assert!(sys(&m.requests()[0]).contains(MARKER));
+    owner(&db)
+        .await
+        .batch_execute(&format!(
+            "CREATE POLICY withdraw ON memory.lines AS RESTRICTIVE FOR SELECT TO lina_app
+         USING (line_id <> {id} OR public.lina_current_agent() <> 'alpha')"
+        ))
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let body = response.text().await.unwrap();
+    assert!(body.contains("run.completed"), "{body}");
+    let retry = m.requests();
+    assert_eq!(retry.len(), 2);
+    lacks! { sys(&retry[1]); MARKER, &format!("line:{id}") };
+    post(&core, "beta", "Hello.").await;
+    assert!(sys(m.requests().last().unwrap()).contains(MARKER));
+}
+
+#[tokio::test]
+async fn forget_freshness_lookup_failure_sends_no_request() {
+    let (db, _, _) = start_agents("talk_forget_lookup", &["alpha"], vec![]);
+    page(&db, PAGE, "*", "").await;
+    line(&db, PAGE, "agent", "Rowan grows olives.").await;
+    let (m, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Hello.").await;
+    assert!(sys(&m.requests()[0]).contains("Rowan grows olives."));
+    owner(&db)
+        .await
+        .batch_execute("REVOKE SELECT ON memory.lines FROM lina_app")
+        .await
+        .unwrap();
+    say(&core, "Continue.").await;
+    let state: String = db_one(
+        &db,
+        "SELECT state FROM talk.turns ORDER BY seq DESC LIMIT 1",
+    )
+    .await;
+    assert_eq!(state, "failed");
+    assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     // Shared-phrase line withdrawn within the idle hour forces re-render before dispatch;
     // unchanged prompt stays byte-identical.
