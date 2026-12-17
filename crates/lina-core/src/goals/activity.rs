@@ -294,6 +294,7 @@ macro_rules! open_commands {
     };
 }
 
+/// The one line of run `r` of task `t`. Silence alone never reads as a stall: only the core's standing mark does.
 pub(super) const RUN_LINE: &str = concat!("CASE
     WHEN r.state = 'queued' AND r.limit_until > now() THEN 'Waiting for the usage limit to reset.'
     WHEN r.state <> 'running' THEN r.line
@@ -303,7 +304,8 @@ pub(super) const RUN_LINE: &str = concat!("CASE
     ELSE (SELECT CASE WHEN minutes >= 5 THEN rtrim(summary, '.') || ', last activity ' || minutes || ' minutes ago.'
             ELSE summary END
         FROM (SELECT floor(extract(epoch FROM now() - greatest(r.activity_at, r.state_at)) / 60)::bigint AS minutes,
-            CASE WHEN bool_or((s.data->>'command_until')::bigint > extract(epoch FROM now()))
+            CASE WHEN EXISTS (SELECT FROM goals.decisions d WHERE ", super::stall::stalled!(), ") THEN 'Stalled.'
+                WHEN bool_or((s.data->>'command_until')::bigint > extract(epoch FROM now()))
                     THEN 'Waiting for a long command to finish.'
                 WHEN bool_or(NOT (s.data ? 'command_until')) THEN 'Running a command.'
                 ELSE coalesce(nullif(r.line, 'No activity for five minutes.'), 'Working.') END AS summary",

@@ -5,7 +5,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lina_core::goals::activity::Number;
+use lina_core::goals::handoff;
 use lina_core::goals::progress;
 use lina_core::goals::recovery::{Cause as Kind, classify};
 use lina_core::goals::run_result::RunResult;
@@ -703,11 +703,8 @@ impl Updates {
                 .result
                 .as_deref()
                 .and_then(RunResult::parse)
-                .into_iter()
-                .flat_map(|r| r.proof)
-                .filter(|(value, source)| !value.is_empty() && !source.is_empty())
-                .map(|(value, source)| Number { value, source })
-                .collect();
+                .map(|r| handoff::figures(&r.proof))
+                .unwrap_or_default();
             self.reducer.close(
                 Ended {
                     branch,

@@ -1,4 +1,12 @@
+import type { ToolStep } from "../api/client";
 import { SEP, STATE_WORD, W } from "../words";
+
+// A run's activity names the engine's own tools. These are the chat's steps for them, as the core words a turn's tools.
+const TOOL_STEP: Readonly<Record<string, ToolStep>> = {
+  web_search: "searching_the_web", bash: "running_a_command", read: "reading_a_file", ls: "reading_a_file", grep: "reading_a_file",
+  glob: "reading_a_file", find: "reading_a_file", edit: "writing_a_file", write: "writing_a_file", lina_recall: "memory", lina_open: "memory",
+};
+export const stepWord = (words: Readonly<Record<ToolStep, string>>, name: string) => Object.hasOwn(TOOL_STEP, name) ? words[TOOL_STEP[name]] : name;
 
 const states = { start: STATE_WORD.in_progress, end: STATE_WORD.done, failed: "실패" };
 const reasons = {
