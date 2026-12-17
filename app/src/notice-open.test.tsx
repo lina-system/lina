@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AgentTalkHistory, TodoItem } from "./api/client";
 import { App } from "./app";
@@ -8,6 +8,8 @@ import { SyntheticSource } from "./data/synthetic-source";
 import type { RouteName, Routes } from "./api/client";
 import { approvalOf } from "./fixtures/approvals";
 import type { OpenRequest, PushHost } from "./push";
+import { W } from "./words";
+import { openProfile } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -194,6 +196,43 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     expect(source.scene.rows.find((each) => each.id === "AP-1")).toMatchObject({ state: "not_started", on_person: true });
     expect((await source.answer("AP-1", { option: "approve" })).ok).toBe(true);
     expect(source.scene.rows.find((each) => each.id === "AP-1")).toMatchObject({ state: "done", on_person: false });
+  });
+});
+
+describe("a row of the notice list opens its chat card", () => {
+  const front = new SyntheticSource().scene.agents.agents[0].id, other = new SyntheticSource().scene.agents.agents.at(-1)!.id;
+  const arrive = (source: SyntheticSource, item: string, id: string) => source.noticeArrives({ id, agent: other, kind: "word", sentence, data: null, item_id: item, at: Math.floor(Date.now() / 1000) });
+  const choose = async (view: Awaited<ReturnType<typeof openAt>>) => {
+    fireEvent.click(await within(openProfile(view)).findByTestId("bell"));
+    const row = () => view.queryAllByTestId("notice").find((each) => each.querySelector("[data-testid=notice-line]")?.textContent === sentence);
+    await waitFor(() => expect(row()).toBeDefined());
+    fireEvent.click(row()!.querySelector("a")!);
+  };
+  const sentence = "승인이 필요해요", home = (wide: boolean) => (wide ? `#/talk/${front}` : "#/talk");
+
+  for (const wide of [true, false]) {
+    test(`an approval notice of an item the app has not loaded: read, its chat at the card, the approval unanswered (${wide ? "wide" : "phone"})`, async () => {
+      const approval = todo("AP-2", other, { options: ["approve", "reject"], recommend: "", judgement: true, approval: approvalOf("secret-share") });
+      const source = new Unloaded(approval), view = await openAt(home(wide), source, wide);
+      arrive(source, "AP-2", "6f1d2c3a-0000-4000-8000-0000000000a2");
+      await choose(view);
+      await waitFor(() => expect(window.location.hash).toBe(`#/talk/${other}?card=AP-2`));
+      await waitFor(() => expect(marked(view, "AP-2")).not.toBeNull());
+      expect(view.queryByTestId("profile-menu")).toBeNull();
+      expect(source.scene.notices.find((n) => n.id === "6f1d2c3a-0000-4000-8000-0000000000a2")?.read).toBe(true);
+      expect(source.scene.rows.find((each) => each.id === "AP-2")).toMatchObject({ state: "not_started", on_person: true });
+      window.history.back();
+      await waitFor(() => expect(window.location.hash).toBe(home(wide)));
+    });
+  }
+
+  test("a notice of a removed item says so in the chat list and opens nothing", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openAt(home(true), source, true);
+    arrive(source, "GONE-1", "6f1d2c3a-0000-4000-8000-0000000000a3");
+    await choose(view);
+    expect((await view.findByTestId("toast")).textContent).toBe(W.noticeGone);
+    expect(window.location.hash).toBe("#/talk");
+    expect(view.container.querySelector(".agent-talk .is-marked")).toBeNull();
   });
 });
 

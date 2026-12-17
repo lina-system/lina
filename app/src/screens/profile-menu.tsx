@@ -17,12 +17,12 @@ function place(dialog: HTMLElement, opener: HTMLElement) {
   dialog.style.setProperty("--menu-top", `${Math.max(EDGE, Math.min(innerHeight - dialog.offsetHeight - EDGE, above > GAP ? above : at.bottom + GAP))}px`);
 }
 
-function Notices({ onBack }: { onBack: () => void }) {
+function Notices({ onBack, onClose }: { onBack: () => void; onClose: () => void }) {
   const notices = useNotices();
   return (
     <div class="profile-notices" data-testid="notices" onScroll={notices.onScroll}>
       <div class="profile-top"><button type="button" class="tool" aria-label={W.back} onClick={onBack} data-focus data-testid="close-notices"><BackIcon /></button><h2>{W.bell}</h2></div>
-      <NoticeList notices={notices} />
+      <NoticeList notices={notices} onOpen={onClose} />
     </div>
   );
 }
@@ -50,7 +50,7 @@ function Menu({ opener, dnd, onClose }: { opener: HTMLElement; dnd: ReturnType<t
   return (
     // Escape closes this menu alone: the keys behind it, such as the goal list's related work, do not hear it.
     <dialog ref={ref} class="profile-menu" aria-label={W.profile} data-testid="profile-menu" onClick={(e) => { if (onBackdrop(ref.current, e)) onClose(); }} onCancel={(e) => { e.preventDefault(); onClose(); }} onKeyDown={(e) => { if (e.key === "Escape") e.stopPropagation(); }}>
-      {reading ? <Notices onBack={() => setReading(false)} /> : (
+      {reading ? <Notices onBack={() => setReading(false)} onClose={onClose} /> : (
         <>
           <div class="profile-top"><span class="profile-me"><PersonMark /><span class="one-line">{personName(store)}</span></span><button type="button" class="tool" aria-label={`${W.profile} ${W.close}`} onClick={onClose} data-testid="profile-close"><CloseIcon /></button></div>
           <button type="button" class="profile-row" onClick={() => setReading(true)} data-focus data-testid="bell"><BellIcon /><span>{W.bell}</span>{unread ? <small data-testid="bell-unread">{W.unread(unread)}</small> : null}<ChevronIcon /></button>
