@@ -150,7 +150,7 @@ async fn forgetting_a_source_removes_its_spans_and_the_lines_that_cite_them() {
     let w = world("sources_forget").await;
     let src = keep_a(&w).await;
     let span = add_span(&w.a, src, 0, 5).await.unwrap();
-    let page: String = one(&w.a, "SELECT memory.person_page('soren', false)", &[]).await;
+    let page: String = one(&w.a, "SELECT memory.page_of('person:soren', false)", &[]).await;
     let line = async |t: &str, srcs: &[i64], sp: &[i64]| {
         one::<i64>(
             &w.a,
@@ -183,7 +183,7 @@ async fn a_line_cites_a_span_is_external_and_its_use_state_only_rises() {
     .await;
     let other = keep(&w.b, "b", &b_turn, b_msg, "https://example.com/menu", BODY).await;
     let other_span = add_span(&w.b, other, 0, 5).await.unwrap();
-    let page: String = one(&w.a, "SELECT memory.person_page('soren', false)", &[]).await;
+    let page: String = one(&w.a, "SELECT memory.page_of('person:soren', false)", &[]).await;
     let add = async |t: &str, s: &str, sp: &[i64]| {
         one::<Option<i64>>(
             &w.a,
@@ -215,7 +215,7 @@ async fn a_line_cites_a_span_is_external_and_its_use_state_only_rises() {
         run(&w.a, "SELECT memory.use_line($1)", &[&read]).await; assert_eq!(st(read).await.0, "used");
         run(&w.a, "SELECT memory.use_line($1)", &[&read]).await; assert_eq!(st(read).await.0, "used");
     }
-    let priv_page: String = one(&w.a, "SELECT memory.person_page('soren', true)", &[]).await;
+    let priv_page: String = one(&w.a, "SELECT memory.page_of('person:soren', true)", &[]).await;
     let own: i64 = one(&w.a, "SELECT memory.add_line($1, NULL, '2026-01-02'::date, 'a private note', '{}', ARRAY[$2::bigint], 'read')", &[&priv_page, &span]).await;
     let borrow =
         "SELECT memory.add_line($1, NULL, '2026-01-02'::date, 'borrowed', '{}', ARRAY[$2::bigint])";

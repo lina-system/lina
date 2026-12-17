@@ -28,7 +28,7 @@ fn review(title: &str, brief: String) -> Value {
 }
 /// The last message a request reads that is not a tool's result: the person's words for a turn they opened, the
 /// core's digest for a wake.
-fn key(req: &Request) -> &'static str {
+pub(crate) fn key(req: &Request) -> &'static str {
     if req.body["tools"].as_array().is_some_and(|tools| {
         tools
             .iter()

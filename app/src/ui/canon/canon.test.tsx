@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/preact";
-import { beforeAll, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { ItemActions, ReferenceCard, ShareSheet } from "./item-actions";
 import { navOrder } from "./nav-order";
 import { createPhoneStack, edgeSwipe } from "./phone-stack";
@@ -18,17 +18,6 @@ test("the four actions dispatch once and share identifies its opener", () => {
   for (const name of ["답글", "반응", "공유", "더보기"]) fireEvent.click(screen.getByRole("button", { name }));
   for (const handler of [reply, react, share, more]) expect(handler).toHaveBeenCalledOnce();
   expect(share).toHaveBeenCalledWith(screen.getByRole("button", { name: "공유" }));
-});
-
-// jsdom lacks the native modal methods.
-beforeAll(() => {
-  const proto = HTMLDialogElement.prototype;
-  proto.showModal = function () { this.open = true; };
-  proto.close = function () { this.open = false; };
-  return () => {
-    Reflect.deleteProperty(proto, "showModal");
-    Reflect.deleteProperty(proto, "close");
-  };
 });
 
 test.each(["desktop", "phone"])("%s sharing previews the source before choosing a recipient", (layout) => {

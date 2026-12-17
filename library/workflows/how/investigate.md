@@ -1,5 +1,6 @@
 ---
 sources: [how, teach, factchk, multithink]
+goal: [3, 4, 5]
 ---
 # Method: investigate
 

@@ -162,17 +162,6 @@ const KO_SHOWS: &str = "보여 공유해 정리해";
 const KO_GROUNDS: &str = "출처 근거 참고 링크";
 /// Question words, which may carry a particle (`뭐가`, `어디서`).
 const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 얼마나 어떻게";
-/// Endings that make a question word mean any or every (`누구나`, `어디서나`, `뭐든`, `언제라도`).
-const KO_ANY: &str = "나 든 든지 라도";
-/// First syllables of what may join a question word in one word: a particle (`누가`, `어디서`, `무엇을`, `누구한테`) or a
-/// copula or verb ending (`뭐였나`, `무엇인지`, `얼마예요`, `왜요`). Any other syllable makes another word that only
-/// starts like one (`왜곡`, `어느새`).
-const KO_WH_JOINS: &str = "가 이 을 를 은 는 에 로 으 와 과 도 만 까 부 서 랑 하 한 께 의 야 요 지 냐 니 였 인 일 예 든 나 라 쯤 처";
-/// The question word a counter joins (`몇개`, `몇번`), so any syllable may follow it.
-const KO_COUNTED: &str = "몇";
-/// Parts of a Korean word that negate it. A question word with `-도` before a negation means no one or nowhere (`누구도
-/// 오해하지 않게`, `어디에도 오류가 없도록`); the separate word `안` negates too.
-const KO_NOT: &str = "않 없 못 모르 몰";
 /// Particles that may follow a clause closed by `-ㄴ지` or `-ㄹ지` (`누가 승인했는지에 따라`). Only a request reads them, so a
 /// plain question keeps the shorter list in `closes`.
 const KO_CLOSED_BY: &str = "에는 에도 에서 으로 에 은 을 이 의 로 만 과 와";
@@ -185,11 +174,6 @@ const QUOTES: [(char, char); 6] = [
     ('「', '」'),
     ('『', '』'),
 ];
-/// Doubled question words that mean some rather than ask. Other doubled ones ask for a list (`뭐뭐`, `어디어디`).
-const KO_SOME: &str = "몇몇";
-/// Particles that may stand between a question word and a `KO_ANY` ending (`무엇이든`, `어디서나`, `누구한테나`). A
-/// verb ending there instead makes a question (`뭐였나`, `누구였나`).
-const KO_ANY_PARTICLES: &str = "이 서 에 에서 에게 한테 께 로 으로 와 과 하고 까지 부터";
 /// Endings, written without spaces, of a question.
 const KO_QUESTION_ENDS: &str =
     "나요 니 냐 까 까요 가요 는지 는지요 습니까 궁금해 궁금해요 궁금합니다";
@@ -468,7 +452,7 @@ fn request_ko(outside: &[&str], compact: &str) -> Option<Says> {
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
     Some(
-        if tells || about_the_result || (can && asks_ko(outside, question_word, true)) {
+        if tells || about_the_result || (can && asks_what_is_possible(outside)) {
             Says::Asks
         } else {
             Says::Wants
@@ -511,128 +495,44 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
     }
 }
 
-/// Whether a question word stands in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the
-/// last word belongs to what the sentence names (`누가 승인했는지 열을 추가해`). A request that keeps one asks what can
-/// be done rather than asks for it (`이 코드가 어떤 오류를 잡아 줄 수 있습니까?`).
-fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool, particles: bool) -> bool {
-    let inner = &words[..words.len().saturating_sub(1)];
-    words.iter().enumerate().any(|(at, &w)| {
-        wh(w, &words[at + 1..])
-            && !inner
-                .get(at..)
-                .is_some_and(|rest| rest.iter().any(|w| closes(w, particles)))
-    })
-}
-
-/// Words after `얼마` that make it a past time or a small amount rather than a question (`얼마 전에 만든 표`; `얼마 동안` asks).
-const KO_SPAN: &str = "전 전에";
-/// Endings on the noun after `어떤` or `어느` that make it any (`어떤 환경에서도`, `어느 환경에서나`).
-const KO_NOUN_ANY: &str = "에서도 에서나 에서든 에서든지 에도 에나 이든 이든지";
-
-/// Adverbs that may stand between a question word and its `-아/어도` clause (`누가 다시 봐도`).
-const KO_ADVERBS: &str = "다시 늘 항상 잘 좀 한번";
-/// Endings of a clause that holds whatever the answer is (`누가 봐도`, `어디서 봐도`): the question word right before it means any, unless `되` follows it and asks for permission (`누가 와도 되는지`).
-const KO_EVEN_IF: &str = "아도 어도 해도 봐도 와도 줘도 가도 써도";
-
-/// A word that asks which, who or what, with any particle or verb ending after it. The same word with `-나`, `-든` or
-/// `-라도` straight after it or after a particle, or `몇몇`, means any or some and asks nothing (`누구나 읽기
-/// 쉽게`, `어디서나`, `몇몇 오류를`); after a verb ending `-나` asks (`이거 뭐였나`). With `-도` and a negation in a later
-/// word it means no one or nowhere (`누구도 오해하지 않게`).
-fn question_word(word: &str, after: &[&str]) -> bool {
-    if word.starts_with("왜냐")
-        || KO_SOME
-            .split_whitespace()
-            .any(|some| word.starts_with(some))
-    {
-        return false;
+/// `줄 수 있` and `주실 수 있` ask a question when the action has an unknown participant, time, place,
+/// amount or manner. Read back to the clause boundary so `무슨 일이 있어도` qualifies the whole request.
+/// Prefer a visible follow-up to silently losing a correction when the evidence is weak.
+fn asks_what_is_possible(words: &[&str]) -> bool {
+    const CASE: &str = "이 가 을 를 의 에 에서 서 에게 한테 로 으로 와 과 부터 까지";
+    const CLAUSE: &str = "아도 어도 해도 봐도 와도 줘도 가도 써도 더라도 든 든지";
+    let mut condition = false;
+    for (at, &word) in words.iter().enumerate().rev() {
+        if closes(word, true) || CLAUSE.split_whitespace().any(|end| word.ends_with(end)) {
+            break;
+        }
+        // A condition can itself ask for the method (`어떻게 설정하면`).
+        if matches!(word, "어떻게" | "왜") {
+            return true;
+        }
+        condition |= word.ends_with('면');
+        if condition {
+            continue;
+        }
+        let next = words.get(at + 1).copied().unwrap_or_default();
+        let marked = CASE.split_whitespace().any(|p| next.ends_with(p));
+        let asks = match word {
+            "누가" | "뭘" | "얼마나" | "언제쯤" => true,
+            "어떤" | "어느" | "무슨" => marked,
+            "몇" => next == "개" || marked,
+            "얼마" => next == "동안",
+            _ => ["누구", "무엇", "뭐", "언제", "어디", "얼마"]
+                .iter()
+                .any(|wh| {
+                    word.strip_prefix(wh)
+                        .is_some_and(|p| p.is_empty() || listed(CASE, p))
+                }),
+        };
+        if asks {
+            return true;
+        }
     }
-    let at = usize::from(after.first().is_some_and(|w| listed(KO_ADVERBS, w)));
-    let allowed = after
-        .get(at + 1)
-        .is_some_and(|w| w.starts_with('되') || w.starts_with('돼'));
-    if !allowed
-        && after
-            .get(at)
-            .is_some_and(|w| KO_EVEN_IF.split_whitespace().any(|end| w.ends_with(end)))
-    {
-        return false;
-    }
-    // A question word inside an `-면` clause is a condition (`뭐가 잘못되면 ...`), not the question; `어떻게 설정하면` and `왜` still ask.
-    let how = word.starts_with("어떻게") || word.starts_with('왜');
-    if !how
-        && after
-            .split_last()
-            .is_some_and(|(_, inner)| inner.iter().any(|w| w.ends_with('면')))
-    {
-        return false;
-    }
-    let closed = after.iter().any(|w| closes(w, true));
-    // A standalone `몇` before a counter means a few (`몇 가지 오타를`); a clause closed by `-지` or a count in `개` makes it ask.
-    if word == "몇"
-        && !closed
-        && !after
-            .first()
-            .is_some_and(|counter| counter.starts_with('개') && !counter.starts_with("개만"))
-    {
-        return false;
-    }
-    if word == "얼마"
-        && !closed
-        && after
-            .first()
-            .is_some_and(|next| *next == "안" || listed(KO_SPAN, next))
-    {
-        return false;
-    }
-    if matches!(word, "어떤" | "어느")
-        && after.first().is_some_and(|noun| {
-            KO_NOUN_ANY
-                .split_whitespace()
-                .any(|end| noun.ends_with(end))
-        })
-    {
-        return false;
-    }
-    let Some(wh) = KO_WH
-        .split_whitespace()
-        .filter(|q| word.starts_with(q))
-        .max_by_key(|q| q.len())
-    else {
-        return false;
-    };
-    let rest = &word[wh.len()..];
-    let joined = rest.is_empty()
-        || rest.starts_with(wh)
-        || listed(KO_COUNTED, wh)
-        || rest
-            .chars()
-            .next()
-            .is_some_and(|c| listed(KO_WH_JOINS, c.encode_utf8(&mut [0; 4])));
-    if !joined {
-        return false;
-    }
-    // `몇이나` asks how many; `몇` has no indefinite form besides `몇몇`.
-    let any = wh != "몇" && KO_ANY.split_whitespace().any(|end| indefinite(rest, end));
-    let none = indefinite(rest, "도")
-        && after
-            .iter()
-            .any(|w| *w == "안" || KO_NOT.split_whitespace().any(|n| w.contains(n)));
-    !any && !none
-}
-
-/// Whether `end` makes a question word indefinite in what follows it in the word: straight after it or after a particle
-/// (`누구나`, `어디서나`), and followed by nothing or by a particle or ending (`언제나처럼`, `누구나에게`). After a verb
-/// ending it closes a question instead (`뭐였나`).
-fn indefinite(rest: &str, end: &str) -> bool {
-    rest.match_indices(end).any(|(at, _)| {
-        let between = &rest[..at];
-        let then = &rest[at + end.len()..];
-        (between.is_empty() || listed(KO_ANY_PARTICLES, between))
-            && then
-                .chars()
-                .next()
-                .is_none_or(|c| listed(KO_WH_JOINS, c.encode_utf8(&mut [0; 4])))
-    })
+    false
 }
 
 /// The sentence with quoted text left out: what is quoted is text to write, not what the sentence asks (`제목을
@@ -677,15 +577,16 @@ fn confirms(words: &[&str]) -> bool {
     })
 }
 
-/// A word that starts like a question word. A sentence that asks for nothing reads as a question on this alone (`뭐죠`,
-/// `누구세요`); turning a can-you request into a question takes the stricter `question_word`.
-fn starts_wh(word: &str, _after: &[&str]) -> bool {
-    !word.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| word.starts_with(q))
-}
-
+/// A plain question needs only a question prefix (`뭐죠`, `누구세요`) outside a named question.
 fn question_ko(words: &[&str], compact: &str) -> bool {
-    asks_ko(words, starts_wh, false)
-        || confirms(words)
+    let inner = &words[..words.len().saturating_sub(1)];
+    let start = inner
+        .iter()
+        .rposition(|w| closes(w, false))
+        .map_or(0, |i| i + 1);
+    words[start..].iter().any(|word| {
+        !word.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| word.starts_with(q))
+    }) || confirms(words)
         || KO_QUESTION_ENDS
             .split_whitespace()
             .any(|end| compact.ends_with(end))
@@ -878,6 +779,7 @@ mod tests {
     #[test]
     fn what_is_still_wanted_corrects_even_asked_as_a_question() {
         for said in [
+            "무슨 일이 있어도 실행되게 고쳐 줄 수 있어요?",
             "얼마 전에 만든 표를 다시 만들어 줄 수 있어요?",
             "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
             "어디서 봐도 잘 보이게 바꿔 줄 수 있어요?",

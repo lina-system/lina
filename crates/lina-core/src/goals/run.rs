@@ -648,6 +648,9 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
         return Ok(false);
     };
     let task = entered.task;
+    if matches!(entered.state, State::Proven | State::Accepted) {
+        super::pull_request::enqueue(tx, run).await?;
+    }
     if matches!(entered.state, State::Proven | State::Accepted)
         && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await?
     {

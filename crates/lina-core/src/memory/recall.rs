@@ -15,7 +15,18 @@ const PACK_CHARS: usize = 9_000;
 pub(crate) struct Sessions(Mutex<HashMap<Uuid, Session>>);
 
 #[derive(Default, Clone)]
-pub(crate) struct Session(Arc<Mutex<HashSet<String>>>);
+pub(crate) struct Session(Arc<Mutex<Seen>>);
+
+#[derive(Default)]
+struct Seen {
+    epoch: u64,
+    refs: HashSet<String>,
+}
+
+pub(crate) struct Search<'a> {
+    session: &'a Session,
+    epoch: u64,
+}
 
 impl Sessions {
     pub(crate) fn conversation(&self, id: Uuid) -> Session {
@@ -34,8 +45,35 @@ pub(crate) enum Hit<'a> {
 }
 
 impl Session {
+    pub(crate) fn begin(&self) -> Search<'_> {
+        Search {
+            session: self,
+            epoch: self.0.lock().unwrap_or_else(PoisonError::into_inner).epoch,
+        }
+    }
+
+    pub(crate) fn compacted(&self, system: &str, lines: &[String]) {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.epoch += 1;
+        seen.refs.retain(|reference| {
+            contains_ref(system, reference)
+                || lines.iter().any(|line| contains_ref(line, reference))
+        });
+    }
+}
+
+fn contains_ref(text: &str, reference: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_');
+    text.match_indices(reference).any(|(at, _)| {
+        let before = &text[..at];
+        (!before.ends_with(part) || before.ends_with("\\n") || before.ends_with("\\t"))
+            && !text[at + reference.len()..].starts_with(part)
+    })
+}
+
+impl Search<'_> {
     pub(crate) fn pack_with_refs<'a>(
-        &self,
+        self,
         hits: impl Iterator<Item = Hit<'a>>,
         mut remaining: i32,
         missing: Option<String>,
@@ -49,7 +87,14 @@ impl Session {
                 answer["vector_leg"] = json!("missing");
             }
         }
-        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self
+            .session
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if seen.epoch != self.epoch {
+            return (answer, refs);
+        }
         let mut outside = Vec::new();
         let mut memories = 0;
         for hit in hits {
@@ -60,7 +105,7 @@ impl Session {
                     matches!(v["kind"].as_str(), Some("msg" | "sum" | "line" | "page")),
                 ),
             };
-            if memory && (memories == RECORDS || seen.contains(reference)) {
+            if memory && (memories == RECORDS || seen.refs.contains(reference)) {
                 continue;
             }
             let reference = reference.to_owned();
@@ -93,7 +138,7 @@ impl Session {
                 continue;
             }
             if memory {
-                seen.insert(reference.clone());
+                seen.refs.insert(reference.clone());
                 memories += 1;
             }
             refs.push(reference);
@@ -122,12 +167,36 @@ mod tests {
     }
 
     #[test]
+    fn a_late_search_cannot_restore_a_withdrawn_hit_or_hide_its_revision() {
+        let session = Session::default();
+        let stale = session.begin();
+        session.compacted("", &[]);
+        let (answer, receipts) = stale.pack_with_refs(
+            [hit("line", 7, "Old version"), hit("line", 8, "Withdrawn")].into_iter(),
+            6,
+            None,
+            RESULT_MAX,
+        );
+        let (next, refs) = session.begin().pack_with_refs(
+            [hit("line", 7, "Revised")].into_iter(),
+            6,
+            None,
+            RESULT_MAX,
+        );
+        assert_eq!(refs, ["line:7"]);
+        assert_eq!(next["hits"][0]["excerpt"], "Revised");
+        assert_eq!(answer["hits"], json!([]));
+        assert!(receipts.is_empty());
+    }
+
+    #[test]
     fn recall_counts_the_encoded_result_and_only_marks_what_fit() {
         for (symbol, expected) in [('a', 4), ('\u{10000}', 3)] {
             let session = Session::default();
             let text = symbol.to_string().repeat(2100);
             let pack = || {
                 session
+                    .begin()
                     .pack_with_refs((0..6).map(|n| hit("line", n, &text)), 10, None, RESULT_MAX)
                     .0
             };
@@ -145,6 +214,7 @@ mod tests {
         let session = Session::default();
         let pack = || {
             session
+                .begin()
                 .pack_with_refs(
                     [
                         hit("goal", 1, "Work."),
@@ -185,6 +255,7 @@ mod tests {
         let session = Session::default();
         let pack = || {
             session
+                .begin()
                 .pack_with_refs(
                     [
                         hit("sum", 1, &"x".repeat(500)),

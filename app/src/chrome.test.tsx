@@ -15,7 +15,7 @@ import { generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type SettingsScene } fr
 import { KoreanInput } from "./korean-input";
 import type { CardRow } from "./model";
 import type { OpenRequest, PushHost } from "./push";
-import { FAKE_TIMERS, setWide } from "./test/helpers";
+import { FAKE_TIMERS, openProfile, setWide } from "./test/helpers";
 import { dateClock } from "./time";
 import { AgentMark, cardTime, Ctx, type AppContext } from "./ui/parts";
 import { W } from "./words";
@@ -265,7 +265,8 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     expect(vList.container.querySelector(".navbar")).toBeNull();
     const head = vList.container.querySelector(".sidebar-head") as HTMLElement;
     expect(within(head).getByTestId("wordmark")).toBeTruthy();
-    expect(within(head).getByTestId("bell")).toBeTruthy();
+    expect(vList.queryByTestId("bell")).toBeNull();
+    expect(within(openProfile(vList)).getByTestId("bell")).toBeTruthy();
     expect(vList.getByTestId("chat-search")).toBeTruthy();
     vList.unmount();
 

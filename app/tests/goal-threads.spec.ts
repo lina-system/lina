@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentTalkPath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../src/api/client";
-import { APP, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
+import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
 import { longTalk } from "./long-talk";
 
 test.use({ serviceWorkers: "block" });
@@ -11,10 +11,70 @@ const openList = async (page: Page) => {
   await expect(list(page)).toBeVisible();
 };
 const goal = (page: Page, id: string) => list(page).locator(`[data-goal="${id}"] a`);
+// With a pointer the related-work button shows once the pointer is on its goal.
+const related = async (page: Page, id: string) => {
+  const row = list(page).locator(`[data-goal="${id}"]`);
+  await row.hover();
+  return row.getByRole("button");
+};
 const backToList = async (page: Page) => {
   if (phoneViewport(page)) await page.getByTestId("back").click();
   await expect(list(page)).toBeVisible();
 };
+
+test("a goal correction has its own receipt and checked file in ordinary chat", async ({page}) => {
+  const messages: AgentTalkHistory["messages"] = [], posts: {path: string; body: TalkRequest}[] = [];
+  const goalPath = talkPath("G1"), chatPath = agentTalkPath("ag-1");
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"]],
+    onApi: async (route,url) => {
+      if (url.pathname !== goalPath && url.pathname !== chatPath) return false;
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as TalkRequest;
+        posts.push({path:url.pathname,body});
+        if (posts.length === 1) await route.abort();
+        else {
+          if (url.pathname === goalPath) messages.push({role:"user", id:sentMessageId("ag-1",body.id!), text:talkText(body), content:talkText(body), timestamp:Math.floor(Date.now()/1000), ref:{kind:"item",id:"G1"}, to_goal:true,
+            outcome:{goal:"G1",delivery:"read",attempts:[{state:"complete"}],saved:{added:[{n:3,title:"검토"}],dropped:[1],decided:1},uncertain:false,results:[]}});
+          await route.fulfill({contentType:"text/event-stream",body:"event: done\ndata: {}\n\n"});
+        }
+      } else await route.fulfill({json:{agent:"ag-1",session_id:"app-ag-1",messages}});
+      return true;
+    },
+  });
+  await page.goto("/app/#/talk/ag-1");
+  const field = page.getByRole("textbox",{name:"메시지"}), send = page.getByRole("button",{name:"보내기",exact:true});
+  const choose = async () => {
+    await page.getByTestId("choose-goal").click();
+    await page.getByTestId("goal-options").getByText("릴리스 노트 정리",{exact:true}).click();
+  };
+  await choose();
+  await field.fill("검토 표에서 소나무를 빼 주세요");
+  await page.getByLabel("목표 지정 해제").click();
+  await expect(field).toHaveValue("검토 표에서 소나무를 빼 주세요");
+  await choose();
+  await send.click();
+  await page.getByTestId("talk-resend").click();
+  await expect(page.getByTestId("talk-target")).toHaveCount(0);
+  await expect(page.getByTestId("talk-delivery")).toHaveText("읽음");
+  expect(posts[0].body.id).toBeTruthy();
+  expect(posts[1].body.id).toBe(posts[0].body.id);
+  await field.fill("오늘 일정은?");
+  await send.click();
+  await expect.poll(() => posts.map(p => p.path)).toEqual([goalPath,goalPath,chatPath]);
+  const saved = messages[0].outcome!;
+  messages[0] = {...messages[0],outcome:{...saved,delivery:"applied", proof_ref:{run:"r1",file:"review.json",sha256:"a".repeat(64)}}};
+  await page.reload();
+  const proof = page.getByTestId("talk-delivery");
+  await expect(proof).toContainText("반영됨");
+  await expect(proof).toContainText("review.json");
+  await proof.click();
+  await expect(page).toHaveURL(/runs\/r1\/review.json$/);
+  await page.goto(APP + "&cards=demo#/talk/ag-1");
+  const question = page.locator('[data-testid="item-card"][data-item="c-ask-1"]');
+  await question.getByRole("button",{name:"친구까지",exact:true}).click();
+  await expect(question).toContainText("가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지");
+});
 
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
@@ -40,7 +100,10 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   await list(page).getByLabel("Pesk 펼치기").click();
   await list(page).getByLabel("Pesk 목표만 보기").click();
   await expect(goal(page, "G2")).toHaveCount(0);
-  await list(page).getByRole("button", { name: /솔로/ }).first().click();
+  const open = await related(page, "G1");
+  await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 보기");
+  await open.click();
+  await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 닫기");
   await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
   await goal(page, "G1").click();
   const thread = page.getByTestId("goal-thread");
@@ -203,6 +266,57 @@ test("reading a goal preserves the ordinary chat's message position", async ({ p
   await expect.poll(top).toBeCloseTo(1600, 0);
 });
 
+test("the related-work button shows on the chosen goal, under the pointer and with the keyboard on its row, and a phone always shows it", async ({ page }) => {
+  const phone = phoneViewport(page);
+  await page.goto(`${APP}${phone ? "#/threads" : "#/threads/ag-1/G1"}`);
+  await expect(list(page)).toBeVisible();
+  const shown = (id: string) => list(page).locator(`[data-goal="${id}"] > button`).evaluate(el => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none");
+  if (phone) {
+    for (const id of ["G1", "G2", "G12"]) expect(await shown(id), id).toBe(true);
+    return;
+  }
+  await page.mouse.move(0, 0);
+  await expect.poll(() => shown("G1"), "the chosen goal").toBe(true);
+  await expect.poll(() => shown("G2"), "a goal that is not chosen").toBe(false);
+  await list(page).locator('[data-goal="G2"]').hover();
+  await expect.poll(() => shown("G2"), "under the pointer").toBe(true);
+  await page.mouse.move(0, 0);
+  await expect.poll(() => shown("G2"), "after the pointer left").toBe(false);
+  await goal(page, "G2").focus();
+  await expect.poll(() => shown("G2"), "with the keyboard on its row").toBe(true);
+});
+
+test("a goal row is one line with its state at the right, 35 px tall and 48 px on a phone, and a title too long for the line wraps whole", async ({ page }) => {
+  const phone = phoneViewport(page);
+  // A phone's line holds this fixture's long title, so the phone is the narrowest the app supports.
+  if (phone) await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(`${APP}&todos=many${phone ? "#/threads" : "#/threads/ag-1/G1"}`);
+  await expect(goal(page, "G2")).toBeVisible();
+  const rows = await list(page).locator("[data-goal]").evaluateAll(all => all.map(row => {
+    const words = document.createRange(), title = row.querySelector("a span")!.getBoundingClientRect(), state = row.querySelector("a small")!.getBoundingClientRect();
+    words.selectNodeContents(row.querySelector("a span")!);
+    const lines = new Set([...words.getClientRects()].map(line => Math.round(line.top))).size;
+    return { id: row.getAttribute("data-goal"), height: row.getBoundingClientRect().height, lines, beside: state.left >= title.right - 1 && state.top >= title.top - 1 && state.bottom <= title.bottom + 1 };
+  }));
+  const fits = rows.filter(row => row.lines === 1), long = rows.find(row => row.id === "G2")!;
+  expect(fits.length).toBeGreaterThan(3);
+  expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 35)));
+  expect(rows.filter(row => !row.beside).map(row => row.id), "rows whose state is not beside the title").toEqual([]);
+  expect(long.lines, "lines of the long title").toBeGreaterThan(1);
+  expect(await findClippedText(list(page))).toEqual([]);
+});
+
+test("the goal list is 270 px wide, 244 px in a window up to 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  for (const [width, wide] of [[901, 244], [960, 244], [1120, 244], [1121, 270], [1440, 270]] as const) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto(`${APP}#/threads/ag-1/G1`);
+    await expect(list(page)).toBeVisible();
+    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .goal-tabs")!.getBoundingClientRect().height }));
+    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 59 });
+  }
+});
+
 test("holding a goal or Space previews links until release and restores a previous solo", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   await openList(page);
@@ -229,7 +343,7 @@ test("holding a goal or Space previews links until release and restores a previo
     }
   }
   await expect(page).toHaveURL(before);
-  const other = list(page).locator('[data-goal="G2"] button');
+  const other = await related(page, "G2");
   await other.click();
   await expect(panel.getByTestId("goal-plan").getByRole("list", { name: "계획" })).toBeVisible();
   await row.focus();
@@ -243,23 +357,27 @@ test("holding a goal or Space previews links until release and restores a previo
   await expect(panel).toContainText("결제 화면 개편");
   await expect(other).toHaveAttribute("aria-pressed", "true");
   expect(await rowTop()).toBeCloseTo(top, 0);
-  const contrast = await list(page).locator('[data-muted]').last().evaluate(row => {
+  // The linked goals take the accent's ink and the others keep theirs: every title and state stays readable.
+  await expect(list(page).locator("[data-related]")).not.toHaveCount(0);
+  await page.mouse.move(0, 0);
+  const contrast = await list(page).locator(".goal-row").evaluateAll(rows => {
     const ctx = document.createElement("canvas").getContext("2d")!;
     const lum = () => ctx.getImageData(0, 0, 1, 1).data.slice(0, 3).reduce((sum, v, i) => {
       const c = v / 255;
       return sum + (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i];
     }, 0);
-    return [...row.querySelectorAll("span,small")].map(node => {
+    return rows.flatMap(row => [...row.querySelectorAll("span,small")].map(node => {
       ctx.globalAlpha = 1;
       ctx.fillStyle = getComputedStyle(row.closest("nav")!).backgroundColor; ctx.fillRect(0, 0, 1, 1);
+      ctx.fillStyle = getComputedStyle(row).backgroundColor; ctx.fillRect(0, 0, 1, 1);
       const bg = lum();
       ctx.globalAlpha = Number(getComputedStyle(row).opacity);
       ctx.fillStyle = getComputedStyle(node).color; ctx.fillRect(0, 0, 1, 1);
       const fg = lum();
       return (Math.max(bg, fg) + .05) / (Math.min(bg, fg) + .05);
-    });
+    }));
   });
-  console.log("Solo contrast (title, state)", contrast);
+  console.log("Related work contrast (each title and state)", contrast);
   expect(Math.min(...contrast)).toBeGreaterThanOrEqual(4.5);
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);

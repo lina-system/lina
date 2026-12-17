@@ -8,16 +8,10 @@ use serde_json::{Value, json};
 
 use super::super::{AppState, Refusal, Res, query, tagged_stamped};
 use crate::goals;
-use crate::goals::drive::person_zone;
-use crate::model::cache::{self, Break, Ledger, Picodollars};
+use crate::model::cache::{self, Break, Day, Ledger, Picodollars, zone};
 use crate::outgoing::{self, NewOutgoing};
 use crate::settings;
 use crate::store::{AgentId, Store, StoreError};
-
-/// The person's zone, UTC when they set none or one that is not a zone.
-async fn zone(store: &Store) -> Result<Tz, StoreError> {
-    Ok(person_zone(store).await?.parse().unwrap_or(Tz::UTC))
-}
 
 /// Every agent's breaks of the turns with a request on `day`, each read in that agent's own scope.
 async fn owner_day(store: &Store, zone: Tz, day: NaiveDate) -> Result<Ledger, StoreError> {
@@ -67,29 +61,21 @@ fn view(b: &Break) -> Value {
 pub(super) async fn cache_breaks(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
     let store = &app.services.store;
     let zone = zone(store).await.map_err(Refusal::store)?;
-    let day = match query(&uri, "date") {
-        None => cache::local_day(zone, outgoing::now_utc().timestamp_millis()),
-        Some(text) => NaiveDate::parse_from_str(&text, "%Y-%m-%d").map_err(|_| {
-            Refusal::bad_request("invalid_date", "date is a day written YYYY-MM-DD")
-        })?,
-    };
-    let mut ledger = owner_day(store, zone, day).await.map_err(Refusal::store)?;
-    // The rewrites after midnight of a turn that began breaking the day before stay in that day's break.
-    ledger.breaks.retain(|b| b.day == day);
-    let known = ledger
-        .breaks
-        .iter()
-        .filter_map(Break::cost)
-        .fold(Picodollars::default(), |sum, c| Picodollars(sum.0 + c.0));
+    let date = cache::asked_day(zone, query(&uri, "date").as_deref())
+        .map_err(|e| Refusal::bad_request("invalid_date", e))?;
+    let day = Day::of(
+        date,
+        owner_day(store, zone, date).await.map_err(Refusal::store)?,
+    );
     Ok(tagged_stamped(
         &headers,
         json!({
-            "date": day.to_string(),
+            "date": date.to_string(),
             "zone": zone.name(),
-            "breaks": ledger.breaks.iter().map(view).collect::<Vec<_>>(),
-            "knownMicroUsd": micro(Some(known)),
-            "unpricedBreaks": ledger.breaks.iter().filter(|b| b.cost().is_none()).count(),
-            "insufficientCalls": ledger.insufficient.len(),
+            "breaks": day.breaks.iter().map(view).collect::<Vec<_>>(),
+            "knownMicroUsd": micro(Some(day.known())),
+            "unpricedBreaks": day.unpriced(),
+            "insufficientCalls": day.insufficient,
         }),
     ))
 }

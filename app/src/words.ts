@@ -79,6 +79,7 @@ export const W = {
   assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함", talkUnsent: "보내지 못함", talkUnsentTurn: "보내지 못한 메시지", talkResend: "다시 보내기",
   sourcePick: "데스크 출처 선택", sourceLoading: "출처 확인 중", sourceFailed: "출처 확인 실패 · 다시 선택", sourceHidden: "출처를 열 수 없음", sourceAttached: "첨부", sourceSent: "워커에게 전달", sourceCited: "워커가 인용", sourceClear: "출처 해제", sourceOpen: "출처 열기",
   quote: "인용", quoteGoal: (title: string) => `${title} 인용`, sendTo: "보낼 곳", clearTalkTarget: "목표 지정 해제", goal: "목표",
+  goalDelivery: { queued: "대기 중", delivered: "전달됨", read: "읽음", stopped: "중단됨", superseded: "새 요청으로 대체됨", applied: "반영됨" },
   talkPicturesTooLarge: "사진은 20MB까지", talkAttachPicture: "사진 붙이기", talkAttached: "붙인 것", talkReferenceList: "파일과 주소",
   talkPictureNo: (n: number) => `사진 ${n}`, talkRemovePicture: (n: number) => `사진 ${n} 빼기`, talkRemoveReference: (target: string) => `${target} 빼기`, talkViewReference: "도구",
   talkSentPicture: (n: number) => `보낸 사진 ${n}`, talkPictureFailed: "사진을 불러오지 못함",
@@ -98,7 +99,7 @@ export const W = {
   } as Readonly<Record<string, string>>,
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
-  tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", close: "닫기",
+  tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
   todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
   prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,
@@ -129,6 +130,7 @@ export const W = {
   agentSettings: "에이전트 설정", agentName: "이름", faceColor: "얼굴 색", specialty: "역할", timezone: "시간대",
   tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   dnd: "방해 금지", dndOn: "켜짐", dndOff: "꺼짐", dndStart: "시작", dndEnd: "종료", dndClear: "시간 삭제", dndTime: (time: string) => `${time}까지`,
+  profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
   settings: "설정", settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
   defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",
@@ -193,7 +195,7 @@ export const FILE_VERSION_WORD = {
   label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
   person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",
   mine: "내 초안", changed: "새 버전 있음", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
-  restoreFailed: "새 버전이 있어 복원하지 못함",
+  restoreFailed: "새 버전이 있어 복원하지 못함", downloadVersion: "이 버전 받기",
   saveOver: "최신 버전 위에 저장", reopen: "새 버전 있음 · 다시 열기 필요", denied: "이 기기에 변경 권한 없음",
 } as const;
 
@@ -256,6 +258,6 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 export const THREAD_WORD = {
   list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기", show: "목표 열기", hide: "목표 닫기", pin: "목표 고정", unpin: "고정 해제",
   decision: "내 결정", all: "전체", agents: "전체 에이전트", reset: "모든 에이전트", clear: "필터 해제", filter: "목표만 보기",
-  solo: "솔로", unsolo: "솔로 해제", results: "진행 상황과 결과물", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

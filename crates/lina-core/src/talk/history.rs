@@ -316,12 +316,14 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
                 Some(id) => {
                     let (mut messages, reply) =
                         shown(transaction, agent, id, &tools, services).await?;
-                    with_goal_lines(transaction, agent, &mut messages).await?;
+                    with_goal_lines(transaction, agent, &mut messages, services.forge.is_some())
+                        .await?;
                     (Some(id.to_string()), messages, reply)
                 }
                 None => {
                     let mut messages = entries(transaction, agent, None).await?;
-                    with_goal_lines(transaction, agent, &mut messages).await?;
+                    with_goal_lines(transaction, agent, &mut messages, services.forge.is_some())
+                        .await?;
                     (None, messages, None)
                 }
             };
@@ -538,10 +540,12 @@ async fn with_goal_lines(
     transaction: &Transaction<'_>,
     agent: &AgentId,
     messages: &mut Vec<Entry>,
+    desk: bool,
 ) -> Result<(), StoreError> {
     for row in transaction.query(GOAL_LINES, &[&agent.as_str()]).await? {
         let line = Entry {
             to_goal: true,
+            outcome: attempts::outcome(transaction, agent, row.get("message_id"), desk).await?,
             ..entry(&row)
         };
         let at = messages

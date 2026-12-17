@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { useMedia, useResize } from "../ui/parts";
+import { currentTheme, useTheme } from "../theme";
+import { useResize } from "../ui/parts";
 import { REPORT_WORD } from "../words";
 import { BrokenBlock } from "./broken";
 
@@ -17,14 +18,12 @@ function token(name: string, fallback: string): string {
   return color;
 }
 
-const dark = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
-
 export function themeVariables(): Record<string, string | boolean> {
   const label = token("--label", "#000"), bg = token("--bg", "#fff"), fill = token("--bg-2", "#f2f2f7");
   const line = token("--label-2", "#666"), accent = token("--accent", "#007aff");
   const font = getComputedStyle(document.documentElement).getPropertyValue("--font").trim() || "sans-serif";
   return {
-    darkMode: dark(), background: bg, fontFamily: font, fontSize: "14px",
+    darkMode: currentTheme() === "dark", background: bg, fontFamily: font, fontSize: "14px",
     primaryColor: fill, primaryTextColor: label, primaryBorderColor: accent,
     secondaryColor: bg, secondaryTextColor: label, secondaryBorderColor: line,
     tertiaryColor: bg, tertiaryTextColor: label, tertiaryBorderColor: line,
@@ -44,7 +43,7 @@ export function oneLine(error: unknown): string {
 }
 
 export function MermaidBlock({ source }: { source: string }) {
-  const [drawing, setDrawing] = useState<Drawing>(null), scheme = useMedia("(prefers-color-scheme: dark)");
+  const [drawing, setDrawing] = useState<Drawing>(null), scheme = useTheme();
   useEffect(() => {
     let live = true;
     const id = `report-mermaid-${(drawn += 1)}`;

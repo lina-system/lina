@@ -38,6 +38,7 @@ mod outward;
 mod plan;
 pub mod progress;
 mod pull_request;
+pub(crate) use pull_request::{Decision as ForgeDecision, decide, prepare_merge, still_current};
 mod read;
 pub mod recovery;
 pub(crate) mod requests;
@@ -85,7 +86,6 @@ pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
-pub(crate) use goal::uncovered;
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
     StandaloneShellRun, StandaloneShellRunAttempt, Undone, decision_add, goal_area,
@@ -94,6 +94,7 @@ pub use goal::{
     goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_undo_done,
     goal_wake, item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
+pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};

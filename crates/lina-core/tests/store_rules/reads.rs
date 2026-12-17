@@ -19,12 +19,12 @@ async fn receipts_keep_the_original_passages_until_the_source_is_forgotten() {
         SELECT 'a', turn_id, message_id, 'file', 'fruit', encode(sha256('12 apples, 17 pears'::bytea),'hex'), 19, '12 apples, 17 pears'
         FROM talk.messages WHERE uid='sample';
         SELECT memory.add_span(source_id, 0, 9) FROM memory.sources;
-        SELECT memory.add_line(memory.person_page('orchard', false), NULL, current_date, 'Apples', '{}', ARRAY[span_id], 'read') FROM memory.spans;
+        SELECT memory.add_line(memory.page_of('person:orchard', false), NULL, current_date, 'Apples', '{}', ARRAY[span_id], 'read') FROM memory.spans;
         INSERT INTO memory.reads(turn_id, via, line_id)
             SELECT turn_id, path, line_id FROM memory.sources CROSS JOIN memory.lines CROSS JOIN unnest(ARRAY['search','open','search']) AS route(path)
             ON CONFLICT DO NOTHING;
         SELECT memory.add_span(source_id, 11, 19) FROM memory.sources;
-        SELECT memory.add_line(memory.person_page('orchard', false), NULL, current_date, 'Apples', '{}', ARRAY[span_id], 'read') FROM memory.spans WHERE start_char=11;
+        SELECT memory.add_line(memory.page_of('person:orchard', false), NULL, current_date, 'Apples', '{}', ARRAY[span_id], 'read') FROM memory.spans WHERE start_char=11;
         INSERT INTO memory.reads(turn_id, via, span_id) SELECT turn_id, 'open', span_id FROM memory.sources JOIN memory.spans USING(source_id) WHERE start_char=11;
         INSERT INTO memory.reads(turn_id, via, line_id, line_spans) SELECT turn_id, 'briefing', line_id, line_spans FROM memory.reads WHERE via='search';
         INSERT INTO memory.reads(turn_id, via, skill, skill_version) SELECT turn_id, 'skill', 'count', v FROM memory.sources CROSS JOIN unnest(ARRAY['v1','v2','v1']) v ON CONFLICT DO NOTHING;").await;

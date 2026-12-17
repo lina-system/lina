@@ -63,7 +63,7 @@ test.describe("drawn design", () => {
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);
-        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "card", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
+        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "frame", "menu", "card", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
         probe.remove();
         const corners = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"] as const;
         const bad = new Set<string>();
@@ -71,7 +71,7 @@ test.describe("drawn design", () => {
         for (const el of document.querySelectorAll<HTMLElement>("#app *:not(svg *)")) { const s = getComputedStyle(el); seen += 1; for (const c of corners) if (!allowed.has(s[c])) bad.add(`${el.tagName.toLowerCase()}.${el.className}: ${s[c]}`); }
         return { allowed: allowed.size, seen, bad: [...bad] };
       });
-      expect(report.allowed).toBe(10);
+      expect(report.allowed).toBe(12);
       expect(report.seen).toBeGreaterThan(20);
       expect(report.bad).toEqual([]);
     });

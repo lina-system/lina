@@ -354,6 +354,7 @@ mod tests {
     /// engine's own tools and the core's `lina_recall` and `lina_open`. Host tools named like plain words
     /// (`open`, `search`, `plan`, `verify`, `report`) are left out, since skills use those words for other things.
     const NOT_IN_A_CODE_RUN: &[&str] = &[
+        "cache_breaks",
         "skill_view",
         "skills_list",
         "clarify",

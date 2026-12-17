@@ -37,18 +37,30 @@
 [data-layout="phone"] .canon-share .canon-cancel { display: block; width: 100%; min-height: var(--touch-min); margin-top: 15px; border-radius: var(--r-card); background: var(--bg); font-size: var(--text-body); }
 
 .split[data-lina-mode="full"] { --sidebar-width: var(--nav-width); }
-.split .sidebar:has(> .app-sidebar) { padding: 14px 12px; }
-.app-sidebar .search-field, .app-sidebar .nav-row a { min-height: var(--touch-min); border-radius: var(--r-block); }
-.app-sidebar .sidebar-foot > .nav-group { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 4px; }
-.app-sidebar .sidebar-foot a { justify-content: center; padding-inline: 4px; gap: 6px; }
-.app-sidebar .sidebar-foot .nav-label { flex: initial; }
-.app-sidebar .sidebar-foot .disclosure, .stack .sidebar-foot .nav-row + .nav-row .nav-label::before { display: none; }
-.app-sidebar .person-face { min-height: var(--touch-min); border-top: var(--line) solid var(--separator); }
-.app-sidebar .person-face .mark { width: 32px; height: 32px; }
 .split.is-talk .toolbar, .navbar.is-talk { background: var(--bar); }
 .split.is-talk .talk-head { gap: 10px; }
-@media (max-height: 420px) {
-  .app-sidebar .sidebar-foot .nav-head { display: none; }
-  .app-sidebar .sidebar-foot { padding-top: 0; }
-  .stack .phone-main:has(> .app-sidebar) { padding-bottom: var(--phone-end); }
-}
+
+/* The phone's root menu: the brand, plain rows on the page, the conversations under their head beside the way to the
+   goals, and a foot bar with the owner and the two environment screens. The wide rail is in screens/goal-list.css. */
+.stack .phone-main > .app-sidebar { align-self: center; width: 100%; max-width: 600px; }
+.stack .app-sidebar .nav-group { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px 8px 8px; border-radius: 0; background: none; overflow: visible; }
+.stack .app-sidebar .nav-row :is(a, button) { height: auto; min-height: var(--touch-min); gap: 12px; padding: 8px 12px; border-radius: var(--r-block); font-size: 17px; font-weight: 520; }
+.stack .app-sidebar .nav-row + .nav-row .nav-label::before { display: none; }
+.stack .app-sidebar .nav-icon > .icon { width: 20px; height: 20px; }
+.stack .app-sidebar .count-pair { margin-left: auto; }
+.stack .app-sidebar .nav-row .count-pair .count:not(.is-stopped-count) { font-size: var(--text-small); }
+.stack .nav-talk-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--touch-min); margin: 16px 8px 8px; padding: 0 8px; }
+.stack .nav-talk-head > .nav-head { padding: 0; font-size: 13px; font-weight: 650; }
+.stack .app-sidebar .nav-agents { gap: 0; padding: 0 12px 10px; }
+.stack .app-sidebar .nav-agents a { min-height: 64px; padding: 7px 16px; border-bottom: var(--line) solid var(--separator); border-radius: 0; }
+.stack .app-sidebar .nav-agents .nav-label { font-weight: 630; }
+.stack .app-sidebar .nav-agents .sub { font-weight: 400; }
+.stack .sidebar-foot { display: flex; align-items: center; gap: 4px; padding: 7px 12px; border-top: var(--line) solid var(--separator); }
+.stack .sidebar-foot > .nav-group { flex: none; flex-direction: row; order: 1; padding: 0; }
+.stack .sidebar-foot .nav-row a { justify-content: center; width: var(--touch-min); padding: 0; border-radius: var(--r-ctl); color: var(--label-2); }
+.stack .sidebar-foot :is(.nav-icon, .nav-label) { color: inherit; }
+.stack .sidebar-foot .nav-label { display: none; }
+.stack .sidebar-foot .person-face { flex: 1; width: auto; min-width: 0; min-height: 48px; gap: 12px; padding: 0 8px; font-size: 17px; font-weight: 630; }
+.stack .sidebar-foot .person-face .mark { width: 31px; height: 31px; font-size: 14px; }
+.stack .sidebar-foot .person-face > .icon { width: 16px; height: 16px; color: inherit; }
+.stack .sidebar-foot .person-unread { box-shadow: 0 0 0 2px var(--bg); }
