@@ -340,10 +340,14 @@ async fn telegram_turns_chunking_stranger_and_error_redaction() {
     {
         let db = database("telegram_no_token");
         let core = Core::start(&db, &Magpie::start(vec![]));
-        let dead = StdListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Refuse connections but keep parallel mock servers off this port until the client exits.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let dead = socket.local_addr().unwrap();
+        assert_eq!(
+            StdListener::bind(dead).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
         let cl = start_tg(
             &format!("http://{dead}"),
             &core,
