@@ -94,6 +94,19 @@ pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
     Ok(steps)
 }
 
+fn read_path(mut path: &str) -> &Path {
+    static SELECTOR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:raw|(?:-[0-9]+|[0-9]+(?:-[0-9]*|\+[0-9]+)?)(?:,(?:-[0-9]+|[0-9]+(?:-[0-9]*|\+[0-9]+)?))*)$")
+            .expect("read line selectors")
+    });
+    while let Some((file, suffix)) = path.rsplit_once(':')
+        && SELECTOR.is_match(suffix)
+    {
+        path = file;
+    }
+    Path::new(path)
+}
+
 /// Match calls to their returned results after journal rewrites have been applied.
 pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
     let steps = lines(body)?;
@@ -125,7 +138,7 @@ pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
                 match call["name"].as_str() {
                     Some("read") => {
                         let path =
-                            Path::new(call["arguments"]["path"].as_str().unwrap_or_default());
+                            read_path(call["arguments"]["path"].as_str().unwrap_or_default());
                         if path
                             .parent()
                             .is_some_and(|p| p.ends_with("follow-playbook/playbooks"))
@@ -202,6 +215,11 @@ mod tests {
             );
         }
         assert_eq!(verify(memo, &journal), Ok(()));
+        let mut ranged = journal.clone();
+        ranged[0] = ranged[0].replace("feature.md", "feature.md:raw:1-6");
+        ranged[2] = ranged[2].replace("SKILL.md", "SKILL.md:1-200");
+        ranged[6] = ranged[6].replace("SKILL.md", "SKILL.md:raw");
+        assert_eq!(verify(memo, &ranged), Ok(()));
         for i in 0..journal.len() {
             let mut incomplete = journal.clone();
             incomplete.remove(i);
