@@ -1,0 +1,23 @@
+{
+  "review": {"model": "replace-with-review-model", "reasoning_effort": "medium"},
+  "goals": [
+    {
+      "id": "feature",
+      "sentence": "Add a dry-run mode to the bundler that validates an archive and lists the destinations without downloads or writes, document it and add CLI tests.",
+      "done_when": [
+        "Dry run requires a supplied tarball and validates it like the existing bundler.",
+        "It prints a JSON list of three relative destination paths without downloading or writing files.",
+        "The default behavior remains intact, usage is documented and CLI tests cover success, invalid input and no writes."
+      ],
+      "proof": [{"kind": "test", "what": "the bundler CLI tests"}],
+      "repository": {
+        "test_paths": ["tests/test_bundle_cua.py"],
+        "test": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"],
+        "checks": [
+          ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"],
+          ["python3", "-B", "-m", "tabnanny", "bundle_cua.py", "tests"]
+        ]
+      }
+    }
+  ]
+}

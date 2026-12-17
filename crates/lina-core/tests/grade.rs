@@ -25,6 +25,7 @@ const SHORT: &str = "PARTIAL";
 
 struct Env {
     db: support::Database,
+    set: PathBuf,
     dir: PathBuf,
     runs: PathBuf,
     out: PathBuf,
@@ -44,6 +45,7 @@ impl Env {
         fs::create_dir_all(&runs).unwrap();
         Self {
             db: support::database(name),
+            set: fixture(),
             dir,
             runs,
             out,
@@ -67,7 +69,7 @@ impl Env {
     fn grade(&self, reviewer: &Magpie) -> Output {
         Command::new(env!("CARGO_BIN_EXE_lina-core"))
             .args(["goals", "grade"])
-            .arg(fixture())
+            .arg(&self.set)
             .args([&self.runs, &self.out])
             .env("LINA_STORE_DSN", self.db.app_dsn())
             .env("MAGPIE_API_KEY", KEY)
@@ -389,7 +391,8 @@ fn site(pages: &'static [(&'static str, &'static str)]) -> String {
     format!("http://{address}")
 }
 
-const NOTES: &str = "Notes from the front desk: closed on public holidays.";
+const NOTES: &str =
+    "Notes from the front desk: closed on public holidays. Open while visitors < 30. <b>Hours</b>";
 
 /// A run of the report goal whose source proof is `source` and whose report quotes each of `quotes`. It uploads its
 /// report, the desk's notes and an empty file; `extra` adds header lines to its RESULT.md.
@@ -437,6 +440,11 @@ fn a_report_passes_only_when_its_source_is_dated_opens_and_holds_its_quotes() {
             "mixed",
             format!("read 2026-03-02, at {at} out/notes.md"),
             vec!["Open from 9:00 to 17:30", "closed on public holidays"],
+        ),
+        (
+            "comparison",
+            "read 2026-03-02, at out/notes.md".to_owned(),
+            vec!["visitors < 30. Hours"],
         ),
     ] {
         let env = Env::new(name);
@@ -542,6 +550,52 @@ fn a_report_passes_only_when_its_source_is_dated_opens_and_holds_its_quotes() {
 }
 
 const QUOTES: &str = "each quoted value is in a source the run read";
+
+#[test]
+fn a_quoted_report_without_sources_cannot_pass_even_when_only_the_file_was_requested() {
+    for (name, requested) in [("file-only", false), ("omitted-source", true)] {
+        let mut env = Env::new(name);
+        if !requested {
+            let mut set: Value =
+                serde_json::from_slice(&fs::read(fixture().join("set.json")).unwrap()).unwrap();
+            let report = set["goals"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|goal| goal["id"] == "report")
+                .unwrap();
+            report["proof"].as_array_mut().unwrap().truncate(1);
+            fs::write(env.dir.join("set.json"), set.to_string()).unwrap();
+            env.set = env.dir.clone();
+        }
+        env.run(
+            name,
+            meta(
+                "report",
+                lina("off", "follow"),
+                &["report.md"],
+                &["report.md"],
+            ),
+            &done(&["report.md"], "", "Opening hours."),
+            &[("report.md", b"Open from \"9:00\".")],
+        );
+        let graded = env.graded(&reviewer(Arc::default()));
+        let run = run_of(&graded, "report", name);
+        let checks = outcomes(run);
+        assert_eq!(checks["proof 1"], "pass");
+        assert_eq!(
+            checks.get("proof 2").map(String::as_str),
+            requested.then_some("missing")
+        );
+        assert!(!checks.contains_key("each source opens"));
+        assert_eq!(
+            checks.get(QUOTES).map(String::as_str),
+            Some("missing"),
+            "{run}"
+        );
+        assert_eq!(run["verdict"], "product_failure");
+    }
+}
 const PROOF_LINES: &str = "each proof line names a proof of the task";
 
 fn site_run(

@@ -8,6 +8,20 @@ If a write fails before the store can commit it, the grader retries the write on
 
 The grader is optional. Keep the runs and output folders outside every Git checkout because real runs hold real values. `crates/lina-core/tests/fixtures/grade` holds an invented set of three goals that the tests grade against a mock reviewer and a local web server.
 
+## Collect a live run
+
+Run [the worker scenario](../../scripts/dev/worker_goal.sh) by hand before releasing a core and engine pair and after changing routing, playbooks or bundled skills. Use a disposable machine with the three binaries from one build, PostgreSQL client tools, Git, jq, OpenSSL, curl and Node. Start with an empty, initialized store per run. Set the owner and app DSNs, `PG*` for the same owner database, the gateway variables above, `MODEL` and an absolute `LINA_ENGINE`. Put `lina-core` and `lina-node` on `PATH`. Use a private directory outside the checkout for the brief, Forge and output. The run folder includes credentials and must never be published.
+
+```sh
+bash scripts/dev/worker_goal.sh "$brief" "$out" "$forge"
+```
+
+Prepare local bare `brain.git` and `inbox.git`. For the feature, commit a copy of `library/skills/sourcechk/` on `dev` in a scratch repository and clone it bare as `sourcechk.git` in the same Forge. Set `AREA=sourcechk` to register it as a Desk area in the disposable store so a push can produce a Forge pull request. Use the [example set](../../scripts/dev/worker-goals/set.json) with the actual reviewer model. For the [Python feature](../../scripts/dev/worker-goals/bundler.json), use `AREA=bundler` and a `bundler.git` containing `bundle_cua.py` and `tests/test_bundle_cua.py` from `helper/macos/tools/`. Put the selected fixture in a private set folder as `set.json`.
+
+Give the agent a single sentence naming the repository by its absolute `file://` URL, base, checks and permission to push a task branch to the local Forge. Request one test proof and a matching `command` check. Check that the worker can use the test runtime. A successful baseline outside the worker does not establish this. Repeat with only the instruction to name `follow-playbook/playbooks/feature.md` in the brief changed. For the report, supply two readable document URLs and require the research kit, report, captures and source index. Check the actual task brief, `tools.jsonl`, `activity` and `memos.jsonl` against the [adapter](../../library/kits/code/adapter.md). Match `task` and `read` calls by run, call ID and path. Mark a step without a matching call or permitted skip as missing. A requested route is not evidence it ran.
+
+Retain the run IDs, goal states, model calls and Git bundles. Use the stored result and proof order when preparing `run.json` below. Compare the worker's tests against the untouched base and the pushed head. Supply the diff or report alone as the review result. Run the same tasks with a reference tool, keeping the same inputs and criteria. Grade all variants together with the [built-in reviewer prompt](../../crates/lina-core/src/grade.rs) before revealing their mapping. A zero script exit records a finished goal and worker outcome only. Keep missing artifacts and failed checks in the table even when no result can be reviewed.
+
 ## The set
 
 `<set folder>/set.json` names the reviewer's model and the goals.
@@ -51,7 +65,7 @@ Every check reads the run's files and record, never what a model says of them. `
 | the new tests pass with the change | `test` passes on the head |
 | the repository's own checks pass | each of `checks` passes on the head; every one runs, and one that also fails on the base is a fault |
 | each source opens | each web address of a `source` proof answers with success, and each file it names reads |
-| each quoted value is in a source the run read | each value the `quotes_in` report quotes in straight or curly double quotes is in the text of one of the run's sources, web or file, with tags dropped and white space folded; a report that quotes nothing fails |
+| each quoted value is in a source the run read | each value the `quotes_in` report quotes in straight or curly double quotes is in the text of one of the run's sources, web or file, with tags dropped and white space folded. With no usable source proof this check is `missing`, even if only the report file was requested. A report checked against sources that quotes nothing fails. |
 | the picture is a picture | the file of a `picture` proof is a whole PNG (every chunk with its checksum, a header with a width and a height, image data that starts as a zlib stream, and the end chunk as its last bytes) or a whole JPEG (a frame with a width and a height, a quantization table, a scan with coded data, and the end marker as its last bytes) |
 | the value read is on the saved page | RESULT.md's `value:` line, not empty once tags are dropped, is on the page of the `value_in` proof |
 | each part moved only as routing allows | for each part: the gateway's model is the recorded one; the first attempt is on the assigned model; a refusal is never tried again; a substitute follows only an unavailable model; the lead takes over once, after a failed check or after low confidence that the attempt before said; with no judge model row the lead routes every part |
