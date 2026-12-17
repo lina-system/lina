@@ -1,5 +1,6 @@
 ---
 sources: [principle-fix-root-causes, principle-attack-the-premise, why, follow-playbook]
+goal: [3, 4, 5, 6]
 ---
 # Method: find-cause
 

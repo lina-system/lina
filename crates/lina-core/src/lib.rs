@@ -18,6 +18,7 @@ pub mod model;
 pub mod nodes;
 pub mod outgoing;
 pub mod permissions;
+mod playbook;
 mod process;
 mod prompt;
 pub mod push;

@@ -1,5 +1,6 @@
 ---
 sources: [sharpen, aim, readback, scopechk]
+goal: [3, 4, 5]
 ---
 # Method: sharpen
 

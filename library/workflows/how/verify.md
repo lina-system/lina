@@ -1,5 +1,6 @@
 ---
 sources: [principle-prove-it-works, principle-explain-the-number, demock, mandela]
+goal: [1, 2, 3, 4, 5, 6]
 ---
 # Method: verify
 
