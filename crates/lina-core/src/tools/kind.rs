@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err};
-use crate::talk::kinds::{self, Pair, Table};
+use crate::playbook::{self, Pair, Table};
+use crate::talk::kinds;
 
 /// Two parts of at most 1,500 characters each, their keys, and the JSON escapes of their line breaks.
 const BUDGET: usize = 4_000;
@@ -34,11 +35,9 @@ fn description(table: &Table) -> String {
         .join("\n")
 }
 
-/// The pair a call of `kind` or `goal_open` names. The schema offers only the table's keys; a key it let through that
-/// the table lacks is refused by name.
-pub(super) fn pair(args: &Value) -> Result<Pair, Value> {
-    let how = arg_str(args, "how");
-    let what = args["what"].as_str();
+/// The pair a call of `kind`, `goal_open` or `plan` names. The schema offers only the table's keys; a key it let through
+/// that the table lacks is refused by name.
+pub(super) fn pair(how: &str, what: Option<&str>) -> Result<Pair, Value> {
     Pair::of(how, what).ok_or_else(|| {
         let key = if Pair::of(how, None).is_some() {
             what.unwrap_or_default()
@@ -52,7 +51,7 @@ pub(super) fn pair(args: &Value) -> Result<Pair, Value> {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let table = kinds::table();
+    let table = playbook::table();
     let how: Vec<&str> = table.how.iter().map(|how| how.key.as_str()).collect();
     let what: Vec<&str> = table.what.iter().map(|what| what.key.as_str()).collect();
     tools.add(
@@ -66,10 +65,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         }, "how"),
         Step::Other,
         Some(BUDGET),
-        |args| pair(args).map_or_else(|_| String::new(), |pair| pair.how.key.clone()),
+        |args| pair(arg_str(args, "how"), args["what"].as_str()).map_or_else(|_| String::new(), |pair| pair.how.key.clone()),
         Ctx::new(needs),
         |ctx, args, _| async move {
-            let pair = pair(&args)?;
+            let pair = pair(arg_str(&args, "how"), args["what"].as_str())?;
             let reading = args["reading"].as_str().map(str::trim).filter(|r| !r.is_empty());
             let corrects = args["corrects"].as_bool() == Some(true);
             Ok(ctx.tx(async |tx| {

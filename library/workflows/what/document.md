@@ -1,5 +1,6 @@
 ---
 sources: [technical-writing, unslop, re0, shower, factchk, ssotize]
+goal: [1, 2, 3, 4, 5]
 ---
 # Target: document
 

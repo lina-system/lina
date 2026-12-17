@@ -123,3 +123,12 @@ describe("work-only mode", () => {
     await openRow(await waitFor(() => view.getAllByTestId("finished-row")[0]));
   });
 });
+
+describe("the work-only bell", () => {
+  test("its notice rows stay text: the build has no chats to open them in", async () => {
+    const { view } = await openWork("#/todos");
+    fireEvent.click(view.getByTestId("bell"));
+    await waitFor(() => expect(view.getAllByTestId("notice").length).toBeGreaterThan(0));
+    expect(view.container.querySelector("[data-testid=notices] a")).toBeNull();
+  });
+});

@@ -276,6 +276,10 @@ async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal(
             "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
         ),
         (
+            "outcome_ko_no_matter_what",
+            "무슨 일이 있어도 실행되게 고쳐 줄 수 있어요?",
+        ),
+        (
             "outcome_ko_quoted_title",
             "제목을 \"어떻게 시작할까\"로 바꿔 주실 수 있어요?",
         ),
@@ -287,12 +291,13 @@ async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal(
     for (name, words) in said {
         let (_db, s, _m, core, goal) = closed(name).await;
         let before = goal_count(&s).await;
-        for _ in 0..2 {
-            correct(&core, goal, FIRST, words).await;
-            settle(&s, goal).await;
-        }
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
         let after = followed_by(&core, goal).await;
         assert_eq!(after.len(), 1, "{words}: {after:?}");
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
+        assert_eq!(followed_by(&core, goal).await, after, "{words}");
         let next = next_goal(&core, &after[0]).await;
         assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
         assert!(

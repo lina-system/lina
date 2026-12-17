@@ -46,7 +46,11 @@ A goal session does a short look-up itself with a `task` call, which starts a su
 
 ## Task handoff and proof
 
-**Proposed planning and resumption checks.** On each wake, the goal session compares the target, method, and completion criteria with the latest goal state. Under the [proposed playbook extension](talk.md#two-axis-request-routing-and-kind-labels), it reads only the planning and verification criteria that still apply. The worker chooses how to execute within its kit. The core checks mechanical conditions, and the responsible agent compares the final version with the promised result, even when every task passed.
+**Planning and verification criteria** (lina#1573). `goal_open` stores the request's method and target as `goals.goals.how` and `what`. Every digest of the goal session, to plan, to verify or to resume, lists the criteria of that pair alone, read from the same [playbook parts](kinds.md#goals) a conversation turn uses. With no target it lists the method's alone. The fixed prompt and the worker's brief hold none of them. A goal opened without a method, such as a part handed to another agent, lists none.
+
+When the person corrects the method or target, the session calls `plan` with `playbook`: the pair they meant, and in `keep` the tasks whose result holds under it too. Every other planned or done task is marked `goals.tasks.recheck`, also one whose run is still on its way. `plan` answers their numbers and the corrected criteria, `verify` refuses to accept their runs, and `goal_set` refuses `done` until a task that `replaces` each one delivers. A later `keep` clears the mark.
+
+The worker chooses how to execute within its kit. The core checks mechanical conditions, and the responsible agent compares the final version with the promised result, even when every task passed.
 
 Before a change or delivery, recheck the target, revision, supporting facts, current permissions, and any matching approval. After a [correction or transfer](ontology.md#carry-a-correction-into-work), rebuild affected checks from evidence the current agent may read. Preserve independent work and existing holds. Keep an uncertain external result open until the service confirms what happened.
 
