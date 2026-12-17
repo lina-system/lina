@@ -77,13 +77,13 @@ macro_rules! notice_obj {
 const NOTICES_LIST: &str = concat!(
     "SELECT ",
     notice_obj!(),
-    " FROM talk.notices ORDER BY at DESC, notice_id DESC LIMIT $1"
+    " FROM talk.notices WHERE kind <> 'list' ORDER BY at DESC, notice_id DESC LIMIT $1"
 );
 /// Keyset pagination by `(at, notice_id)` so notices sharing `at` are neither skipped nor repeated.
 const NOTICES_BEFORE: &str = concat!(
     "SELECT ",
     notice_obj!(),
-    " FROM talk.notices WHERE (at, notice_id) < (SELECT at, notice_id FROM talk.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
+    " FROM talk.notices WHERE kind <> 'list' AND (at, notice_id) < (SELECT at, notice_id FROM talk.notices WHERE notice_id = $1) ORDER BY at DESC, notice_id DESC LIMIT $2"
 );
 const NOTICES_UNREAD: &str = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
 const NOTICE_HAS: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
