@@ -400,6 +400,58 @@ async fn reverting_a_published_removal_restores_a_fact_an_agent_ended() {
 }
 
 #[tokio::test]
+async fn two_syncs_at_once_index_a_new_page_once_and_end_on_the_latest_commit() {
+    let db = db_init("brain_two_syncs", &["a"]);
+    let c = owner(&db).await;
+    let holder = owner(&db).await;
+    let (one, two) = (store(&db, 1).await, store(&db, 1).await);
+    let forge = repository(&tmp_dir("brain-two-syncs"));
+    let save = async |body: &str| {
+        let file = ("plan.md".to_owned(), body.as_bytes().to_vec());
+        let author = Author {
+            name: "Owner".into(),
+            email: "owner@example.invalid".into(),
+        };
+        forge
+            .commit(BRAIN, Change::Write(&[file]), &author, "Plan")
+            .await
+            .unwrap()
+    };
+    save("---\ntitle: First\n---\n").await;
+
+    // The first sync to write stops at the mark with its page inserted; the other one then waits for the first.
+    batch!(
+        holder,
+        "BEGIN; INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('index', '*', 'held')"
+    );
+    let release = async {
+        crate::turn_extraction::wait_for(
+            &c,
+            "SELECT count(*) = 2 FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .await;
+        let latest = save("---\ntitle: Second\n---\n").await;
+        batch!(holder, "ROLLBACK");
+        latest
+    };
+    let (first, second, latest) = tokio::join!(
+        pages::sync(&one, &forge),
+        pages::sync(&two, &forge),
+        release
+    );
+    first.unwrap();
+    second.unwrap();
+    let indexed: Vec<(String, String)> = rows!(
+        c,
+        "SELECT p.title, m.mark FROM memory.pages p, memory.refine_marks m
+         WHERE p.slug = 'plan' AND m.refiner = 'index' AND m.subject = '*'"
+        => |r| (r.get(0), r.get(1))
+    );
+    assert_eq!(indexed, [("Second".to_owned(), latest)]);
+}
+
+#[tokio::test]
 async fn an_owner_file_that_beats_the_first_publication_is_indexed_as_the_owners() {
     use lina_core::forge::ForgeError;
     use lina_core::memory::pages::IndexError;

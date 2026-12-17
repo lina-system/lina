@@ -21,6 +21,7 @@ macro_rules! area_records {
 pub(crate) use area_records;
 
 const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'";
+const LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended('memory.index', 0))";
 const LIST_PENDING_PURGES: &str = "SELECT purge_id, kind, page_id, page_path, include_history, line_digest FROM memory.list_pending_repo_purges()";
 const COMPLETE_PENDING_PURGE: &str = "SELECT memory.complete_repo_purge($1)";
 
@@ -148,17 +149,42 @@ async fn index(store: &Store, forge: &Git, head: &str) -> Result<(), IndexError>
     if mark.as_deref() == Some(head) {
         return Ok(());
     }
-    let mut files = forge.files(BRAIN, head, ".md").await?;
     store
         .shared(async |tx| {
+            // The core's tick and a forget index at the same time. The head is read again under the lock, so a
+            // writer that waited neither inserts the other's pages twice nor puts an older commit over a newer one.
+            tx.execute(LOCK, &[]).await?;
+            let mark = tx.query_opt(MARK, &[]).await?.map(|r| r.get(0));
+            let (head, mut files) = match unindexed(forge, mark).await {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => return Ok(Ok(())),
+                Err(error) => return Ok(Err(error)),
+            };
             let versions = history::split(tx, &mut files).await?;
             let pages = page::pages(files);
             tx.execute("SELECT memory.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
-            history::apply(tx, versions).await
+            history::apply(tx, versions).await?;
+            Ok(Ok(()))
         })
-        .await?;
+        .await??;
     Ok(())
+}
+
+/// The Brain's current commit and its pages, or `None` when the index already holds that commit.
+async fn unindexed(
+    forge: &Git,
+    mark: Option<String>,
+) -> Result<Option<(String, Vec<(String, Vec<u8>)>)>, ForgeError> {
+    let Some(head) = forge
+        .head(BRAIN)
+        .await?
+        .filter(|h| mark.as_ref() != Some(h))
+    else {
+        return Ok(None);
+    };
+    let files = forge.files(BRAIN, &head, ".md").await?;
+    Ok(Some((head, files)))
 }
 
 /// Removes a forgotten page from the Brain repository (and rewrites reachable history when `include_history`
