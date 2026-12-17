@@ -146,3 +146,22 @@ async fn only_the_owner_s_own_words_from_an_owner_device_write() {
     from(&core, OWNER_ADDRESS, typed("1 done")).await;
     assert_eq!(todos(&db).await, ["Call the plumber: done"]);
 }
+
+#[tokio::test]
+async fn a_numbered_reply_leaves_a_question_that_went_ahead_as_it_is() {
+    let db = alpha_db("numbered_defaulted");
+    let options = ["Monday".to_owned(), "Friday".to_owned()];
+    let id = open_todo(&db, "alpha", "Which day?", None, &options).await;
+    let (m, core) = gated(
+        "numbered_defaulted",
+        &db,
+        rs! { says("Open:\n1. Which day?"), says("list Open: nothing changed.") },
+    );
+    from(&core, OWNER_ADDRESS, typed("What is open?")).await;
+    let ahead = "UPDATE goals.todos SET recommend = 'Monday', answer = 'Monday', state = 'done', ended_by = 'core'
+        WHERE todo_id = $1";
+    assert_eq!(db_exec(&db, ahead, &[&id]).await, 1);
+    from(&core, OWNER_ADDRESS, typed("1 drop")).await;
+    assert_eq!(todos(&db).await, ["Which day?: done, Monday"]);
+    has!(&last_words(&m); "already ended, so nothing was changed");
+}

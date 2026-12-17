@@ -832,19 +832,19 @@ pub(crate) async fn todos_titled(
     .await
 }
 
-/// The person ends a to-do they may check off, with `words` as its answer. A question or a card is not one.
+/// The person ends an open to-do they may check off, with `words` as its answer. A question or a card is not one, nor is
+/// a question that went ahead, which [`todo_answer`] would open again to correct.
 pub(crate) async fn todo_check_off(
     tx: &Transaction<'_>,
     todo: TodoId,
     words: &str,
 ) -> Result<Answered, StoreError> {
     lock(tx).await?;
-    if query_opt_col::<String>(tx, ROW, &[&todo.0])
-        .await?
-        .as_deref()
-        == Some("open")
-        && !super::read::todo_endable(tx, todo).await?
-    {
+    let state = query_opt_col::<String>(tx, ROW, &[&todo.0]).await?;
+    if state.as_deref() != Some("open") {
+        return Ok(Answered::NotOpen);
+    }
+    if !super::read::todo_endable(tx, todo).await? {
         return Ok(Answered::NotEndable);
     }
     todo_answer(tx, todo, Answer::Text(words)).await

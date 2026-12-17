@@ -336,7 +336,7 @@ async fn kept(
     };
     Ok(match goals::todo_check_off(tx, todo, words).await? {
         Answered::Ended(_) => said,
-        Answered::NotOpen | Answered::Unknown => "already ended, so nothing was changed",
+        Answered::NotOpen => "already ended, so nothing was changed",
         _ => "it ends only on its own card, so nothing was changed",
     })
 }
