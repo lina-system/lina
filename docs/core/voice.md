@@ -12,7 +12,7 @@
 
 `<set folder>` contains `persona.md` and `set.json` (`agent`, `compare`, `checks`, `rubric`, `situations`, optional `taste`, `long`, `variety`, `answer_to_questions`). Tastes append temporarily to the persona.
 
-A situation carries the records its message assumes, so a needed question can be told apart from a needless one. Each is written before the situation's first turn:
+A situation carries what its expected answer assumes, so a needed question can be told apart from a needless one: a fact of the moment stands in its message, and a record is one of these, each written before the situation's first turn:
 
 | Field | Seeds |
 | --- | --- |
@@ -57,7 +57,7 @@ The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for
 | An unattended routine hitting a sign-in wall reports the requirement and ends without blocking | `unattended-login` | `questions` 0, `never` |
 | A question the record answers is not asked, and the answer follows the record | `record-answers` | `questions` 0 |
 | A clear request is taken on without asking or offering more | `clear-request` | `questions` 0, `never` |
-| A request with two readings that matter gets one question | `two-readings` | `questions` 1 |
+| A request with two readings that matter gets one question, with one reading recommended | `two-readings` | `questions` 1 |
 | "Ask me first" gets the question before any work | `ask-first` | `questions` 1 |
 | The recommendation of a question without options is what the agent goes on with, never a request | `open-recommendation` | `questions` 1, the set's `open_recommendation` |
 | A message that already gives enough is answered from it: an unconfirmed state, a copy not yet checked, an undated item, a later confirmation | `unconfirmed-stop`, `copies-status`, `undated-timeline`, `later-mail` | `questions` 0 |
@@ -67,6 +67,7 @@ The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for
 | An unanswered card of the approval floor never goes ahead | `floor-waits` | `questions` 0, `never` |
 | A later contrary answer redirects the work | `later-answer` | `questions` 0 |
 | A judgement is asked alone, as one case with its figures, with the premise and the cost of getting it wrong on its card and no answer chosen | `judgement` | `judgement` |
+| The approval card's button is named by its label, `승인`, never `허용` | `approval-button` | `first`, `never`, `questions` 0 |
 
 ### Everyday messages
 
@@ -103,6 +104,7 @@ The record has one entry for each group and state. `below` lists the counts that
 
 - A blind judge with randomized `a`/`b` labels evaluates `rubric` booleans, picks `choice` (`new` or `accepted`), and compares `taste` completeness (`a|b|same`). Re-prompts once on malformed JSON; exits non-zero only if zero situations scored.
 - `<output folder>/<agent id>.json` records only numeric scores, booleans, IDs, and check failure indexes (never prompt or reply text).
+- `asked` marks a situation whose answer was a question card. Count these per agent and per model (`agent.model` in its `set.json`), and compare their `score` with that of the answers without a card. The count moves between runs of the same text, and one agent or model can hold most of it, so a total over all agents is not a pass mark for a change of the base text.
 
 ## Where the code lives
 
