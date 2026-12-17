@@ -11,6 +11,7 @@
   min-height: var(--touch-min);
   padding-inline: calc(var(--gap) / 2);
   font: inherit;
+  font-size: var(--text-field);
   text-overflow: ellipsis;
   background: var(--bg);
   color: var(--label);

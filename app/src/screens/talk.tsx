@@ -372,7 +372,12 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
             <li key={part.key} data-thread-key={part.lines[0].id ?? part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
               {!part.mine && <AgentMark id={part.agent ?? agent} />}
               <div class="talk-lines">
-                {!part.mine && <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>}
+                {!part.mine && (
+                  <div class="talk-by">
+                    <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>
+                    {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
+                  </div>
+                )}
                 {part.lines.map((line) => line.mine ? (
                   <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-search-hit={message && line.id === message.id ? "" : undefined} data-state={line.state === "sending" || line.state === "stopped" || line.state === "unsent" ? line.state : undefined} role={line.state === "unsent" ? "group" : undefined} aria-label={line.state === "unsent" ? W.talkUnsentTurn : undefined}>
                     {line.text ? <div class="talk-bubble">{line.text}</div> : null}
@@ -387,7 +392,6 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                     <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
                   </div>
                 ))}
-                {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
                 {after && part.lines.some((line) => line.key === after.key) ? after.line : null}
               </div>
             </li>
@@ -511,14 +515,14 @@ export function useTurnWord(agent: string): string | null {
   return boxGoing(box) ? doingWord(box.turns) : null;
 }
 
-interface HistoryFlight { readonly streaming: boolean; readonly queued: boolean; }
+interface HistoryFlight { readonly streaming: boolean; readonly opening?: string; readonly queued: boolean; }
 const NO_FLIGHT: HistoryFlight = { streaming: false, queued: false };
 // A message nobody answered holds no turn of this page: what the core runs for it shows from the history.
 const outboxOwns = (turns: readonly { state: string; bubbles: readonly unknown[] }[]) => turns.some((t) => (t.state !== "done" && t.state !== "unsent") || t.bubbles.length > 0);
 function historyFlight(history: AgentTalkHistory): HistoryFlight {
-  let streaming = false, queued = false;
-  for (const m of history.messages) if (m.role === "user") { if (m.state === "running") streaming = true; else if (m.state === "queued") queued = true; }
-  return { streaming, queued };
+  // Later user messages in this turn are steers and share its running state.
+  const first = history.messages.find((m) => m.role === "user" && m.state === "running");
+  return { streaming: !!first, opening: first?.id, queued: history.messages.some((m) => m.role === "user" && m.state === "queued") };
 }
 
 export function keptLines(history: AgentTalkHistory): ThreadLine[] {
@@ -1001,7 +1005,10 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const pacing = useRef<{ agent: string; atOpen: ReadonlySet<string>; paced: Paced; queue: readonly Arrival[] } | null>(null), heldByPace = useRef(false);
   const talkChanges = store.talkWindowChanges(agent), readAt = useRef(talkChanges), readSeq = useRef(0), readApplied = useRef(0), opened = useRef(0);
   const name = agentName(model, agent) || "", posting = box.turns.some((t) => t.state === "sending"), owns = outboxOwns(box.turns);
-  const streaming = box.turns.some((t) => t.state === "streaming") || (!owns && flight.streaming), queued = box.turns.some((t) => t.state === "queued") || (!owns && flight.queued);
+  const live = box.turns.find((t) => t.state === "streaming");
+  const streaming = !!live || (!owns && flight.streaming), queued = box.turns.some((t) => t.state === "queued") || (!owns && flight.queued);
+  const opener = live && (box.turns.find((t) => liveOwner.get(t) === live) ?? live);
+  const stopId = opener ? opener.id ?? (opener.request?.id && sentMessageId(agent, opener.request.id)) : !owns ? flight.opening : undefined;
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
   const stillPacing = (turn: Sent) => sentLines(turn).some((l) => l.pace !== undefined && (l.text || l.ref) && !pacing.current?.paced.shown.has(l.pace.key));
   const showComplete = () => { if (pacing.current) pacing.current = { ...pacing.current, paced: flush(pacing.current.queue, pacing.current.paced, Date.now()) }; };
@@ -1150,7 +1157,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     showComplete(); setError(null); turn.state = "sending"; redraw((c) => c + 1);
     void deliver(store, agent, box, turn, turn.request);
   };
-  const stop = () => { showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent); };
+  const stop = () => { if (!stopId) return; showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent, stopId); };
 
   const quote: QuoteControl = {
     chosen: quoted, name, hasPrior: !!prior && (!!priorTarget || !!prior.text || !!prior.quote || hasAttached(prior.attached)),

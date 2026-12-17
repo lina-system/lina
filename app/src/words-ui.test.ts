@@ -113,20 +113,20 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
     };
     const hueGap = (a: Rgba, b: Rgba) => { const g = Math.abs(hue(a) - hue(b)); return Math.min(g, 360 - g); };
     const dist = (a: Rgba, b: Rgba) => { const [la, lb] = [lab(a), lab(b)]; return Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]); };
-    const WHITE: Rgba = [255, 255, 255, 1];
 
     for (const [block, page] of [[light, "#ffffff"], [dark, "#000000"]] as const) {
       for (const s of ["bg", "bg-2", "sidebar", "bar"]) expect(cr(parseCol(token(block, "label-2")), over(parseCol(token(block, s)), parseCol(page)))).toBeGreaterThanOrEqual(4.5);
       expect(cr(parseCol(token(block, "label-2")), over(parseCol(token(block, "fill")), over(parseCol(token(block, "sidebar")), parseCol(token(block, "bg")))))).toBeGreaterThanOrEqual(4.5);
-      expect(cr(WHITE, parseCol(scheme(block, "red-fill")))).toBeGreaterThanOrEqual(4.5);
+      const onFill = parseCol(scheme(block, "on-fill"));
+      expect(cr(onFill, parseCol(scheme(block, "red-fill")))).toBeGreaterThanOrEqual(4.5);
       expect(hueGap(parseCol(scheme(block, "red-fill")), parseCol(scheme(block, "red")))).toBeLessThanOrEqual(5);
       const accentFill = parseCol(scheme(block, "accent-fill"));
-      expect(cr(WHITE, accentFill)).toBeGreaterThanOrEqual(4.5);
+      expect(cr(parseCol(scheme(block, "on-accent")), accentFill)).toBeGreaterThanOrEqual(4.5);
       expect(hueGap(accentFill, parseCol(scheme(block, "accent")))).toBeLessThanOrEqual(5);
       const states = [scheme(block, "accent"), scheme(block, "red"), scheme(block, "orange"), "#34c759"].map(parseCol);
       for (let i = 0; i < 6; i++) {
         const col = parseCol(scheme(block, `agent-${i}`));
-        expect(cr(WHITE, col)).toBeGreaterThanOrEqual(4.5);
+        expect(cr(onFill, col)).toBeGreaterThanOrEqual(4.5);
         for (const st of states) { expect(dist(col, st)).toBeGreaterThanOrEqual(30); expect(hueGap(col, st)).toBeGreaterThanOrEqual(30); }
       }
     }

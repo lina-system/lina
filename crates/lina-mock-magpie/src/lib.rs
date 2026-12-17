@@ -25,6 +25,7 @@ pub enum Reply {
     /// [`Reply::Hold`] whose every chunk names `model`.
     HoldNamed(String, Vec<String>),
     Gated(Vec<String>, Receiver<()>),
+    BetweenDeltas(String, Receiver<()>, String),
     Slow(Vec<String>, Duration),
     Calls(Vec<(String, String, Value)>),
     Asked(Vec<(String, String, Value)>, Value),
@@ -417,6 +418,14 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         }
         Reply::Gone => return Ok(None),
         Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
+        Reply::BetweenDeltas(first, gate, last) => {
+            socket.write_all(SSE_HDR)?;
+            let parts = sse_events(&text(&[first, last], None), true);
+            send_parts(&mut socket, &parts[..1])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &parts[1..])?;
+            return Ok(None);
+        }
         Reply::Slow(chunks, pause) => {
             return send_streamed(&mut socket, &chunks, Some(pause), None);
         }
