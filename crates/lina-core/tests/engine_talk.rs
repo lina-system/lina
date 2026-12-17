@@ -66,6 +66,8 @@ mod failure;
 mod figure_carry;
 #[path = "talk/figures.rs"]
 mod figures;
+#[path = "talk/forget.rs"]
+mod forget;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/input.rs"]

@@ -4,6 +4,7 @@ pub(crate) mod admission;
 pub mod briefing;
 pub(crate) mod channel_notice;
 pub(crate) mod corrections;
+pub mod forget;
 pub mod keep;
 pub mod learn;
 pub(crate) mod mail_period;
@@ -16,6 +17,13 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+#[cfg(feature = "test-tools")]
+pub use refine::{
+    Refiner,
+    consolidate::Consolidate,
+    extract::{Extract, Outcome as ExtractionOutcome},
+    summary::Summary,
+};
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;

@@ -66,7 +66,7 @@ pub(super) async fn compact(
     }
     cover(services, turn, window).await?;
     turn.scoped(&services.store, async |tx| {
-        let Some((system, rules, image)) = place(tx, turn).await? else {
+        let Some((system, rules, image)) = place(tx, turn, false).await? else {
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
@@ -111,10 +111,9 @@ pub(super) async fn place_running(
 ) -> Result<Option<Placed>, StoreError> {
     let session = turn.session();
     turn.scoped(&services.store, async |tx| {
-        let stored = lines::read(tx, &session).await?;
+        // A withdrawal can remove earlier journal rows without renumbering this turn.
+        let stored = lines::read_from(tx, &session, base).await?;
         let Ok(entries) = stored
-            .get(base..)
-            .unwrap_or_default()
             .iter()
             .map(|l| serde_json::from_str::<Value>(l))
             .collect::<Result<Vec<_>, _>>()
@@ -127,9 +126,9 @@ pub(super) async fn place_running(
         else {
             return Ok(None);
         };
-        let own = &stored[base + said..];
+        let own = &stored[said..];
         let mut first = entries.into_iter().nth(said).expect("position is within");
-        let Some((prompt, rules, image)) = place(tx, turn).await? else {
+        let Some((prompt, rules, image)) = place(tx, turn, true).await? else {
             return Ok(None);
         };
         let mut placed = image.lines;
@@ -196,6 +195,7 @@ fn changes(after: Option<i64>, stale: bool, cut: Option<i64>) -> bool {
 async fn place(
     tx: &Transaction<'_>,
     turn: &Turn,
+    running: bool,
 ) -> Result<Option<(String, Vec<RuleReceipt>, Image)>, StoreError> {
     let row = tx
         .query_one(&format!("{CONVERSATION} FOR UPDATE OF c"), &[&turn.id])
@@ -225,6 +225,15 @@ async fn place(
     )
     .await?;
     let image = before::image(tx, turn.conversation, Some(seq)).await?;
+    // The running turn still appends its own journal. Require a full rebuild on
+    // the next turn, even if a restart restores a pre-withdrawal journal.
+    if running && stale {
+        tx.execute(
+            "UPDATE talk.conversations SET stale = true WHERE conversation_id = $1",
+            &[&turn.conversation],
+        )
+        .await?;
+    }
     Ok(Some((system, rules, image)))
 }
 

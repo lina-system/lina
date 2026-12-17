@@ -40,8 +40,11 @@ const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text
 macro_rules! line {
     ($add:literal, $source:literal) => {
         concat!(
-            "WITH page AS (SELECT memory.page_for('person', $1, '{}', false, false) AS slug) SELECT page.slug, ",
-            $add, "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ", $source, ", subject_key => $5) FROM page"
+            "SELECT page.slug, ",
+            $add,
+            "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ",
+            $source,
+            ", subject_key => $5) FROM memory.extraction_page('person', $1, $6, $4) AS page(slug)"
         )
     };
 }
@@ -67,6 +70,7 @@ enum Source {
         cited: Vec<i64>,
         kept: Vec<String>,
         prior: Option<i64>,
+        masked: Option<String>,
     },
 }
 
@@ -222,6 +226,7 @@ async fn candidate(
                     cited: row.get(5),
                     kept: row.get(6),
                     prior: row.get(7),
+                    masked: row.get(8),
                 },
                 row,
             )
@@ -272,12 +277,19 @@ impl Refiner for Extract {
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
+        let text = match &batch.source {
+            Source::Original {
+                masked: Some(masked),
+                ..
+            } => masked,
+            _ => &batch.text,
+        };
         let cut;
         let text = if batch.shortened {
-            cut = batch.text.chars().take(MAX_TEXT).collect::<String>();
+            cut = text.chars().take(MAX_TEXT).collect::<String>();
             cut.as_str()
         } else {
-            &batch.text
+            text.as_str()
         };
         let mut items = vec![Quoted {
             source: &batch.reference,
@@ -345,6 +357,35 @@ impl Refiner for Extract {
         outcome: Outcome,
     ) -> Result<(), StoreError> {
         let key = batch.source.key();
+        // Withdrawal locks the carrying message or source before cancelling its job.
+        // Take those locks in the same order, then recheck the claim after any wait.
+        let live = match &batch.source {
+            Source::Original { .. } => tx
+                .query_opt(
+                    "SELECT FROM memory.sources WHERE source_id = $1 AND body = $2
+                        AND memory.source_is_live($1) FOR SHARE",
+                    &[&batch.id, &batch.text],
+                )
+                .await?
+                .is_some(),
+            Source::Kept | Source::Channel => {
+                tx.execute(
+                    "SELECT memory.lock_extraction_message($1, $2, $3)",
+                    &[&key, &batch.id, &batch.claim],
+                )
+                .await?;
+                let sql = if matches!(batch.source, Source::Kept) {
+                    NEXT
+                } else {
+                    CHANNEL_NEXT
+                };
+                tx.query_opt(sql, &[&batch.model.timezone])
+                    .await?
+                    .is_some_and(|row| {
+                        row.get::<_, i64>(0) == batch.id && row.get::<_, String>(2) == batch.text
+                    })
+            }
+        };
         if tx
             .query_opt(HOLD, &[&key, &batch.id, &batch.claim])
             .await?
@@ -352,13 +393,6 @@ impl Refiner for Extract {
         {
             return Ok(());
         }
-        let live = match &batch.source {
-            Source::Original { .. } => tx.query_opt("SELECT FROM memory.sources WHERE source_id = $1 AND body = $2 AND memory.source_is_live($1)", &[&batch.id, &batch.text]).await?.is_some(),
-            Source::Kept | Source::Channel => {
-                let sql = if matches!(batch.source, Source::Kept) { NEXT } else { CHANNEL_NEXT };
-                tx.query_opt(sql, &[&batch.model.timezone]).await?.is_some_and(|row| row.get::<_, i64>(0) == batch.id && row.get::<_, String>(2) == batch.text)
-            }
-        };
         if !live {
             if matches!(batch.source, Source::Original { .. }) {
                 tx.execute(DONE, &[&key, &batch.id, &"withdrawn"]).await?;
@@ -406,7 +440,7 @@ impl Refiner for Extract {
                     Source::Original { .. } => unreachable!(),
                 };
                 let row = tx
-                    .query_one(
+                    .query_opt(
                         sql,
                         &[
                             &item.who,
@@ -414,17 +448,20 @@ impl Refiner for Extract {
                             &item.what,
                             &batch.id,
                             &item.subject_key,
+                            &key,
                         ],
                     )
                     .await?;
-                if let Some(slug) = row.get::<_, Option<String>>(0) {
+                if let Some(row) = row
+                    && let Some(slug) = row.get::<_, Option<String>>(0)
+                {
                     let summary = format!("{} ({}): {}", item.who, item.when, item.what);
                     match batch.source {
                         Source::Kept => {
                             learn::record_kept_page_change(
                                 tx,
                                 batch.id,
-                                Some(&slug),
+                                row.get(1),
                                 &slug,
                                 &summary,
                             )
@@ -435,7 +472,7 @@ impl Refiner for Extract {
                                 tx,
                                 batch.id,
                                 &batch.reference,
-                                Some(&slug),
+                                row.get(1),
                                 &slug,
                                 &summary,
                             )

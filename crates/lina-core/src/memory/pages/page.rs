@@ -240,6 +240,38 @@ fn counts(items: &[String]) -> HashMap<&str, usize> {
     map
 }
 
+pub(super) fn line_digest(text: &str) -> String {
+    hex(nfc(text).trim().as_bytes())
+}
+
+/// Removes every complete timeline entry whose normalized parsed text matches `target_digest`,
+/// using the same frontmatter, timeline heading, and multiline bullet boundaries as `parse`.
+pub(super) fn remove_timeline_entry(body: &str, target_digest: &str) -> String {
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let (_, body_start) = frontmatter(&lines);
+    let Some((_, after)) = timeline(&lines, body_start) else {
+        return body.to_owned();
+    };
+    let mut out = lines[..after].concat();
+    let mut raws: Vec<String> = Vec::new();
+    for line in &lines[after..] {
+        if BULLET.is_match(line) {
+            raws.push(String::new());
+        }
+        if let Some(raw) = raws.last_mut() {
+            raw.push_str(line);
+        } else {
+            out.push_str(line);
+        }
+    }
+    for raw in raws {
+        if line_digest(&entry(&raw).text) != target_digest {
+            out.push_str(&raw);
+        }
+    }
+    out
+}
+
 fn nfc(text: &str) -> String {
     text.nfc().collect()
 }

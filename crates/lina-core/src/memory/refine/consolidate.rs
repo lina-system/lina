@@ -8,8 +8,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 const MOST: usize = 6_000;
 const LINES: i64 = 150;
 /// Unconfirmed external lines are excluded so they cannot be repeated into compiled truth.
-const SHOWN: &str =
-    "(l.grade <> 'external' OR l.confirmed) AND l.state IN ('current', 'contested')";
+const SHOWN: &str = "(l.grade <> 'external' OR l.confirmed) AND l.state IN ('current', 'contested') AND memory.line_readable(l.line_id)";
 const SET: &str = "SELECT memory.set_compiled($1, $2)";
 /// A person's shared page while a page file is marked as that person's: the file is the compiled part of the person's
 /// card, so the batch clears the shared page's compiled truth and writes none until the mark is gone.
@@ -63,48 +62,9 @@ impl Refiner for Consolidate {
                  AND NOT ({FILE_HELD})
              ORDER BY p.slug"
         );
-        let lines_sql = format!(
-            "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text, l.state
-             FROM (SELECT * FROM memory.lines AS l WHERE l.page_slug = $1 AND {SHOWN} ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
-             ORDER BY l.at, l.line_id"
-        );
         for page in tx.query(&pages_sql, &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
-            let rows = tx.query(&lines_sql, &[&slug, &LINES]).await?;
-            let contested_ids: Vec<i64> = rows
-                .iter()
-                .filter(|r| r.get::<_, &str>(4) == "contested")
-                .map(|r| r.get(0))
-                .collect();
-            let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
-            let shown: Vec<_> = rows
-                .iter()
-                .map(|r| {
-                    let id: i64 = r.get(0);
-                    let date: String = r.get(1);
-                    let grade: String = r.get(2);
-                    let text: String = r.get(3);
-                    let origin = if let Some((other, verdict)) = verdicts.get(&id) {
-                        let mut meta = format!("{grade} line, contested with line:{other}");
-                        match verdict.trusted_ref() {
-                            Some(trusted) => {
-                                meta.push_str(&format!(", trusts {trusted}: {}", verdict.reason));
-                            }
-                            None => {
-                                meta.push_str(&format!(
-                                    ", neither side preferred: {}",
-                                    verdict.reason
-                                ));
-                            }
-                        }
-                        meta
-                    } else {
-                        format!("{grade} line")
-                    };
-                    (format!("line:{id}"), date, origin, text)
-                })
-                .collect();
-            let input = format!("The page: {title}\n\n{}", refine::quoted_block(&shown));
+            let input = page_input(tx, &slug, &title).await?;
             match self
                 .night
                 .admit(tx, Self::NAME, &slug, SYSTEM, &input)
@@ -144,6 +104,27 @@ impl Refiner for Consolidate {
         text: Option<String>,
     ) -> Result<(), StoreError> {
         let Some(text) = text else { return Ok(()) };
+        if !tx
+            .query_one("SELECT memory.lock_compilation_page($1)", &[&batch.slug])
+            .await?
+            .get::<_, bool>(0)
+        {
+            return Ok(());
+        }
+        let Some(page) = tx
+            .query_opt(
+                &format!(
+                    "SELECT p.title FROM memory.pages p WHERE p.slug = $1 AND NOT ({FILE_HELD})"
+                ),
+                &[&batch.slug],
+            )
+            .await?
+        else {
+            return Ok(());
+        };
+        if page_input(tx, &batch.slug, page.get(0)).await? != batch.input {
+            return Ok(());
+        }
         tx.execute(SET, &[&batch.slug, &text]).await?;
         refine::set_mark(
             tx,
@@ -153,6 +134,50 @@ impl Refiner for Consolidate {
         )
         .await
     }
+}
+
+async fn page_input(tx: &Transaction<'_>, slug: &str, title: &str) -> Result<String, StoreError> {
+    let lines_sql = format!(
+        "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text, l.state
+         FROM (SELECT * FROM memory.lines AS l WHERE l.page_slug = $1 AND {SHOWN}
+               ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
+         ORDER BY l.at, l.line_id"
+    );
+    let rows = tx.query(&lines_sql, &[&slug, &LINES]).await?;
+    let contested_ids: Vec<i64> = rows
+        .iter()
+        .filter(|r| r.get::<_, &str>(4) == "contested")
+        .map(|r| r.get(0))
+        .collect();
+    let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            let id: i64 = r.get(0);
+            let date: String = r.get(1);
+            let grade: String = r.get(2);
+            let text: String = r.get(3);
+            let origin = if let Some((other, verdict)) = verdicts.get(&id) {
+                let mut meta = format!("{grade} line, contested with line:{other}");
+                match verdict.trusted_ref() {
+                    Some(trusted) => {
+                        meta.push_str(&format!(", trusts {trusted}: {}", verdict.reason));
+                    }
+                    None => {
+                        meta.push_str(&format!(", neither side preferred: {}", verdict.reason));
+                    }
+                }
+                meta
+            } else {
+                format!("{grade} line")
+            };
+            (format!("line:{id}"), date, origin, text)
+        })
+        .collect();
+    Ok(format!(
+        "The page: {title}\n\n{}",
+        refine::quoted_block(&shown)
+    ))
 }
 
 fn read(answer: &str) -> Option<String> {

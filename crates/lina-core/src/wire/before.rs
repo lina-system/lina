@@ -193,6 +193,7 @@ pub(crate) const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, message
         messages.message_id, messages.tool_name, turns.model, turns.seq
     FROM talk.messages JOIN talk.turns USING (turn_id)
     WHERE turns.conversation_id = $1
+        AND messages.forgotten_at IS NULL
         AND (messages.role = 'user' OR turns.state IN ('complete', 'interrupted') OR turns.turn_id = $2)
         AND turns.seq <= coalesce((SELECT own.seq FROM talk.turns AS own WHERE own.turn_id = $2), turns.seq)
         AND CASE WHEN $3::boolean THEN turns.turn_id = $2 ELSE turns.seq > $4 END
