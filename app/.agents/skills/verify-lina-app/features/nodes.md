@@ -10,16 +10,16 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 
 ## Intended behavior
 
-- The screen is `#/nodes`. It lists the work nodes, one row each: the node's name, and under it whether it is connected (`연결됨`) or not (`연결 끊김`), then each tool that fails, as the tool's name and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기`. The screen opens no to-do and no card for a failing tool.
+- The screen is `#/nodes`. It is a table of the work nodes, one row each: the node's name, its concurrency, whether it takes work (`켜짐`, `꺼짐`), and its state. The state says whether it is connected (`연결됨`) or not (`연결 끊김`), then names each tool that fails and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기` as its state and leaves the two middle cells empty. With no node the screen holds `노드 없음` and the add button. The screen opens no to-do and no card for a failing tool.
 - Only a checked `signed_in` reads `로그인됨`. An unchecked result reads `로그인 여부 미확인`. An active request with an ID offers `로그인 취소`. Without an ID the pending button stays disabled. Cancellation leaves the tool ready for a separate retry.
 - A node row opens `#/settings/device/<name>` in the right pane on desktop and a bottom sheet on phones. The node list stays in place. Back closes the detail.
 - One button, `노드 추가`, opens a sheet over the screen. The sheet asks for a name. `코드 받기` asks the core for a single-use code and the sheet then shows the command `lina-node join <this origin> <code>`, a copy button (`복사`) and how long the code is good for (`10분 동안 유효`). The node is listed at once as `참여 대기`.
 - When the machine runs the command, the core says so and the sheet turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
 - A refusal is shown in words under the name and the sheet stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 보기만 가능` (403, not the owner's device).
 - The sheet closes with `취소` or `닫기`, with Escape, and with a tap on the dimmed screen. Closing it leaves an invited node listed as `참여 대기`.
-- A waiting node's row also opens its page. A node's page holds its owner's changes: `노드 이름` and `맡은 에이전트`, each with `편집`, then `토큰 교체` and `노드 제거`. They are off on a device that may not change the settings.
+- A waiting node's row also opens its page. A node's page holds its owner's changes, one row each: `노드 이름` and `맡은 에이전트` with `편집`, `토큰` with `교체`, and `노드` with `제거`. They are off on a device that may not change the settings.
 - `노드 이름` `편집` opens a sheet with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
-- `토큰 교체` and `노드 제거` open a sheet that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the sheet into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
+- `교체` and `제거` open a sheet that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the sheet into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
 - A refused change is shown in words in the sheet and the page stays: `이 기기에서는 보기만 가능` (403), `찾을 수 없음` (404), `이미 있는 이름` (409), `이름이 올바르지 않음` and `없는 에이전트` (400).
 - The sidebar's footer shows Nodes next to Settings above the user (sidebar.md). The work-only install has no nodes screen.
 

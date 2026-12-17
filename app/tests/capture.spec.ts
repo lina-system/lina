@@ -6,7 +6,7 @@ async function openAgentPage(page: Page) {
   await page.getByTestId("talk-panel").click();
   const side = page.getByTestId("side-panel");
   await expect(side.getByRole("list", { name: "목표" }).getByRole("button")).toHaveCount(2);
-  await expect(side.getByRole("button", { name: /Inventory/ })).toBeVisible();
+  await expect(side.getByRole("button", { name: /^반복 작업/ })).toBeVisible();
   await settledAnimations(page);
 }
 
@@ -16,6 +16,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "agent-page", hash: "#/talk/ag-1", open: openAgentPage },
   { id: "monitor-history", hash: "#/talk/ag-1", open: async (page) => {
     await openAgentPage(page);
+    await page.getByTestId("side-panel").getByRole("button", { name: /^반복 작업/ }).click();
     await page.getByTestId("side-panel").getByRole("button", { name: /Inventory/ }).click();
     await expect(page.getByTestId("automation-detail")).toContainText("Inventory unavailable");
     await settledAnimations(page);
@@ -30,10 +31,13 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "task-question", hash: "#/items/k-102-ask" },
   { id: "task-detail", hash: "#/items/k-101" },
   { id: "settings", hash: "#/settings" },
+  { id: "settings-alerts", hash: "#/settings/alerts" },
+  { id: "settings-models", hash: "#/settings/models" },
+  { id: "settings-advanced", hash: "#/settings/advanced" },
   { id: "settings-model-picker", hash: "#/settings/runner/codex/model" },
   { id: "settings-device", hash: "#/settings/device/machine-a" },
   { id: "settings-readonly", hash: "#/settings", query: "&settings=readonly" },
-  { id: "settings-rollback", hash: "#/settings", open: async (page) => { await page.getByTestId("rollback").click(); await expect(page.getByRole("dialog", { name: "한 단계 되돌리기" })).toBeVisible(); } },
+  { id: "settings-rollback", hash: "#/settings/history", open: async (page) => { await page.getByTestId("rollback").click(); await expect(page.getByRole("alertdialog", { name: "이전 설정으로 되돌리기" })).toBeVisible(); } },
   { id: "nodes", hash: "#/nodes" },
   { id: "nodes-join", hash: "#/nodes", open: async (page) => { await page.getByTestId("node-join").click(); await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드"); await page.getByTestId("node-invite").click(); await expect(page.getByTestId("node-command")).toBeVisible(); await settledAnimations(page); } },
   { id: "settings-refused", hash: "#/settings/runner/claude", open: async (page) => { await page.getByTestId("setting-page").getByRole("switch", { name: /^model-a / }).click(); await expect(page.getByTestId("write-error")).toHaveText("worker.default_runner: runner 'claude' is off"); } },
@@ -97,13 +101,11 @@ test.describe("push row", () => {
       const browser = await chromium.launch({ channel: "chromium" });
       const context = await browser.newContext({ ...info.project.use, deviceScaleFactor: 1, ...(row.userAgent ? { userAgent: row.userAgent } : {}), ...(row.granted ? { permissions: ["notifications"] } : {}) });
       const page = await context.newPage();
-      await gotoSynthetic(page, "#/talk", row.query ?? "");
-      await page.getByTestId("person").click();
-      await page.getByTestId("bell").click();
-      const shown = page.getByTestId("notices").getByTestId("push-row");
+      await gotoSynthetic(page, "#/settings/alerts", row.query ?? "");
+      const shown = page.getByTestId("setting-page").getByTestId("push-row");
       if (row.turnOn) await shown.getByRole("switch", { name: "알림 받기" }).click();
       await expect(shown).toHaveAttribute("data-state", row.id);
-      await settledAnimations(page.getByTestId("notices"));
+      await settledAnimations(shown);
       await page.screenshot({ path: `captures/push-row-${row.id}-${suffix(info.project.name)}.png`, fullPage: true, animations: "disabled" });
       await browser.close();
     });

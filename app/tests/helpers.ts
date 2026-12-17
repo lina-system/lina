@@ -80,15 +80,16 @@ export async function findClippedText(root: Locator | Page, ignoreSelector = "")
       .map((child) => `${child.tagName.toLowerCase()}.${child.className}: ${child.textContent?.slice(0, 40)}`), ignoreSelector);
 }
 
-/** WCAG contrast of the element's own opaque text colour on its own opaque background colour. */
-export async function drawnContrast(target: Locator): Promise<number> {
-  return target.evaluate((el) => {
+/** WCAG contrast of the element's own opaque text colour on its own opaque background colour. `bare` text is drawn without a fill, so it is read on the nearest background behind it. */
+export async function drawnContrast(target: Locator, { bare = false } = {}): Promise<number> {
+  return target.evaluate((el, bare) => {
     const ch = (v: string) => { const p = (v.match(/[\d.]+/g) ?? []).map(Number); if (p.length < 3 || (p.length > 3 && p[3] !== 1)) throw new Error(`not an opaque colour: ${v}`); return p.slice(0, 3); };
     const lum = (rgb: number[]) => rgb.reduce((s, v, i) => { const c = v / 255; return s + (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]; }, 0);
-    const s = getComputedStyle(el);
-    const [hi, lo] = [lum(ch(s.color)), lum(ch(s.backgroundColor))].sort((a, b) => b - a);
+    let ground: Element = el;
+    while (bare && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)" && ground.parentElement) ground = ground.parentElement;
+    const [hi, lo] = [lum(ch(getComputedStyle(el).color)), lum(ch(getComputedStyle(ground).backgroundColor))].sort((a, b) => b - a);
     return (hi + 0.05) / (lo + 0.05);
-  });
+  }, bare);
 }
 
 export interface ServeCoreOptions {

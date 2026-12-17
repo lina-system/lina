@@ -14,23 +14,23 @@ test.describe("accent fill contrast", () => {
         expect(await drawnContrast(bubble)).toBeGreaterThanOrEqual(4.5);
       });
 
-      const selectM = async (page: Page) => {
-        await gotoSynthetic(page, "#/settings/rule-new", "", null);
-        const chip = page.getByRole("button", { name: "M", exact: true });
+      const selectWaiting = async (page: Page) => {
+        await gotoSynthetic(page, "#/views/view_7c2e91a04b6d", "", null);
+        const chip = page.getByRole("button", { name: /^Waiting/ });
         await chip.click();
         await expect(chip).toHaveAttribute("aria-pressed", "true");
         return chip;
       };
 
       test("a selected chip reaches 4.5:1", async ({ page }) => {
-        const chip = await selectM(page);
+        const chip = await selectWaiting(page);
         await page.mouse.move(0, 0);
         await settledAnimations(chip);
         expect(await drawnContrast(chip)).toBeGreaterThanOrEqual(4.5);
       });
 
       test("a selected chip under the pointer reaches 4.5:1", async ({ page }) => {
-        const [selected, other] = [await selectM(page), page.getByRole("button", { name: "S", exact: true })];
+        const [selected, other] = [await selectWaiting(page), page.getByRole("button", { name: /^Reviewed/ })];
         await expect(other).toHaveAttribute("aria-pressed", "false");
         await selected.hover();
         await settledAnimations(selected);
@@ -44,12 +44,11 @@ test.describe("accent fill contrast", () => {
         }
       });
 
-      test("a rule's remove mark reaches 4.5:1", async ({ page }) => {
-        await gotoSynthetic(page, "#/settings", "", null);
-        await page.getByTestId("rules-edit").click();
-        const mark = page.locator(".settings-remove > span").first();
-        await mark.waitFor();
-        expect(await drawnContrast(mark)).toBeGreaterThanOrEqual(4.5);
+      test("a rule's remove button reaches 4.5:1", async ({ page }) => {
+        await gotoSynthetic(page, "#/settings/advanced", "", null);
+        const remove = page.getByTestId("rule").first().getByRole("button", { name: / 삭제$/ });
+        await remove.waitFor();
+        expect(await drawnContrast(remove, { bare: true })).toBeGreaterThanOrEqual(4.5);
       });
     });
   }
@@ -57,7 +56,7 @@ test.describe("accent fill contrast", () => {
 
 test.describe("drawn design", () => {
   test.use({ serviceWorkers: "block" });
-  for (const hash of ["#/talk/ag-1", "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/rule-new"]) {
+  for (const hash of ["#/talk/ag-1", "#/todos", "#/goals/G2", "#/items/T3", "#/settings", "#/settings/alerts", "#/settings/models", "#/settings/advanced", "#/nodes"]) {
     test(`every corner on ${hash} is square or one of the radii`, async ({ page }) => {
       await gotoSynthetic(page, hash);
       const report = await page.evaluate(() => {
@@ -77,13 +76,48 @@ test.describe("drawn design", () => {
     });
   }
 
-  test("a settings row is at least 52 px tall, so a label and its second line fit", async ({ page }) => {
-    await gotoSynthetic(page, "#/settings");
-    // The model rows arrive with a later read, and they hold the selects WebKit draws at its own height.
-    await expect(page.getByTestId("model-use-goal")).toBeVisible();
-    const heights = await page.locator(".settings .rows > .row").evaluateAll((rows) => rows.filter((row) => row.getClientRects().length > 0).map((row) => row.getBoundingClientRect().height));
-    expect(heights.length).toBeGreaterThan(5);
-    expect(Math.min(...heights)).toBeGreaterThanOrEqual(52);
+  // Each page waits for the rows that arrive with a later read; the model rows hold the selects the app draws itself.
+  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/models", "model-use-goal", 6], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
+    test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 54 px`, async ({ page }) => {
+      await gotoSynthetic(page, hash);
+      await expect(page.getByTestId(late).first()).toBeVisible();
+      const rows = await page.locator(".settings .rows > .row").evaluateAll((all) => all.filter((row) => row.getClientRects().length > 0).map((row) => {
+        const lines = row.querySelector(".lines"), sub = lines?.querySelector(".sub");
+        const single = [lines?.querySelector(".title"), sub].every((line) => line && line.getBoundingClientRect().height < 30);
+        return { height: row.getBoundingClientRect().height, two: Boolean(sub) && single };
+      }));
+      expect(rows.length).toBeGreaterThanOrEqual(count);
+      expect(Math.min(...rows.map((row) => row.height))).toBeGreaterThanOrEqual(52);
+      for (const { height } of rows.filter((row) => row.two)) expect(Math.abs(height - 54)).toBeLessThanOrEqual(2);
+    });
+  }
+
+  for (const [hash, first] of [["#/settings", ".settings-head"], ["#/nodes", ".node-head"]] as const) {
+    test(`at 900 px ${hash} starts at its title's left edge`, async ({ page }) => {
+      await page.setViewportSize({ width: 900, height: 800 });
+      await gotoSynthetic(page, hash);
+      const title = await page.getByTestId("screen-title").evaluate((el) => el.getBoundingClientRect().left + parseFloat(getComputedStyle(el).paddingLeft));
+      expect(Math.abs((await page.locator(first).first().boundingBox())!.x - title)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  test("the quiet-hours fields show their whole time beside every button", async ({ page }) => {
+    await gotoSynthetic(page, "#/settings/alerts");
+    const hours = page.getByTestId("settings-dnd"), fields = hours.locator("input"), { width, height } = page.viewportSize()!;
+    const cutAt = async (widths: readonly number[]) => {
+      for (const each of widths) {
+        await page.setViewportSize({ width: each, height });
+        expect(await fields.evaluateAll((all: HTMLInputElement[]) => all.filter((field) => { const shown = field.offsetWidth; field.style.width = "max-content"; const whole = field.offsetWidth; field.style.width = ""; return shown < whole; }).length), `${each}px`).toBe(0);
+      }
+    };
+    const widths = width < 500 ? [320, 360, width] : [width];
+    await fields.first().fill("22:15");
+    await fields.last().fill("07:10");
+    await expect(hours.getByRole("button", { name: "취소" })).toBeVisible();
+    await cutAt(widths);
+    await hours.getByRole("button", { name: "저장" }).click();
+    await expect(hours.getByRole("button", { name: "시간 삭제" })).toBeVisible();
+    await cutAt(widths);
   });
 
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {

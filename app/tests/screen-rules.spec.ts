@@ -11,7 +11,7 @@ const DETAILS: readonly { kind: string; query?: string; hash: string; content: s
   { kind: "work card in a chat", query: "&cards=demo", hash: "#/talk/ag-1", content: "screen-goal", open: (page) => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리", exact: true }).click() },
   { kind: "run", hash: RUN_FILE, content: "screen-file" },
   { kind: "report", query: "&reports=demo", hash: "#/reports/rep_3a7c0e5f9b21", content: "report" },
-  { kind: "device", hash: "#/settings/device/모래톱", content: "setting-page" },
+  { kind: "device", hash: "#/settings/device/모래톱", content: "device-page" },
   { kind: "to-do", hash: "#/items/T2", content: "screen-item" },
   { kind: "to-do in the list", hash: "#/todos?detail=T3", content: "screen-item" },
 ];
