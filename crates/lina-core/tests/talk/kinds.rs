@@ -1291,3 +1291,137 @@ async fn what_is_written_into_the_home_never_changes_the_methods_or_the_targets(
     has! { &refused; "mend-socks" };
     lacks! { &refused; "playbook" };
 }
+
+/// The playbooks the conversation's stored rows hold, oldest first.
+async fn stored_playbooks(db: &Database) -> Vec<String> {
+    let rows: Vec<String> = db_col(
+        db,
+        "SELECT content FROM talk.messages WHERE strpos(content, '[LINA playbook]') > 0 ORDER BY message_id",
+    )
+    .await;
+    rows.iter()
+        .map(|row| {
+            let row: Value = serde_json::from_str(row).unwrap();
+            vs(&row, "playbook").to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn one_target_under_two_methods_and_one_method_over_two_targets_are_stored_and_replayed() {
+    let turns = [
+        (
+            "Review my report.",
+            "call_review_document",
+            "review",
+            "document",
+        ),
+        ("Now fix it.", "call_work_document", "work-on", "document"),
+        (
+            "Review the script too.",
+            "call_review_code",
+            "review",
+            "code",
+        ),
+    ];
+    let mut r = Vec::new();
+    for (_, id, how, what) in turns {
+        r.push(named(id, how, Some(what)));
+        r.push(says("Done."));
+    }
+    r.push(says("You are welcome."));
+    let (db, m, core) = start_alpha("talk_kind_reuse", r);
+    for (said, ..) in turns {
+        say_ok(&core, said).await;
+    }
+    let want: Vec<String> = turns
+        .iter()
+        .map(|(_, _, how, what)| playbook(how, Some(what)))
+        .collect();
+    assert_eq!(stored_playbooks(&db).await, want);
+    say_ok(&core, "Thanks.").await;
+    // The unrelated turn stores no copy.
+    assert_eq!(stored_playbooks(&db).await, want);
+
+    let sent = m.requests();
+    let seen = requests(&m);
+    assert_eq!(sent.len(), 7);
+    // The request after each call carries that pair's playbook, as the agent received it.
+    for (n, (_, id, how, what)) in turns.iter().enumerate() {
+        assert_eq!(
+            result_of(&sent[2 * n + 1].body, id),
+            json!({"playbook": playbook(how, Some(what))})
+        );
+    }
+    // Every later request replays the earlier ones byte for byte, and the unrelated turn adds no playbook.
+    for n in 1..seen.len() {
+        assert_eq!(seen[n][..seen[n - 1].len()], seen[n - 1][..]);
+    }
+    assert_eq!(playbooks(&seen[5]), 3);
+    assert_eq!(playbooks(&seen[6]), 3);
+    let before = sys(&sent[0]);
+    assert!(sent.iter().all(|r| sys(r) == before));
+}
+
+#[tokio::test]
+async fn a_review_a_fix_and_node_work_carry_their_method_and_the_goal_gets_the_direction() {
+    // A review ends in the conversation with the review method; review and fix carries the method that changes the
+    // target. Each turn's playbook is the target's part with the method the request asked for.
+    for (said, how) in [
+        ("Review my report.", "review"),
+        ("Review my report and fix it.", "work-on"),
+    ] {
+        let r = rs! { named("call_kind", how, Some("document")), says("Done.") };
+        let (db, m, core) = start_alpha(&format!("talk_kind_{how}_document"), r);
+        say_ok(&core, said).await;
+        assert_eq!(
+            result_of(&m.requests()[1].body, "call_kind"),
+            json!({"playbook": playbook(how, Some("document"))})
+        );
+        assert_eq!(db_cnt(&db, "goals.goals").await, 0);
+    }
+
+    // Work that needs a node goes to a goal: its session receives the deliverable, what done looks like and the proof
+    // through the direction, and the goal stays with the agent of the conversation.
+    let direction = "Deliver a patch to the backup script. Done when the nightly run copies every folder. Bring the run's log as proof.";
+    let open = json!({"title": "Fix the backup script", "purpose": "Backups miss folders", "direction": direction, "how": "work-on", "what": "code"});
+    let r = vec![
+        (
+            "app",
+            calls(&[
+                ("call_kind", "kind", args("work-on", Some("code"))),
+                ("call_open", "goal_open", open),
+            ]),
+        ),
+        ("app", says("Opened.")),
+        ("goal", says("Planning.")),
+        ("goal", says("Planning.")),
+    ];
+    let m = Magpie::keyed(goal_or_app, r);
+    let db = alpha_db("talk_kind_node_goal");
+    let core = Core::start(&db, &m);
+    say_ok(&core, "Fix the backup script on the build machine.").await;
+    let id: String = q1(&db, "SELECT goal_id::text FROM goals.goals", &[]).await;
+    let before = m.requests().len();
+    let body = client()
+        .post(format!("{}/goals/items/{id}/talk", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .json(&typed("Where does it stand?"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    has! { &body; "event: run.completed" };
+    let goal = &m.requests()[before];
+    assert_eq!(goal_or_app(goal), "goal");
+    has! { &serde_json::to_string(&goal.body["messages"]).unwrap(); direction };
+    assert!(!tool_names(&goal.body).contains(&"kind"));
+    let agents: Vec<String> = db_col(
+        &db,
+        "SELECT DISTINCT agent FROM goals.goals UNION SELECT DISTINCT agent_id FROM talk.conversations WHERE kind = 'app'",
+    )
+    .await;
+    assert_eq!(agents.len(), 1, "{agents:?}");
+}
