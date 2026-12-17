@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use url::Url;
 
+use super::activity::Number;
 use super::check::record::{self, Evidence};
 use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
 pub use super::session::{Taker, taker};
@@ -363,16 +364,53 @@ fn holds(
     }
 }
 
+/// The figures a result's proof gives, each with what it was read from: a test's counts with its command, and the day a
+/// web address was read. A proven file is already a file of the result.
+pub fn figures(proof: &[(String, String)]) -> Vec<Number> {
+    let number = |value: String, source: &str| Number {
+        value,
+        source: source.to_owned(),
+    };
+    proof
+        .iter()
+        .flat_map(
+            |(_, evidence)| match (counts(evidence), read_at(evidence)) {
+                (Some((passed, failed, by)), _) => {
+                    vec![number(format!("passed {passed}, failed {failed}"), by)]
+                }
+                (None, Some((day, at))) => at
+                    .split_whitespace()
+                    .filter(|address| web(address))
+                    .map(|address| number(format!("read {day}"), address))
+                    .collect(),
+                (None, None) => Vec::new(),
+            },
+        )
+        .collect()
+}
+
+fn counts(evidence: &str) -> Option<(u64, u64, &str)> {
+    let (passed, rest) = evidence.strip_prefix("passed ")?.split_once(", failed ")?;
+    let (failed, by) = rest.split_once(", by ")?;
+    let (passed, failed) = (passed.parse().ok()?, failed.parse().ok()?);
+    let by = by.trim();
+    let unfilled = by.starts_with('<') && by.ends_with('>');
+    (!by.is_empty() && !unfilled).then_some((passed, failed, by))
+}
+
+fn read_at(evidence: &str) -> Option<(&str, &str)> {
+    let (day, at) = evidence.strip_prefix("read ")?.split_once(", at ")?;
+    let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    (date.to_string() == day && !at.trim().is_empty()).then_some((day, at.trim()))
+}
+
+fn web(address: &str) -> bool {
+    Url::parse(address)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
 fn test(evidence: &str, passed: Option<&[String]>) -> Result<(), String> {
-    let counts = evidence.strip_prefix("passed ").and_then(|rest| {
-        let (passed, rest) = rest.split_once(", failed ")?;
-        let (failed, by) = rest.split_once(", by ")?;
-        let (passed, failed) = (passed.parse::<u64>().ok()?, failed.parse::<u64>().ok()?);
-        let by = by.trim();
-        let unfilled = by.starts_with('<') && by.ends_with('>');
-        (!by.is_empty() && !unfilled).then_some((passed, failed, by))
-    });
-    match counts {
+    match counts(evidence) {
         None => Err("does not read `passed <count>, failed <count>, by <command>`".into()),
         Some((0, _, _)) => Err("says no test passed".into()),
         Some((_, 0, by)) => {
@@ -394,24 +432,14 @@ fn test(evidence: &str, passed: Option<&[String]>) -> Result<(), String> {
 }
 
 fn source(evidence: &str, uploaded: &[Upload]) -> Result<(), String> {
-    let read = evidence
-        .strip_prefix("read ")
-        .and_then(|rest| rest.split_once(", at "))
-        .map(|(day, at)| (day, at.trim()))
-        .filter(|(day, at)| {
-            let date = NaiveDate::parse_from_str(day, "%Y-%m-%d");
-            date.is_ok_and(|date| date.to_string() == *day) && !at.is_empty()
-        });
-    let Some((_, at)) = read else {
+    let Some((_, at)) = read_at(evidence) else {
         return Err("does not read `read <YYYY-MM-DD>, at <address>`".into());
     };
     if upload(at, uploaded).is_ok() {
         return Ok(());
     }
     for address in at.split_whitespace() {
-        let web = Url::parse(address)
-            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
-        if !web && upload(address, uploaded).is_err() {
+        if !web(address) && upload(address, uploaded).is_err() {
             return Err(format!(
                 "names `{address}`, which is neither a web address nor a file the run uploaded"
             ));
@@ -578,6 +606,30 @@ mod tests {
             with(1, r#"passed 14, failed 0, by ["cargo","test","-p parser"]"#),
             alone
         );
+    }
+
+    #[test]
+    fn the_figures_of_a_result_are_its_counts_and_web_reads_never_a_proofs_place() {
+        let proof = [
+            "passed 3, failed 0, by make test",
+            "read 2026-12-14, at https://example.org/a out/notes.md https://example.org/b",
+            "out/settings.png",
+            "passed <count>, failed <count>, by <command>",
+        ];
+        let proof: Vec<_> = (1..)
+            .map(|n: u8| n.to_string())
+            .zip(proof.map(str::to_owned))
+            .collect();
+        let figures: Vec<_> = figures(&proof)
+            .into_iter()
+            .map(|n| (n.value, n.source))
+            .collect();
+        let want = [
+            ("passed 3, failed 0", "make test"),
+            ("read 2026-12-14", "https://example.org/a"),
+            ("read 2026-12-14", "https://example.org/b"),
+        ];
+        assert_eq!(figures, want.map(|(v, s)| (v.to_owned(), s.to_owned())));
     }
 
     #[test]

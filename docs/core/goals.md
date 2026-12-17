@@ -232,7 +232,7 @@ A run can keep its lease while its worker hangs. The core does not wait for the 
 
 **What holds a run.** `task.runs[].mid_state` in `GET /goals/items` names it while the run is under way: `awaiting_input` (an open to-do of its task that did not go ahead), `progress_stalled` (its stall decision still stands) or `account_limit` (queued until a usage limit resets). It is null otherwise.
 
-An `end` row can carry a branch, files, pictures and numbers with their sources. The core reads `pull_request` from the run when its checks match the run and full commit ID. A link can appear while the run is `unverified` and remain after rejection. Read the run state for the verdict. The link does not add a row or change `seq`. On a run event, refresh the run to see its latest link even when the activity cursor has reached the end.
+An `end` row can carry a branch, files, pictures and numbers with their sources. The numbers come from the result's [proof lines](#task-handoff-and-proof): a test's counts with its command, and the day each web address was read. The core reads `pull_request` from the run when its checks match the run and full commit ID. A link can appear while the run is `unverified` and remain after rejection. Read the run state for the verdict. The link does not add a row or change `seq`. On a run event, refresh the run to see its latest link even when the activity cursor has reached the end.
 
 ## The judge and its switch table
 
