@@ -60,7 +60,7 @@ def _find_free_port() -> int:
     [
         (
             ["app/src/app.tsx"],
-            ["app"],
+            ["app", "talk"],
             {"lint-ruff", "lint-agent-text", "lint-skill-homes", "app-test"},
             {"core-fmt", "core-clippy", "ci-scripts-pytest"},
         ),

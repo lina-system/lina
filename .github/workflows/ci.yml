@@ -740,11 +740,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
-      # scripts/mock-core.sh starts its own throwaway Postgres from the machine's server and pgvector.
-      - name: Install pgvector for the runner's Postgres
+      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
+      # of services/store/compose.yaml (the distribution's package is older), built from its release tarball.
+      - name: Build pgvector for the runner's Postgres
+        env:
+          PGVECTOR_VERSION: 0.8.7
+          PGVECTOR_SHA256: cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y postgresql-16-pgvector
+          sudo apt-get install -y postgresql-server-dev-16
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
+          echo "${PGVECTOR_SHA256}  $RUNNER_TEMP/pgvector.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/pgvector"
+          tar -xzf "$RUNNER_TEMP/pgvector.tar.gz" -C "$RUNNER_TEMP/pgvector" --strip-components=1
+          make -C "$RUNNER_TEMP/pgvector"
+          sudo make -C "$RUNNER_TEMP/pgvector" install
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
