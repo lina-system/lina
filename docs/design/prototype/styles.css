@@ -508,16 +508,11 @@ main,
 .turn p {
   margin: 8px 0;
 }
-.card,
-.task,
 .tile {
   border: var(--border);
   background: var(--bg);
   overflow: hidden;
   border-radius: var(--r-card);
-}
-.card {
-  margin-bottom: 8px;
 }
 .covers {
   display: grid;
@@ -579,24 +574,117 @@ main,
   width: 72px;
   border-radius: 5px;
 }
-.task {
+/* What stands under a reply: its file as a card, the agent's goals and to-dos as flat rows, and each question or
+   approval as a bordered card with round buttons. Decided, that card is one settled line. */
+.fileCard {
+  display: block;
+  width: 100%;
+  padding: 0 16px;
+  border: var(--border);
+  border-radius: var(--r-item);
+  background: color-mix(in srgb, var(--bg-2) 27%, var(--bg));
+  color: var(--label);
+  font-weight: 400;
+  text-align: left;
+}
+.fileCard .head {
   display: flex;
   align-items: center;
   gap: 8px;
-  border-radius: var(--r-block);
+  min-height: 44px;
+  font-size: 13px;
+  font-weight: 600;
 }
-.task .row {
-  flex: 1;
+.fileCard .head .icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--label-2);
 }
-.task + .task {
+.fileCard .head .icon:first-child {
+  color: var(--accent);
+}
+.fileCard .head + * {
+  margin-bottom: 14px;
+}
+.fileCard .manuscript {
+  max-height: 185px;
+  overflow: hidden;
+}
+.fileCard .covers2 {
+  max-width: 240px;
+}
+.task {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 4px;
+  border-bottom: var(--border);
+}
+.task > .icon,
+.task .square {
+  flex: none;
+  color: var(--accent);
+}
+.task .square {
+  width: 22px;
+  min-width: 22px;
+  padding: 0;
+}
+:is(.task, .ask) strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+:is(.task, .ask) small {
+  font-size: 12px;
+}
+.ask {
+  display: grid;
+  gap: 6px;
+  padding: 12px 16px;
+  border: var(--border);
+  border-radius: var(--r-card);
+}
+.ask > span {
+  color: var(--label-2);
+  font-size: 13px;
+}
+.ask.settled {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--r-box);
+}
+.ask.settled > .icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--accent);
+}
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 6px;
 }
-.turn .task + .task {
-  margin: 0;
+.options button {
+  min-height: 36px;
+  padding: 0 16px;
+  border: var(--border);
+  border-radius: var(--r-pill);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
 }
-.task .actions {
-  padding-right: 12px;
-  flex: none;
+.options button.primary {
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+.ask.approve .options button {
+  flex: 1;
 }
 .glass {
   background: color-mix(in srgb, var(--bg) 84%, transparent);
@@ -604,15 +692,6 @@ main,
   border: 1px solid color-mix(in srgb, var(--field-line) 48%, var(--bg));
   box-shadow: 0 4px 16px rgb(30 48 57 / 0.07);
 }
-.task.glass {
-  background: color-mix(in srgb, var(--soft) 80%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--bg));
-}
-.task.glass .icon:first-child {
-  color: var(--accent);
-}
-.turn button.primary,
-.task button.primary,
 .composer button {
   border-radius: var(--r-pill);
 }
@@ -904,11 +983,19 @@ main,
   background: var(--hover);
 }
 .item.open {
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-open);
   margin: 6px 0;
 }
 .item > .inline {
   gap: 0;
+}
+:is(.item, .task).done :is(.cut, strong) {
+  color: var(--label-2);
+  text-decoration: line-through;
+}
+.item .square > .icon {
+  width: 17px;
+  height: 17px;
 }
 .item > .inline > .icon {
   margin: 12px;
@@ -968,27 +1055,6 @@ main,
   color: var(--label-2);
   font-weight: 400;
 }
-.result {
-  display: block;
-  text-align: left;
-  color: var(--label);
-  width: 100%;
-  font-weight: 400;
-  padding: 16px;
-}
-.result .manuscript {
-  max-height: 185px;
-  overflow: hidden;
-}
-.result .covers2 {
-  max-width: 240px;
-}
-.task .row {
-  min-width: 100px;
-}
-.task .actions {
-  padding: 4px;
-}
 .crumb {
   padding: 8px 12px;
   border-bottom: var(--border);
@@ -1010,11 +1076,37 @@ main,
 .versions {
   margin: 16px 0;
 }
-.versions button {
+.inspector :is(.versions, .versions ~ .actions) :is(button, a) {
+  display: inline-flex;
+  align-items: center;
   min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-ctl);
+  color: var(--label);
+  font-size: 13px;
+  font-weight: 600;
+}
+.inspector :is(.versions, .versions ~ .actions) .primary {
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
 }
 .versions .active {
   box-shadow: none;
+}
+.inspector .versions .active {
+  border-color: transparent;
+  color: var(--flat-ink);
+}
+.inspector h3 {
+  margin: 24px 0 0;
+  padding-bottom: 6px;
+  border-bottom: var(--border);
+  font-size: 13px;
+}
+.links .row {
+  border-bottom: var(--border);
+  font-size: 14px;
 }
 .split {
   display: grid;
@@ -1045,7 +1137,7 @@ main,
   font-weight: 700;
   letter-spacing: -0.04em;
 }
-.inspector > .actions:last-of-type {
+.inspector > .versions ~ .actions {
   margin-top: 24px;
 }
 .paper {
@@ -1310,17 +1402,8 @@ mark {
   .dock {
     padding: 6px 16px 10px;
   }
-  .task {
-    display: block;
-  }
-  .task .actions {
-    justify-content: flex-end;
-  }
-  .task .square {
-    float: left;
-  }
-  .task:has(.square) .row {
-    width: auto;
+  .options button {
+    min-height: 44px;
   }
   .wait .row {
     padding: 8px;
@@ -1437,8 +1520,7 @@ mark {
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .glass,
-  .task.glass {
+  .glass {
     background: var(--bg);
     backdrop-filter: none;
   }

@@ -6,23 +6,24 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 ## Card layout
 
-- A card is a full-width row in the chat column with a leading mark, a title, and one status line carrying the agent's avatar. Tapping anywhere on the row opens the card detail view.
+- A goal's or a to-do's card is a flat row across the chat column: a leading mark, a title and one small status line, with no box. Rows that follow one another share one rule. Tapping the title opens the card detail view.
 - **Marks:**
   - Owner to-do: solid empty circle (checkbox).
-  - Question or approval: dashed circle (non-interactive; fills with a check once answered).
+  - Question or approval: no mark in the chat. It is a bordered card of its own that spans the column. A question starts with a small line above its title (its kind, the agent and the goal); an approval's title is the action. Answered, a question folds in place to its title with the answer on a second line, behind a small check. In the to-do list a question's mark is a dashed circle with a question mark, and an approval's is a lock.
   - Active goal: progress ring in the agent's color showing verified tasks over planned tasks from `goals.items` (empty before a plan exists, never an estimate; stuck goals hold their current ring without adding a badge).
   - Completed card: green check with a struck-through title.
-  - Report: document mark; the whole row opens the report view.
-- Tasks render as rows inside their goal's detail card (not separate chat cards) with three states and no numeric estimate: not started, running, passed.
-- A goal's detail shows its expected line under why. The detail of a done goal is also its [finish report](../core/goals.md#held-judgements-and-linked-goals): the result beside the expected line, the tasks the core proved apart from those the goal's agent accepted, each with its done condition, and the decisions with who made each. A decision on a question the person has not been shown stays closed there. In the chat the goal keeps its card's one status line.
+  - Report: document mark; the whole card opens the report view.
+- Tasks render as rows inside their goal's detail (not separate chat cards), each behind a mark of its state, with no numeric estimate: not started, running, passed.
+- A goal's detail has five tabs under its head: progress (the plan, the due date, the keeper, why and the history), evidence, workers, questions and approvals, and results. One shows at a time, and a tab with nothing in it reads `없음`. The workers tab lists each task's latest run with its agent, its time and its state.
+- The progress tab shows a goal's expected line under why. The detail of a done goal is also its [finish report](../core/goals.md#held-judgements-and-linked-goals): the result beside the expected line; under evidence the tasks the core proved apart from those the goal's agent accepted, each with its done condition and its files; and under questions and approvals the decisions with who made each. A decision on a question the person has not been shown stays closed there. In the chat the goal keeps its card's one status line.
 - The status line shows the `next`, `now`, or `result` line; owner to-dos may also show the due day and keeper agent.
-- A completed card displays its artifact name as a strip under a divider; tapping the strip opens the artifact.
+- A completed card shows its artifact under it as a file card: a folder mark, the name and a chevron. Tapping it opens the artifact.
 
 ## Questions and approvals
 
 - **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one ends, and its wait starts then. An open question stays the newest item in the chat.
-- **Status line.** Shows the goal title with the agent's avatar, or the agent's name when the question has no goal. `"k of n"` appears beside it when two or more questions wait for the same goal.
-- **Options.** Render choices as tap tiles, with images when supplied. Put a supported recommendation first in the filled style on an ordinary question. A judgement preselects nothing: every option is plain, and the reason gives the premise and the cost of getting it wrong. The [recommendation policy](../core/goals.md#outgoing-notifications-and-pacing) also excludes approvals, identity checks, handoffs, and checks of an uncertain send. The current notification writer and validator do not enforce all four cases.
+- **Kind line.** Above the title: the word for a question, the agent's name, then the goal's title when the question has one. `"k of n"` appears beside it when two or more questions wait for the same goal.
+- **Options.** Render choices as round buttons, each under its image when one is supplied. Put a supported recommendation first in the filled style on an ordinary question. A judgement preselects nothing: every option is plain, and the reason gives the premise and the cost of getting it wrong. The [recommendation policy](../core/goals.md#outgoing-notifications-and-pacing) also excludes approvals, identity checks, handoffs, and checks of an uncertain send. The current notification writer and validator do not enforce all four cases.
 - **An approval in words.** The core turns an approval into words in one place (`crates/lina-core/src/permissions/words.rs`,
   lina#323): what is done (`비밀 정보 공유`), what it is done to (the item's own title, else the command), and what the owner
   judges by (the vault, the addresses, how long a link lasts, the host). It sends them in the approval record (`approval.words`) and

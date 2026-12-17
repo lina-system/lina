@@ -26,9 +26,8 @@ drawn page.
 
 ## Widths
 
-- Text, tables, code, question and approval cards, and the composer span the column.
+- Text, tables, code, every card and the composer span the column. A goal or a to-do is a flat row, not a box.
 - The tool-steps summary is as wide as its content, at the same left edge.
-- Other cards keep their own width, at the same left edge.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
   the right edge; its references are chips in a row under them. Both wrap inside the same 75%. A picture that is still
@@ -56,10 +55,10 @@ it; the engines differ by under 1 px.
 
 | Radius | Used by |
 | --- | --- |
-| `--r-card` (20 px) | Cards in the chat and the composer |
-| `--r-item` (16 px) | Item cards that keep their own width: goals, outputs and files; the docked approval card on a wide window |
+| `--r-card` (20 px) | Question and approval cards in the chat, and the composer |
+| `--r-item` (16 px) | File cards, and the docked approval card on a wide window |
 | `--r-bubble` (14 px) | The owner's bubble |
-| `--r-box` (12 px) | Tables, code and the list `@` opens |
+| `--r-box` (12 px) | Tables, code, the list `@` opens, report cards and an answered question's card |
 | `--r-pill` | Chips and the buttons of a card |
 
 ## Composer
@@ -151,10 +150,13 @@ it; the engines differ by under 1 px.
 
 - A goal's thread uses the same column, spacing and composer. Its header holds the goal's title with the goal's state
   beside it (under it on a phone), then two ways out: an icon to the goal's progress and results, and the agent's face
-  and name to that agent's ordinary chat (the face alone on a phone and in a window up to 1120 px wide).
+  and name to that agent's ordinary chat (the face alone on a phone and in a window up to 1120 px wide). On a phone the
+  menu icon ends the header.
 - A press on the title turns the header into the goal's name field with `취소` and `저장`. Enter or `저장` saves, Escape
   or `취소` cancels, and leaving the field saves a changed name. A refusal shows under the header.
-- What the goal is doing now, what waits on the owner in it and its reports stand after the latest answer.
+- After the latest answer stand flat rows, each opening its detail: how far the goal is (`진행 2/3` with its ring and what it
+  does now), what waits on the owner in it, and the goals it follows or that follow it. Its reports and files come after
+  them as cards.
 
 ## Rendering
 
@@ -188,9 +190,10 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
   the text that is copied or selected.
 - **Tables.** A tinted header row, lines between the cells, stripes, numbers aligned right, and sideways scrolling inside
   the table's own box.
-- **Question chips.** The options of a question are round chips. The recommended option is filled and marked with a
-  star.
-- **Approval card.** What it is for in small words, the item in large words, who asks and where, then two buttons.
+- **Question chips.** The options of a question are round chips, 36 px tall and 44 px on a phone. The recommended option
+  is filled and marked with a star.
+- **Approval card.** What it is for in small words, the item under it, who asks and where, then two buttons, approving
+  first.
 - **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small flat pill, a
   tint with no edge, sits 8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
   one draws nothing in its place.
