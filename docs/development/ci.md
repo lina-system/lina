@@ -18,12 +18,12 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
 | **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
 | **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) when `helper/`, macOS paths, or `rust-toolchain.toml` change, on `dev-red-fix`, or on `dev` push. |
-| **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, or `.github/` change. |
+| **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `crates/lina-core/tests/` or `crates/lina-core/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `library/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/`, `ci.yml`, or `.github/actions/` change. |
 | **App (build, test and capture)** | `ci.yml` | In `app/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
 | **Core talk (browser)** | `ci.yml` | Not required. When the `talk` lane is on (`app/`, `docs/api/*.yaml`, the core's talk routes, `lina-mock-magpie`, `scripts/mock-core.sh`), `scripts/mock-core.sh` starts a core on a built `lina-engine` for each script of `app/tests/core-talk.spec.ts` (the steer script waits on lina#1712) and Playwright (Chromium, 1280 wide) passes it with no test skipped. |
-| **Engine contract** | `ci.yml` | `cargo_test_parallel.py --jobs 1 --package lina-core --features engine` passes `engine_talk` against a built `lina-engine`. |
+| **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-engine`. |
 | **Engine contract (goal)** | `ci.yml` | `cargo_test_parallel.py --jobs 1 --package lina-core --features engine` passes `engine_contract`, `contract`, `engine_api`, `goal_suite`, `todo_suite`, and `voice` against a built `lina-engine`. |
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `engine/`, `crates/lina-mock-magpie/`, `ci.yml`, or `.github/actions/` change. |
 | **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
@@ -39,6 +39,22 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
 | **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. The queue checks the reviewed editions again. |
+
+### Engine-only tests
+
+`Engine contract (talk)` and `Engine contract (engine-only)` start together after detection.
+The required `Engine contract` job always checks both results. Both must pass, or both must
+skip for a push, an inactive contract lane or an identical tree that passed `Engine contract`.
+A failure, cancellation or single skip fails the check. If detection fails on a PR or queue
+entry, both parts run. A previous success for just one part cannot skip either runner.
+
+With `LINA_ENGINE` set to the built binary, `--engine-only` compares each target's `--list` output
+with and without the `engine` feature. It passes only the additional names to `--exact` and checks
+that every one passed. An empty difference fails the job. The workspace run still exercises the
+default cases with the stand-in engine. The runner looks for `feature = "engine"` in
+`tests/name.rs` and `tests/name/` and excludes the shared server fixture and targets that
+require the feature in Cargo. The CI script tests check that the contract jobs run those
+required targets and the additional batch.
 
 ## Protected document review
 
@@ -59,12 +75,12 @@ GitHub verifies the current administrator, label event, comment author, revision
 The `dev` merge queue verifies every merge commit before it lands on `dev`, so `ci.yml` splits work across events instead of running the same jobs twice.
 
 - **Pull request and `merge_group`:** run `Lint`, `Rust tests (Linux)`, `Engine contract`, `Engine contract (goal)`, `Engine checks`, the three `Engine add-on and binary` targets, the six `Engine tests` buckets, `CI script tests`, `Library script tests`, `LINA Helper (macOS)`, `App (build, test and capture)`, `App glasses lens (simulator)`, `Core talk (browser)` (not required), `Browser task suite` (not required: the type check and self-tests of `tests/browser/` when it changes, [browser.md](../core/browser.md)), and `Rust tests (macOS)` on macOS-specific changes. In `merge_group`, `scripts/ci/queue_tested.py` skips any lane job that already passed on an identical pull-request tree.
-- **Push to `dev`:** skips the merge-queue jobs above and runs post-merge verification and release builds only: `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, `Linux binaries (arm64)`, the Apple Silicon worker and engine, the Linux engine targets when the `engine` lane changed, and `Test image cache (x64)`. A pull request with the `dev-red-fix` label also runs the post-merge checks. Only pushes to `dev` and manual runs upload the `lina-darwin-arm64` artifact. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-engine --version` to check the pair before use.
+- **Push to `dev`:** skips the merge-queue tests. `Engine contract` verifies both parts skipped. Post-merge verification and release builds include `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, `Linux binaries (arm64)`, the Apple Silicon worker and engine, the Linux engine targets when the `engine` lane changed, and `Test image cache (x64)`. A pull request with the `dev-red-fix` label also runs the post-merge checks. Only pushes to `dev` and manual runs upload the `lina-darwin-arm64` artifact. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-engine --version` to check the pair before use.
 - **`workflow_dispatch`:** runs every job as a full manual sweep.
 
 ## The tests' Postgres image
 
-`Rust tests (Linux)`, `Rust tests (Linux arm64)`, `Engine contract`, `Engine contract (goal)` and `App (build, test and capture)` (for `app/tests/oauth.spec.ts`) start Postgres from the pinned `pgvector/pgvector` image of `services/store/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. A push to `dev` saves the image to `dev`'s cache (`Test image cache (x64)`, and `Rust tests (Linux arm64)` for arm64), which pull requests and queue entries read.
+`Rust tests (Linux)`, `Rust tests (Linux arm64)`, both parts of `Engine contract`, `Engine contract (goal)` and `App (build, test and capture)` (for `app/tests/oauth.spec.ts`) start Postgres from the pinned `pgvector/pgvector` image of `services/store/compose.yaml`. Before their tests, `.github/actions/test-image` (`scripts/ci/test_image.py`) loads it from the Actions cache, keyed by OS, architecture and the pinned digest, and keeps it only when its id is the one recorded when it was pulled by that digest. On a miss it pulls the image by its digest, up to five times with 15, 30, 60 and 120 seconds between attempts, each failure a warning that names the pull, and checks the digest. It names the image `lina-test-postgres:<digest>` in `LINA_TEST_IMAGE`, which the tests' `support` module runs instead of pulling. A push to `dev` saves the image to `dev`'s cache (`Test image cache (x64)`, and `Rust tests (Linux arm64)` for arm64), which pull requests and queue entries read.
 
 ## Runners and toolchain
 

@@ -53,7 +53,9 @@ CASES = {
     "engine wire doc → core + contract": (["docs/core/engine.md"], _lanes()),
     "embedded base prompt → core + contract + library": (["library/base/how-lina-works.md"], _lanes("library")),
     "embedded core doc → core + contract": (["crates/lina-core/src/goals/session.md"], _lanes()),
-    "rust core → nothing": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes()),
+    "rust core → core + contract": (["crates/lina-core/src/lib.rs"], _lanes()),
+    "core tests → check engine coverage": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes("ci_scripts")),
+    "core targets → check engine coverage": (["crates/lina-core/Cargo.toml"], _lanes("ci_scripts")),
     "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
     "mock model → engine + talk": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("engine", "talk")),
     # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
