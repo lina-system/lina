@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -295,7 +296,7 @@ async fn a_command_starts_an_installed_runtime_by_name_and_reads_nothing_beside_
         observe(
             &work,
             &kept,
-            &Runtimes::on(path.as_os_str(), &kept),
+            &Runtimes::on(OsStr::new(""), path.as_os_str(), &kept),
             &condition,
         )
         .await

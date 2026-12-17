@@ -342,32 +342,31 @@ impl Session {
             let allowed_for_grant = allowed.clone();
             let answers_for_grant = answers::dir(&dirs.temp.root);
             let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
-            let installed = Runtimes::installed(&runtimes::private(folder));
-            let bin = (!installed.is_empty()).then(|| dirs.temp.bin.clone());
-            if let Some(bin) = &bin {
-                installed.link(bin)?;
-            }
-            let bin_for_grant = bin.clone();
-            let mac_slot =
-                tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
-                    let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
-                        .map_err(io::Error::other)?;
-                    let mut grant_paths: Vec<&Path> =
-                        vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
-                    if let Some(ref extra) = allowed_for_grant {
-                        grant_paths.push(extra.as_path());
-                    }
-                    slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
-                    slot.grant_read(&answers_for_grant)
-                        .map_err(io::Error::other)?;
-                    slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
-                    if let Some(bin) = &bin_for_grant {
-                        slot.grant_read(bin).map_err(io::Error::other)?;
-                    }
-                    Ok(slot)
-                })
-                .await
-                .map_err(io::Error::other)??;
+            let mut installed = Runtimes::installed(&runtimes::private(folder));
+            let bin = dirs.temp.bin.clone();
+            let (mac_slot, path) = tokio::task::spawn_blocking(move || -> Result<_, io::Error> {
+                let slot =
+                    MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
+                let mut grant_paths: Vec<&Path> =
+                    vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+                if let Some(ref extra) = allowed_for_grant {
+                    grant_paths.push(extra.as_path());
+                }
+                slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+                slot.grant_read(&answers_for_grant)
+                    .map_err(io::Error::other)?;
+                slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
+                // The run's account reads nothing more of the node user's files than it already can.
+                installed.retain(|files| slot.can_use(&tmp_for_grant, files));
+                if installed.is_empty() {
+                    return Ok((slot, None));
+                }
+                installed.link(&bin)?;
+                slot.grant_read(&bin).map_err(io::Error::other)?;
+                Ok((slot, Some(runtimes::path_with(&bin)?)))
+            })
+            .await
+            .map_err(io::Error::other)??;
             let run_home = mac_slot.home().to_path_buf();
             let mut safe_dirs: Vec<&Path> = vec![folder.work.as_path(), task_work.as_path()];
             if let Some(ref extra) = allowed {
@@ -375,8 +374,7 @@ impl Session {
             }
             let mut account_env =
                 mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
-            if let Some(bin) = &bin {
-                let path = runtimes::path_with(bin)?;
+            if let Some(path) = path {
                 account_env.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
             }
             for (k, v) in dirs.outbound.host_env() {
@@ -460,7 +458,7 @@ impl Session {
                     readable: kit
                         .into_iter()
                         .chain(folder.shared().into_iter().skip(1).filter(|p| p.is_dir()))
-                        .chain(installed.readable)
+                        .chain(installed.readable())
                         .collect(),
                 },
             )?;

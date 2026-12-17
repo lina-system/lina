@@ -388,7 +388,7 @@ async fn command(
     let (program, args) = argv.split_first().ok_or("the command has no program")?;
     let dir = work_dir(work)?;
     let mut search = OsString::from(WORKER_PATH);
-    let mut readable = installed.readable.clone();
+    let mut readable = installed.readable();
     // Apart from the command's own temp folder, so the command cannot change the links.
     let links = if installed.is_empty() {
         None

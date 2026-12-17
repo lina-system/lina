@@ -16,24 +16,28 @@ use crate::owner::find_on_path;
 
 const APPROVED: [&str; 5] = ["node", "npm", "npx", "bun", "python3"];
 
-#[derive(Debug, Default)]
-pub struct Runtimes {
-    programs: Vec<(&'static str, PathBuf)>,
-    /// The programs and the library folders they were installed with.
-    pub readable: Vec<PathBuf>,
+#[derive(Debug)]
+struct Runtime {
+    name: &'static str,
+    program: PathBuf,
+    files: Vec<PathBuf>,
 }
+
+#[derive(Debug, Default)]
+pub struct Runtimes(Vec<Runtime>);
 
 impl Runtimes {
     pub fn installed(private: &[PathBuf]) -> Self {
-        Self::on(&env::var_os("PATH").unwrap_or_default(), private)
+        let path = env::var_os("PATH").unwrap_or_default();
+        Self::on(OsStr::new(WORKER_PATH), &path, private)
     }
 
-    /// Leaves out a runtime whose files hold one of the `private` folders: Landlock cannot take back a folder beneath
+    /// The approved programs on `path` that `base` lacks. Leaves out a runtime whose files hold one of the `private` folders: Landlock cannot take back a folder beneath
     /// one it allows.
-    pub fn on(path: &OsStr, private: &[PathBuf]) -> Self {
+    pub fn on(base: &OsStr, path: &OsStr, private: &[PathBuf]) -> Self {
         let mut found = Self::default();
         for name in APPROVED {
-            if find_on_path(OsStr::new(WORKER_PATH), name, Path::new("")).is_some() {
+            if find_on_path(base, name, Path::new("")).is_some() {
                 continue;
             }
             let Some(program) = find_on_path(path, name, Path::new("")) else {
@@ -46,19 +50,32 @@ impl Runtimes {
             {
                 continue;
             }
-            found.programs.push((name, program));
-            found.readable.extend(files);
+            found.0.push(Runtime {
+                name,
+                program,
+                files,
+            });
         }
         found
     }
 
     pub fn is_empty(&self) -> bool {
-        self.programs.is_empty()
+        self.0.is_empty()
+    }
+
+    /// Keeps the runtimes whose files a run under another user can use.
+    pub fn retain(&mut self, usable: impl Fn(&[PathBuf]) -> bool) {
+        self.0.retain(|r| usable(&r.files));
+    }
+
+    /// The programs and the library folders they were installed with.
+    pub fn readable(&self) -> Vec<PathBuf> {
+        self.0.iter().flat_map(|r| r.files.clone()).collect()
     }
 
     pub fn link(&self, bin: &Path) -> io::Result<()> {
         fs::create_dir_all(bin)?;
-        for (name, program) in &self.programs {
+        for Runtime { name, program, .. } in &self.0 {
             let link = bin.join(name);
             match fs::remove_file(&link) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -132,9 +149,10 @@ mod tests {
         script(&host, "orchard-tool", "#!/bin/sh\n");
         symlink(install.join("bin/bun"), host.join("bun")).unwrap();
 
-        let found = Runtimes::on(host.as_os_str(), &[]);
+        let none = OsStr::new("");
+        let mut found = Runtimes::on(none, host.as_os_str(), &[]);
         assert_eq!(
-            found.readable,
+            found.readable(),
             [install.join("bin/bun"), install.join("lib")]
         );
         found.link(&run).unwrap();
@@ -145,7 +163,10 @@ mod tests {
             .collect();
         assert_eq!(linked, ["bun"]);
 
-        assert!(Runtimes::on(root.join("empty").as_os_str(), &[]).is_empty());
-        assert!(Runtimes::on(host.as_os_str(), &[install.join("lib/node")]).is_empty());
+        assert!(Runtimes::on(none, root.join("empty").as_os_str(), &[]).is_empty());
+        assert!(Runtimes::on(host.as_os_str(), host.as_os_str(), &[]).is_empty());
+        assert!(Runtimes::on(none, host.as_os_str(), &[install.join("lib/node")]).is_empty());
+        found.retain(|files| !files.contains(&install.join("lib")));
+        assert!(found.is_empty());
     }
 }
