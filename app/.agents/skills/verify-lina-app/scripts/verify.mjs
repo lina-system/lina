@@ -2539,11 +2539,10 @@ const drivers = {
       await page.evaluate((id) => window.__linaReportElsewhere.edit(id), LONG);
       await viewer().getByTestId("report-updated").waitFor({ timeout: 10_000 });
       check((await viewer().getByTestId("report").getAttribute("data-version")) === "4", "the viewer shows v" + (await viewer().getByTestId("report").getAttribute("data-version")));
-      await viewer().getByTestId("report-history").click();
-      const versions = await viewer().getByTestId("report-versions").locator(".report-version-n").allInnerTexts();
-      check(JSON.stringify(versions) === JSON.stringify(["v4", "v3", "v2", "v1"]), "the versions read " + JSON.stringify(versions));
-      const v1At = await viewer().getByTestId("report-versions").locator(".report-version-at").last().innerText();
-      await viewer().getByTestId("report-versions").getByRole("button").last().click();
+      const versions = await viewer().getByTestId("report-versions").getByRole("button").allInnerTexts();
+      check(JSON.stringify(versions) === JSON.stringify(["v1", "v2", "v3", "v4 현재"]), "the versions read " + JSON.stringify(versions));
+      const v1At = (await viewer().getByTestId("report-versions").getByRole("button").first().getAttribute("title")).split(" · ")[0];
+      await viewer().getByTestId("report-versions").getByRole("button").first().click();
       await viewer().getByTestId("report-older").waitFor({ timeout: 5_000 });
       const shownAt = await viewer().getByTestId("report-time").getAttribute("title");
       check(shownAt === v1At.trim(), "v1's head reads " + shownAt + ", its version line " + v1At);

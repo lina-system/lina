@@ -35,7 +35,14 @@ export function Chart({ data }: { data: ChartData }) {
       </figure>
     );
   }
-  return <figure class="chart" data-kind={data.kind}>{data.title ? <figcaption class="chart-title">{data.title}</figcaption> : null}{data.kind === "donut" ? <Donut data={data} /> : <Axes data={data} />}<Legend data={data} /></figure>;
+  // One series of plain amounts reads faster as rows: the name, its share of the largest as a track, the number.
+  const rows = data.kind === "bar" && data.series.length === 1 && data.series[0].values.every((v) => v >= 0);
+  return <figure class={rows ? "chart chart-rows" : "chart"} data-kind={data.kind}>{data.title ? <figcaption class="chart-title">{data.title}</figcaption> : null}{rows ? <Rows data={data} /> : data.kind === "donut" ? <Donut data={data} /> : <Axes data={data} />}<Legend data={data} /></figure>;
+}
+
+function Rows({ data }: { data: ChartData }) {
+  const values = data.series[0].values, most = Math.max(...values) || 1;
+  return <ul class="chart-row-list">{data.labels.map((label, i) => <li key={i}><span class="chart-row-name">{label}</span><span class="chart-track" aria-hidden="true"><span class="chart-fill" style={{ width: `${((values[i] ?? 0) / most) * 100}%` }} /></span><span class="chart-row-value">{chartNumber(values[i] ?? 0)}</span></li>)}</ul>;
 }
 
 function Legend({ data }: { data: ChartData }) {

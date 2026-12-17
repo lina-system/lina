@@ -36,4 +36,4 @@ export const FolderIcon = () => <Icon><path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z"
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;
 export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
 export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;
-export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={20}><path d={open ? "M20 10h-6V4M4 14h6v6M14 10l6-6M10 14l-6 6" : "M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"} /></Icon>;
+export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={22}><path d={open ? "m5.5 9 6.5 6.5L18.5 9" : "m5.5 15 6.5-6.5 6.5 6.5"} /></Icon>;

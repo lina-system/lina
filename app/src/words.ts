@@ -40,7 +40,7 @@ export const W = {
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
-  activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
+  activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", sheetTaller: "전체 높이로", sheetShorter: "절반 높이로", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
@@ -206,9 +206,9 @@ export const FILE_VERSION_WORD = {
 
 export const REPORT_WORD = {
   report: "보고서", updated: "업데이트", updatedNow: "업데이트됨",
-  version: (n: number) => `v${n}`, versions: (count: number) => `버전 ${count}개`, history: "버전 기록",
+  version: (n: number) => `v${n}`, currentVersion: (n: number) => `v${n} 현재`, history: "버전 기록",
   olderShown: (n: number) => `이전 버전 v${n}을 보는 중`, newest: "최신 보기", goal: "목표", close: "닫기",
-  resize: "보고서 폭 조절", textSize: "글자 크기", sizeSample: "가", sizes: { s: "작게", m: "보통", l: "크게" } as const,
+  resize: "보고서 폭 조절", textSize: "글자 크기", sizes: { s: "작게", m: "보통", l: "크게" } as const,
   missing: "보고서를 찾을 수 없음", failed: "보고서를 읽지 못함", imageOutside: "보고서 밖 그림이라 보이지 않음",
   imageFailed: "그림을 불러오지 못함", imageOpen: (caption: string) => `그림 크게 보기: ${caption}`,
   imagePrev: "이전 그림", imageNext: "다음 그림", imageCount: (n: number, of: number) => `${n} / ${of}`, image: "그림",

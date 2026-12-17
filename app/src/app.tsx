@@ -33,7 +33,7 @@ import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { TokenEntry } from "./token-entry";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
-import { BackIcon, MenuIcon } from "./ui/icons";
+import { BackIcon, CloseIcon, ExpandIcon, MenuIcon } from "./ui/icons";
 import { InstallLabel } from "./ui/install-label";
 import { Ctx, SeenCtx, useApp, useDismiss, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
@@ -131,7 +131,7 @@ function PanelReport({ id, version }: { id: string; version?: number }) {
     const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [];
     if (stack.length > 1) back(); else navigate(defaultListFor({ name: "report", id }), { replace: true });
   };
-  return <ReportView id={id} version={version} onClose={wide ? close : undefined} onEscape={close} />;
+  return <ReportView id={id} version={version} onClose={wide ? close : undefined} onEscape={close} head={wide} />;
 }
 
 const STALE_AFTER_S = 30, vouchedAt = new WeakMap<Store, number>();
@@ -357,7 +357,13 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
           <div class="detail-scrim" aria-hidden="true" onClick={goBack} />
           <section class={reportDrag ? "detail-sheet is-report" : "detail-sheet"} role="dialog" aria-modal="true" aria-label={titleOf(sheet, model, store)} data-testid="detail-frame" data-frame="sheet" data-height={reportDrag ? reportDrag.height : undefined} style={reportDrag && reportDrag.offset > 0 ? { transform: `translateY(${reportDrag.offset}px)`, transition: "none" } : undefined}>
             <div class="detail-sheet-bar" {...(reportDrag ? reportDrag.bar : {})} data-testid={reportDrag ? "report-sheet-bar" : undefined}><span class="detail-sheet-grabber" aria-hidden="true" />
-              {sheet.name === "todos" && sheet.panel?.kind === "detail" ? <TodoPanelHead panel={sheet.panel} /> : <button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button>}
+              {sheet.name === "todos" && sheet.panel?.kind === "detail" ? <TodoPanelHead panel={sheet.panel} /> : reportDrag ? (
+                <>
+                  <h2 class="side-title one-line" data-testid="report-sheet-title">{titleOf(sheet, model, store)}</h2>
+                  <button type="button" class="tool" aria-label={reportDrag.height === "full" ? W.sheetShorter : W.sheetTaller} onClick={reportDrag.toggle} data-testid="report-sheet-expand"><ExpandIcon open={reportDrag.height === "full"} /></button>
+                  <button type="button" class="tool" aria-label={W.close} title={W.close} onClick={goBack} data-testid="frame-close"><CloseIcon /></button>
+                </>
+              ) : <button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button>}
             </div>
             <div class="detail-sheet-body" ref={sheetRef}><FrameBody key={href(sheet)} route={sheet} /></div>
           </section>

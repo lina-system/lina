@@ -370,8 +370,8 @@ test.describe("the status line and a report", () => {
     await chat(page).getByTestId("report-card").first().click();
     await expect(page).toHaveURL(/#\/talk\/ag-1\/reports\//);
     await expect(side(page)).toHaveAttribute("data-form", phoneViewport(page) ? "sheet" : "aside");
-    await expect(side(page).getByTestId("side-title")).toHaveText("보고서");
-    await expectVisible(side(page).getByRole("heading", { level: 1 }), chat(page));
+    await expect(side(page).getByTestId("side-title")).toHaveText("가상 릴리스 변경 정리 · 중간 보고");
+    await expectVisible(side(page).getByTestId("report-lead"), chat(page));
   });
 });
 
