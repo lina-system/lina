@@ -8,6 +8,7 @@ pub mod forget;
 pub mod keep;
 pub mod learn;
 pub(crate) mod mail_period;
+pub mod milestones;
 pub(crate) mod notebook;
 pub mod ontology;
 pub mod pages;
