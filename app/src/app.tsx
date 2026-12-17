@@ -344,7 +344,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
             : talkAgent ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={sideOpen ? leavePanel : goBack} data-testid="chat-back"><BackIcon /></button><TalkHead agent={talkAgent} /></>
             : isRoot && !sheet ? <MenuButton current={WORK_ONLY ? undefined : screen} />
             : <button type="button" class="back" onClick={goBack} data-testid="back"><BackIcon /><span class="one-line">{titleOf(sheet ? screen : parent, model, store)}</span></button>}
-          <div class="toolbar-tools"><InstallLabel />{!WORK_ONLY && !sheet && !sideOpen && !panel && screen.name !== "threads" && <GoalMenu />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{!WORK_ONLY && goalList ? <a class="tool menu-button" aria-label={W.sidebar} title={W.sidebar} href={href({ name: "talks" })} onClick={linkClick} data-testid="root-menu"><MenuIcon /></a> : null}{WORK_ONLY ? <Bell /> : null}</div>
+          <div class="toolbar-tools"><InstallLabel />{!WORK_ONLY && !sheet && !sideOpen && !panel && screen.name !== "threads" && <GoalMenu />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{!WORK_ONLY && (goalList || (!sheet && screen.name === "thread")) ? <a class="tool menu-button" aria-label={W.sidebar} title={W.sidebar} href={href({ name: "talks" })} onClick={linkClick} data-testid="root-menu"><MenuIcon /></a> : null}{WORK_ONLY ? <Bell /> : null}</div>
         </header>
       )}
       <main class="phone-main" ref={mainRef}>
