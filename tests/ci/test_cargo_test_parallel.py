@@ -4,8 +4,47 @@
 from __future__ import annotations
 
 import json
+import shlex
+import tomllib
+from pathlib import Path
 
-from scripts.ci.cargo_test_parallel import binaries, finished, ignored, schedule
+from ruamel.yaml import YAML
+
+from scripts.ci.cargo_test_parallel import binaries, engine_targets, finished, ignored, schedule
+
+
+def test_engine_targets_include_nested_gates_but_exclude_whole_targets(tmp_path: Path) -> None:
+    (tmp_path / "Cargo.toml").write_text('[[test]]\nname="whole"\nrequired-features=["engine"]\n')
+    tests = tmp_path / "tests"
+    (tests / "mixed").mkdir(parents=True)
+    (tests / "mixed.rs").write_text("mod nested;")
+    (tests / "mixed/nested.rs").write_text('#[cfg(feature="engine")]\n#[test] fn live() {}')
+    (tests / "whole.rs").write_text('#![cfg(feature = "engine")]')
+    (tests / "ordinary.rs").write_text("#[test] fn default_case() {}")
+    assert engine_targets(tmp_path) == ["mixed"]
+
+
+def test_engine_jobs_cover_full_targets_and_feature_gated_cases() -> None:
+    root = Path(__file__).resolve().parents[2]
+    core = root / "crates/lina-core"
+    manifest = tomllib.loads((core / "Cargo.toml").read_text())
+    full = {t["name"] for t in manifest["test"] if "engine" in t.get("required-features", [])}
+    jobs = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text())["jobs"]
+    whole = set()
+    extra = False
+    for job in ("engine_contract", "engine_contract_goal"):
+        for step in jobs[job]["steps"]:
+            for line in step.get("run", "").splitlines():
+                args = shlex.split(line)
+                if args[:2] != ["python3", "scripts/ci/cargo_test_parallel.py"]:
+                    continue
+                if "--engine-only" in args:
+                    extra = True
+                else:
+                    assert args[args.index("--features") + 1] == "engine"
+                    whole.update(args[i + 1] for i, arg in enumerate(args) if arg == "--test")
+    assert whole == full
+    assert extra and engine_targets(core)
 
 
 def _artifact(name: str, *, test: bool, executable: str | None, package: str = "lina-core") -> str:
@@ -49,6 +88,18 @@ def test_an_alone_run_that_matched_no_test_fails():
     assert finished(0, ran, [LISTING, "--exact"]) == 0
     assert finished(0, none, [LISTING, "--exact"]) == 1
     assert finished(0, b"test result: ok. 10 passed; 0 failed", ["--skip", LISTING]) == 0
+
+
+def test_an_exact_batch_must_pass_every_selected_test() -> None:
+    partial = b"test first ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 1 filtered out"
+    assert finished(0, partial, ["--exact", "first", "second"]) == 1
+    assert finished(0, partial, ["--exact", "second"]) == 1
+    assert finished(0, partial, ["--exact", "first"]) == 0
+
+
+def test_empty_exact_selection_cannot_pass_by_running_the_whole_binary() -> None:
+    all_tests = b"test first ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 filtered out"
+    assert finished(0, all_tests, ["--exact"]) == 1
 
 
 def test_a_build_without_the_forge_binary_runs_nothing_after_the_batch():

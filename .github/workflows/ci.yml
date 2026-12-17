@@ -293,10 +293,12 @@ jobs:
       - name: Run the contract test
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
-        # Runs engine_talk alone (~4.3 min) while Engine contract (goal) runs the remaining six
-        # contract targets in parallel so both jobs finish in ~6 min. Through the script, so a test
-        # reported as ignored fails the job here as in the Rust lane.
+        # Engine contract (goal) runs the other six engine-required targets in parallel.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
+      - name: Run engine-only cases from the default test targets
+        env:
+          LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
 
   engine_contract_goal:
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
@@ -400,7 +402,7 @@ jobs:
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),
     # with pytest and ruamel.yaml only.
-    # Runs when those paths or .github/ change, and when detect failed (fail open); skipped otherwise.
+    # Also checks engine coverage when the core's tests or manifest change.
     name: CI script tests
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}

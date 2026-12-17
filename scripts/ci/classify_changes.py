@@ -10,7 +10,7 @@ import sys
 _APP, _ENGINE, _BROWSER = "app/", "engine/", "tests/browser/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
-_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "crates/lina-core/tests/", "crates/lina-core/Cargo.toml")
 # The talk routes of the core and what the real-core browser test starts them with (app/tests/core-talk.spec.ts).
 _TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "crates/lina-mock-magpie/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
