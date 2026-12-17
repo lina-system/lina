@@ -50,10 +50,7 @@ pub(crate) fn lines(body: &str) -> Result<BTreeMap<&str, bool>, &'static str> {
                     .trim_end_matches('.');
                 let step = name.split_once(' ').unwrap_or_default().1;
                 let allowed = match reason {
-                    "not named" => matches!(
-                        name.split_whitespace().last(),
-                        Some("arena" | "swarm" | "interrogate")
-                    ),
+                    "not named" => crate::skills::GATED.contains(&step),
                     "outward" => {
                         matches!(step, "Opening a PR" | "push" | "pull request" | "comment")
                     }
@@ -140,13 +137,12 @@ fn targets<'a>(call: &'a Value, details: &'a Value) -> Vec<&'a Path> {
 }
 
 /// Match calls to their returned results after journal rewrites have been applied.
-pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
+pub fn verify(body: &str, journal: &[String], requested: &[String]) -> Result<(), &'static str> {
     let steps = lines(body)?;
+    let mut skill_reads = std::collections::BTreeSet::new();
     let mut calls = HashMap::new();
     let mut playbook = None;
-    let mut architect = false;
     let mut edit = false;
-    let mut debloat = false;
     for line in journal {
         let entry: Value = serde_json::from_str(line).map_err(|_| "invalid journal")?;
         let message = &entry["message"];
@@ -170,6 +166,12 @@ pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
                 match call["name"].as_str() {
                     Some("read") => {
                         for path in targets(&call, &message["details"]) {
+                            if path.ends_with("SKILL.md")
+                                && let Some(skill) = path.parent().and_then(Path::file_name)
+                                && let Some(skill) = skill.to_str()
+                            {
+                                skill_reads.insert(skill.to_owned());
+                            }
                             if path
                                 .parent()
                                 .is_some_and(|p| p.ends_with("follow-playbook/playbooks"))
@@ -178,8 +180,6 @@ pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
                                 playbook =
                                     path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
                             }
-                            architect |= playbook.is_some() && path.ends_with("architect/SKILL.md");
-                            debloat |= playbook.is_some() && path.ends_with("debloat/SKILL.md");
                         }
                     }
                     Some("task") if playbook.is_some() => {
@@ -196,6 +196,17 @@ pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
         }
     }
     let playbook = playbook.ok_or("no successful playbook read")?;
+    for (name, ran) in &steps {
+        let Some((_, skill)) = name.split_once(' ') else {
+            continue;
+        };
+        if crate::skills::GATED.contains(&skill) {
+            let named = requested.iter().any(|s| s == skill);
+            if *ran != named || (*ran && !skill_reads.contains(skill)) {
+                return Err("requested skill and step evidence disagree");
+            }
+        }
+    }
     if playbook == "feature" {
         if !FEATURE.iter().all(|name| steps.contains_key(name)) {
             return Err("missing feature steps");
@@ -203,7 +214,7 @@ pub fn verify(body: &str, journal: &[String]) -> Result<(), &'static str> {
         if steps["3 Opening a PR"] {
             return Err("the node owns the pull request");
         }
-        if !architect || !debloat {
+        if !skill_reads.contains("architect") || !skill_reads.contains("debloat") {
             return Err("missing architect or debloat read");
         }
     }
@@ -247,7 +258,24 @@ mod tests {
                 .to_string(),
             );
         }
+        let verify = |body: &str, lines: &[String]| super::verify(body, lines, &[]);
         assert_eq!(verify(memo, &journal), Ok(()));
+        let requested = ["arena".to_owned()];
+        assert!(super::verify(memo, &journal, &requested).is_err());
+        let ran = memo.replace(
+            "Skipped 2 arena: not named.",
+            "Ran 2 arena: read skill and compared candidates.",
+        );
+        assert!(super::verify(&ran, &journal, &requested).is_err());
+        let mut with_arena = journal.clone();
+        with_arena.push(
+            journal[2]
+                .replace("architect/", "arena/")
+                .replace("\"b\"", "\"arena-id\""),
+        );
+        with_arena.push(journal[3].replace("\"b\"", "\"arena-id\""));
+        assert_eq!(super::verify(&ran, &with_arena, &requested), Ok(()));
+        assert!(verify(&ran, &with_arena).is_err());
         let mut ranged = journal.clone();
         ranged[0] = ranged[0].replace("feature.md", "feature.md:raw:1-6");
         ranged[2] = ranged[2].replace("SKILL.md", "SKILL.md:1-200");
