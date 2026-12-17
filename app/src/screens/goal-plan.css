@@ -2,11 +2,19 @@
 .goal-plan summary { cursor: pointer; }
 .goal-plan ol { margin: 0; padding: 0; list-style: none; }
 .goal-plan li + li { border-top: var(--line) solid var(--separator); }
-.plan-step { display: flex; align-items: center; justify-content: space-between; min-height: 40px; gap: 12px; }
+.plan-step { display: flex; align-items: center; min-height: 44px; gap: 12px; }
 .plan-step .title, .plan-current a, .goal-plan .story-link { display: block; min-width: 0; overflow-wrap: anywhere; }
+.plan-step .title { flex: 1; }
 .plan-step .sub { flex: none; }
 .plan-step:has([data-state="in_progress"]) .title { font-weight: 600; }
-.plan-files { color: var(--accent); font-size: var(--text-small); padding-bottom: 6px; }
+/* Only a running step's ring takes the accent; one that waits or stopped keeps the ring in the text colour. */
+.plan-mark { flex: none; box-sizing: border-box; width: 18px; height: 18px; border: 1.5px dashed var(--label-2); border-radius: var(--r-round); }
+.plan-mark[data-state="in_progress"] { border: 2px solid var(--accent); }
+.plan-mark[data-state="waiting"], .plan-mark[data-state="stopped"] { border: 2px solid var(--label-2); }
+.plan-mark[data-state="done"] { border: 0; background: var(--accent-fill) center / 12px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E"); }
+.plan-files { padding: 0 0 6px 30px; color: var(--label-2); font-size: var(--text-small); }
+.plan-file { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--label); font-size: 13px; }
+.plan-file > .icon { flex: none; width: 16px; height: 16px; color: var(--label-2); }
 .goal-plan .story-link { line-height: 1.4; padding-block: 0.3em; }
 .plan-current { grid-row: 1; color: var(--accent); font-size: var(--text-small); }
 .goal-plan > details[open]:not(:has(li:nth-child(n+4) [data-state="in_progress"])) + .plan-current { display: none; }

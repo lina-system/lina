@@ -2,6 +2,7 @@ import { conversationItems, type GoalItem } from "../api/client";
 import { goalSteps, type GoalStep } from "../model/goal-plan";
 import { openTodos, todoTitle } from "../model/todos";
 import { href } from "../router";
+import { FolderIcon } from "../ui/icons";
 import { Link, StateText, useApp } from "../ui/parts";
 import { clockAt } from "../time";
 import { SEP, stateLabel, W } from "../words";
@@ -16,12 +17,13 @@ function Step({ step, now }: { step: GoalStep; now: number }) {
   return (
     <li data-testid="row" style={{ paddingInlineStart: `${Math.min(depth, 4) * 12}px` }}>
       <Link class="plan-step" href={href({ name: "item", id: item.id })}>
+        <span class="plan-mark" data-state={state} aria-hidden="true" />
         <span class="title">{item.title}</span>
         <span class="sub"><StateText state={state} reason={reason} />{limit && `${SEP}${limit}`}</span>
       </Link>
       {files.length > 0 && <details class="plan-files">
         <summary>{W.evidence}</summary>
-        {files.map(({ run, path }) => <Link key={`${run}/${path}`} class="story-link" href={href({ name: "result", run, path })}>{path}</Link>)}
+        {files.map(({ run, path }) => <Link key={`${run}/${path}`} class="plan-file" href={href({ name: "result", run, path })}><FolderIcon /><span class="one-line">{path}</span></Link>)}
       </details>}
     </li>
   );
