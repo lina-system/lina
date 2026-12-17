@@ -22,7 +22,7 @@ function inspector(f) {
   ${bar(`desk/${f.id}`)}<div class="actions versions">${f.versions.map((v, i) => (i ? '<small>→</small>' : '') + btn(`version:${i}:${f.id}`, `v${i + 1}${i === n - 1 ? ' 현재' : ''}`, i === compare || i === n - 1 ? 'active' : '')).join('')}</div>
   <div class="${old ? 'split' : ''}">${old ? `<div><small>v${compare + 1}</small>${preview(f, old, latest(f))}</div>` : ''}<div>${old ? `<small>v${n} 현재</small>` : ''}${preview(f, latest(f), old)}</div></div>
   <div class="actions">${old ? btn(`restore:${f.id}`, `v${compare + 1} 복원`, 'primary') + btn('exitDiff', '비교 닫기') : btn(`version:${n - 2}:${f.id}`, '이전 버전 비교', 'primary')}
-  ${f.preview === 'page' ? `<a href="snow${f.versions.indexOf(latest(f))}.pdf" target="_blank">PDF 열기 ↗</a>` : ''}
+  ${f.preview === 'page' ? `<a href="${demoAsset(`snow${f.versions.indexOf(latest(f))}.pdf`)}" target="_blank">PDF 열기 ↗</a>` : ''}
   ${f.preview === 'app' ? btn('calc', '웹 앱 실행') : ''}${f.preview === 'grid' ? btn('useCSV', '계산기로 열기') : ''}
   ${btn('pin:' + f.id, f.pin ? '핀 해제' : '핀 고정')}</div>
   ${calculator && f.preview === 'app' ? `<form id="cost"><label>제작비 데이터.csv<input type="number" min="0" value="${amount(latest(files[1]))}"></label><label>세율 (%)<input type="number" min="0" max="100" value="10"></label><output>${won(amount(latest(files[1])) * 1.1)}</output></form>` : ''}</div>`

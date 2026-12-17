@@ -26,6 +26,8 @@ mod built_in_store;
 mod button;
 #[path = "node_suite/container_slot.rs"]
 mod container_slot;
+#[path = "node_suite/end_saving.rs"]
+mod end_saving;
 #[cfg(target_os = "linux")]
 #[path = "node_suite/gpu_proof.rs"]
 mod gpu_proof;
@@ -33,6 +35,8 @@ mod gpu_proof;
 mod kept;
 #[path = "node_suite/large_files.rs"]
 mod large_files;
+#[path = "node_suite/live.rs"]
+mod live;
 #[cfg(feature = "engine")]
 #[path = "node_suite/live_forge.rs"]
 mod live_forge;

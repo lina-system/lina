@@ -394,6 +394,24 @@ impl Core {
         Ok(url)
     }
 
+    pub async fn retention(
+        &self,
+        inventory: &lina_core::permissions::keep::remote::Inventory,
+    ) -> Result<lina_core::permissions::keep::remote::Retention, CallError> {
+        let url = Url::parse(&format!("{}/snapshots/retention", self.base))?;
+        let req = self.req(Method::POST, url).json(inventory);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn snapshot(
+        &self,
+        reply: &Option<lina_core::nodes::copies::Reply>,
+    ) -> Result<Option<lina_core::nodes::copies::Request>, CallError> {
+        let url = Url::parse(&format!("{}/snapshots/next", self.base))?;
+        let req = self.req(Method::POST, url).json(reply);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn poll(
         &self,
         facts: &Facts,

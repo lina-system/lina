@@ -3,6 +3,7 @@
 .oauth-form fieldset { border: 0; margin: 0; padding: 0; }
 .oauth-form label { gap: 0.25em; font-size: var(--text-small); }
 .oauth-form :is(input, select, button, a) { min-height: var(--hit, var(--row)); min-width: 0; font-size: var(--text-body); background: var(--fill); border-radius: var(--r-ctl); border: 0; color: inherit; padding-inline: 0.75em; }
+.oauth-form :is(input, select) { font-size: var(--text-field); }
 .oauth-form :is(button, a) { display: grid; place-items: center; color: var(--accent); }
 .oauth-form button:disabled { opacity: 0.5; }
 .oauth-form [role=alert] { color: var(--red-text); }

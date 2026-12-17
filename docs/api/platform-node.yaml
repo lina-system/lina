@@ -66,6 +66,45 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /snapshots/retention:
+    post:
+      operationId: nodeSnapshotRetention
+      description: A joined node reports its SSH snapshots and actual stored bytes. Remove only the returned snapshot after its removal has committed, then measure again. Retry leaves the store intact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [snapshots, expired, bytes, limit]
+              properties:
+                snapshots: {type: array, items: {type: string, format: uuid}}
+                expired: {type: array, items: {type: string, format: uuid}}
+                bytes: {type: integer, minimum: 0}
+                limit: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The store fits, a retry is needed or one removal has committed.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {type: string, enum: [fit, retry]}
+                  - type: object
+                    required: [remove]
+                    properties:
+                      remove: {type: string, format: uuid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /snapshots/next:
+    post:
+      operationId: nodeNextSnapshot
+      description: A joined node reports its previous snapshot result and waits up to 20 seconds for another request. Both sides send null when idle. A ticket belongs to one request on one authenticated node. File contents and executable commands stay off this route.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotReply'}}}}
+      responses:
+        '200': {description: Next request or null, content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotRequest'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/read:
     post:
       operationId: nodeWorkerRead
@@ -110,6 +149,8 @@ paths:
         The engine sets each `Given.engine.models[]` entry's `base_url` to `<core>/api/lina/node/runs/<run>/model` and its `api_key` to the claim. The core adds its own gateway address, key and session id: it forwards no header, address or key of the request, and the gateway's key is never sent to a node.
         The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
         A refusal of the core's credential (a 401 or 403, or words of a refused sign-in, even on a 429) answers 502 with code model_authentication and none of the gateway's words, so the node reports authentication and does not wait for a reset. Otherwise the gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else answers 502.
+        When the gateway answered a refused request, `error.gateway` holds its own `status`, and its `code` only when that is `model_not_found`, `account_limit` or `content_filter`. It is for the request's usage report, and for one action: a subagent's request answered `404` with `model_not_found` is not sent again to the same model. Every other retry goes by the core's own status and code. An error without `gateway` is the core's own.
+        An engine may name the request: `x-lina-request`, a UUID new for each HTTP request, and `x-lina-request-by`, one of `run`, `subagent` and `summary`. Send both or neither; the gateway is sent neither. The core keeps a named request with the run until `/runs/{run}/usage` reports that `request_id`, for the same model. When the run ends without that report, a request the core saw go out becomes one row of the model ledger with no token count: answered when the gateway ended its answer, else failed with no failure kind, with the model id the answer's first event named when it named one, and with the gateway's status when it refused; one the core did not see go out is counted nowhere. Neither is sent again.
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       security: [{runClaim: []}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
@@ -118,7 +159,7 @@ paths:
         '400': {description: 'Code invalid_model_request: the body is not a JSON object. Also the gateway''s 400.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '401': {description: 'Code unauthorized: no bearer claim, or not a claim.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '403': {description: 'Code model_not_allowed: the model is not one of Given.engine.models.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-        '409': {description: 'Code stale_claim: the claim does not hold the running run; stop the run. Code model_unavailable: the goal''s agent has no model now.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '409': {description: 'Code stale_claim: the claim does not hold the running run; stop the run. Code model_unavailable: the goal''s agent has no model now. Code request_repeated: a request with this id is on its way.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '413': {description: 'The request is over 64 MiB (a plain-text answer), or the gateway took it as too long (code model_refused).', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '422': {description: 'Code invalid_model_request: a field is not relayed, the stream is off, messages are empty, reasoning_effort is not an effort, or max_tokens is over the model''s max_output.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '429': {description: 'Code too_many_requests: the run has its most requests open. Code model_limit: the gateway''s limit, with its Retry-After.', headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
@@ -269,6 +310,41 @@ components:
     InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    SnapshotRequest:
+      type: object
+      nullable: true
+      required: [ticket, operation]
+      properties:
+        ticket: {type: string, format: uuid}
+        operation:
+          oneOf:
+            - type: object
+              required: [action, paths, files, bytes]
+              properties:
+                action: {type: string, enum: [take]}
+                user: {type: string, nullable: true}
+                paths: {type: array, items: {type: string}, minItems: 1}
+                files: {type: integer, minimum: 0}
+                bytes: {type: integer, minimum: 0}
+            - type: object
+              required: [action, id]
+              properties:
+                action: {type: string, enum: [finish, undo]}
+                id: {type: string, format: uuid}
+    SnapshotReply:
+      type: object
+      nullable: true
+      required: [ticket, outcome]
+      properties:
+        ticket: {type: string, format: uuid}
+        outcome:
+          type: object
+          required: [status]
+          properties:
+            status: {type: string, enum: [kept, finished, restored, changed, unavailable]}
+            id: {type: string, format: uuid, description: The snapshot for a kept result.}
+            paths: {type: array, items: {type: string}, description: Kept roots or paths changed since the command ended.}
+            after: {type: array, items: {type: string, nullable: true}, description: Digests at command completion.}
     ActivityReport:
       type: object
       additionalProperties: false
@@ -357,17 +433,32 @@ components:
             not_handed: {type: boolean, default: false, description: The approved input never reached the worker.}
     RegularPoll:
       type: object
-      required: [room, tools, claims, facts]
+      required: [tools, claims, facts]
+      anyOf:
+        - required: [room]
+        - required: [live]
       properties:
         build: {type: string, description: Node build offered for new work.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
-        room: {type: integer, minimum: 0}
+        room: {type: integer, minimum: 0, description: Legacy offer for new work. Ignored when live is present.}
+        live: {$ref: '#/components/schemas/Live'}
         free_gpus: {type: array, items: {type: integer, minimum: 0}}
         tools: {type: array, items: {type: string}}
         failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
         claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
+    Live:
+      type: object
+      description: The latest authenticated capacity report stays in core memory. With live the core renews held claims and makes no room-based placement. Report zero available memory and CPUs under backpressure or drain.
+      required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
+      properties:
+        avail_memory_mib: {type: integer, minimum: 0}
+        avail_cpus: {type: number, minimum: 0}
+        free_gpus: {type: array, items: {type: integer, minimum: 0}}
+        pressure: {type: string, enum: [ok, backpressure, drain]}
+        build_runs: {type: integer, minimum: 0}
+        unrealized_memory_mib: {type: integer, minimum: 0}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]
@@ -524,6 +615,11 @@ components:
               parameters: {type: object}
               load_mode: {type: string, enum: [essential, discoverable]}
         kit: {$ref: '#/components/schemas/Skills'}
+        edit:
+          type: object
+          default: {}
+          additionalProperties: {type: string, enum: [apply_patch]}
+          description: 'The file edit tool by model pattern, which the node passes to the engine in open. A model whose id contains no pattern keeps the default edit tool.'
         agents:
           type: array
           default: []
@@ -659,6 +755,9 @@ components:
         selection: {type: string, enum: [subagent.S, subagent.M, subagent.L, 'inherit:omitted', 'inherit:unmapped:S', 'inherit:unmapped:M', 'inherit:unmapped:L'], description: The rule that selected the subagent model and reasoning effort.}
         compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
         failed: {type: boolean}
+        response_model: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:/@+-]+$', description: The model id the gateway's response named. Omit it when the response named none; never send the asked model in its place.}
+        failure: {type: string, enum: [not_served, transient, quota, sign_in, refusal, malformed, too_long, unknown], description: How a failed request failed. Only with failed true; a node that does not sort failures omits it.}
+        status: {type: integer, minimum: 100, maximum: 599, description: The HTTP status the gateway itself gave a failed request (error.gateway.status of the relay). Omit it when the gateway gave none; a status of the relay itself is not sent. Only with failure.}
     CheckRequest:
       type: object
       required: [check_id, deadline, spec, fingerprint, head]
@@ -751,4 +850,4 @@ components:
     LargeFile: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
     Upload: {type: object, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no node token to either.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
     Download: {type: object, required: [url, expires_at], properties: {url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file. Send no node token to either.'}, expires_at: {type: integer}}}
-    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}, gateway: {type: object, required: [status], description: Only from the model relay., properties: {status: {type: integer}, code: {type: string, enum: [model_not_found, account_limit, content_filter]}}}}}}}

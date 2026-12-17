@@ -456,7 +456,7 @@ impl OAuthRelay {
                 "OAuth flow belongs to another owner device",
             ));
         }
-        if flow.consumed {
+        if flow.consumed && flow.status != FlowStatus::Cancelled {
             return Err(RelayError::conflict(
                 "flow_already_used",
                 "Sign-in already submitted.",

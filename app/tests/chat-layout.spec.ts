@@ -23,7 +23,7 @@ function measure(scrolled: boolean): Measured {
   const mid = (r: DOMRect) => (r.left + r.right) / 2;
   if (Math.abs(mid(c) - mid(p)) > 1) fails.push(`center: column ${mid(c).toFixed(1)} vs pane ${mid(p).toFixed(1)}`);
   const drawn = (el: Element) => el.getClientRects().length > 0 && rect(el).height > 0;
-  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .steps, .talk-group.is-agent .kind-label, .talk-group.is-agent .talk-time, .talk-card > *, .talk-dock > *")].filter(drawn);
+  const agent = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .talk-group.is-agent .steps, .talk-group.is-agent .kind-label, .talk-card > *, .talk-dock > *")].filter(drawn);
   for (const el of agent) if (Math.abs(rect(el).left - c.left) > 1) fails.push(`left: ${label(el)} at ${rect(el).left.toFixed(1)} vs column ${c.left.toFixed(1)}`);
   for (const el of document.querySelectorAll(".talk-group.is-mine .talk-bubble")) {
     const b = rect(el);
@@ -126,6 +126,7 @@ function traceJump() {
     afterScroll() {
       requestAnimationFrame(() => { frame = sample(); });
       setTimeout(() => { timer = sample(); }, 0);
+      return measureFrameAt;
     },
     read() {
       record("failure");
@@ -153,14 +154,15 @@ test.describe("chat layout", () => {
           await page.screenshot({ path: capturePath });
           const captureReturnedAt = trace ? performance.now() : undefined;
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
-          const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el, trace) => {
+          const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate(async (el, trace) => {
+            // WebKit can return the screenshot with the bottom layout's scroll event still pending (lina#828).
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
             const topBefore = trace ? el.scrollTop : undefined;
             const requestedAt = performance.now();
             el.scrollTo({ top: 0, behavior: "instant" });
             if (trace) {
               const scroll = { topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop, visibility: document.visibilityState };
-              (window as JumpWindow).jumpTrace.afterScroll();
-              return scroll;
+              return { ...scroll, frameBeforeScroll: (window as JumpWindow).jumpTrace.afterScroll() };
             }
           }, trace);
           const evaluateReturnedAt = trace ? performance.now() : undefined;
@@ -168,6 +170,7 @@ test.describe("chat layout", () => {
           const assertionStartedAt = trace ? performance.now() : undefined;
           try {
             await expect(page.getByTestId("talk-jump")).toBeVisible();
+            if (scroll) expect(scroll.frameBeforeScroll, "the measured bottom layout reached a frame before scrolling up").not.toBeNull();
           } catch (error) {
             if (trace) {
               const caughtAt = performance.now();
@@ -191,6 +194,33 @@ test.describe("chat layout", () => {
         });
       }
     }
+  }
+});
+
+test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of SIZES) {
+    test(`${size.name}: what is read is 16 px with 25.28 px lines, and a turn keeps the 16, 7 and 2 px steps`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const m = await page.evaluate(() => {
+        const box = (el: Element) => el.getBoundingClientRect();
+        const read = (el: Element) => { const s = getComputedStyle(el); return { size: s.fontSize, tracking: s.letterSpacing, leading: Math.round(parseFloat(s.lineHeight) * 100) / 100 }; };
+        const parts = [...document.querySelectorAll("ol.talk > li")];
+        // A question followed by an answer with a tool step, and an answer followed by a card of its own.
+        const at = parts.findIndex((li, i) => li.matches(".talk-group.is-mine") && !!parts[i + 1]?.matches(".talk-group.is-agent") && !!parts[i + 1].querySelector(".steps"));
+        const carded = parts.findIndex((li, i) => li.matches(".talk-group.is-agent") && !!parts[i + 1]?.matches(".talk-card") && !parts[i + 1].querySelector(":scope > .kind-label"));
+        const [mine, agent] = [parts[at], parts[at + 1]], by = agent.querySelector(".talk-by")!, steps = agent.querySelector(".steps")!, words = steps.parentElement!.querySelector(".talk-bubble")!;
+        const gap = (above: Element, below: Element) => Math.round((box(below).top - box(above).bottom) * 100) / 100;
+        return {
+          question: read(mine.querySelector(".talk-bubble")!), answer: read(words.querySelector(".md > *")!), field: getComputedStyle(document.querySelector(".agent-talk-form textarea")!).fontSize,
+          speaker: gap(mine, agent), nameRow: box(by).height, nameToStep: gap(by, steps), stepToWords: gap(steps, words), toCard: gap(parts[carded], parts[carded + 1]),
+          timeBesideName: by.querySelector(".talk-time") !== null && mine.querySelector(".talk-time") === null,
+        };
+      });
+      const text = { size: "16px", tracking: "-0.32px", leading: 25.28 };
+      expect(m).toEqual({ question: text, answer: text, field: "16px", speaker: 16, nameRow: 28, nameToStep: 2, stepToWords: 2, toCard: 7, timeBesideName: true });
+    });
   }
 });
 

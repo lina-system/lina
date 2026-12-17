@@ -103,9 +103,11 @@ fn open(magpie: &Magpie) -> Open {
         round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
+        edit: Default::default(),
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        request_ids: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {

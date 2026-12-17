@@ -37,7 +37,8 @@ struct Checkpoint {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Drain {
     started: i64,
-    page: String,
+    // A 410 on the last call leaves a snapshot pending before its first page.
+    page: Option<String>,
     // An expired sync token requires a fresh snapshot. Only its final page proves which rows vanished.
     missing: Option<BTreeSet<String>>,
 }
@@ -239,13 +240,15 @@ pub async fn read_pass(
     let previous = (state.calendar == Some(key)).then_some(&*state);
     let completed = previous.and_then(|s| s.completed.as_ref());
     let drain = previous.and_then(|s| s.drain.as_ref());
-    let mut started = drain.map_or(now.timestamp(), |d| d.started);
+    let mut started = drain
+        .filter(|d| d.page.is_some())
+        .map_or(now.timestamp(), |d| d.started);
     let mut missing = match drain {
         Some(d) => d.missing.clone(),
         None if completed.is_none() => Some(existing(owner, room).await?),
         None => None,
     };
-    let mut page = drain.map(|d| d.page.clone());
+    let mut page = drain.and_then(|d| d.page.clone());
     let mut changes = Vec::new();
     let mut checkpoint = None;
     let mut gap = previous.and_then(|s| s.last_gap.clone());
@@ -285,21 +288,17 @@ pub async fn read_pass(
             }
         }
     }
-    let drain = if checkpoint.is_none() {
-        let page = page
-            .filter(|_| max_calls > 0)
-            .ok_or_else(|| ReadError::Failed {
-                code: "read_incomplete",
-                detail: "no event page read".to_owned(),
-            })?;
-        Some(Drain {
-            started,
-            page,
-            missing,
-        })
-    } else {
-        None
-    };
+    if max_calls == 0 {
+        return Err(ReadError::Failed {
+            code: "read_incomplete",
+            detail: "no event page read".to_owned(),
+        });
+    }
+    let drain = checkpoint.is_none().then_some(Drain {
+        started,
+        page,
+        missing,
+    });
     let mut cancellations = previous
         .map(|s| s.cancellations.clone())
         .unwrap_or_default();

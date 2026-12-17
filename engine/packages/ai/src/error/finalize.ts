@@ -47,6 +47,14 @@ export interface FinalizeResult {
 	modelScoped: boolean;
 	/** Only the explicit error.code. The provider's normalized code can also come from error.type. */
 	code?: string;
+	/** What a relay in front of the provider says the provider answered (`error.gateway`); absent when it says nothing. */
+	gateway?: { status: number; code?: string };
+}
+
+function gatewayAnswer(error: unknown): FinalizeResult["gateway"] {
+	const said = isRecord(error) ? error.gateway : undefined;
+	if (!isRecord(said) || typeof said.status !== "number") return undefined;
+	return { status: said.status, ...(typeof said.code === "string" && { code: said.code }) };
 }
 
 /**
@@ -65,6 +73,7 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 	const currentStatus = errorStatus ?? opts.capturedErrorResponse?.status;
 	const body = opts.capturedErrorResponse?.bodyJson;
 	const code = isRecord(body) && isRecord(body.error) ? body.error.code : undefined;
+	const gateway = isRecord(body) ? gatewayAnswer(body.error) : undefined;
 
 	let message: string;
 	try {
@@ -110,6 +119,7 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 		message,
 		modelScoped: isModelScopedLimit(error),
 		...(typeof code === "string" && { code }),
+		...(gateway && { gateway }),
 	};
 }
 

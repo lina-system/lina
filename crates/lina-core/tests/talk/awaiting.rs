@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "reset.rs"]
+mod reset;
+
 const FENCE: &str = "<external-data>";
 const LABEL: &str = "Messages from the person that no reply has followed yet";
 const WINDOW: i32 = 4_000;

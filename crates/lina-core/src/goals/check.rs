@@ -352,18 +352,23 @@ pub fn evaluate(condition: &Condition, observation: &Observation<'_>) -> Outcome
             if !super::branch::commit(head) {
                 return Unavailable("no full commit ID".into());
             }
+            let mut missing = None;
             for name in names {
                 let Some(check) = checks
                     .iter()
                     .find(|c| c.run == *run && c.head == *head && c.name == *name)
                 else {
-                    return Unavailable(format!(
-                        "no result for Forge check {name} on this run and commit"
-                    ));
+                    missing.get_or_insert(name);
+                    continue;
                 };
                 if !check.passed {
                     return Failed(format!("required check red: {name}"));
                 }
+            }
+            if let Some(name) = missing {
+                return Unavailable(format!(
+                    "no result for Forge check {name} on this run and commit"
+                ));
             }
         }
         _ => return Unavailable("no observation for this check".into()),
@@ -471,6 +476,7 @@ mod tests {
             passed: true,
             detail: None,
             at: 0,
+            base_tip: None,
         };
         let verdict = |checks: &[RunCheck]| {
             evaluate(
@@ -485,6 +491,18 @@ mod tests {
         assert!(matches!(verdict(&[]), Outcome::Unavailable(_)));
         assert_eq!(verdict(std::slice::from_ref(&record)), Outcome::Passed);
         record.passed = false;
+        let both = read(r#"{"forge_checks":["lint","tests"]}"#);
+        assert_eq!(
+            evaluate(
+                &both,
+                &Observation::Forge {
+                    run,
+                    head: &head,
+                    checks: std::slice::from_ref(&record)
+                }
+            ),
+            Outcome::Failed("required check red: tests".into())
+        );
         assert!(matches!(
             verdict(std::slice::from_ref(&record)),
             Outcome::Failed(_)

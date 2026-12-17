@@ -93,7 +93,7 @@ test.describe("core-backed chat window", () => {
     expect(boxes.font).toMatch(/mono/i);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
     if (!phoneViewport(page)) await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText("오늘 정리");
-    expect(await talk.getByTestId("talk-group").evaluateAll((all) => all.map((g) => [g.classList.contains("is-mine") ? "me" : "agent", g.querySelectorAll(".talk-turn").length, g.querySelectorAll(".mark").length, g.querySelectorAll("[data-testid=talk-time]").length].join(":")))).toEqual(["me:1:0:1", "agent:2:1:1", "me:1:0:1", "agent:1:1:1"]);
+    expect(await talk.getByTestId("talk-group").evaluateAll((all) => all.map((g) => [g.classList.contains("is-mine") ? "me" : "agent", g.querySelectorAll(".talk-turn").length, g.querySelectorAll(".mark").length, g.querySelectorAll("[data-testid=talk-time]").length].join(":")))).toEqual(["me:1:0:0", "agent:2:1:1", "me:1:0:0", "agent:1:1:1"]);
     await page.screenshot({ path: info.outputPath(`talk-markdown-${info.project.name}.png`) });
     await reply.locator(".md-table").scrollIntoViewIfNeeded();
     await reply.screenshot({ path: info.outputPath(`talk-markdown-reply-${info.project.name}.png`) });
@@ -312,28 +312,4 @@ test.describe("turn controls, approvals and secret writes", () => {
       await page.screenshot({ path: `captures/secret-write-${info.project.name}.png`, animations: "disabled" });
     });
   });
-});
-
-// Quoting a goal's card in the chat points the chat's one write field at that goal for one message, and the chat keeps
-// the person's line with the goal's name, which opens the goal (lina#800).
-test("a message to one goal: its card quoted, sent once, kept as a line that opens the goal", async ({ page }, info) => {
-  // The to-do list scene puts the agent's open goals in its chat as cards.
-  await gotoSynthetic(page, "#/talk/ag-1", "&todos=list");
-  await page.getByRole("button", { name: "릴리스 노트 정리 인용" }).click();
-  await expect(page.getByRole("button", { name: "릴리스 노트 정리 인용" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");
-  await expect(page.getByTestId("doing-line")).toHaveCount(0);
-  const field = page.getByRole("textbox", { name: "메시지" });
-  await expect(field).toBeInViewport();
-  await field.fill("깨지는 변경은 맨 위에 올려 주세요");
-  await page.screenshot({ path: info.outputPath("goal-target.png") });
-  await page.getByRole("button", { name: "보내기" }).click();
-  const line = page.getByTestId("talk-mine").filter({ hasText: "깨지는 변경은 맨 위에 올려 주세요" });
-  await expect(line).toHaveCount(1);
-  await expect(page.getByTestId("talk-target")).toHaveCount(0);
-  await expect(page.getByTestId("doing-line")).toContainText("릴리스 노트 정리");
-  await expect(page.locator(".talk-form")).not.toContainText("보낼 곳");
-  await page.screenshot({ path: info.outputPath("goal-sent.png") });
-  await line.getByTestId("talk-to-goal").click();
-  await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G1$/);
 });

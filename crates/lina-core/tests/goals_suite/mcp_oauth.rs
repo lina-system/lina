@@ -125,6 +125,14 @@ async fn owner_completes_a_remote_sign_in_once() {
         .await
         .unwrap();
     assert_eq!(status["status"], "completed");
+    assert_eq!(
+        owner(&format!("{path}/cancel"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
     let second = begin().await.unwrap().json::<Value>().await.unwrap();
     let cancel = format!("{start}/{}/cancel", second["flow_id"].as_str().unwrap());
     assert_eq!(
@@ -163,5 +171,64 @@ async fn owner_completes_a_remote_sign_in_once() {
         "sample-refresh",
     ] {
         assert!(!shown.contains(secret));
+    }
+}
+
+#[tokio::test]
+async fn only_the_initiating_device_can_confirm_a_lost_cancellation_reply() {
+    let db = db_init("mcp_cancel", &["alpha"]);
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "mail"]);
+    let dir = tmp_dir("mcp_cancel");
+    let provider = json!({
+        "client_id": "mail",
+        "authorization_endpoint": "https://example.org/login",
+        "token_endpoint": "http://127.0.0.1/token"
+    });
+    let mail = json!({"url":"http://127.0.0.1/mcp", "auth":"oauth", "oauth":provider});
+    fs::write(
+        dir.join("mcp.json"),
+        json!({"mcpServers":{"mail":mail}}).to_string(),
+    )
+    .unwrap();
+    let mut args = owner_args(&dir);
+    *args.iter_mut().find(|s| s.as_str() == "phone").unwrap() = "phone,stranger".into();
+    let magpie = Magpie::start(vec![]);
+    let core = Core::launch(
+        &db,
+        &magpie,
+        &[("LINA_HOME", dir.to_str().unwrap())],
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let post = |path: &str, from| api_req(Method::POST, &core, path, Some(TOKEN), Some(from));
+    for reply_lost in [false, true] {
+        let flow = post("/oauth/flows", OWNER_ADDRESS)
+            .json(&json!({"agent":"alpha", "route":"mail"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let id = flow["flow_id"].as_str().unwrap();
+        let path = format!("/oauth/flows/{id}/cancel");
+        if reply_lost {
+            let lost = post(&path, OWNER_ADDRESS).send().await.unwrap();
+            assert_eq!(lost.status(), StatusCode::OK);
+            drop(lost);
+        }
+        let other = post(&path, OTHER_ADDRESS).send().await.unwrap();
+        assert_eq!(other.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            other.json::<Value>().await.unwrap()["error"]["code"],
+            "owner_mismatch"
+        );
+        let retry = post(&path, OWNER_ADDRESS).send().await.unwrap();
+        assert_eq!(retry.status(), StatusCode::OK, "reply_lost={reply_lost}");
+        assert_eq!(
+            retry.json::<Value>().await.unwrap(),
+            json!({"flow_id":id, "status":"cancelled"})
+        );
     }
 }

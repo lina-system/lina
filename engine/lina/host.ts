@@ -1,9 +1,9 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
 import { ThinkingLevel } from "@lina-engine/agent-core";
-import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@lina-engine/ai";
+import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage, type Context, type Model, type PriorRequest, REQUEST_ID_HEADER, type StreamOptions } from "@lina-engine/ai";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
 import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
-import { getBundledModel, getBundledProviders } from "@lina-engine/catalog/models";
 import { extractRetryHint, logger, prompt } from "@lina-engine/utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
@@ -36,6 +36,7 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
+import { recordedKind } from "./failure";
 import {
 	type CoreFrame,
 	type Effort,
@@ -95,6 +96,16 @@ type Turn =
 	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent"; capped?: true }
 	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
 
+/** A model id as the core keeps it (`serve/node/usage.rs`). */
+const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+
+/** Who in the run made a request, as the core's relay keeps it beside the request's id. */
+const REQUEST_BY_HEADER = "x-lina-request-by";
+const requestBy = (options: StreamOptions, lead: string | undefined): "run" | "subagent" | "summary" =>
+	options.initiatorOverride === "agent" ? "summary" : options.sessionId === undefined || options.sessionId === lead ? "run" : "subagent";
+
+type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
+
 export class Engine {
 	readonly #session: AgentSession;
 	readonly #results: Replies<ToolResultFrame>;
@@ -149,25 +160,16 @@ export class Engine {
 		setReadPathVariantsEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
 		const worker = open.tools.some(tool => tool.name === "lina_recall");
-		const modelVariants: Record<string, "apply_patch"> = {};
 		if (worker) {
 			const bundled = loadBundledAgents();
 			const clash = open.agents.find(agent => bundled.some(other => other.name === agent.name));
 			if (clash) throw new FrameError("malformed", `A bundled agent already uses the name "${clash.name}".`);
-			const ids = new Set(open.models.map(spec => spec.id));
-			for (const choice of Object.values(open.subagents.models ?? {})) ids.add(choice.model);
-			const providers = getBundledProviders();
-			for (const id of ids) {
-				if (providers.some(provider => getBundledModel(provider, id)?.applyPatchToolType === "freeform")) {
-					modelVariants[id] = "apply_patch";
-				}
-			}
 		}
 		const selector = (id: string, effort = open.effort) =>
 			`lina-${open.models.findIndex(spec => spec.id === id)}/${id}:${THINKING[effort]}`;
 		const routes = new Map(open.agents.flatMap(agent => (agent.route ? [[agent.name, agent.route] as const] : [])));
 		const settings = Settings.isolated({
-			"edit.modelVariants": modelVariants,
+			"edit.modelVariants": open.edit,
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS,
 			"retry.enabled": false,
 			"retry.maxHttpAttempts": 1,
@@ -220,7 +222,7 @@ export class Engine {
 				baseUrl: spec.base_url,
 				apiKey,
 				api: spec.api as Api,
-				headers: { "session-id": open.session },
+				headers: { "session-id": open.session, ...(open.request_ids && { [REQUEST_ID_HEADER]: "each" }) },
 				models: [
 					{
 						id: spec.id,
@@ -232,6 +234,13 @@ export class Engine {
 						maxTokens: spec.max_output,
 					},
 				],
+				...(open.request_ids && {
+					stream: (model: Model<Api>, context: Context, options: StreamOptions) =>
+						streamOpenAICompletions(model as Model<"openai-completions">, context, {
+							...options,
+							headers: { ...options.headers, [REQUEST_BY_HEADER]: requestBy(options, session.agent.sessionId) },
+						}),
+				}),
 			});
 		});
 		const model = index < 0 ? undefined : modelRegistry.find(`lina-${index}`, open.model);
@@ -600,17 +609,35 @@ export class Engine {
 	}
 
 	// A summary request is spent on the turn but is no answer of it: the session journals it, and this reports it as it does.
-	#summarized({ model, usage, stopReason, duration, ttft }: ModelUsageRecord): void {
+	#summarized({ duration, ttft, ...message }: ModelUsageRecord): void {
 		const timestamp = Date.now() - nonNegativeMs(duration ?? 0);
-		this.#sendUsage({ model, usage, stopReason, timestamp }, ttft === undefined ? undefined : nonNegativeMs(ttft), {
+		this.#sendUsage({ ...message, timestamp }, ttft === undefined ? undefined : nonNegativeMs(ttft), {
 			compaction: true,
 		});
 	}
 
+	/** One frame for each HTTP request of `message`: those another request replaced, then its own. */
 	#sendUsage(
-		message: Pick<AssistantMessage, "model" | "usage" | "stopReason" | "timestamp">,
+		message: Omit<PriorRequest, "duration"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails" | "priorRequests">,
 		firstTokenMs?: number,
-		marks?: { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true },
+		marks?: UsageMarks,
+	): void {
+		let sentAt = message.timestamp;
+		for (const prior of message.priorRequests ?? []) {
+			const duration = nonNegativeMs(prior.duration ?? 0);
+			this.#sendRequestUsage(prior, prior.timestamp, duration, undefined, marks);
+			sentAt = Math.max(sentAt, prior.timestamp + duration);
+		}
+		const first = firstTokenMs === undefined ? undefined : nonNegativeMs(firstTokenMs - (sentAt - message.timestamp));
+		this.#sendRequestUsage(message, sentAt, nonNegativeMs(Date.now() - sentAt), first, marks);
+	}
+
+	#sendRequestUsage(
+		message: Omit<PriorRequest, "duration" | "timestamp"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails">,
+		startedAt: number,
+		durationMs: number,
+		firstTokenMs: number | undefined,
+		marks: UsageMarks | undefined,
 	): void {
 		const { usage } = message;
 		this.#send({
@@ -633,10 +660,18 @@ export class Engine {
 			measured: usage.measured === true,
 			...(usage.promptTokens !== undefined && { prompt_tokens: usage.promptTokens }),
 			...(usage.cost.total > 0 && { cost: usage.cost.total }),
-			started_at: message.timestamp,
-			duration_ms: nonNegativeMs(Date.now() - message.timestamp),
+			started_at: startedAt,
+			duration_ms: durationMs,
 			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
+			...(message.sentRequestId !== undefined && { request: message.sentRequestId }),
+			// The core refuses a report that names anything but a model id, which would end the run: such a name is left out.
+			...(message.responseModel !== undefined &&
+				MODEL_ID.test(message.responseModel) && { response_model: message.responseModel }),
+			...(message.stopReason === "error" && {
+				failure: recordedKind(message, extractRetryHint(undefined, message.errorMessage)),
+				...(message.gatewayStatus !== undefined && { status: message.gatewayStatus }),
+			}),
 			...marks,
 		});
 	}

@@ -16,12 +16,13 @@ pub fn register(tools: &mut Tools) {
         "clarify",
         Entry {
             description: format!(
-                "Ask the user a question when you need a decision or feedback, one question per call. This opens the question card: when you do ask, ask here and do not write the question or its options in your reply. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Always set `recommend`: one of the choices, or your answer to an open-ended question. When nobody answers, the conversation goes on with it after a short wait or the person's next message. Options go ONLY in `choices`, never enumerated inside the question text. The question is one sentence, the question alone: the recommendation goes only in `recommend`, and it never says which question of how many it is, or that the rest may be answered as recommended (the app shows those), nor what happens without an answer. The user may answer in their own words. The call does not wait: its result is {{asked}}, a note that the card is open, and the answer comes as a new message. Prefer deciding low-stakes questions yourself. A decision a goal of yours needs is asked with todo_open on that goal, never here, since clarify is for a question of this conversation."
+                "Ask the user a question when you need a decision or feedback, one question per call. This opens the question card: when you do ask, ask here and do not write the question or its options in your reply. Give up to {MAX_CHOICES} choices, or omit choices to ask open-ended. Set `recommend` on every ordinary question: one of the choices, or your answer to an open-ended question. When nobody answers, the conversation goes on with it after a short wait or the person's next message. A judgement takes no `recommend` and waits for the person's own answer. Options go ONLY in `choices`, never enumerated inside the question text. The question is one sentence, the question alone: the recommendation goes only in `recommend`, and it never says which question of how many it is, or that the rest may be answered as recommended (the app shows those), nor what happens without an answer. The user may answer in their own words. The call does not wait: its result is {{asked}}, a note that the card is open, and the answer comes as a new message. Prefer deciding low-stakes questions yourself. A decision a goal of yours needs is asked with todo_open on that goal, never here, since clarify is for a question of this conversation."
             ),
             parameters: obj!({
                 "question": {"type": "string", "description": "The question text, options excluded"},
                 "choices": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CHOICES, "description": "The offered answers; omit for a free-form answer"},
-                "recommend": {"type": "string", "description": "The answer the work goes on with when nobody answers: one of the choices, or your own answer when there are none"},
+                "recommend": {"type": "string", "description": "The answer the work goes on with when nobody answers: one of the choices, or, when there are none, the value you assume or that you leave that part out, never a request to the person. Leave it out on a judgement"},
+                "reason": {"type": "string", "description": "The reason shown on the card: the background and the ground for your recommendation; for a judgement, the premise and the cost of getting it wrong"},
                 "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
                 "act": {"type": "object", "description": "When you ask whether to do one act: the command, or the tool and its target. A yes lets that act run once with no second card", "properties": {"command": {"type": "string"}, "tool": {"type": "string"}, "target": {"type": "string"}}},
                 "yes": {"type": "string", "description": "With act: the choice that says yes"}
@@ -31,8 +32,8 @@ pub fn register(tools: &mut Tools) {
             preview: Box::new(|args| arg_str(args, "question").trim().lines().next().unwrap_or_default().chars().take(PREVIEW_CHARS).collect()),
             budget: None,
             ask: Box::new(|args| {
-                let (question, choices, recommend, judgement, act) = parse(args).ok()?;
-                Some(Question::Clarify { question, choices, recommend, judgement, secret: None, act })
+                let (question, choices, recommend, judgement, reason, act) = parse(args).ok()?;
+                Some(Question::Clarify { question, choices, recommend, judgement, reason, secret: None, act })
             }),
             body: Box::new(|args, _| {
                 let res = match parse(&args) {
@@ -45,7 +46,14 @@ pub fn register(tools: &mut Tools) {
     );
 }
 
-type Parsed = (String, Vec<String>, Option<String>, bool, Option<Act>);
+type Parsed = (
+    String,
+    Vec<String>,
+    Option<String>,
+    bool,
+    String,
+    Option<Act>,
+);
 
 fn parse(args: &Value) -> Result<Parsed, String> {
     let question = arg_str(args, "question").trim();
@@ -95,13 +103,17 @@ fn parse(args: &Value) -> Result<Parsed, String> {
         )
     };
     let judge = args["judgement"].as_bool().unwrap_or_default();
-    if recommend.is_none() {
+    if judge && recommend.is_some() {
+        return Err("a judgement takes no recommend: put the premise and the cost of getting it wrong in `reason`, and wait for the person's answer.".into());
+    }
+    if !judge && recommend.is_none() {
         return Err(
             "recommend is needed: the answer the work goes on with when nobody answers.".into(),
         );
     }
+    let reason = arg_str(args, "reason").trim().to_owned();
     let act = act(args, &choices)?;
-    Ok((question.into(), choices, recommend, judge, act))
+    Ok((question.into(), choices, recommend, judge, reason, act))
 }
 
 /// The act a question names, with the choice that approves it.

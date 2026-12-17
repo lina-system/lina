@@ -43,7 +43,9 @@ jobs:
         run: npm ci
 
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright install --with-deps chromium
 
       - name: Launch
         run: node .agents/skills/verify-lina-app/scripts/verify.mjs launch

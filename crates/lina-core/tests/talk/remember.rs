@@ -395,7 +395,7 @@ async fn recall_73_only_sends_unseen_matches_in_the_current_session() {
         rcall!("empty", search {"query":"violetstone"}), says("OK."),
     });
     model.embeddings(|text| {
-        let mut vector = vec![0.0; 1024];
+        let mut vector = vec![0.0; 2048];
         let axis = if text == "nomatchxyz" {
             0
         } else if text.contains("violetstone") || text == "shelf" {
@@ -408,7 +408,7 @@ async fn recall_73_only_sends_unseen_matches_in_the_current_session() {
     });
     let core = Core::start(&db, &model);
     until("the eight sample lines have vectors", || async {
-        (db_cnt(&db, "memory.embeddings WHERE kind = 'line'").await == 8).then_some(())
+        (db_cnt(&db, "memory.embeddings_2048 WHERE kind = 'line'").await == 8).then_some(())
     })
     .await;
     let mut seen = std::collections::HashSet::new();

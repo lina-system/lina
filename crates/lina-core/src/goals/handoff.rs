@@ -17,7 +17,9 @@ use super::{GoalId, GoalTitle, RunId, TaskId, TaskKind, lock, session};
 use crate::goals::run_result::RunResult;
 use crate::store::{StoreError, Transaction};
 
-const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward FROM goals.tasks WHERE task_id = $1";
+const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward, skills,
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(needs->'paths', '[]')))
+    FROM goals.tasks WHERE task_id = $1";
 const HELD: &str = "SELECT t.proof, r.result,
         ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name),
         ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), t.done_when
@@ -135,10 +137,13 @@ struct Upload {
 
 pub struct Handoff {
     kind: TaskKind,
+    kit: Option<&'static str>,
     purpose: Option<String>,
     done_when: String,
     proof: Vec<Proof>,
     outward: Vec<Outward>,
+    /// The files and folders a code task's branch may change; any when empty.
+    paths: Vec<String>,
 }
 
 impl Handoff {
@@ -153,19 +158,29 @@ impl Handoff {
             TaskKind::Other { doer: None }
         };
         let (Json(proof), Json(outward)) = (row.get(5), row.get(6));
+        let skills: Vec<String> = row.get(7);
+        let kit = if super::kit::research::asked(&skills) {
+            Some("research")
+        } else if super::kit::operations::asked(&skills) {
+            Some("operations")
+        } else {
+            None
+        };
         Ok(Handoff {
             kind,
+            kit,
             purpose: row.get(3),
             done_when: row.get(4),
             proof,
             outward,
+            paths: row.get(8),
         })
     }
 
     pub fn brief(&self) -> String {
         let kind = match self.kind {
             TaskKind::Code { .. } => "code",
-            TaskKind::Other { .. } => "other",
+            TaskKind::Other { .. } => self.kit.unwrap_or("other"),
         };
         let mut brief = format!("Kind of work: {kind}");
         if let Some(purpose) = &self.purpose {
@@ -193,6 +208,13 @@ impl Handoff {
         if let TaskKind::Code { repo, base } = &self.kind {
             let base = base.as_deref().unwrap_or("the default branch");
             let _ = write!(brief, "\nRepository: {repo}\nBase: {base}");
+            if !self.paths.is_empty() {
+                let _ = write!(
+                    brief,
+                    "\nPaths the branch may change: {}. A change to any other file, or a move into or out of them, sends the work back.",
+                    self.paths.join(", ")
+                );
+            }
         }
         brief
     }
@@ -209,18 +231,46 @@ pub async fn proof_missing(tx: &Transaction<'_>, run: RunId) -> Result<Vec<Strin
         .map(|(name, bytes)| Upload { name, bytes })
         .collect();
     let spec: &str = row.get(4);
-    if named.iter().any(|p| p.kind == ProofKind::Test)
-        && let Ok(Some(condition @ Condition::Command { .. })) = parse_condition(spec)
-        && let Evidence::Ready(reading) = record::read(tx, run, spec).await?
-    {
-        return Ok(missing(
-            &named,
-            result.as_ref(),
-            &uploaded,
-            Some((&condition, &Observation::Node(&reading))),
-        ));
+    let Ok(Some(condition)) = parse_condition(spec) else {
+        return Ok(missing(&named, result.as_ref(), &uploaded, None));
+    };
+    let evidence = record::read(tx, run, spec).await?;
+    let node = match &evidence {
+        Evidence::Ready(reading) => Some(Observation::Node(reading)),
+        _ => None,
+    };
+    let checked = node.as_ref().map(|obs| (&condition, obs));
+    let mut gaps = missing(&named, result.as_ref(), &uploaded, checked);
+    if gaps.is_empty() && !named.is_empty() {
+        let outcome = match &condition {
+            Condition::ForgeChecks(_) => {
+                super::pull_request::required_checks(tx, run, &condition).await?
+            }
+            Condition::NonemptyFiles(_) => {
+                let bytes = uploaded.iter().map(|a| (a.name.clone(), a.bytes)).collect();
+                let Some(report) = result else {
+                    return Ok(gaps);
+                };
+                evaluate(
+                    &condition,
+                    &Observation::Uploads {
+                        named: &report.artifacts,
+                        bytes: &bytes,
+                    },
+                )
+            }
+            _ => evaluate(
+                &condition,
+                node.as_ref().unwrap_or(&Observation::Unavailable(
+                    "the required check has no observation",
+                )),
+            ),
+        };
+        if let Outcome::Failed(why) | Outcome::Unavailable(why) = outcome {
+            gaps.push(why);
+        }
     }
-    Ok(missing(&named, result.as_ref(), &uploaded, None))
+    Ok(gaps)
 }
 
 fn missing(
@@ -437,6 +487,7 @@ mod tests {
     #[test]
     fn a_brief_holds_each_part_of_the_contract_in_order_and_names_no_playbook() {
         let handoff = Handoff {
+            kit: None,
             kind: TaskKind::Code {
                 repo: "https://example.com/owner/name.git".into(),
                 base: Some("dev".into()),
@@ -445,6 +496,7 @@ mod tests {
             done_when: "the date tests in the branch pass".into(),
             proof: named()[..2].to_vec(),
             outward: vec![Outward::Push, Outward::PullRequest],
+            paths: vec!["src/dates/".into(), "docs/dates.md".into()],
         };
         let brief = handoff.brief();
         let parts = [
@@ -455,6 +507,7 @@ mod tests {
             "Outward steps allowed: push, pull_request.",
             "Repository: https://example.com/owner/name.git",
             "Base: dev",
+            "Paths the branch may change: src/dates/, docs/dates.md.",
         ];
         let mut from = 0;
         for part in parts {
@@ -470,11 +523,13 @@ mod tests {
         );
 
         let plain = Handoff {
+            kit: None,
             kind: TaskKind::Other { doer: None },
             purpose: None,
             done_when: "notes.md lists five vendors".into(),
             proof: Vec::new(),
             outward: Vec::new(),
+            paths: Vec::new(),
         };
         assert_eq!(
             plain.brief(),

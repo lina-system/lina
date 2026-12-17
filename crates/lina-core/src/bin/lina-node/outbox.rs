@@ -123,22 +123,20 @@ pub fn restore(root: &Path, core: &Core) -> io::Result<()> {
         if entry.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        let root = root.to_owned();
-        let core = core.clone();
-        tokio::spawn(async move {
-            let file = entry.path();
-            loop {
-                match resume(&root, &core, &file).await {
-                    Ok(()) => break,
-                    Err(e) => {
-                        eprintln!("lina-node: could not resume end delivery: {}", e.kind());
-                        sleep(PAUSE).await;
-                    }
-                }
-            }
-        });
+        retry(root, core, entry.path());
     }
     Ok(())
+}
+
+pub fn retry(root: &Path, core: &Core, file: PathBuf) {
+    let root = root.to_owned();
+    let core = core.clone();
+    tokio::spawn(async move {
+        while let Err(e) = resume(&root, &core, &file).await {
+            eprintln!("lina-node: could not resume end delivery: {}", e.kind());
+            sleep(PAUSE).await;
+        }
+    });
 }
 
 async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {

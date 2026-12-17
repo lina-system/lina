@@ -14,7 +14,7 @@
 .view-chip .count { color: inherit; opacity: 0.7; }
 .view-input { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 .view-field { display: grid; gap: 4px; flex: 1 1 160px; min-width: 0; color: var(--label-2); font-size: var(--text-small); }
-.view-field :is(input:not([type="checkbox"]), select, textarea) { box-sizing: border-box; width: 100%; min-height: 32px; padding: 0 10px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-body); }
+.view-field :is(input:not([type="checkbox"]), select, textarea) { box-sizing: border-box; width: 100%; min-height: 32px; padding: 0 10px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-field); }
 .view-field input[type="checkbox"] { width: 20px; height: 20px; }
 .view-button { flex: none; min-height: 32px; padding: 0 14px; border-radius: var(--r-ctl); background: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
 .view-button:disabled { background: var(--fill); color: var(--label-3); }

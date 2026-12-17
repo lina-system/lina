@@ -1,0 +1,61 @@
+//! What a person corrected about how an agent read or did something, one row of `memory.corrections` each. The row
+//! policy of the table keeps every agent to its own rows.
+
+use serde_json::Value;
+use tokio_postgres::types::Json;
+use uuid::Uuid;
+
+use crate::store::{StoreError, Transaction};
+
+const RESORT: &str = "UPDATE memory.corrections SET detail = jsonb_set(detail, '{to}', $2::jsonb)
+    WHERE about = 'sorting' AND message_uid = ANY($1)";
+
+const SORTING: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail)
+    VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'sorting', $4)";
+
+const RECENT: &str = "SELECT correction_id::text, said, detail FROM memory.corrections
+    WHERE about = 'sorting' ORDER BY at DESC, correction_id DESC LIMIT 5";
+
+/// A correction of how a request was sorted.
+pub(crate) struct Sorting {
+    pub id: String,
+    pub said: String,
+    pub detail: Value,
+}
+
+/// Changes what the person meant in the correction one of `messages` holds. False when none holds one.
+pub(crate) async fn resort(
+    tx: &Transaction<'_>,
+    messages: &[String],
+    to: &Value,
+) -> Result<bool, StoreError> {
+    Ok(tx.execute(RESORT, &[&messages, &Json(to)]).await? > 0)
+}
+
+pub(crate) async fn add_sorting(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    message: &str,
+    said: &str,
+    detail: &Value,
+) -> Result<(), StoreError> {
+    tx.execute(SORTING, &[&conversation, &message, &said, &Json(detail)])
+        .await?;
+    Ok(())
+}
+
+/// The agent's five newest corrections of sorting, newest first.
+pub(crate) async fn recent_sorting(tx: &Transaction<'_>) -> Result<Vec<Sorting>, StoreError> {
+    let rows = tx.query(RECENT, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let Json(detail) = row.get(2);
+            Sorting {
+                id: row.get(0),
+                said: row.get(1),
+                detail,
+            }
+        })
+        .collect())
+}

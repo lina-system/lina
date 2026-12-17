@@ -193,6 +193,18 @@ export class HttpSource implements Source {
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });
   openPreview = (run: string) => this.post<PreviewAddress>(previewPath(run), {});
+  async freshGoals(agent: string): Promise<Items["items"]> {
+    const headers = this.withToken({ Accept: "application/json" });
+    if (!headers) return [];
+    try {
+      const url = `${ITEMS_PATH}?${new URLSearchParams({ kind: "goal", agent })}`;
+      const response = await this.fetchImpl(url, { headers, credentials: "same-origin", cache: "no-store" });
+      if (response.status !== 200) return [];
+      const list: Items = await response.json();
+      return Array.isArray(list?.items) ? list.items : [];
+    } catch { return []; }
+  }
+
   talk = (id: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(talkPath(id), body, signal);
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
   async searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>> {
@@ -230,7 +242,7 @@ export class HttpSource implements Source {
   }
 
   cancelRun = (run: string) => this.postEmpty(runCancelPath(run));
-  stopAgentTalk = (agent: string) => this.postEmpty(agentTalkStopPath(agent));
+  stopAgentTalk = (agent: string, message?: string) => this.postEmpty(agentTalkStopPath(agent, message));
 
   private async postEmpty(path: string): Promise<WriteResult<null>> {
     const res = await this.request(path, { method: "POST", accept: "application/json", keepalive: true });

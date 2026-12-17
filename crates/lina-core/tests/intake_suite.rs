@@ -1,5 +1,7 @@
 //! Integration and regression suite for unified intake (lina#58).
 
+#[path = "support/exchange.rs"]
+mod exchange;
 #[allow(dead_code)]
 mod support;
 

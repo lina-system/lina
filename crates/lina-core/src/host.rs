@@ -25,10 +25,14 @@ use crate::permissions::ask::todo::{self, Todo, content_version};
 use crate::permissions::ask::{Question, act_key};
 use crate::permissions::decision;
 use crate::permissions::floor;
-use crate::permissions::keep::{self, Place, Unkept};
+use crate::permissions::keep::{
+    self, Place, Unkept,
+    remote::{Operation, Outcome},
+};
 use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::kinds;
 use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
@@ -107,6 +111,7 @@ pub struct Settling {
 enum Pending {
     Granted(String),
     Kept(i64, keep::Handle),
+    Remote(i64, decision::Remote),
 }
 
 impl Host<'_> {
@@ -164,7 +169,7 @@ impl Host<'_> {
         self.write(UNKNOWN, &[&self.turn]).await;
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
-        rest.retain(|s| matches!(s.pending, Pending::Kept(..)));
+        rest.retain(|s| !matches!(s.pending, Pending::Granted(_)));
         self.settle(rest).await;
     }
 
@@ -198,18 +203,36 @@ impl Host<'_> {
 
     async fn settle(&self, due: Vec<Settling>) {
         for s in due {
-            let (decision, handle) = match s.pending {
+            let (decision, after) = match s.pending {
                 Pending::Granted(record) => {
                     self.write(DONE, &[&self.conversation, &record, &self.turn])
                         .await;
                     continue;
                 }
-                Pending::Kept(decision, handle) => (decision, handle),
+                Pending::Kept(decision, handle) => {
+                    let kept = self.home.join(keep::FOLDER);
+                    let after = tokio::task::spawn_blocking(move || keep::prints(&kept, &handle))
+                        .await
+                        .unwrap_or_default();
+                    (decision, after)
+                }
+                Pending::Remote(decision, remote) => {
+                    let Some(Outcome::Finished { after }) = self
+                        .store
+                        .copies
+                        .call(
+                            crate::nodes::MachineId(remote.ssh_node),
+                            Operation::Finish {
+                                id: remote.snapshot,
+                            },
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    (decision, after)
+                }
             };
-            let kept = self.home.join(keep::FOLDER);
-            let after = tokio::task::spawn_blocking(move || keep::prints(&kept, &handle))
-                .await
-                .unwrap_or_default();
             if let Err(error) = self
                 .scoped(async |tx| decision::settle(tx, decision, &after).await)
                 .await
@@ -319,22 +342,91 @@ impl Host<'_> {
         }
     }
 
+    async fn remote_copy(
+        &self,
+        call: &str,
+        text: &str,
+        host: &str,
+        paths: Vec<String>,
+    ) -> Option<()> {
+        let machine = self
+            .store
+            .shared(async |tx| crate::nodes::ssh_machine(tx, host).await)
+            .await
+            .ok()??;
+        let user = host.rsplit_once('@').map(|(user, _)| user.to_owned());
+        let keep::Caps { files, bytes } = keep::remote::caps();
+        let Outcome::Kept { id, paths } = self
+            .store
+            .copies
+            .call(
+                machine,
+                Operation::Take {
+                    user,
+                    paths,
+                    files,
+                    bytes,
+                },
+            )
+            .await?
+        else {
+            return None;
+        };
+        if paths.is_empty() {
+            return None;
+        }
+        let remote = decision::Remote {
+            ssh_node: machine.0,
+            snapshot: id,
+            after: None,
+        };
+        let rules = command::asked_codes(text);
+        let decision = self
+            .scoped(async |tx| {
+                if crate::nodes::ssh_machine(tx, host).await? != Some(machine) {
+                    return Ok(None);
+                }
+                decision::kept_on_node(
+                    tx,
+                    self.agent,
+                    self.conversation,
+                    text,
+                    &rules,
+                    &remote,
+                    &paths,
+                )
+                .await
+                .map(Some)
+            })
+            .await
+            .map_err(|e| report(&e))
+            .ok()??;
+        self.settling
+            .lock()
+            .expect("settling is never poisoned")
+            .push(Settling {
+                call: call.to_owned(),
+                pending: Pending::Remote(decision, remote),
+            });
+        Some(())
+    }
+
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
-        let over_ssh = (ask.server.is_none() && ask.tool == "bash")
+        let text = (ask.server.is_none() && ask.tool == "bash")
             .then(|| ask.arguments.get("command").and_then(Value::as_str))
-            .flatten()
-            .and_then(|text| command::ssh_host(text).or_else(|| command::copy_host(text)));
-        let own = match over_ssh {
-            Some(_) => self
-                .store
+            .flatten();
+        let ssh = text.and_then(command::ssh);
+        let own = if ssh.is_some() || text.and_then(command::copy_host).is_some() {
+            self.store
                 .shared(async |tx| crate::nodes::own_hosts(tx).await)
                 .await
                 .unwrap_or_else(|error| {
                     report(&error);
                     Vec::new()
-                }),
-            None => Vec::new(),
+                })
+        } else {
+            Vec::new()
         };
         let roots = Roots {
             workdir: &self.workdir,
@@ -347,9 +439,36 @@ impl Host<'_> {
             Some(server) => policy::served(ask, server, &self.servers),
             None => policy::rule(ask, &roots),
         };
-        let text = (ask.server.is_none() && ask.tool == "bash")
-            .then(|| ask.arguments.get("command").and_then(Value::as_str))
-            .flatten();
+        if let (Some(text), Some((host, inner))) = (text, ssh)
+            && matches!(
+                &rule,
+                Rule::Allow
+                    | Rule::Card(Question::Approval {
+                        code: Some("unkept"),
+                        ..
+                    })
+            )
+        {
+            let paths = command::remote_paths(inner);
+            let joined = command::own_host(host, &own);
+            if paths.is_some() || (joined && !command::scope::read_only(inner)) {
+                if joined
+                    && let Some(paths) = paths
+                    && self
+                        .remote_copy(&ask.call, text, host, paths)
+                        .await
+                        .is_some()
+                {
+                    return Verdict::Allow;
+                }
+                return self
+                    .asked(
+                        ask,
+                        &policy::unkept_card(text, "the node could not keep the affected paths"),
+                    )
+                    .await;
+            }
+        }
         let question = match rule {
             Rule::Allow => None,
             Rule::Block(reason) => return Verdict::Block { reason },
@@ -458,7 +577,7 @@ impl Host<'_> {
             if let Some(answer) = todo::answered_before(tx, &same).await? {
                 return Ok(Some(answer));
             }
-            self.card(tx, &call.call, &call.tool, arguments, question)
+            self.card(tx, &call.call, &call.tool, arguments, question, None)
                 .await?;
             Ok(None)
         });
@@ -489,6 +608,8 @@ impl Host<'_> {
         }
     }
 
+    /// A card this opens on the approval floor carries the label of the pair the turn named, when it named one.
+    /// Naming a pair never lets a call through or skips its card.
     async fn stage_or_ask(
         &self,
         call: &str,
@@ -501,8 +622,9 @@ impl Host<'_> {
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
+        let on_floor = floor::on_floor(question, command);
         let acts: Vec<(String, String)> = match command {
-            _ if floor::on_floor(question, command) => Vec::new(),
+            _ if on_floor => Vec::new(),
             Some(text) => vec![act_key("bash", text)],
             None => std::iter::once(act_key(name, ""))
                 .chain(targets.iter().map(|t| act_key(name, t)))
@@ -527,7 +649,12 @@ impl Host<'_> {
                     return Ok(Some(row.get(0)));
                 }
             }
-            self.card(tx, call, name, arguments, question).await?;
+            let label = match on_floor {
+                true => kinds::named_label(tx, self.turn).await?,
+                false => None,
+            };
+            self.card(tx, call, name, arguments, question, label.as_deref())
+                .await?;
             Ok(None)
         })
         .await
@@ -541,6 +668,7 @@ impl Host<'_> {
         name: &str,
         arguments: &Value,
         question: &Question,
+        label: Option<&str>,
     ) -> Result<(), StoreError> {
         record_card(
             tx,
@@ -549,6 +677,7 @@ impl Host<'_> {
             name,
             arguments,
             question,
+            label,
         )
         .await
     }
@@ -561,9 +690,10 @@ pub(crate) async fn record_card(
     name: &str,
     arguments: &Value,
     question: &Question,
+    label: Option<&str>,
 ) -> Result<(), StoreError> {
     Todo::new(conversation, name, arguments, question)
-        .open(tx, agent, turn)
+        .open(tx, agent, turn, label)
         .await?;
     let mut asked = json!(question.asked());
     asked["version"] = json!(content_version(name, arguments));

@@ -25,6 +25,8 @@ export default defineConfig({
     timeout: 60_000,
   },
   projects: [
+    { name: "goal-webkit", testMatch: /goal-threads\.spec\.ts/, use: { browserName: "webkit", viewport: { width: 1280, height: 800 } } },
+    { name: "goal-phone-webkit", testMatch: /goal-threads\.spec\.ts/, use: { browserName: "webkit", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
     // The chat layout checks run in both engines the owner's devices use (docs/design/chat.md); they set their own sizes.
     { name: "layout-chromium", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "chromium", deviceScaleFactor: 1 } },
     { name: "layout-webkit", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "webkit", deviceScaleFactor: 1 } },
@@ -51,8 +53,15 @@ export default defineConfig({
     },
     {
       name: "phone-webkit",
-      testMatch: /(talk-chat|views)\.spec\.ts/,
+      testMatch: /(talk-chat|views|prototype)\.spec\.ts/,
       use: { browserName: "webkit", viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: "light", hasTouch: true, isMobile: true },
+    },
+    // WebKit draws a desktop select at its own height whatever CSS asks, so a row's floor is measured there too.
+    {
+      name: "rows-webkit",
+      testMatch: /layout-design\.spec\.ts/,
+      grep: /settings row is at least/,
+      use: { browserName: "webkit", viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" },
     },
   ],
 });

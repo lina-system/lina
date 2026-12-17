@@ -3,6 +3,7 @@ import * as AIError from "@lina-engine/ai/error";
 import { extractRetryHint, prompt, sleepLong } from "@lina-engine/utils";
 import type { SingleResult, TaskSize } from "../packages/coding-agent/src/task/task-details";
 import { type HostedParts, type PartPlan, PartRefused, type PartSpot } from "../packages/coding-agent/src/task/types";
+import { failureKind, recordedKind } from "./failure";
 import type { AgentRoute, EngineFrame, RetryReason, SubagentLimits } from "./frames";
 import againBrief from "./part-again.md" with { type: "text" };
 import refused from "./part-refused.md" with { type: "text" };
@@ -46,29 +47,20 @@ const MOST_WAIT_MS = 60_000;
 const FIRST_WAIT_MS = 500;
 const LAST_WAIT_MS = 8_000;
 
-/** Sorts a failed request into one kind. A failure it cannot sort is final: nothing is sent again on a guess. */
+/**
+ * The action a part's failed request is met with: only a model not served or a transient failure moves the part.
+ * Whether the model is served is the gateway's own answer, which the core's relay passes on beside the `502` it
+ * gives for it (lina#1421); every other kind keeps the relay's answer.
+ */
 export function sortFailure(message: AssistantMessage): Failure {
-	const status = message.errorStatus,
-		code = message.errorCode;
-	const flagged = (flag: AIError.Flag) => AIError.is(message.errorId, flag);
-	if (
-		flagged(AIError.Flag.UsageLimit) ||
-		flagged(AIError.Flag.AuthFailed) ||
-		code === "account_limit" ||
-		code === "model_authentication"
-	)
-		return { kind: "final" };
-	if (status === 404 && code === "model_not_found") return { kind: "not_served" };
 	const wait = extractRetryHint(undefined, message.errorMessage);
-	if (status === 429) return wait === undefined ? { kind: "final" } : { kind: "transient", wait };
-	const cut =
-		status === undefined &&
-		(flagged(AIError.Flag.Transient) || flagged(AIError.Flag.Timeout)) &&
-		!flagged(AIError.Flag.Abort) &&
-		!flagged(AIError.Flag.UserInterrupt) &&
-		!flagged(AIError.Flag.SilentAbort);
-	if ((status !== undefined && status >= 500 && status <= 599) || cut) return { kind: "transient", wait };
-	return { kind: "final" };
+	if (recordedKind(message, wait) === "not_served") return { kind: "not_served" };
+	switch (failureKind(message, wait)) {
+		case "transient":
+			return { kind: "transient", wait };
+		default:
+			return { kind: "final" };
+	}
 }
 
 /** The time budget of a part, which the engine's `task.maxRuntimeMs` sets (0: none), and the clock and the wait it is read on. */

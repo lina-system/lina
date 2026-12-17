@@ -24,6 +24,8 @@ mod goal_area;
 mod goal_ask;
 #[path = "goal_suite/goal_card.rs"]
 mod goal_card;
+#[path = "goal_suite/goal_context.rs"]
+mod goal_context;
 #[path = "goal_suite/goal_decision.rs"]
 mod goal_decision;
 #[path = "goal_suite/goal_digest.rs"]

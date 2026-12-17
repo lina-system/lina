@@ -40,6 +40,8 @@ use uuid::Uuid;
 
 use crate::permissions::policy::command::{self, scope};
 
+pub mod remote;
+
 /// The folder under the LINA home that holds the store, the snapshots and the latest manifests.
 pub const FOLDER: &str = "kept";
 const OBJECTS: &str = "objects";

@@ -7,7 +7,7 @@ The manifesto sets the purpose. The architecture defines what the system must gu
 | Why does LINA exist? | [Manifesto](MANIFESTO.md) | [선언문](MANIFESTO.ko.md) |
 | What must the system guarantee? | [Architecture](ARCHITECTURE.md) | [아키텍처](ARCHITECTURE.ko.md) |
 | Who am I talking to, who can help, and who owns the result after a handoff? | [Agent roles](AGENT-ROLES.md) | [에이전트 역할](AGENT-ROLES.ko.md) |
-| How does LINA plan, hand off, and verify work? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
+| When does LINA start a goal, coordinate work, and verify the result? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
 
 If an example conflicts with the architecture, follow the architecture. Check the implementation and tests before relying on a capability. Track gaps in issues.
 
@@ -59,7 +59,7 @@ For each architecture topic, read the **Primary** documents first. The other lin
 
 ## Core domains
 
-- **Primary:** [Conversation](core/talk.md), [goals](core/goals.md), [model choices](core/model-uses.md), [memory](core/pages.md), [learning](core/learn.md), [channels](core/channels.md), [world](core/world.md), [permissions](core/permissions.md), [agent roles](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
+- **Primary:** [Conversation](core/talk.md), [request kinds](core/kinds.md), [goals](core/goals.md), [model choices](core/model-uses.md), [memory](core/pages.md), [ontology proposal](core/ontology.md), [learning](core/learn.md), [channels](core/channels.md), [world](core/world.md), [permissions](core/permissions.md), [agent roles](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
 - [Architecture](ARCHITECTURE.md#core-domains) · [Database schemas](store.md#schemas) · [Voice evaluation](core/voice.md)
 - API schemas for [talk](api/talk.yaml), [goals](api/goals.yaml), [world](api/world.yaml), and [permissions](api/permissions.yaml)
 
@@ -93,6 +93,7 @@ For each architecture topic, read the **Primary** documents first. The other lin
 - Follow [delivery](development/delivery.md) for issues and pull requests. Use [CI](development/ci.md) to find required checks.
 - Choose an [evaluation tool](development/README.md#evaluation-tools) for scripted runs, voice, goal verification, browser tasks, or turn latency.
 - After changing this map, [check the links in both directions](development/README.md#check-the-documentation-map).
+- [Review documentation changes offline](development/docs-viewer.md) in Korean or English.
 
 ## Operations and delivery
 

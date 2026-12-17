@@ -207,7 +207,7 @@ async fn shared_events(db: &Database) -> Vec<(String, String)> {
 async fn shared_vectors(db: &Database) -> i64 {
     db_cnt(
         db,
-        "memory.embeddings WHERE kind = 'page' AND item_id = (SELECT page_id FROM memory.pages WHERE slug = 'person:owner')",
+        "memory.embeddings_2048 WHERE kind = 'page' AND item_id = (SELECT page_id FROM memory.pages WHERE slug = 'person:owner')",
     )
     .await
 }
@@ -255,8 +255,8 @@ async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
         assert!(asked.iter().any(|b| b.contains(NEW)), "{asked:?}");
         assert_eq!(compiled(&db, SHARED).await, WRITTEN);
         line(&db, SHARED, ADDED).await;
-        let vector = "INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
-            SELECT 'page', page_id, '*', 'm', 1024, ('[1' || repeat(',0', 1023) || ']')::vector FROM memory.pages WHERE slug = $1";
+        let vector = "INSERT INTO memory.embeddings_2048 (kind, item_id, agent_id, model, embedding)
+            SELECT 'page', page_id, '*', 'm', ('[1' || repeat(',0', 2047) || ']')::halfvec FROM memory.pages WHERE slug = $1";
         db_exec(&db, vector, &[&SHARED]).await;
         let (opened, found) = open_and_search(&core, &m, &turns, "unmarked").await;
         assert!(opened.starts_with(WRITTEN) && found, "{opened:?}");

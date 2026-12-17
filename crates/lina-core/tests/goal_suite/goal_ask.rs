@@ -321,18 +321,29 @@ async fn a_stalled_sentence_does_not_delay_another_goals_pass() {
 
 #[tokio::test]
 async fn a_goal_round_limit_ends_a_turn_that_keeps_calling_tools() {
-    let (db, s) = store("goal_round_limit").await;
+    round_limit("goal_round_limit", false).await;
+    round_limit("goal_round_reopen", true).await;
+}
+
+async fn round_limit(name: &str, reopen: bool) {
+    let (db, s) = store(name).await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Find a chair", "List vendors", &[]).await;
+    let window: i32 = sq1(
+        &s,
+        "alpha",
+        "SELECT context_window FROM world.agents WHERE agent_id='alpha'",
+        &[],
+    )
+    .await;
     let mut replies: Vec<_> = (1..=30)
         .map(|n| {
-            (
-                "goal",
-                call_id(
-                    &format!("call_{n}"),
-                    "plan",
-                    json!({"line":format!("Checked vendor {n}")}),
-                ),
-            )
+            let call = (format!("call_{n}"), "plan".into(), json!({"line":format!("Checked vendor {n}")}));
+            let reply = if reopen && n == 10 {
+                Reply::Asked(vec![call], json!({"prompt_tokens":window-20,"completion_tokens":10,"total_tokens":window-10}))
+            } else {
+                Reply::Calls(vec![call])
+            };
+            ("goal", reply)
         })
         .collect();
     replies.push(("app", text("I checked 30 vendors.")));

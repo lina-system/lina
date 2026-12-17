@@ -17,15 +17,12 @@ describe("tokens.css follows docs/design/tokens.json (lina#888)", () => {
   test("changing one value in the JSON fails the comparison until the stylesheet is regenerated", () => {
     const changed = structuredClone(tokens);
     changed.light.accent = "#1f4f9f";
-    expect(drift(changed, css)).toEqual([
-      "--accent: tokens.css has #2559b6, light.accent is #1f4f9f",
-      "--accent-fill: tokens.css has #2559b6, light.accent is #1f4f9f",
-    ]);
+    expect(drift(changed, css)).toEqual(["--accent: tokens.css has #0c6856, light.accent is #1f4f9f"]);
     expect(drift(changed, render(changed, css))).toEqual([]);
   });
 
   test("a hand edit inside the generated block fails the comparison", () => {
-    expect(drift(tokens, css.replace("--ring: #568ad7;", "--ring: #6198eb;"))).toEqual(["--ring: tokens.css has #6198eb, light.ring is #568ad7"]);
+    expect(drift(tokens, css.replace("--ring: #237162;", "--ring: #2f8a78;"))).toEqual(["--ring: tokens.css has #2f8a78, light.ring is #237162"]);
   });
 });
 
@@ -96,10 +93,13 @@ function schemes(text: string): { light: Scheme; dark: Scheme } {
 }
 
 const PAIRS: [string, string[], number][] = [
-  ["label", ["bg", "bg-2", "bubble-mine"], 4.5],
-  ["placeholder", ["bg"], 4.5],
+  ["label", ["bg", "bg-2", "bubble-mine", "raised"], 4.5],
+  ["label-2", ["bg", "bg-2", "raised", "flat-select"], 4.5],
+  ["placeholder", ["bg", "raised"], 4.5],
   ["accent", ["bg", "bg-2"], 4.5],
-  ["on-accent", ["accent-fill", "red-fill"], 4.5],
+  ["flat-ink", ["flat-select"], 4.5],
+  ["on-accent", ["accent-fill"], 4.5],
+  ["on-fill", ["red-fill", "agent-0", "agent-1", "agent-2", "agent-3", "agent-4", "agent-5"], 4.5],
   ["error-text", ["bg", "bg-2"], 4.5],
   ["red-text", ["bg", "bg-2", "sidebar", "fill"], 4.5],
   ["orange-text", ["bg", "bg-2", "sidebar", "fill"], 4.5],
@@ -131,11 +131,12 @@ describe("contrast of the token pairs in light and dark", () => {
   });
 
   test("lightening the placeholder or the field edge fails the check", () => {
-    const lighter = css.replace("--placeholder: #687782;", "--placeholder: #78858f;").replace("--field-line: #7c8b95;", "--field-line: #d6dfe2;");
+    const lighter = css.replace("--placeholder: #566460;", "--placeholder: #7f8b87;").replace("--field-line: #81847c;", "--field-line: #d1dad6;");
     expect(failing(lighter)).toEqual([
-      "light --placeholder on --bg: 3.78:1, needs 4.5:1",
-      "light --field-line on --bg: 1.35:1, needs 3:1",
-      "light --field-line on --bg-2: 1.25:1, needs 3:1",
+      "light --placeholder on --bg: 3.49:1, needs 4.5:1",
+      "light --placeholder on --raised: 3.53:1, needs 4.5:1",
+      "light --field-line on --bg: 1.41:1, needs 3:1",
+      "light --field-line on --bg-2: 1.28:1, needs 3:1",
     ]);
   });
 });

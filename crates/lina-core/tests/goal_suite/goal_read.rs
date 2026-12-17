@@ -7,7 +7,7 @@ use tokio_postgres::NoTls;
 
 const ALPHA: &str = "ALPHAFACTTOKEN";
 const BETA: &str = "BETAFACTTOKEN";
-const SKILL: &str = "vendors-index";
+const SKILL: &str = "swarm";
 
 async fn said(db: &Database, words: &str) -> String {
     let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
@@ -65,7 +65,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         "Invent one.",
         &["fancy-name"],
     );
-    let open = json!({"title": "Find the line", "purpose": "What was said", "direction": "Read what was said."});
+    let open = json!({"title": "Find the line", "purpose": "What was said", "direction": "Read what was said.", "how": "proceed"});
     let calls = vec![
         ("call_find".into(), "search".into(), json!({"query": ALPHA})),
         ("call_hide".into(), "search".into(), json!({"query": BETA})),
@@ -101,7 +101,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     for offered in ["search", "open"] {
         assert!(names.contains(&offered), "{names:?}");
     }
-    for absent in ["skills_list", "skill_view", "read_file", "terminal"] {
+    for absent in ["skills_list", "skill_view", "read_file", "terminal", "kind"] {
         assert!(!names.contains(&absent), "{names:?}");
     }
     let prompt = goal[0].body["messages"][0]["content"].as_str().unwrap();
@@ -132,7 +132,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
         .0;
     let lines: Vec<_> = listed.lines().collect();
     assert!(lines.contains(&format!("- {SKILL}: Name the vendors.").as_str()));
-    assert!(lines.contains(&"- folder-name: A fancy name."), "{listed}");
+    assert!(!listed.contains("folder-name"), "{listed}");
     assert!(
         !listed.contains("fancy-name") && !listed.contains("profile-only"),
         "{listed}"
@@ -184,7 +184,7 @@ async fn a_goal_plans_an_engine_task_that_names_a_skill_its_kit_gives_on_request
         fs::write(dir.join("SKILL.md"), text).unwrap();
     }
     let task = json!({"title": "Review with arena", "purpose": "A reviewed change",
-        "done_when": "the review is in RESULT.md", "proof": [{"kind": "test", "what": "the change's tests"}],
+        "done_when": r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#, "proof": [{"kind": "test", "what": "the change's tests"}],
         "kind": "code", "repo": "https://example.com/o/n.git", "brief": "Review the change.", "skills": ["arena"]});
     let m = keyed(vec![
         ("goal", call_id("call_plan", "plan", json!({"add": [task]}))),
@@ -207,7 +207,7 @@ async fn a_goal_plans_an_engine_task_that_names_a_skill_its_kit_gives_on_request
 async fn a_goal_turn_refuses_a_program_a_redirect_and_even_cat() {
     let (db, s) = store_agents("goal_bash", &["alpha"]).await;
     let home = temp_dir(&format!("goal-bash-{}", std::process::id()));
-    let open = json!({"title": "Check a note", "purpose": "Find a note", "direction": "Check it."});
+    let open = json!({"title": "Check a note", "purpose": "Find a note", "direction": "Check it.", "how": "verify"});
     let m = keyed(vec![
         ("app", call_id("call_open_goal", "goal_open", open)),
         ("app", text("The goal is open.")),
@@ -417,7 +417,7 @@ async fn a_wake_without_a_new_instruction_cannot_repeat_an_open_task() {
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
         let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});
-        let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it."});
+        let open = json!({"title": "Render a clip", "purpose": "A clip to watch", "direction": "Render it.", "how": "proceed"});
         let r = vec![
             ("app", call_id("call_open_goal", "goal_open", open)),
             ("app", text("The goal is open.")),
@@ -462,7 +462,7 @@ async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
 
 #[tokio::test]
 async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
-    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up."});
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up.", "how": "investigate"});
     let t = json!({"context": "Check the vendor.", "tasks": [{"task": "Name one vendor.", "solutionSpace": "one vendor, named", "name": "Looker"}]});
     let r = vec![
         ("app", call_id("call_open_goal", "goal_open", open)),
@@ -501,7 +501,7 @@ async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
 
 #[tokio::test]
 async fn a_subagent_of_a_goal_session_only_reads() {
-    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up."});
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up.", "how": "investigate"});
     let t = json!({"context": "Check the vendor.", "tasks": [{"task": "Name one vendor.", "solutionSpace": "one vendor, named", "name": "Looker"}]});
     let r = vec![
         ("app", call_id("call_open_goal", "goal_open", open)),

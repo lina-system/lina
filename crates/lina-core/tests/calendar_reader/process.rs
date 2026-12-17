@@ -443,3 +443,192 @@ async fn absent_and_excluded_calendars_give_the_same_empty_result_and_denial() {
     provider.check(&["maxResults=100&showDeleted=true"]);
     core.terminate();
 }
+
+#[tokio::test]
+async fn expiry_on_the_last_call_starts_a_fresh_scan_after_restart() {
+    use axum::http::StatusCode;
+    use lina_core::memory::readers::MAX_CALLS_PER_PASS;
+
+    let db = harness::alpha_db("calendar_last_call");
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let c = owner(&db).await;
+    let home = harness::scratch("calendar-last-call");
+    let path = home.join("channel-readers-state.json");
+    assert!(matches!(
+        configure(&store, json!({"account":CAL,"item":"Calendar"})).await,
+        lina_core::settings::SettingsWrite::Written { .. }
+    ));
+    let model = harness::scripted_turns(vec![]);
+    let rows = async || {
+        c.query("SELECT text FROM memory.channel_messages ORDER BY key", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<_, String>(0))
+            .collect::<Vec<_>>()
+    };
+    let page = |n: usize, items| super::list(items, "nextPageToken", &format!("step-{n}"));
+    let first = complete(
+        json!([
+            event("a", "Early"),
+            event("b", "Late"),
+            event("c", "Missing")
+        ]),
+        "initial",
+    );
+    let mut expiring: Vec<_> = (1..50).map(|n| page(n, json!([]))).collect();
+    expiring.push(StatusCode::GONE.into_response());
+    let mut replacement = vec![page(1, json!([event("a", "Refreshed")]))];
+    replacement.extend((2..=50).map(|n| page(n, json!([]))));
+    let last = complete(json!([event("b", "Returned")]), "replacement");
+    let release = Arc::new(tokio::sync::Notify::new());
+    let paused = release.clone();
+    let recheck = axum::body::Body::from_stream(futures_util::stream::once(async move {
+        paused.notified().await;
+        Ok::<_, std::io::Error>(
+            r#"{"kind":"calendar#events","timeZone":"UTC","items":[],"nextSyncToken":"checked"}"#,
+        )
+    }))
+    .into_response();
+    let mut prior = ReaderState::default();
+    let mut through = None;
+    let mut started = None;
+    let mut gap = Value::Null;
+    let mut observations = Vec::new();
+    for (pass, replies) in [
+        vec![first],
+        expiring,
+        replacement,
+        vec![last],
+        vec![recheck],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let provider = Provider::start(replies).await;
+        let mut core = launch(&db, &home, &provider, &model);
+        until("first calendar request", || async {
+            (!provider.calls.lock().unwrap().is_empty()).then_some(())
+        })
+        .await;
+        let (sync, continuation) = {
+            let calls = provider.calls.lock().unwrap();
+            let query = calls[0].1.query().unwrap();
+            (query.contains("syncToken="), query.contains("pageToken="))
+        };
+        println!(
+            "calendar pass={pass} pid={} first_sync={sync} first_page={continuation}",
+            core.pid()
+        );
+        assert_eq!(
+            (sync, continuation),
+            [
+                (false, false),
+                (true, false),
+                (false, false),
+                (false, true),
+                (true, false)
+            ][pass]
+        );
+        if pass == 4 {
+            assert!(ReaderState::load(&path) == prior);
+            assert_eq!(
+                coverage(&core).await,
+                json!({"calendar":{"status":"unknown"}})
+            );
+            assert_eq!(rows().await[2], "unavailable");
+            println!("calendar restart before recheck: saved progress retained, owner unknown");
+            release.notify_one();
+        }
+        let state = until("saved calendar progress or rejected pass", || async {
+            let current = ReaderState::load(&path);
+            let failed = c.query_opt(
+                "SELECT FROM memory.channel_passes WHERE channel='calendar' AND node='core' AND failed_at > good_at",
+                &[],
+            ).await.unwrap().is_some();
+            (current != prior || failed).then_some(current)
+        }).await;
+        let count = {
+            let calls = provider.calls.lock().unwrap();
+            assert!(
+                calls
+                    .iter()
+                    .all(|(method, _, auth)| method == axum::http::Method::GET && *auth)
+            );
+            if pass == 1 || pass == 2 {
+                for (n, (_, uri, _)) in calls.iter().enumerate() {
+                    let query = uri.query().unwrap();
+                    assert_eq!(query.contains("syncToken="), pass == 1);
+                    assert_eq!(query.contains("pageToken="), n != 0);
+                }
+            }
+            if pass == 3 {
+                assert!(calls[0].1.query().unwrap().contains("pageToken=step-50"));
+            }
+            if pass == 4 {
+                assert!(
+                    calls[0]
+                        .1
+                        .query()
+                        .unwrap()
+                        .contains("syncToken=replacement")
+                );
+            }
+            calls.len()
+        };
+        assert!(count <= MAX_CALLS_PER_PASS);
+        assert_eq!(count, [1, 50, 50, 1, 1][pass]);
+        let progress = state.calendar.coverage(CAL).unwrap();
+        let view = coverage(&core).await;
+        let status = &view["calendar"];
+        let events = rows().await;
+        assert_eq!(events.len(), 3);
+        println!(
+            "calendar pass={pass} calls={count} owner={} through={:?} active={} gap={} unavailable={}",
+            status["status"],
+            progress.through,
+            progress.in_progress_since.is_some(),
+            progress.last_gap.is_some(),
+            events.iter().filter(|t| *t == "unavailable").count()
+        );
+        core.terminate();
+        if pass == 0 {
+            through = progress.through;
+            assert!(through.is_some());
+        }
+        if pass < 3 {
+            assert_eq!(progress.through, through);
+            assert!(progress.last_gap.is_none());
+            assert!(events[1].contains("Late") && events[2].contains("Missing"));
+        }
+        if pass == 2 {
+            assert!(events[0].contains("Refreshed"));
+            started = progress.in_progress_since;
+            assert!(started > through);
+        }
+        if pass >= 3 {
+            assert!(events[0].contains("Refreshed") && events[1].contains("Returned"));
+            assert_eq!(events[2], "unavailable");
+            if pass == 3 {
+                assert_eq!(progress.through, started);
+                gap = json!({"kind":"unknown_history","after":through,"before":started});
+            }
+        }
+        observations.push((status.clone(), progress, gap.clone()));
+        prior = state;
+        if pass == 0 {
+            until("later scan boundary", || async {
+                (chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).timestamp()
+                    > through.unwrap())
+                .then_some(())
+            })
+            .await;
+        }
+    }
+    for (pass, (status, progress, gap)) in observations.iter().enumerate() {
+        assert_eq!(status["status"], "read");
+        assert_eq!(status["completed_through"], json!(progress.through));
+        assert_eq!(status["in_progress"], pass == 1 || pass == 2);
+        assert_eq!(status["last_gap"], *gap);
+    }
+}

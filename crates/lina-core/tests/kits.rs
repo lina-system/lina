@@ -1,5 +1,9 @@
+#[path = "kits/evidence.rs"]
+mod evidence;
 #[path = "kits/operations.rs"]
 mod operations;
+#[path = "kits/refs.rs"]
+mod refs;
 #[path = "kits/research.rs"]
 mod research;
 

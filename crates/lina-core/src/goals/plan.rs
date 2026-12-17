@@ -147,6 +147,9 @@ impl Needs {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskNeeds {
+    /// Earlier task number whose result this revision must replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<i32>,
     #[serde(default)]
     pub own: Needs,
     #[serde(default)]
@@ -160,28 +163,35 @@ pub struct TaskNeeds {
     /// Suppresses automatic agent wake-ups after a standalone `shell` task finishes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_wake: bool,
+    /// The only files and folders a code task's branch may change, relative to the repository root; any when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 impl TaskNeeds {
     pub fn own(needs: Needs) -> Self {
         TaskNeeds {
+            replaces: None,
             joined: needs.clone(),
             own: needs,
             skills: None,
             work_kit: None,
             work_size: None,
             no_wake: false,
+            paths: Vec::new(),
         }
     }
 
     pub fn planned(own: Needs, tool: Option<&str>) -> Result<Self, String> {
         Ok(TaskNeeds {
+            replaces: None,
             joined: own.with_tool(tool)?,
             own,
             skills: None,
             work_kit: None,
             work_size: None,
             no_wake: false,
+            paths: Vec::new(),
         })
     }
 
@@ -192,9 +202,11 @@ impl TaskNeeds {
     }
 
     pub(crate) fn with_metadata_from(mut self, previous: &Self) -> Self {
+        self.replaces = previous.replaces;
         self.work_kit = previous.work_kit.clone();
         self.work_size = previous.work_size.clone();
         self.no_wake = previous.no_wake;
+        self.paths = previous.paths.clone();
         self
     }
 }
