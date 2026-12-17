@@ -133,7 +133,7 @@ fn file_path(value: Option<String>) -> Result<String, Refusal> {
 }
 
 /// Lowercase hex digits only, so a commit never reaches git as an option or revision expression.
-fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
+pub(super) fn hex_commit(value: Option<String>) -> Result<String, Refusal> {
     value
         .filter(|c| {
             matches!(c.len(), 40 | 64) && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
