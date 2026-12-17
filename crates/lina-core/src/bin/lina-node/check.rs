@@ -312,6 +312,7 @@ fn socket_filter(loopback: bool) -> Vec<libc::sock_filter> {
         libc::BPF_RET | libc::BPF_K,
     );
     let reject = op(ret, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, 0, 0);
+    let forbidden = op(ret, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32, 0, 0);
     let allow = op(ret, libc::SECCOMP_RET_ALLOW, 0, 0);
     let mut filter = vec![
         op(load, 4, 0, 0), // seccomp_data.arch
@@ -322,6 +323,16 @@ fn socket_filter(loopback: bool) -> Vec<libc::sock_filter> {
         reject,
         op(jeq, libc::SYS_io_uring_setup as u32, 0, 1),
         reject,
+        // Offline checks can share the node's UID. Deny process access in both
+        // modes independently of the host's ptrace policy.
+        op(jeq, libc::SYS_ptrace as u32, 0, 1),
+        forbidden,
+        op(jeq, libc::SYS_process_vm_readv as u32, 0, 1),
+        forbidden,
+        op(jeq, libc::SYS_process_vm_writev as u32, 0, 1),
+        forbidden,
+        op(jeq, libc::SYS_pidfd_getfd as u32, 0, 1),
+        forbidden,
         op(jeq, libc::SYS_unshare as u32, 0, 1),
         reject,
         op(jeq, libc::SYS_setns as u32, 0, 1),

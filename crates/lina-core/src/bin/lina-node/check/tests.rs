@@ -620,15 +620,13 @@ async fn offline_check_cannot_trace_parent_or_peer() {
         .spawn()
         .unwrap();
     let probe = r#"
-import os, sys
-sys.stderr = open('diagnostic', 'w')
-import ctypes
+import ctypes, os, sys
 lib = ctypes.CDLL(None, use_errno=True)
 assert os.getppid() == int(sys.argv[1])
 with open('results', 'w') as out:
     for pid in (os.getppid(), int(sys.argv[2]), 0):
         ctypes.set_errno(0)
-        result = lib.ptrace(16, pid, None, None)
+        result = lib.ptrace(16, pid, None, None)  # PTRACE_ATTACH
         print(result, ctypes.get_errno(), file=out, flush=True)
         assert result == -1
     for operation in (lib.process_vm_readv, lib.process_vm_writev):
@@ -647,10 +645,6 @@ with open('results', 'w') as out:
     peer.kill().await.unwrap();
     let results = fs::read_to_string(work.path().join("results"));
     println!("parent, peer, PID 0, VM read, VM write (return, errno): {results:?}");
-    println!(
-        "probe: {:?}",
-        fs::read_to_string(work.path().join("diagnostic"))
-    );
     assert_eq!(
         failure.as_deref(),
         Some("sockets denied: unshare failed (errno 1)")
