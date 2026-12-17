@@ -1,5 +1,6 @@
 ---
 sources: [unslop, technical-writing, shower, factchk, re0-import]
+goal: [2, 3, 4, 5]
 ---
 # Method: write
 

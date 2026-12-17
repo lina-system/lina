@@ -1,5 +1,6 @@
 ---
 sources: [re0, debloat, re0-order, ssotize, principle-subtract-before-you-add]
+goal: [2, 3, 4, 5, 6]
 ---
 # Method: organize
 

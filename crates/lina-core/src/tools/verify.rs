@@ -72,6 +72,12 @@ async fn verify(
         .map(|r| RunId(r.get(0)));
     let verdict = match args.verdict {
         Verdict::Accept => {
+            ensure!(
+                !goals::task_recheck(tx, task).await?,
+                format!(
+                    "task {n} is not accepted: the goal's target or method was corrected after it was planned. Drop it and plan a task that replaces it, or name it in keep of plan's playbook when its result holds under the criteria now"
+                )
+            );
             if let Some(run) = unverified {
                 let missing = goals::proof_missing(tx, run).await?;
                 ensure!(

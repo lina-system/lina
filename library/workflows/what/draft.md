@@ -1,5 +1,6 @@
 ---
 sources: [unslop, technical-writing, bro, shower, dedash, factchk]
+goal: [1, 2, 3, 4, 5]
 ---
 # Target: draft
 

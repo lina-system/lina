@@ -1,5 +1,6 @@
 ---
 sources: [re0-import, ssotize]
+goal: [1, 2, 4]
 ---
 # Target: record
 

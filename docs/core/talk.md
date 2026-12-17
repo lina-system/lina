@@ -48,7 +48,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 
 [Intake](goals.md#unified-intake) decides where a message goes. Talk selects guidance for the requested outcome. A goal assigns work to a worker separately. Ordinary conversation can finish with an answer. When only the method is clear, leave the target open. Preparing guidance for editing cannot turn a request for review into permission to edit.
 
-**Proposed extension for goals.** The [library](../../library/README.md#how-assets-load-today) has four layers. Base rules take precedence. Talk attaches matching playbook parts to the relevant turn. A goal would consult the same parts for [planning and verification](goals.md#task-handoff-and-proof) without copying the conversation prompt into the worker brief. Work kits provide execution methods. Official scenarios reference those layers and follow the same approval checks. The current [architecture](../ARCHITECTURE.md#built-in-library) limits playbook attachment to conversation turns.
+**Goals.** The [library](../../library/README.md#how-assets-load-today) has four layers. Base rules take precedence. Talk attaches matching playbook parts to the relevant turn. A goal consults the same parts for [planning and verification](goals.md#task-handoff-and-proof) without copying the conversation prompt into the worker brief. Work kits provide execution methods. Official scenarios reference those layers and follow the same approval checks.
 
 ## Message destinations
 
