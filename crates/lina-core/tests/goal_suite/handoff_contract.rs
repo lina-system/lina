@@ -75,12 +75,17 @@ printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\
     correction["add"][0]["replaces"] = json!(1);
     correction["drop"] = json!([{"task":1,"why":change}]);
     correction["decided"] = json!([{"by":"person","said":change,"tier":2}]);
+    // Revising the plan twice still implements the same owner instruction.
+    let mut revision = correction.clone();
+    revision["add"][0]["replaces"] = json!(3);
+    revision["drop"][0]["task"] = json!(3);
     let m = Magpie::keyed(
         crate::goal_resend_worker::key,
         vec![
             ("worker", call("bash", json!({"command":command}))),
             ("worker", text("Reviewed.")),
             ("goal", call("plan", correction)),
+            ("goal", call("plan", revision)),
             ("goal", text("Review revised.")),
             ("goal", text("Retry the review.")),
             ("goal", text("Ready.")),
@@ -103,6 +108,7 @@ printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\
     };
     let saved = outcome().await;
     assert_eq!(saved["saved"]["decided"], 1, "{saved}");
+    assert_eq!(saved["saved"]["dropped"], json!([1, 3]));
     assert_eq!(saved["delivery"], "read");
     runner.upload(&prices, "prices.csv", b"oak,10").await;
     runner

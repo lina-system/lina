@@ -11,17 +11,19 @@ use crate::store::{StoreError, Transaction};
 
 // A successful observation of a private working copy alone says nothing about an upload.
 // Match it to the same file on the latest attempt, and discard superseded revisions.
-const STEERING: &str = concat!("SELECT t.state = 'dropped' OR EXISTS (
-        SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text),
+const STEERING: &str = concat!("SELECT t.state = 'dropped' OR newer.task_id IS NOT NULL,
         t.done_when, r.run_id, r.state, c.fingerprint, c.observation->>'sha256',
         ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id
          AND encode(a.sha256,'hex') = lower(c.observation->>'sha256') AND a.name = ANY(",
         super::artifact::output_names!("$3"),
         ")), g.state
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+    LEFT JOIN goals.tasks newer ON newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text
     LEFT JOIN LATERAL (SELECT run_id,state FROM goals.runs WHERE task_id=t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     LEFT JOIN goals.run_checks c USING (run_id)
-    WHERE t.goal_id=$1 AND t.needs->>'instruction'=$2 AND t.added_turn=ANY($4) ORDER BY t.n");
+    WHERE t.goal_id=$1 AND t.needs->>'instruction'=$2 AND t.added_turn=ANY($4)
+      AND (newer.needs->>'instruction'=$2 AND newer.added_turn=ANY($4)) IS NOT TRUE
+    ORDER BY t.n");
 
 pub(crate) async fn steering(
     tx: &Transaction<'_>,
