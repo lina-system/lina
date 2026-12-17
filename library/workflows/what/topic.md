@@ -1,5 +1,6 @@
 ---
 sources: [factchk, mandela, principle-explain-the-number]
+goal: [1, 2, 3, 4]
 ---
 # Target: topic
 

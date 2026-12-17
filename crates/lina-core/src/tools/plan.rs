@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::kind::pair;
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
     refuse, refuse_unserved,
@@ -22,6 +23,7 @@ use crate::goals::{
     TaskKind, TodoId,
 };
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
+use crate::playbook::{self, Pair};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
 use crate::talk::attempts;
@@ -83,6 +85,15 @@ struct Arguments {
     decided: Vec<Decided>,
     line: Option<String>,
     expected: Option<String>,
+    playbook: Option<Playbook>,
+}
+
+#[derive(Deserialize)]
+struct Playbook {
+    how: String,
+    what: Option<String>,
+    #[serde(default)]
+    keep: Vec<i32>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +159,17 @@ enum By {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
+    let table = playbook::table();
+    let how: Vec<&str> = table.how.iter().map(|how| how.key.as_str()).collect();
+    let what: Vec<&str> = table.what.iter().map(|what| what.key.as_str()).collect();
+    let mut playbook = obj!({
+        "how": {"type": "string", "enum": how, "description": "The method, by its key"},
+        "what": {"type": "string", "enum": what, "description": "The target, by its key. Leave it out when there is none."},
+        "keep": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks whose result holds by the corrected criteria too, compared with the goal and its sources as they stand now"}
+    }, "how");
+    playbook["description"] = json!(
+        "Only when the person corrects what the goal is done to or how: the target and method they meant. The result gives their criteria, which stand in for the ones in this turn's digest, and in recheck the tasks whose proof no longer counts. Every task not in keep needs fresh proof: plan one that replaces it, and drop it first when it is still planned. Also clears a task you find still holds, with the same target and method and its number in keep."
+    );
     let ctx = (
         Ctx::new(needs),
         needs.services.home.clone(),
@@ -156,7 +178,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected or line. To read a task and its results instead, give only read and optionally at.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -231,7 +253,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
             "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
             "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
-            "expected": {"type": "string", "description": "The goal's expected line: one concrete example of what done looks like, with the person's figures or names. Set it when you first plan; replace it only when the person corrects what done looks like"}
+            "expected": {"type": "string", "description": "The goal's expected line: one concrete example of what done looks like, with the person's figures or names. Set it when you first plan; replace it only when the person corrects what done looks like"},
+            "playbook": playbook
         }),
         Step::Goal,
         Some(BUDGET),
@@ -239,7 +262,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ctx,
         |(ctx, home, role, vault), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
-            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.line.is_some();
+            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.playbook.is_some() || arguments.line.is_some();
             if let Some(n) = arguments.read {
                 ensure!(!has_op, "read a task separately from changing the plan");
                 let at = arguments.at.unwrap_or(0);
@@ -255,9 +278,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }).await);
             }
             ensure!(arguments.at.is_none(), "at needs a task number in read");
-            ensure!(has_op, "plan needs at least one of add, drop, decided, expected or line");
+            ensure!(has_op, "plan needs at least one of add, drop, decided, expected, playbook or line");
             let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
             ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
+            let playbook = match &arguments.playbook {
+                Some(p) => Some((pair(&p.how, p.what.as_deref())?, p.keep.as_slice())),
+                None => None,
+            };
             let mut add = tasks(&arguments.add)?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
@@ -272,7 +299,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let v = vault.as_deref().ok_or_else(|| err(SecretsError::Off.to_string()))?;
                 v.list(Some(&entry.item)).await.map_err(|e| err(e.to_string()))?;
             }
-            Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add).await).await)
+            Ok(ctx.tx(async |tx| change(tx, &ctx, &arguments, &add, playbook).await).await)
         },
     );
 }
@@ -282,6 +309,7 @@ async fn change(
     ctx: &Ctx,
     args: &Arguments,
     add: &[NewTask],
+    playbook: Option<(Pair, &[i32])>,
 ) -> Result<Value, ToolErr> {
     let goal = conv_goal(tx, ctx.conv).await?;
     let gstate = &goal.state;
@@ -292,6 +320,9 @@ async fn change(
     let mut dropped = Vec::new();
     for r in &args.drop {
         dropped.push((goal_task(tx, goal.id, r.task).await?, r.why.as_str()));
+    }
+    for n in playbook.iter().flat_map(|(_, keep)| *keep) {
+        goal_task(tx, goal.id, *n).await?;
     }
     // Validate everything before mutating so a refused call commits no partial plan changes.
 
@@ -400,6 +431,12 @@ async fn change(
     }
     let add = fresh.as_slice();
     let takers = takers(tx, goal.id, &goal.agent, add).await?;
+    // Before the new tasks are saved: they are planned by the corrected criteria.
+    let mut recheck = match &playbook {
+        Some((pair, keep)) => goals::goal_playbook(tx, goal.id, pair, keep).await?,
+        None => Vec::new(),
+    };
+    recheck.retain(|n| !revised.contains(n));
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((taker, title, chat)) = taker {
@@ -520,6 +557,11 @@ async fn change(
         tasks.push(t);
     }
     let mut out = json!({"tasks": tasks});
+    if let Some((pair, _)) = &playbook {
+        // The digest of this turn was written before the correction.
+        out["criteria"] = json!(pair.criteria().collect::<Vec<_>>());
+        out["recheck"] = json!(recheck);
+    }
     if !kept.is_empty() || !kept_decided.is_empty() {
         out["kept"] = json!({
             "why": "an earlier attempt at this instruction saved these; they were not added again",

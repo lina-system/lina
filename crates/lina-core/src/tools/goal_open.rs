@@ -8,6 +8,7 @@ use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
 use crate::goals;
 use crate::goals::handoff::{self, Handed};
 use crate::goals::session;
+use crate::playbook;
 use crate::talk;
 use crate::talk::kinds;
 use crate::talk::point::{self, Pointer, PointerKind};
@@ -41,7 +42,7 @@ pub(super) fn unknown_area(name: &str, known: &[String]) -> String {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let table = kinds::table();
+    let table = playbook::table();
     let how: Vec<&str> = table.how.iter().map(|how| how.key.as_str()).collect();
     let what: Vec<&str> = table.what.iter().map(|what| what.key.as_str()).collect();
     tools.add(
@@ -67,7 +68,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let direction = args["direction"].as_str().ok_or_else(|| err("goal_open needs a direction: what the person wants"))?;
             ensure!(!title.is_empty(), "goal_open needs a title");
             let named = goals::GoalTitle::parse(title).map_err(|bucket| err(bucket.to_string()))?;
-            let pair = pair(&args)?;
+            let pair = pair(arg_str(&args, "how"), args["what"].as_str())?;
             let area = args["area"].as_str().map(str::trim).filter(|a| !a.is_empty());
             let follows = args["follows"].as_str().map(str::trim).filter(|id| !id.is_empty());
             let mut res = ctx.tx(async |tx| {
@@ -89,6 +90,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }
                 let item = Handed { title: named, direction, purpose: Some(purpose), area };
                 let id = handoff::hand(tx, &taker, item).await?;
+                goals::goal_playbook(tx, id, &pair, &[]).await?;
                 if let Some(closed) = closed {
                     goals::goal_follow(tx, id, closed).await?;
                 }
