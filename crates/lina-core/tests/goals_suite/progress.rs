@@ -99,7 +99,7 @@ async fn a_goal_is_marked_only_while_something_is_wrong_and_never_for_time_witho
     } };
     eq! { (&item["since"], &item["goal"]["since"]), (&json!(changed), &json!(made)) };
     eq! { item["goal"]["nowLine"], json!("Sorting the tools by size") };
-    eq! { item["goal"]["workers"], json!([{"kit": null, "model": null, "node": "box"}]) };
+    eq! { item["goal"]["workers"], json!([{"kit": "other", "model": null, "node": "box"}]) };
     eq! { item["goal"]["flag"], Value::Null };
     // The line is the agent's to the letter: the core adds no task number or round count and drops no date or sum.
     let dated = "견적 30만 원을 12월 15일까지 맞추는 중";
@@ -115,7 +115,7 @@ async fn a_goal_is_marked_only_while_something_is_wrong_and_never_for_time_witho
     )
     .await;
     eq! { flag(&s, goal).await, json!("check_left") };
-    eq! { goal_of(&s, goal).await["goal"]["workers"], json!([{"kit": null, "model": null, "node": "box"}]), "else the last run" };
+    eq! { goal_of(&s, goal).await["goal"]["workers"], json!([{"kit": "other", "model": null, "node": "box"}]), "else the last run" };
 
     // The agent rejects it, and nothing takes the task up again.
     let alpha = AgentId::new("alpha");
@@ -151,6 +151,32 @@ async fn a_goal_is_marked_only_while_something_is_wrong_and_never_for_time_witho
     ex! { &s, "UPDATE goals.goals SET state = 'done' WHERE goal_id = $1", goal.0 };
     let done = goal_of(&s, goal).await;
     eq! { (&done["goal"]["flag"], &done["goal"]["nowLine"]), (&Value::Null, &Value::Null) };
+}
+
+#[tokio::test]
+async fn the_verified_share_counts_a_task_once_only_while_a_core_proof_stands() {
+    let db = db_init("goal_progress_verified", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s, "box").await;
+    let goal = open_goal(&s, "alpha", "Tidy the shed", None).await;
+    let tasks = plan(&s, goal, &[new_task("sort", &[]), new_task("sweep", &[])]).await;
+    let share = async || {
+        let g = &goal_of(&s, goal).await["goal"];
+        (g["tasks_verified"].as_i64(), g["tasks_planned"].as_i64())
+    };
+
+    // The core proved one task; the goal's agent only accepted the other.
+    let (run, claimed) = started(&s, tasks[0], m).await;
+    checked(&s, run, claimed, Check::Proven).await;
+    let (run, claimed) = started(&s, tasks[1], m).await;
+    checked(&s, run, claimed, Check::Unverified("nothing to check")).await;
+    let alpha = AgentId::new("alpha");
+    ok! { sh! { &s, |tx| goals::run_verdict(tx, run, &alpha, Verdict::Accepted, "looks swept").await } };
+    eq! { share().await, (Some(1), Some(2)) };
+
+    // A requirement of the proven task is revised: its proof no longer counts until the core checks again.
+    ex! { &s, "UPDATE goals.tasks SET recheck = true WHERE task_id = $1", tasks[0].0 };
+    eq! { share().await, (Some(0), Some(2)) };
 }
 
 async fn call(o: &Client, agent: Option<&str>, run: RunId, purpose: &str, model: &str) {
@@ -232,7 +258,7 @@ async fn a_worker_s_model_is_the_one_model_its_goal_s_agent_s_calls_name() {
             "one" => json!("m-one"),
             _ => Value::Null,
         };
-        eq! { workers(&core, *goal).await, json!([{"kit": null, "model": model, "node": name}]), "{name}" };
+        eq! { workers(&core, *goal).await, json!([{"kit": "other", "model": model, "node": name}]), "{name}" };
     }
 
     // The goals record's own read never reads the ledger and leaves the transaction in the scope it was in.

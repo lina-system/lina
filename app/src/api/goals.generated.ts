@@ -1217,6 +1217,7 @@ export interface components {
                     used: string;
                 } | null;
                 tasks_planned: number | null;
+                /** @description The tasks the core proved, each counted once. A task its agent only accepted, and a task whose proof waits for a recheck, are not in it. */
                 tasks_verified: number | null;
                 waits: {
                     doer?: string;
@@ -1228,9 +1229,9 @@ export interface components {
                     /** @description Scheduled usage limit reset in Unix seconds while the run waits. */
                     until?: number;
                 }[];
-                /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run. */
+                /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is the one the task was handed. */
                 workers: {
-                    kit: string | null;
+                    kit: string;
                     model: string | null;
                     node: string | null;
                 }[];
