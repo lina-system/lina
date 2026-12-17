@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ChangeEvent } from "./api/client";
+import type { ChangeEvent, GoalItem } from "./api/client";
 import { routesFor } from "./data/live";
 import { SyntheticSource } from "./data/synthetic-source";
-import { openApp } from "./test/helpers";
+import { openApp, openGoalTab } from "./test/helpers";
+import { THREAD_WORD } from "./words";
 
 afterEach(() => {
   cleanup();
@@ -48,6 +49,7 @@ test("an open goal shows the source revision when a Desk commit retry succeeds",
     { instruction: "instruction", origin, files: task.task.runs[0].artifacts.length ? [file] : [] },
   ] } });
   const view = await openApp("#/talk/ag-3/items/G3", { source });
+  await openGoalTab(view, "results");
   await view.findByRole("button", { name: /original/ });
   expect(view.queryByRole("link", { name: /saved123/ })).toBeNull();
   task.task.runs = [{ ...run, artifacts: ["summary.txt"] }];
@@ -64,6 +66,7 @@ for (const id of ["G3", "G3-ask"]) {
       return { ok: true, kind: "bytes", size: blob.size, blob };
     });
     const view = await openApp(`#/talk/ag-3/items/${id}`, { source, wide });
+    if (id === "G3") await openGoalTab(view, "results");
     const box = within(await view.findByTestId("item-results"));
     await box.findByRole("link", { name: "summary.txt" });
     expect(view.store.listed().some((row) => row.id === "k-105")).toBe(false);
@@ -86,6 +89,25 @@ for (const id of ["G3", "G3-ask"]) {
     expect(read).toHaveBeenLastCalledWith("earlier", "folder/a #1.md");
   });
 }
+
+test("a goal's thread ends with its progress, the goals linked to it with their states, and the files its runs left", async () => {
+  const source = fileScene(), goals = source.scene.rows.filter((row): row is GoalItem => row.kind === "goal" && row.agent === "ag-3");
+  const goal = goals.find((row) => row.id === "G3"), [before, after] = goals.filter((row) => row.id !== "G3");
+  if (!goal || !before || !after) throw new Error("missing goals");
+  // Older than the finished items the list loads, so only its own address has it.
+  Object.assign(before, { state: "done", since: 1 });
+  Object.assign(goal.goal, { follows: before.id, followed_by: [after.id] });
+  const view = await openApp("#/threads/ag-3/G3", { source });
+  expect((await view.findByTestId("thread-progress")).getAttribute("href")).toBe("#/goals/G3");
+  await waitFor(() => expect(view.getAllByTestId("thread-linked").map((row) => [row.getAttribute("href"), row.querySelector("strong")?.textContent, row.querySelector("small")?.textContent])).toEqual([
+    [`#/threads/ag-3/${before.id}`, before.title, `${THREAD_WORD.earlier} · 완료`],
+    [`#/threads/ag-3/${after.id}`, after.title, expect.stringMatching(new RegExp(`^${THREAD_WORD.later} · .+`))],
+  ]));
+  expect(view.store.listed().some((row) => row.id === before.id)).toBe(false);
+  const outputs = within(await view.findByTestId("goal-outputs"));
+  await outputs.findByRole("link", { name: "summary.txt" });
+  expect(new Set(outputs.getAllByRole("link").map((link) => link.getAttribute("href")))).toContain("#/runs/later/summary.txt");
+});
 
 test("only indistinguishable files need their original attempt numbers", async () => {
   const source = fileScene();

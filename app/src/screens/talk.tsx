@@ -43,7 +43,7 @@ function AskedCard({ asked }: { asked: Asked }) {
   const answer = answerWord(asked), mark = asked.approval && asked.answer === "reject" ? "declined" : asked.state === "answered" ? "done" : "question";
   return (
     <div class="item-card is-folded" data-testid="talk-answered" role="group" aria-label={answer ? `${asked.question}${SEP}${answer}` : asked.question}>
-      <div class="item-card-row"><span class={`item-card-mark is-${mark}`} aria-hidden="true" /><span class="item-card-text"><span class="item-card-title">{asked.question}</span>{answer ? <span class="item-card-answer">{SEP}{answer}</span> : null}</span></div>
+      <div class="item-card-row"><span class={`item-card-mark is-${mark}`} aria-hidden="true" /><span class="item-card-text"><span class="item-card-title">{asked.question}</span>{answer ? <span class="item-card-answer">{answer}</span> : null}</span></div>
     </div>
   );
 }

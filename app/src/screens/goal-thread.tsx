@@ -2,13 +2,16 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { newMessageId, sentMessageId, type AgentTalkHistory, type GoalItem } from "../api/client";
 import type { Store } from "../data/store";
 import { Glass } from "../kit/glass";
-import { CardReports } from "../report/viewer";
+import { goalCounts } from "../model/card";
+import { readingOf } from "../model/items";
 import { href, linkClick, type Route } from "../router";
-import { ActivityIcon } from "../ui/icons";
+import { CardMark, useCards } from "../ui/card";
+import { ActivityIcon, ChevronIcon } from "../ui/icons";
 import { AgentMark, ErrorLine, useApp } from "../ui/parts";
-import { SEP, THREAD_WORD as T, W } from "../words";
+import { SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
 import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
+import { GoalOutputs } from "./results";
 import { failedLine, goalStatus, keptLines, talkError, TalkControls, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
 import { hasAttached, NO_ATTACHED, partsOf, type Attached } from "./talk-attach";
 import { TalkField } from "./talk-field";
@@ -53,8 +56,39 @@ export function GoalThread({ route: { id, agent } }: { route: Address }) {
   return <Conversation key={goal.conversation_id} goal={goal} />;
 }
 
+/**
+ * What stands after a goal's latest answer: how far it is, with its ring, its count and what it is doing now, what
+ * waits on the owner, then the goal it follows and those that follow it; under them its reports and files as cards.
+ */
+function ThreadContext({ goal }: { goal: GoalItem }) {
+  const { model, store } = useApp(), cardFor = useCards(), { tasks_verified: done, tasks_planned: planned } = goalCounts(goal);
+  const todos = model.todos.rows.filter((todo) => todo.goal_id === goal.id);
+  const linked = [[goal.goal.follows, T.earlier], ...goal.goal.followed_by.map((id) => [id, T.later])]
+    .flatMap(([id, word]) => { const item = id ? store.item(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
+  return <div class="thread-context">
+    <ul class="flat-rows">
+      <li><a class="flat-row" href={href({ name: "goal", id: goal.id })} onClick={linkClick} data-testid="thread-progress">
+        <CardMark card={cardFor(goal)} />
+        <span class="flat-row-text"><strong>{planned ? W.progressOf(done ?? 0, planned) : STATE_WORD[readingOf(goal).state]}</strong>{goal.line && <small>{goal.line}</small>}</span>
+        <ChevronIcon />
+      </a></li>
+      {todos.map((todo) => <li key={todo.id}><a class="flat-row" href={href({ name: "item", id: todo.id })} onClick={linkClick}>
+        <span class={cardFor(todo).mark.kind === "question" ? "item-card-mark is-question" : "item-card-mark"} aria-hidden="true" />
+        <span class="flat-row-text"><strong>{todo.title}</strong><small>{W.todos}</small></span>
+        <ChevronIcon />
+      </a></li>)}
+      {linked.map(({ item, word }) => <li key={item.id}><a class="flat-row" href={href({ name: "thread", id: item.id, agent: item.agent })} onClick={linkClick} data-testid="thread-linked">
+        <CardMark card={cardFor(item)} />
+        <span class="flat-row-text"><strong>{item.title}</strong><small>{[word, goalProgress(item)].join(SEP)}</small></span>
+        <ChevronIcon />
+      </a></li>)}
+    </ul>
+    <GoalOutputs item={goal} />
+  </div>;
+}
+
 function Conversation({ goal }: { goal: GoalItem }) {
-  const { id, agent, conversation_id } = goal, { store, wide, now, model } = useApp();
+  const { id, agent, conversation_id } = goal, { store, wide, now } = useApp();
   const [history, setHistory] = useState<AgentTalkHistory | null>(null), [failed, setFailed] = useState(false);
   const [, change] = useState(0), jumpSlot = useRef<HTMLDivElement>(null);
   const [box] = useState(() => mailbox(store, goal));
@@ -140,12 +174,7 @@ function Conversation({ goal }: { goal: GoalItem }) {
   return <section class="agent-talk" aria-label={`${goal.title} ${W.talk}`} data-testid="goal-thread">
     <div class="agent-talk-turns">
       {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
-      {/* What the goal is doing, what waits on the owner and its reports come after the latest answer. */}
-      <div class="thread-context">
-        {goal.line && <p>{goal.line}</p>}
-        {model.todos.rows.filter(t => t.goal_id === id).map(todo => <a key={todo.id} href={href({ name: "item", id: todo.id })} onClick={linkClick}>{W.todos}{SEP}{todo.title}</a>)}
-        <CardReports id={id} />
-      </div>
+      <ThreadContext goal={goal} />
     </div>
     <TalkControls jumpSlot={jumpSlot}>{layout.approval}{composer}</TalkControls>
   </section>;

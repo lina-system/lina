@@ -33,9 +33,9 @@ import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { TokenEntry } from "./token-entry";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
-import { BackIcon, MenuIcon } from "./ui/icons";
+import { BackIcon, ExpandIcon, MenuIcon } from "./ui/icons";
 import { InstallLabel } from "./ui/install-label";
-import { Ctx, SeenCtx, useApp, useDismiss, useMedia, type AppContext } from "./ui/parts";
+import { CloseButton, Ctx, SeenCtx, useApp, useDismiss, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
@@ -80,9 +80,13 @@ function itemWants(id: string, store: Store): Want {
 
 function wantsFor(route: Route, store: Store): Want {
   if (route.name === "goal" || route.name === "item") return itemWants(route.id, store);
+  if (route.name === "thread") {
+    // The goals linked to this one stand at its thread's end, and the lists may not hold a finished one.
+    const item = store.get("item", route.id), linked = item?.kind === "goal" ? [item.goal.follows, ...item.goal.followed_by] : [];
+    return [...itemWants(route.id, store), ...linked.flatMap((id) => (id ? [["item", id] as const] : []))];
+  }
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];
-  if (route.name === "thread") return [["item", route.id], ["reports", route.id]];
   if (route.name === "talks" && route.card) return [["item", route.card]];
   if (route.name === "talk" && route.side?.kind === "agent") return [["items", agentFinalItems(route.id)], ["automations", route.id]];
   if (route.name === "talk" && route.side?.kind === "automation") return [["automations", route.id]];
@@ -131,7 +135,7 @@ function PanelReport({ id, version }: { id: string; version?: number }) {
     const stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [];
     if (stack.length > 1) back(); else navigate(defaultListFor({ name: "report", id }), { replace: true });
   };
-  return <ReportView id={id} version={version} onClose={wide ? close : undefined} onEscape={close} />;
+  return <ReportView id={id} version={version} onClose={wide ? close : undefined} onEscape={close} head={wide} />;
 }
 
 const STALE_AFTER_S = 30, vouchedAt = new WeakMap<Store, number>();
@@ -344,7 +348,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
             : talkAgent ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={sideOpen ? leavePanel : goBack} data-testid="chat-back"><BackIcon /></button><TalkHead agent={talkAgent} /></>
             : isRoot && !sheet ? <MenuButton current={WORK_ONLY ? undefined : screen} />
             : <button type="button" class="back" onClick={goBack} data-testid="back"><BackIcon /><span class="one-line">{titleOf(sheet ? screen : parent, model, store)}</span></button>}
-          <div class="toolbar-tools"><InstallLabel />{!WORK_ONLY && !sheet && !sideOpen && !panel && screen.name !== "threads" && <GoalMenu />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{!WORK_ONLY && goalList ? <a class="tool menu-button" aria-label={W.sidebar} title={W.sidebar} href={href({ name: "talks" })} onClick={linkClick} data-testid="root-menu"><MenuIcon /></a> : null}{WORK_ONLY ? <Bell /> : null}</div>
+          <div class="toolbar-tools"><InstallLabel />{!WORK_ONLY && !sheet && !sideOpen && !panel && screen.name !== "threads" && <GoalMenu />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{!WORK_ONLY && (goalList || (!sheet && screen.name === "thread")) ? <a class="tool menu-button" aria-label={W.sidebar} title={W.sidebar} href={href({ name: "talks" })} onClick={linkClick} data-testid="root-menu"><MenuIcon /></a> : null}{WORK_ONLY ? <Bell /> : null}</div>
         </header>
       )}
       <main class="phone-main" ref={mainRef}>
@@ -357,7 +361,15 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
           <div class="detail-scrim" aria-hidden="true" onClick={goBack} />
           <section class={reportDrag ? "detail-sheet is-report" : "detail-sheet"} role="dialog" aria-modal="true" aria-label={titleOf(sheet, model, store)} data-testid="detail-frame" data-frame="sheet" data-height={reportDrag ? reportDrag.height : undefined} style={reportDrag && reportDrag.offset > 0 ? { transform: `translateY(${reportDrag.offset}px)`, transition: "none" } : undefined}>
             <div class="detail-sheet-bar" {...(reportDrag ? reportDrag.bar : {})} data-testid={reportDrag ? "report-sheet-bar" : undefined}><span class="detail-sheet-grabber" aria-hidden="true" />
-              {sheet.name === "todos" && sheet.panel?.kind === "detail" ? <TodoPanelHead panel={sheet.panel} /> : <button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button>}
+              {sheet.name === "todos" && sheet.panel?.kind === "detail" ? <TodoPanelHead panel={sheet.panel} /> : (
+                <>
+                  {reportDrag ? <>
+                    <h2 class="side-title one-line" data-testid="report-sheet-title">{titleOf(sheet, model, store)}</h2>
+                    <button type="button" class="tool" aria-label={reportDrag.height === "full" ? W.sheetShorter : W.sheetTaller} onClick={reportDrag.toggle} data-testid="report-sheet-expand"><ExpandIcon open={reportDrag.height === "full"} /></button>
+                  </> : null}
+                  <CloseButton onClose={goBack} testid="frame-close" />
+                </>
+              )}
             </div>
             <div class="detail-sheet-body" ref={sheetRef}><FrameBody key={href(sheet)} route={sheet} /></div>
           </section>

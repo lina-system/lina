@@ -26,8 +26,17 @@ function references(k) {
         .join('')
 }
 const messages = agents.map(() => [])
+const taskRow = (t, i) =>
+  `<div id="task${i}" class="task ${t.done ? 'done' : ''}">${t.kind === 'todo' ? check(t, i) : icon('goal')}<div class="grow"><strong>${esc(t.title)}</strong><small>${esc(t.note)}</small></div></div>`
+function askCard(t, i) {
+  return t.done
+    ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong><small>${esc(t.done)}</small></div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><span>${esc(t.note)}</span><div class="options">${decisions(t, i)}</div></div>`
+}
 function conversation() {
   const w = waiting(agent)
+  const mine = tasks.map((t, i) => [t, i]).filter(([t]) => t.a === agent)
+  const draw = (asks, as) => mine.filter(([t]) => Boolean(askWord[t.kind]) === asks).map(([t, i]) => as(t, i)).join('')
   return `<div class="page chat"><div class="wait">${btn('wait', `${names[agent]}${[1, 4].includes(agent) ? '이' : '가'} 기다리는 것 ${w.length}<span class="grow cut">${esc(w[0]?.title)}</span>${icon('down')}`, 'row')}${pinned ? w.map((t) => btn('jump:' + tasks.indexOf(t), esc(t.title), 'row')).join('') : ''}</div>
     <div class="date">오늘 · 12월 15일</div><div class="mine">${agents[agent][1]} 어디까지 됐어?</div>
     <div class="turn"><div class="by">${portrait(agent)}<b>${names[agent]}</b><small class="grow">16:20</small>${btn('cite', '인용', 'subtle')}</div><p>${agents[agent][2]}</p>
@@ -36,12 +45,12 @@ function conversation() {
       .map(({ file }) =>
         btn(
           'file:' + file,
-          `<small>${files[file].name} · ${files[file].type}</small>${preview(files[file])}`,
-          'card result',
+          `${fileHead(files[file])}${preview(files[file])}`,
+          'fileCard',
         ),
       )
       .join('')}
-    ${tasks.map((t, i) => (t.a === agent ? `<div id="task${i}" class="task ${t.done ? '' : 'glass'}">${t.kind === 'todo' ? check(t, i) : ''}<div class="row"><div class="grow">${esc(t.title)}<small>${esc(t.note)}</small></div></div><div class="actions">${['approve', 'ask'].includes(t.kind) ? decisions(t, i) : t.done || ''}</div></div>` : '')).join('')}</div>
+    <div class="tasks">${draw(false, taskRow)}</div>${draw(true, askCard)}</div>
     ${messages[agent].map(message).join('')}</div>`
 }
 function composer(route = current) {

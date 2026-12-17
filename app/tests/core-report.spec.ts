@@ -51,8 +51,7 @@ test("a report keeps its own picture when the file goes away and a new version a
     await page.goto(`/app/#/reports/${id}`);
     await page.reload();
     await expect(image).toHaveJSProperty("naturalWidth", 480);
-    await page.getByTestId("report-history").click();
-    await page.getByTestId("report-versions").getByRole("button").last().click();
+    await page.getByTestId("report-versions").getByRole("button", { name: "v1", exact: true }).click();
     await expect(image).toHaveJSProperty("naturalWidth", 360);
     await coreShot(page, info, `report-older-${info.project.name}.png`);
   } finally {

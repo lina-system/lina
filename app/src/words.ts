@@ -40,7 +40,7 @@ export const W = {
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
-  activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
+  activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", sheetTaller: "전체 높이로", sheetShorter: "절반 높이로", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
@@ -69,7 +69,7 @@ export const W = {
   errNoText: "글 없음", errTextLength: "글은 2000자까지", errTooMany: "쓰기가 너무 많음", errSignInRunning: "로그인 진행 중",
   branch: "브랜치", branchHead: (commit: string) => `마지막 커밋 ${commit}`, branchNoHead: "올린 커밋 없음", branchCopy: "열기 명령 복사",
   branchYours: "내가 맡는 중 · 실행 없음", branchStartCopy: "시작 명령 복사", takeOver: "내가 넘겨받기", handBack: "돌려주기", errBranchNotHeld: "지금은 넘기거나 돌려줄 수 없음",
-  branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit} · origin에 있으면 시작 명령이 거기서 시작`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
+  branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit}`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
   restorable: "복원 가능",
   environment: "내 환경", chooseGoal: "목표 지정", waitingFor: (count: number) => `기다리는 것 ${count}`,
@@ -166,6 +166,7 @@ export const W = {
   rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌림 · 되돌리기도 기록에 남음", rollbackConfirm: "이전 설정으로 되돌리기",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
+  progressOf: (done: number, planned: number) => `진행 ${done}/${planned}`,
   progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
 };
 
@@ -189,25 +190,28 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
 export const runWord = (run: Pick<Run, "state" | "mid_state">) => (run.mid_state ? READING_WORD[run.mid_state] : RUN_STATE_WORD[run.state]);
 // The parts of `goal.finish`: what the core checked by itself reads apart from what the goal's agent judged (lina#109).
 export const FINISH_WORD = { result: "실제 결과", proven: "자동 검증", not_proven: "에이전트 판단" } as const;
+/** The tabs of a goal's detail, in their order. */
+export const GOAL_TAB_WORD = { steps: "진행", proof: "근거", workers: "워커", decisions: "질문·승인", results: "결과물" } as const;
 
 export const FILE_WORDS = {
   recent: "최근 파일", download: "파일 받기", columns: { name: "파일", author: "수정자", date: "수정일", size: "크기", type: "종류" },
-  search: "파일 검색", brain: "기억", source: "원본 파일", run: (n: number) => `실행 ${n}`,
+  search: "파일 검색", brain: "기억", links: "연결", openInDesk: "데스크에서 열기", run: (n: number) => `실행 ${n}`,
 } as const;
 
 export const FILE_VERSION_WORD = {
   label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
-  person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",
+  person: "사람", same: "차이 없음",
   mine: "내 초안", changed: "새 버전 있음", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
-  restoreFailed: "새 버전이 있어 복원하지 못함", downloadVersion: "이 버전 받기",
+  restoreFailed: "새 버전이 있어 복원하지 못함", downloadOf: (n: number) => `v${n} 받기`, restoreVersion: (n: number) => `v${n} 복원`, closeCompare: "비교 닫기",
+  added: (n: number) => `추가 ${n}줄`, removed: (n: number) => `삭제 ${n}줄`, signs: { "+": "추가", "-": "삭제" } as const,
   saveOver: "최신 버전 위에 저장", reopen: "새 버전 있음 · 다시 열기 필요", denied: "이 기기에 변경 권한 없음",
 } as const;
 
 export const REPORT_WORD = {
   report: "보고서", updated: "업데이트", updatedNow: "업데이트됨",
-  version: (n: number) => `v${n}`, versions: (count: number) => `버전 ${count}개`, history: "버전 기록",
+  version: (n: number) => `v${n}`, currentVersion: (n: number) => `v${n} 현재`, history: "버전 기록",
   olderShown: (n: number) => `이전 버전 v${n}을 보는 중`, newest: "최신 보기", goal: "목표", close: "닫기",
-  resize: "보고서 폭 조절", textSize: "글자 크기", sizeSample: "가", sizes: { s: "작게", m: "보통", l: "크게" } as const,
+  resize: "보고서 폭 조절", textSize: "글자 크기", sizes: { s: "작게", m: "보통", l: "크게" } as const,
   missing: "보고서를 찾을 수 없음", failed: "보고서를 읽지 못함", imageOutside: "보고서 밖 그림이라 보이지 않음",
   imageFailed: "그림을 불러오지 못함", imageOpen: (caption: string) => `그림 크게 보기: ${caption}`,
   imagePrev: "이전 그림", imageNext: "다음 그림", imageCount: (n: number, of: number) => `${n} / ${of}`, image: "그림",
@@ -262,6 +266,6 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 export const THREAD_WORD = {
   list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기", show: "목표 열기", hide: "목표 닫기", pin: "목표 고정", unpin: "고정 해제",
   decision: "내 결정", all: "전체", agents: "전체 에이전트", reset: "모든 에이전트", clear: "필터 해제", filter: "목표만 보기",
-  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

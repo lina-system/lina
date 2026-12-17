@@ -26,7 +26,7 @@ const goalTalk = (() => {
   const goalLink = (g, label) =>
     btn(
       'goal:' + g.id,
-      `<small>${label}</small>${portrait(g.a)}<span>${g.title}</span>${icon('next')}`,
+      `${portrait(g.a)}<span><strong>${g.title}</strong><small>${label} · ${goalStatus(g)}</small></span>${icon('next')}`,
       'gt-related',
       label + ' ' + g.title,
     )
@@ -38,10 +38,10 @@ const goalTalk = (() => {
           `<div class="g-step ${i < g.done ? 'passed' : ''}">${i < g.done ? icon('check') : '<i></i>'}${step}</div>`,
       )
       .join('')
-    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary>${icon('activity')}진행 ${g.done}/${g.steps.length}<span class="grow">${esc(obj?.done || obj?.title || g.steps[g.done])}</span>${icon('down')}</summary><div>${body}${obj ? `<small>${esc(obj.note)} · ${esc(obj.done || goalStatus(g))}</small>` : ''}</div></details>${g.files.map((i) => btn('file:' + i, icon('desk') + `<span>${files[i].name}</span><small>${files[i].type}</small>` + icon('next'), 'gt-file', files[i].name)).join('')}${g.parent != null ? goalLink(goals[g.parent], '상위 목표') : ''}${goals
+    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary><i class="gt-ring" style="--ink:var(--agent-${g.a});--part:${(100 * g.done) / g.steps.length}%"></i><span><strong>진행 ${g.done}/${g.steps.length}</strong><small>${esc(obj?.done || obj?.title || g.steps[g.done])}</small></span>${icon('down')}</summary><div>${body}${obj ? `<small>${esc(obj.note)} · ${esc(obj.done || goalStatus(g))}</small>` : ''}</div></details>${g.parent != null ? goalLink(goals[g.parent], '상위 목표') : ''}${goals
       .filter((c) => c.parent === g.id)
       .map((c) => goalLink(c, '하위 목표'))
-      .join('')}</div>`
+      .join('')}</div>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}`
   }
   function conversation(id) {
     const g = goals[id],

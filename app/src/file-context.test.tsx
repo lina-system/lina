@@ -17,10 +17,10 @@ test("a file links to its goal, to-do, task, run and citing page, and the run op
   expect(links.getByText("백업 주기 점검").getAttribute("href")).toBe("#/goals/G3");
   expect(links.getByText(/복구 연습에 쓸 두 시간/).getAttribute("href")).toBe("#/items/G3-ask");
   expect(links.getByText("백업: 지난 기록 살펴보기").getAttribute("href")).toBe("#/items/k-105");
-  expect(links.getByText("최종본")).toBeTruthy();
+  expect(within(app.getByTestId("screen-file")).getByTestId("file-state").textContent).toBe("최종본");
   expect(lookup).toHaveBeenCalledTimes(1);
   fireEvent.click(links.getByText(/실행 1/));
-  const back = await app.findByText("inbox/G3/contract.pdf");
+  const back = await app.findByRole("link", { name: "데스크에서 열기" });
   expect(back.getAttribute("href")).toBe(file);
   fireEvent.click(back);
   await waitFor(() => expect(location.hash).toBe(file));
@@ -70,7 +70,7 @@ test("a run resolves to its own source across repositories with identical paths"
     return { ...lookup, data: { ...lookup.data, repo, runs: [id], artifacts } };
   };
   const app = await openApp(`#/runs/${run}/contract.pdf`, { source });
-  const original = await app.findByText("home/G3/contract.pdf");
+  const original = await app.findByRole("link", { name: "데스크에서 열기" });
   expect(original.getAttribute("href")).toBe("#/desk/home/G3/contract.pdf");
 });
 

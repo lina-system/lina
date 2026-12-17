@@ -1,9 +1,10 @@
 import type { ComponentChildren } from "preact";
+import { reportKey } from "../api/client";
 import { ReportView, type useSheetDrag } from "../report/viewer";
 import type { SideItem } from "../side";
 import { useCards } from "../ui/card";
-import { BackIcon } from "../ui/icons";
-import { AgentMark, agentName, useApp, useDismiss } from "../ui/parts";
+import { BackIcon, ExpandIcon } from "../ui/icons";
+import { AgentMark, agentName, CloseButton, useApp, useDismiss } from "../ui/parts";
 import { FromPanel, useOpen, useSideNav } from "../ui/side-nav";
 import { AUTOMATION, REPORT_WORD, W } from "../words";
 import { AgentSettingsButton, AgentSettingsScreen } from "./agent-settings";
@@ -25,7 +26,7 @@ function useTitle(top: SideItem): string {
     case "activity": return W.activity;
     case "automation": return AUTOMATION.title;
     case "item": return KIND_WORD[store.get("item", top.id)?.kind ?? ""] ?? "";
-    case "report": return REPORT_WORD.report;
+    case "report": return store.get("report", reportKey(top.id, top.version))?.title ?? REPORT_WORD.report;
     case "result": return top.path.slice(top.path.lastIndexOf("/") + 1);
   }
 }
@@ -66,8 +67,8 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
     case "agent-settings": return <AgentSettingsScreen key={agent} agent={agent} />;
     case "activity": return <Activity agent={agent} />;
     case "item": return <ItemScreen id={top.id} />;
-    case "report": return <ReportView id={top.id} version={top.version} />;
-    case "result": return <ResultScreen run={top.run} path={top.path} />;
+    case "report": return <ReportView id={top.id} version={top.version} head={false} />;
+    case "result": return <ResultScreen run={top.run} path={top.path} head={false} />;
   }
 }
 
@@ -80,7 +81,8 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
       <header class="side-head" data-testid="side-head">
         {stack.length > 1 ? <button type="button" class="tool side-back" aria-label={W.back} onClick={() => side.back(agent)} data-testid="side-back"><BackIcon /></button> : null}
         <h2 class="side-title one-line" data-testid="side-title">{title}</h2>
-        <button type="button" class="text-button side-close" onClick={() => side.close(agent)} data-testid="side-close">{W.close}</button>
+        {form === "sheet" && drag ? <button type="button" class="tool" aria-label={drag.height === "full" ? W.sheetShorter : W.sheetTaller} onClick={drag.toggle} data-testid="side-expand"><ExpandIcon open={drag.height === "full"} /></button> : null}
+        <CloseButton onClose={() => side.close(agent)} testid="side-close" />
       </header>
       <FromPanel><div class="side-body" data-testid="side-body" key={screenOf(top)}><Body agent={agent} top={top} />
         {top.kind === "agent" ? <AgentSettingsButton /> : null}

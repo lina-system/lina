@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import type { GoalItem } from "../src/api/client";
-import { coreEnv, coreShot, expectCounts, expectTexts, noCodes, phoneViewport, runSql, seedSql, sendChat, settledAnimations, withToken } from "./helpers";
+import { coreEnv, coreShot, expectCounts, expectTexts, expectVisible, noCodes, phoneViewport, runSql, seedSql, sendChat, settledAnimations, withToken } from "./helpers";
 
 const { token, store } = coreEnv();
 test.use({ serviceWorkers: "block" });
@@ -40,7 +40,7 @@ test.describe("decision-choice", () => {
     const request = await sent;
     seen(info, "request", `${new URL(request.url()).pathname} ${request.postData()}`);
     await expect(card).toHaveClass(/is-folded/, { timeout: 30_000 });
-    await expect(card.locator(".item-card-text")).toHaveText(`${TITLE} · 그대로 두기`);
+    await expectTexts([[card.locator(".item-card-title"), TITLE], [card.locator(".item-card-answer"), "그대로 두기"]]);
     seen(info, "fold", await card.innerText());
     await noCodes(CODES, card);
 
@@ -105,13 +105,22 @@ test.describe("goal-finish", () => {
     if (!finish) throw new Error("The stored goal has no finish");
     const unshown = decisions.filter((each) => each.held_todo), told = decisions.filter((each) => !each.held_todo);
     expect([finish.proven, finish.not_proven, finish.decisions, unshown].map((part) => part.length)).toEqual([1, 1, 3, 1]);
-    const report = page.getByTestId("screen-goal"), checked = (id: string) => report.getByTestId(id).getByRole("link");
+    const report = page.getByTestId("screen-goal"), checked = (id: string) => report.getByTestId(id).locator(".plan-proof > a:first-child");
+    const tab = (name: string) => report.getByRole("tab", { name, exact: true });
     const readsStored = async () => {
+      await tab("진행").click();
+      await expectVisible(report.getByTestId("item-expected"), report.getByTestId("finish-result"));
       await expectTexts([
         [report.getByTestId("item-expected").locator(".box-text"), finish.expected!], [report.getByTestId("finish-result").locator(".box-text"), finish.result!],
-        [checked("finish-proven"), finish.proven.map((each) => each.title + each.done_when)], [checked("finish-not_proven"), finish.not_proven.map((each) => each.title + each.done_when)],
-        [report.locator(".decision-text"), told.map((each) => (each.origin === "default" ? `기본값 · ${each.sentence}` : each.sentence!))],
       ]);
+      await tab("근거").click();
+      await expectVisible(report.getByTestId("finish-proven"), report.getByTestId("finish-not_proven"));
+      await expectTexts([
+        [checked("finish-proven"), finish.proven.map((each) => each.title + each.done_when)], [checked("finish-not_proven"), finish.not_proven.map((each) => each.title + each.done_when)],
+      ]);
+      await tab("질문·승인").click();
+      await expectVisible(report.getByTestId("item-decided"));
+      await expectTexts([[report.locator(".decision-text"), told.map((each) => (each.origin === "default" ? `기본값 · ${each.sentence}` : each.sentence!))]]);
       await expectCounts([[report.getByTestId("open-decision"), 1]]);
       await expect(report).not.toContainText(unshown[0].sentence!);
     };
@@ -128,10 +137,13 @@ test.describe("goal-finish", () => {
     await page.reload();
     await readsStored();
     seen(info, "report", await report.innerText());
+    await tab("근거").click();
     await report.getByTestId("finish-proven").scrollIntoViewIfNeeded();
     await coreShot(page, info, `goal-finish-${info.project.name}.png`);
 
-    await report.locator(".plan-step").last().focus();
+    await tab("진행").focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Tab");
     await expect(checked("finish-proven")).toBeFocused();
     await page.keyboard.press("Enter");
@@ -218,7 +230,7 @@ test.describe("goal-limit", () => {
     const sent = page.waitForRequest((req) => req.method() === "POST" && req.url().includes("/api/lina/") && (req.postData() ?? "").includes("continue"));
     await tiles.filter({ hasText: "계속하기" }).click();
     seen(info, "request", `${new URL((await sent).url()).pathname} ${(await sent).postData()}`);
-    const fold = async (state: string, name: string) => { await expect(card).toHaveClass(/is-folded/, { timeout: 30_000 }); await expect(card.locator(".item-card-text")).toHaveText(`${SENTENCE} · 계속하기`); await expectCounts([[tiles, 0]]); await shot(card, state, name); };
+    const fold = async (state: string, name: string) => { await expect(card).toHaveClass(/is-folded/, { timeout: 30_000 }); await expectTexts([[card.locator(".item-card-title"), SENTENCE], [card.locator(".item-card-answer"), "계속하기"]]); await expectCounts([[tiles, 0]]); await shot(card, state, name); };
     await fold("fold before reload", "goal-limit-fold");
     await page.reload();
     await fold("fold after reload", "goal-limit-fold-reload");
@@ -233,6 +245,7 @@ test.describe("goal-rename-origin", () => {
 
   test("a goal's 결정 box reads one decision of each origin", async ({ page }, info) => {
     await page.goto(`/app/#/items/${GOAL}`);
+    await page.getByRole("tab", { name: "질문·승인" }).click();
     const box = page.getByTestId("item-decided");
     const rows = box.getByTestId("decision-row");
     await expect(rows.locator(".decision-text")).toHaveText(["모임은 금요일 저녁에 한다", "장소는 회사 근처에서 먼저 찾는다", "기본값 · 예산은 한 사람에 삼만 원으로 잡는다"], { timeout: 30_000 });

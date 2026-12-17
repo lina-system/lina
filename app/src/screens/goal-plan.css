@@ -1,12 +1,45 @@
+/* A goal's detail under its head: a strip of five tabs, ruled off below, that stays at the top of its frame. */
+.goal-detail-tabs { position: sticky; top: 0; z-index: 2; display: flex; gap: 2px; margin-inline: calc(-1 * var(--inset)); padding: 0 8px; overflow-x: auto; border-bottom: var(--line) solid var(--separator); background: var(--bg); scrollbar-width: none; }
+.side-panel .goal-detail-tabs { top: var(--toolbar); }
+.goal-detail-tabs button { position: relative; flex: none; min-height: var(--touch-min); padding: 0 10px; border-radius: 0; color: var(--label-2); font-size: 13px; }
+.goal-detail-tabs button[aria-selected="true"] { color: var(--label); font-weight: 650; }
+.goal-detail-tabs button[aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; background: var(--accent); }
+.goal-detail-tabs button:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+.goal-detail-panel { padding-top: 14px; }
+/* The line for a tab with nothing in it stands only where nothing else does. */
+.goal-detail-panel > .empty { margin: 0; padding: 6px 0; font-size: 13px; }
+.goal-detail-panel > .empty:not(:only-child) { display: none; }
+.goal-detail-panel > .item-card + .item-card { margin-top: 8px; }
+.goal-detail-panel > .item-card:has(+ .box) { margin-bottom: 14px; }
+.goal-detail-panel > .goal-plan { margin-top: 0; }
+.goal-keeping { display: grid; gap: 6px; margin: 14px 0 18px; }
+.goal-keeping:empty { display: none; }
+.goal-detail-panel .goal-worker > .mark { flex: none; width: 28px; height: 28px; font-size: 13px; }
+.goal-worker > small { flex: none; white-space: nowrap; }
+.plan-proofs { margin: 0; padding: 0; list-style: none; }
+.plan-proof { padding: 10px 0; font-size: 13px; }
+.plan-proof + .plan-proof { border-top: var(--line) solid var(--separator); }
+.plan-proof > a:first-child { display: block; font-weight: 600; }
+.plan-proof > a:first-child > span { display: block; }
+.plan-proof .sub { font-weight: 400; }
+
 .goal-plan { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin-block: 8px; }
 .goal-plan summary { cursor: pointer; }
 .goal-plan ol { margin: 0; padding: 0; list-style: none; }
 .goal-plan li + li { border-top: var(--line) solid var(--separator); }
-.plan-step { display: flex; align-items: center; justify-content: space-between; min-height: 40px; gap: 12px; }
+.plan-step { display: flex; align-items: center; min-height: 44px; gap: 12px; }
 .plan-step .title, .plan-current a, .goal-plan .story-link { display: block; min-width: 0; overflow-wrap: anywhere; }
+.plan-step .title { flex: 1; }
 .plan-step .sub { flex: none; }
 .plan-step:has([data-state="in_progress"]) .title { font-weight: 600; }
-.plan-files { color: var(--accent); font-size: var(--text-small); padding-bottom: 6px; }
+/* Only a running step's ring takes the accent; one that waits or stopped keeps the ring in the text colour. */
+.plan-mark { flex: none; box-sizing: border-box; width: 18px; height: 18px; border: 1.5px dashed var(--label-2); border-radius: var(--r-round); }
+.plan-mark[data-state="in_progress"] { border: 2px solid var(--accent); }
+.plan-mark[data-state="waiting"], .plan-mark[data-state="stopped"] { border: 2px solid var(--label-2); }
+.plan-mark[data-state="done"] { border: 0; background: var(--accent-fill) center / 12px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 6.2 2.3 2.3 4.7-5'/%3E%3C/svg%3E"); }
+.plan-files { padding: 0 0 6px 30px; color: var(--label-2); font-size: var(--text-small); }
+.plan-file { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--label); font-size: 13px; }
+.plan-file > .icon { flex: none; width: 16px; height: 16px; color: var(--label-2); }
 .goal-plan .story-link { line-height: 1.4; padding-block: 0.3em; }
 .plan-current { grid-row: 1; color: var(--accent); font-size: var(--text-small); }
 .goal-plan > details[open]:not(:has(li:nth-child(n+4) [data-state="in_progress"])) + .plan-current { display: none; }

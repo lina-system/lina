@@ -51,6 +51,7 @@ export interface ItemActionsProps {
 
 interface TodoActionsProps {
   onOriginal: () => void;
+  onDone?: () => void;
   onReply: () => void;
   replyLabel: string;
 }
@@ -60,6 +61,7 @@ export function ItemActions(props: ItemActionsProps | TodoActionsProps) {
     return (
       <div class="canon-actions">
         <button type="button" onClick={props.onOriginal}>{VIEW_WORD.originals}</button>
+        {props.onDone ? <button type="button" onClick={props.onDone} data-testid="todo-done">{W.done}</button> : null}
         <button type="button" onClick={props.onReply} data-testid="todo-talk"><Glyph name="reply" />{props.replyLabel}</button>
       </div>
     );

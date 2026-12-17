@@ -6,7 +6,9 @@ import type { Store } from "../data/store";
 import { resultTasks, runLink } from "../model/card";
 import { previewOf } from "../model/desk";
 import { href } from "../router";
-import { Box, Link, useApp } from "../ui/parts";
+import { ReportCard } from "../report/viewer";
+import { FolderIcon } from "../ui/icons";
+import { Box, Link, OutputFace, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import { REPORT_WORD, runWord, SEP, W } from "../words";
 import { DeskFileScreen } from "./desk-file";
@@ -39,27 +41,29 @@ function ImageResult({ run, name, address }: { run: string; name: string; addres
   }, [store, run, name]);
   const content = file?.ok ? file.kind === "bytes" ? file.blob : file.url : null;
   const gone = file && (file.ok ? !content : file.status === 404 || file.status === 410);
-  return <li class="row" ref={row}>{gone
-    ? <span class="row-body"><span class="wrap-line">{name}</span><span class="sub">{W.notFound}</span></span>
-    : <Link href={address}>{content ? <Thumbnail content={content} /> : file ? <span class="sub">{W.readFailed()}</span> : null}<span class="wrap-line">{name}</span></Link>}
+  return <li ref={row}>{gone
+    ? <span class="output-card is-gone"><FolderIcon /><span class="output-name one-line">{name}</span><span class="sub">{W.notFound}</span></span>
+    : <Link class="output-card" href={address}><OutputFace name={name}>{content ? <Thumbnail content={content} /> : file ? <span class="sub">{W.readFailed()}</span> : null}</OutputFace></Link>}
   </li>;
 }
 
+const FileResult = ({ run, path }: { run: string; path: string }) => {
+  const address = href({ name: "result", run, path });
+  return previewOf(path) === "image" ? <ImageResult run={run} name={path} address={address} /> : <li><Link class="output-card" href={address}><OutputFace name={path} /></Link></li>;
+};
+
 function RunRows({ run }: { run: Run }) {
   const link = runLink(run);
-  return <ul class="rows">
-    {run.artifacts.map((path) => {
-      const address = href({ name: "result", run: run.run, path });
-      return previewOf(path) === "image" ? <ImageResult key={path} run={run.run} name={path} address={address} />
-        : <li key={path} class="row"><Link href={address}><span class="wrap-line">{path}</span></Link></li>;
-    })}
-    {link?.kind === "site" && <li class="row"><a href={link.href} target="_blank" rel="noopener noreferrer"><span class="wrap-line">{link.site}</span></a></li>}
+  return <ul class="output-cards">
+    {run.artifacts.map((path) => <FileResult key={path} run={run.run} path={path} />)}
+    {link?.kind === "site" && <li><a class="output-card" href={link.href} target="_blank" rel="noopener noreferrer"><span class="output-name one-line">{link.site}</span></a></li>}
     {/* The core names its pull request by an internal path; the person knows it by its branch, as in the run's activity. */}
-    {link?.kind === "pull" && <li class="row" data-testid="result-pull"><span class="row-body"><span class="wrap-line">{A.pullRequest}</span>{link.branch && <code class="sub">{link.branch}</code>}</span></li>}
+    {link?.kind === "pull" && <li data-testid="result-pull"><span class="output-card is-plain"><span class="output-name one-line">{A.pullRequest}</span>{link.branch && <code class="sub">{link.branch}</code>}</span></li>}
   </ul>;
 }
 
-export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) {
+/** The tasks whose runs are an item's results, read from the list and, for a goal, from its own conversation. */
+function useResultTasks(item: GoalItem | TaskItem | TodoItem): TaskItem[] | null {
   const { store } = useApp();
   if (store.denied) return null;
   const rows = new Map(store.listed().map((row) => [row.id, row]));
@@ -73,7 +77,23 @@ export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) 
     if (task?.kind !== "task" || task.id !== item.task_id) return null;
     rows.set(task.id, task);
   }
-  const tasks = resultTasks(item, [...rows.values()]);
+  return resultTasks(item, [...rows.values()]);
+}
+
+/** A goal's outputs in its own thread: its reports, then each file its runs left, as cards. */
+export function GoalOutputs({ item }: { item: GoalItem }) {
+  const reports = useApp().store.get("reports", item.id)?.reports ?? [], tasks = useResultTasks(item) ?? [];
+  const files = tasks.flatMap(({ task }) => task.runs.flatMap((run) => run.artifacts.map((path) => ({ run: run.run, path }))));
+  if (!reports.length && !files.length) return null;
+  return <ul class="output-cards" aria-label={W.results} data-testid="goal-outputs">
+    {reports.map((report) => <li key={report.id}><ReportCard id={report.id} known={report} /></li>)}
+    {files.map(({ run, path }) => <FileResult key={`${run}/${path}`} run={run} path={path} />)}
+  </ul>;
+}
+
+export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) {
+  const tasks = useResultTasks(item);
+  if (!tasks) return null;
   const sources = item.kind === "goal" && <GoalSourceLinks key={item.id} goal={item.id}
     results={JSON.stringify(tasks.flatMap(({ task }) => task.runs.map(({ run, state, artifacts }) => [run, state, artifacts])))} />;
   const groups = tasks.flatMap(({ title, task }) => task.runs
@@ -106,9 +126,9 @@ function galleryRun(store: Store, run: string): Run | undefined {
 }
 
 /** A run's image steps to the run's other images by the buttons or a sideways swipe; any other file opens alone. */
-export function ResultScreen({ run, path }: { run: string; path: string }) {
+export function ResultScreen({ run, path, head }: { run: string; path: string; head?: boolean }) {
   const { store } = useApp(), open = useOpen(), start = useRef<Touch | null>(null);
-  const file = <DeskFileScreen key={href({ name: "result", run, path })} run={run} path={path} read={(source) => source.runFile(run, path)} />;
+  const file = <DeskFileScreen key={href({ name: "result", run, path })} run={run} path={path} head={head} read={(source) => source.runFile(run, path)} />;
   if (previewOf(path) !== "image") return file;
   const images = galleryRun(store, run)?.artifacts.filter((name) => previewOf(name) === "image") ?? [], index = images.indexOf(path);
   if (index < 0 || images.length < 2) return file;

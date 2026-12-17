@@ -15,18 +15,17 @@ import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
-import { GoalViews } from "../views/view-route";
-import { agentName, Box, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
+import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
-import { GoalPlan } from "./goal-plan";
+import { GoalTabs } from "./goal-tabs";
 import { StoryBoxes } from "./item-detail";
 import { CardResults } from "./results";
 import { RunActions } from "./run-actions";
 
-export const Header = ({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) =>
-  <header class="detail-head"><FrameClose /><h1 class="detail-title">{title}</h1>{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
+export const Header = ({ title, above, line, children }: { title: ComponentChildren; above?: ComponentChildren; line?: ComponentChildren; children?: ComponentChildren }) =>
+  <header class="detail-head"><FrameClose />{above}{title ? <h1 class="detail-title">{title}</h1> : null}{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
 
 function closeFrame() {
   const hash = window.location.hash || "#/", stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [hash];
@@ -48,7 +47,7 @@ function closeFrame() {
 export function FrameClose() {
   const { wide } = useApp(), route = parse(window.location.hash || "#/"), shown = wide && isFrame(route);
   useDismiss(shown, closeFrame, { skip: () => Boolean(document.querySelector(".popover, .settings-sheet")) });
-  return shown && route.name !== "todos" ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
+  return shown && route.name !== "todos" ? <CloseButton onClose={closeFrame} testid="frame-close" /> : null;
 }
 
 const itemHead = (model: Model, item: Item) => itemContext(model.items, item) || item.title;
@@ -94,7 +93,12 @@ function ItemDecision({ item }: { item: Item }) {
   );
 }
 
-function DoneHead({ item, children }: { item: Item; children?: ComponentChildren }) {
+function DueLine({ item }: { item: Item }) {
+  const { today } = useApp().model;
+  return item.due ? <span class="sub item-due" data-testid="item-due">{`${W.due}${SEP}`}<span class={`due-date${item.due < today ? " is-overdue" : item.due === today ? " is-today" : ""}`}>{dayLabel(item.due)}</span></span> : null;
+}
+
+function DoneHead({ item }: { item: Item }) {
   const { model, now } = useApp(), cardFor = useCards(), actions = useActions(), line = itemLine(model, item);
   const stopped = item.kind === "task" && line.state === "stopped" && !line.reason, result = stopped ? stopResult(item) : null;
   const whyLine = item.kind === "todo" && goalAsk(item) ? null : item.line || null;
@@ -113,8 +117,6 @@ function DoneHead({ item, children }: { item: Item; children?: ComponentChildren
       {result ? <WholeReason text={result} /> : null}
       {current ? <span class="sub" data-testid="task-line">{current}</span> : null}
       {item.kind === "goal" && whyLine ? <span class="sub" data-testid="goal-line">{whyLine}</span> : null}
-      {children}
-      {item.due ? <span class="sub item-due" data-testid="item-due">{`${W.due}${SEP}`}<span class={`due-date${item.due < model.today ? " is-overdue" : item.due === model.today ? " is-today" : ""}`}>{dayLabel(item.due)}</span></span> : null}
       {WORK_ONLY && item.agent && model.agents.some((e) => e.id === item.agent) ? <span class="sub" data-testid="assigned-bot">{W.assignedBot(agentName(model, item.agent))}</span> : null}
     </>
   );
@@ -164,10 +166,8 @@ function GoalBody({ item }: { item: GoalItem }) {
   const { model } = useApp(), actions = useActions();
   return (
     <article class="detail" data-testid="screen-goal">
-      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item}>{!WORK_ONLY && <GoalPlan key={item.id} item={item} />}</DoneHead>{WORK_ONLY ? null : <TodoKeeper item={item} />}</Header>
-      <CardResults item={item} />
-      <StoryBoxes id={item.id} />
-      {WORK_ONLY ? null : <GoalViews goal={item.id} />}
+      <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} /></Header>
+      <GoalTabs key={item.id} item={item}><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}</GoalTabs>
     </article>
   );
 }
@@ -178,7 +178,7 @@ function TodoBody({ item }: { item: Item }) {
   const title = parent && parentTitle ? <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</> : itemHead(model, item);
   return (
     <article class="detail" data-testid="screen-item">
-      <Header title={title}><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
+      <Header title={title}><DoneHead item={item} /><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
       {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
       {item.kind === "todo" && <PreparedLines item={item} class="prepared" box />}
       {(item.kind === "task" || (item.kind === "todo" && item.task_id)) && <CardResults item={item} />}

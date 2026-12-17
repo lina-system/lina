@@ -34,3 +34,6 @@ export const NodeIcon = () => <Icon><path d="M2 4h20v12H2zM12 16v4m-5 0h10" /></
 export const ReportIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4M9.5 12h5.5M9.5 15h5.5M9.5 18h3.5" /></Icon>;
 export const FolderIcon = () => <Icon><path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z" /></Icon>;
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;
+export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
+export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;
+export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={22}><path d={open ? "m5.5 9 6.5 6.5L18.5 9" : "m5.5 15 6.5-6.5 6.5 6.5"} /></Icon>;

@@ -235,7 +235,7 @@ test.describe("bottom strip and detail frame", () => {
         await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
         const strip = (await page.locator(".bottombar").boundingBox())!;
         expect(await onTop(page, "[data-testid=freshness-line]")).toBe(true);
-        const last = body.locator("article.detail > *").last();
+        const last = body.locator("article.detail > :not([hidden])").last();
         await expect.poll(async () => { const b = (await last.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(strip.y);
       });
 
@@ -261,6 +261,30 @@ test("on a phone the bottom bar never covers the last row of #/todos brought int
     const [row, bar] = [(await last.boundingBox())!, await stripTop(page)];
     expect(row.y + row.height, `the last row ends at ${row.y + row.height}, the strip starts at ${bar}`).toBeLessThanOrEqual(bar);
   }
+});
+
+for (const [width, hash, details] of [[320, "#/todos", 0], [1152, "#/todos?detail=T3", 1]] as const) {
+  test(`at ${width} px with ${details} detail open the to-do form keeps its date and its button on one line, at its right end`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await gotoSynthetic(page, hash);
+    const form = page.getByTestId("todo-quick-add").locator("form");
+    await expectVisible(form);
+    await expectCounts([[page.getByTestId("detail-frame"), details]]);
+    const [edge, date, add] = await form.evaluate((el) => [el, el.querySelector("input[type=date]")!, el.querySelector("button")!].map((each) => {
+      const { right, top, height } = each.getBoundingClientRect();
+      return { right, middle: top + height / 2 };
+    }));
+    expect({ level: Math.abs(date.middle - add.middle) < 1, fromEnd: Math.round(edge.right - add.right) }).toEqual({ level: true, fromEnd: 8 });
+  });
+}
+
+test("on a 900 px window a goal's tabs run the whole width of its sheet", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 844 });
+  await gotoSynthetic(page, "#/talk/ag-1/items/G9", "&cards=demo");
+  const sheet = page.getByTestId("side-panel");
+  await expect(sheet).toHaveAttribute("data-form", "sheet");
+  const [outer, tabs] = [(await sheet.boundingBox())!, (await sheet.getByRole("tablist").boundingBox())!];
+  expect([tabs.x, tabs.width]).toEqual([outer.x, outer.width]);
 });
 
 for (const colorScheme of ["light", "dark"] as const) {

@@ -15,14 +15,14 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - History: opening the sidebar from the plain conversation adds one history entry; moving inside an open sidebar replaces it. So the browser's back, from any depth, returns to the plain conversation in one step.
 - Each agent has its own stack. On a wide window the agent's list row opens its chat with the sidebar as it was left, so returning to an agent shows its sidebar still open; a phone's list opens each chat plain.
 - Both menus put Desk after To-dos, followed by conversations. Settings and Nodes share one row above the current user (nodes.md).
-- The head says what the top is by one word: `목표` for a goal, `할 일` for a to-do, `작업` for a work card, `보고서` for a report, `활동` for the activity, `자동화` for a routine, the file's name for a file, and nothing for the agent's page. No sentence is added. Screens inside draw no close or back of their own.
+- The head says what the top is by one word: `목표` for a goal, `할 일` for a to-do, `작업` for a work card, the report's title for a report, `활동` for the activity, `자동화` for a routine, the file's name for a file, and nothing for the agent's page. A report or a file does not say its title again below. No sentence is added. Screens inside draw no close or back of their own.
 - The activity: the status line above the field (a button in a chat) opens it. It holds the step of the turn that goes, when one does, and the agent's open goals, each opening that goal on top. Each row is one goal the agent keeps; a task of that goal and its worker runs are inside the goal's detail, never a row of their own (lina#68).
 - The agent page lists running goals first, then other open goals and recent completions. A goal opens its item. Each routine shows its schedule and state. Open it to see its next run, pause or resume it, run it once, and check recent runs. Changes on another device refresh the list and history.
 - A report opens in the same place, above the agent's page (reports.md).
 - The chat never moves: opening, switching or closing the sidebar leaves the message at the chat's top edge at the same place under that edge, and the scroll as it was after the sidebar closes. A chat at its end stays at its end, its last message above the status line, with the sidebar open too and, on a phone, with the half sheet over it. Tapping the status line never scrolls the chat.
 - The sidebar is the one detail frame of the chat (lina#68, item-detail.md): it carries `data-frame` `panel` beside the conversation and `sheet` as a sheet, the same attribute and the same treatment as the frame outside a chat, so no text in it is cut.
 - Wide form: the sidebar stands beside the conversation (`data-form` `aside`) while the window holds the chat's 360 px and the sidebar's 320 px; its left edge drags to resize it (reports.md). A narrower window shows the same stack as the sheet (`data-form` `sheet`) over the conversation's lower part.
-- Phone sheet: it opens at half the screen (`data-height` `half`, between 40 % and 70 % of the height), the chat's head and thread above it. Its grab bar drags up to the whole screen (`full`), down to half, and down again to close; a short drag snaps back. The chat's back control returns to the list.
+- Phone sheet: it opens at half the screen (`data-height` `half`, between 40 % and 70 % of the height), the chat's head and thread above it. Its grab bar drags up to the whole screen (`full`), down to half, and down again to close; a short drag snaps back. The head's `전체 높이로` button does the same step up, and reads `절반 높이로` at the whole screen. The chat's back control returns to the list.
 - On a phone the system's back and the edge swipe close an open sidebar first.
 
 ## Sub-features
@@ -69,7 +69,7 @@ Preconditions:
 - The keys Escape and Control+K are heard once the surface has been drawn and its listener attached; a press in the same frame as the opening is lost. Press until the surface goes.
 - A real browser click on the status line focuses it; a focus is what once scrolled the chat on a phone. Drive it with a pointer click, not a script call.
 - `&chats=demo` seeds the last-message times at the start of the day, so a chat shown here keeps its dot cleared across a reload within the day.
-- The sidebar's width is kept in the browser's storage (`lina.report.width`); a fresh context starts at 460 px.
+- The sidebar's width is kept in the browser's storage (`lina.report.width`); a fresh context starts at 380 px.
 
 ## Not goals
 
