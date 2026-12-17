@@ -129,6 +129,7 @@ export const W = {
   agentSettings: "에이전트 설정", agentName: "이름", faceColor: "얼굴 색", specialty: "역할", timezone: "시간대",
   tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   dnd: "방해 금지", dndOn: "켜짐", dndOff: "꺼짐", dndStart: "시작", dndEnd: "종료", dndClear: "시간 삭제", dndTime: (time: string) => `${time}까지`,
+  profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
   settings: "설정", settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
   defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",
@@ -256,6 +257,6 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 export const THREAD_WORD = {
   list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기", show: "목표 열기", hide: "목표 닫기", pin: "목표 고정", unpin: "고정 해제",
   decision: "내 결정", all: "전체", agents: "전체 에이전트", reset: "모든 에이전트", clear: "필터 해제", filter: "목표만 보기",
-  solo: "솔로", unsolo: "솔로 해제", results: "진행 상황과 결과물", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

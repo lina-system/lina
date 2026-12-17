@@ -5,7 +5,6 @@ const goalSidebar = (() => {
   })
   paths.people =
     'M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1'
-  paths.solo = 'M8 3H4v4m12-4h4v4M4 17v4h4m12-4v4h-4M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0'
   paths.undock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18m7-12-3 3 3 3'
   let prefs = {}
   try {
@@ -63,21 +62,13 @@ const goalSidebar = (() => {
   const mini = () => {
     const wide = wideNav && !mobile.matches
     const labelled = (art, name) => art + `<span>${name}</span>`
-    const navButton = (k) => {
-      const name = k === 'account' ? '김서연' : labels[k]
-      return btn(
-        'go:' + k,
-        labelled(k === 'account' ? portrait(5) : icon(k), name),
-        page === k ? 'active' : '',
-        name,
-      )
-    }
-    return `<div class="g-mini ${wide ? 'g-wide' : ''}"><div class="g-tools">${mobile.matches ? '' : control('width', labelled(icon(wide ? 'undock' : 'dock'), '메뉴 접기'), wide ? '메뉴 접기' : '메뉴 펼치기', 'g-resize', `aria-expanded="${wide}"`)}<nav>${['search', 'todo', 'scenario', 'feed', 'world', 'desk'].map(navButton).join('')}</nav><div class="g-faces">${!open ? control('open', labelled(icon('goal'), '목표 열기'), '목표 열기', 'g-reopen') : ''}${profiles(labelled)}</div></div><div class="g-end">${btn('quiet', labelled(icon('moon'), '방해 금지'), quiet ? 'active' : '', '방해 금지')}${['settings', 'nodes', 'account'].map(navButton).join('')}</div></div>`
+    const navButton = (k) => btn('go:' + k, labelled(icon(k), labels[k]), page === k ? 'active' : '', labels[k])
+    return `<div class="g-mini ${wide ? 'g-wide' : ''}"><div class="g-tools">${mobile.matches ? '' : control('width', labelled(icon(wide ? 'undock' : 'dock'), '메뉴 접기'), wide ? '메뉴 접기' : '메뉴 펼치기', 'g-resize', `aria-expanded="${wide}"`)}<nav>${['search', 'todo', 'scenario', 'feed', 'world', 'desk'].map(navButton).join('')}</nav><div class="g-faces">${!open ? control('open', labelled(icon('goal'), '목표 열기'), '목표 열기', 'g-reopen') : ''}${profiles(labelled)}</div></div><div class="g-end">${['settings', 'nodes'].map(navButton).join('')}${profileButton(`<span>${profileName}</span>`)}</div></div>`
   }
   const filtered = () => goals.filter((g) => (owner === null || owner === g.a) && (!mine || pending(g)))
   const group = (a, list) => {
     const shown = owner === a ? !soloFold : !folded.has(a)
-    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<b>${names[a]}</b><small>${list.length}</small>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title} · 길게 눌러 연결 강조"`)}${tool('link:' + g.id, 'solo', g.title + (linked === g.id ? ' · 솔로 해제' : ' · 솔로 · 연결된 목표와 결과물만 강조'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
+    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<b>${names[a]}</b><small>${list.length}</small>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
   }
   const tree = () => {
     const list = filtered()
@@ -132,7 +123,7 @@ const goalSidebar = (() => {
       detail.innerHTML = ''
       return
     }
-    detail.innerHTML = tool('dismiss', 'close', '솔로 해제') + showLinks(id)
+    detail.innerHTML = tool('dismiss', 'close', '관련 작업 닫기') + showLinks(id)
     detail.scrollTop = 0
   }
   function updateTree(focus = '') {
@@ -171,11 +162,11 @@ const goalSidebar = (() => {
           : ''
       return
     }
-    const width = (wideNav ? 180 : 72) + (open ? 220 : 0)
+    const width = (wideNav ? 180 : 72) + (open ? (innerWidth > 1120 ? 270 : 244) : 0)
     host.style.paddingLeft = width + 'px'
     layer.style.setProperty('--g-width', width + 'px')
     layer.style.setProperty('--g-rail', wideNav ? '180px' : '72px')
-    layer.innerHTML = `<div id="goal-board" role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="솔로" hidden></section>`
+    layer.innerHTML = `<div id="goal-board" role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="관련 작업" hidden></section>`
     updateTree()
   }
   function dismiss() {
@@ -302,7 +293,7 @@ const goalSidebar = (() => {
     if (e.target.closest('.g-item button')) e.preventDefault()
   })
   document.addEventListener('keydown', (e) => {
-    if (m4 || (!mobile.matches && !open) || $('#share').open || e.isComposing) return
+    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || e.isComposing) return
     if (e.key === 'Enter') suppress = null
     if (e.key === 'Escape') {
       e.preventDefault()

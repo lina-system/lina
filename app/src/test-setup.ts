@@ -5,6 +5,12 @@ afterEach(() => {
   cleanup();
 });
 
+// jsdom lacks the native modal methods the share sheet and the profile menu open with.
+if (typeof HTMLDialogElement !== "undefined") {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+}
+
 const pinned = process.env.LINA_TEST_CLOCK?.match(/^(\d\d):(\d\d)$/);
 if (pinned) {
   beforeEach(() => {

@@ -82,10 +82,16 @@ for (const phone of [false, true]) {
       )
     for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
       assert(
-        run(`Object.hasOwn(actions,'${action}')`) || ['share', 'dismiss', 'mention', 'note'].includes(action),
+        run(`Object.hasOwn(actions,'${action}')`) ||
+          ['share', 'dismiss', 'mention', 'note', 'profile'].includes(action),
         action,
       )
     return s
+  }
+  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  const onlyInProfile = (html, where) => {
+    assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
+    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -104,8 +110,8 @@ for (const phone of [false, true]) {
         ...Array(6).fill('talk'),
         'settings',
         'nodes',
-        'account',
       ])
+      onlyInProfile(html, path)
       assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
     } else {
       const rail = run('goalSidebar.mini()')
@@ -114,8 +120,10 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        [...top, 'settings', 'nodes', 'account'],
+        [...top, 'settings', 'nodes'],
       )
+      onlyInProfile(rail, 'rail')
+      assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
       assert.deepEqual(
         [...tree.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
         [0, 1, 2, 3, 4, 5],
@@ -127,6 +135,11 @@ for (const phone of [false, true]) {
     assert(!html.includes('data-do="layout:'))
   }
   run('m4=false')
+  const profile = run('profileRows()')
+  check('profile', profile)
+  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
+  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
   if (phone) {
     for (const path of ['goals', 'related/1']) check(path, run(`current=parse('${path}');screen(current)`))
   }

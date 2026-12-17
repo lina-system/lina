@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { VIEW_WORD, W } from "../../words";
 import { FileIcon } from "../icons";
+import { onBackdrop } from "../parts";
 import "./canon.css";
 
 export interface ItemPreview {
@@ -136,19 +137,12 @@ export function ShareSheet({ item, anchor, agents, onSend, onCopyLink, onSave, o
     action();
   };
 
-  // A click on the backdrop targets the dialog itself, as does one on its padding, so compare against its box.
-  const onClick = (e: MouseEvent) => {
-    if (e.target !== ref.current) return;
-    const box = ref.current!.getBoundingClientRect();
-    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) onClose();
-  };
-
   return (
     <dialog
       ref={ref}
       class="canon-share"
       aria-label={W.share}
-      onClick={onClick}
+      onClick={(e) => { if (onBackdrop(ref.current, e)) onClose(); }}
       onCancel={(e) => {
         e.preventDefault();
         onClose();

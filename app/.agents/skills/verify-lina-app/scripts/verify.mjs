@@ -523,6 +523,8 @@ const drivers = {
   async "item-detail"(page, step) {
     const wide = page.viewportSize().width >= 900;
     const frame = page.getByTestId("detail-frame");
+    // A panel ends where the content's frame does: the window's edge less the mat left round the frame.
+    const frameEnd = () => page.locator(".split").evaluate((split) => window.innerWidth - parseFloat(getComputedStyle(split).paddingRight));
     for (const [hash, content] of [
       ["#/goals/G1", "screen-goal"], ["#/items/k-101", "screen-item"], ["#/cards/k-105", "screen-item"],
       ["#/runs/00000000-0000-4000-8000-000000000009/백업 기록 요약", "screen-file"],
@@ -534,9 +536,9 @@ const drivers = {
         await page.getByTestId(content).waitFor();
         check(await frame.count() === 1 && await frame.getByTestId(content).isVisible(), `${hash} is outside the detail frame`);
         await finishAnimations(frame);
-        const box = await frame.boundingBox(), { width, height } = page.viewportSize();
+        const box = await frame.boundingBox(), { height } = page.viewportSize();
         const form = await frame.getAttribute("data-frame");
-        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === width : form === "sheet" && box.y > 0 && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
+        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === (await frameEnd()) : form === "sheet" && box.y > 0 && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
         if (content === "screen-file") await frame.getByTestId("head-line").waitFor();
         return { form, box };
       });
@@ -555,8 +557,8 @@ const drivers = {
       const side = page.locator("[data-frame]");
       await side.getByTestId("screen-goal").waitFor();
       await finishAnimations(side);
-      const box = await side.boundingBox(), { width, height } = page.viewportSize(), form = await side.getAttribute("data-frame");
-      check(await side.count() === 1 && (wide ? form === "panel" && Math.abs(box.x + box.width - width) <= 1 : form === "sheet" && Math.abs(box.y + box.height - height) <= 1), `the card opened in ${form} at ${JSON.stringify(box)}`);
+      const box = await side.boundingBox(), { height } = page.viewportSize(), form = await side.getAttribute("data-frame");
+      check(await side.count() === 1 && (wide ? form === "panel" && Math.abs(box.x + box.width - (await frameEnd())) <= 1 : form === "sheet" && Math.abs(box.y + box.height - height) <= 1), `the card opened in ${form} at ${JSON.stringify(box)}`);
       return { form, box };
     });
     await step("a closed goal's record: a question, a merge and the close, one timed sentence each, oldest first (lina#68)", async () => {
@@ -929,7 +931,8 @@ const drivers = {
         const top = scroller.getBoundingClientRect().top;
         const items = [...document.querySelectorAll("ol.talk > li")];
         const index = items.findIndex((item) => item.getBoundingClientRect().bottom > top + 1);
-        return { index, offset: Math.round(items[index].getBoundingClientRect().top - top), scroll: Math.round(scroller.scrollTop) };
+        // Unrounded: the thread's lines sit on fractions of a pixel, and rounded offsets pass or fail by where the fraction falls.
+        return { index, offset: items[index].getBoundingClientRect().top - top, scroll: Math.round(scroller.scrollTop) };
       }, !wide);
     const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
     await step("agent settings keep refused edits, save the six fields and return focus to the same draft", async () => {
@@ -1105,7 +1108,8 @@ const drivers = {
         await move();
         await page.waitForTimeout(400);
         const now = await edge();
-        check(now.index === start.index && now.offset === start.offset, name + ": the top message is " + now.index + " at " + now.offset + ", it was " + start.index + " at " + start.offset);
+        // The scroller stops on whole pixels: beside the open sidebar the same message is less than a pixel from where it was.
+        check(now.index === start.index && Math.abs(now.offset - start.offset) < 1, name + ": the top message is " + now.index + " at " + now.offset + ", it was " + start.index + " at " + start.offset);
         seen.push(name);
       }
       await side().getByTestId("side-close").click();
@@ -1221,18 +1225,28 @@ const drivers = {
   },
 
   async settings(page, step) {
-    await step("change quiet mode from the conversation list", async () => {
+    await step("change quiet mode in the profile menu; the owner's button marks it only while it is on", async () => {
       await openApp(page, "#/talk");
-      const toggle = page.getByTestId("dnd-toggle");
+      const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
+      check(!await toggle.count(), "do-not-disturb shows outside the profile menu");
+      await person.click();
       for (const active of [true, false]) {
         await toggle.click();
-        await page.locator('[data-testid="dnd-toggle"][aria-pressed="' + active + '"]').waitFor();
-        check(!await page.getByRole("dialog").count(), "the toggle opened a dialog");
+        await page.locator('[data-testid="dnd-toggle"][aria-checked="' + active + '"]').waitFor();
+        check((await person.getByTestId("dnd-mark").count()) === (active ? 1 : 0), "the owner's button " + (active ? "has no mark while quiet" : "keeps its mark after quiet ended"));
+        check((await page.getByRole("dialog").count()) === 1, "the switch opened another dialog");
       }
       return "on, then off";
     });
+    await step("choose the dark scheme and the light one in the same menu", async () => {
+      for (const scheme of ["dark", "light"]) {
+        await page.getByTestId("theme-" + scheme).click();
+        check((await page.evaluate(() => document.documentElement.dataset.theme)) === scheme, "the page did not take the " + scheme + " scheme");
+      }
+      return "dark, then light";
+    });
     await step("save the two daily times and inspect model choices and usage", async () => {
-      await page.getByTestId("nav-settings").getByRole("link").click();
+      await page.getByTestId("profile-settings").click();
       const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
       await times.first().fill("22:15");
       await times.last().fill("07:10");
@@ -1378,6 +1392,25 @@ const drivers = {
       await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
       check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
       return new URL(page.url()).hash;
+    });
+    await step("a goal's related-work button waits for the pointer on a wide window, shows on a phone, and opens the related work", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const phone = page.viewportSize().width <= 900;
+      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
+      const list = page.getByTestId("goal-list"), row = list.locator('[data-goal="G2"]'), button = row.getByRole("button");
+      const shown = () => button.evaluate((el) => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none");
+      await row.waitFor();
+      await page.mouse.move(0, 0);
+      const before = await shown();
+      check(before === phone, phone ? "the phone hides the related-work button" : "the button shows on a goal that is neither chosen nor under the pointer");
+      await row.hover();
+      await page.waitForFunction((el) => getComputedStyle(el).opacity === "1", await button.elementHandle());
+      await button.click();
+      await list.getByTestId("goal-solo").getByText("결제 화면 개편", { exact: true }).waitFor();
+      check((await button.getAttribute("aria-label")) === "결제 화면 개편 · 관련 작업 닫기", "the open button is named " + (await button.getAttribute("aria-label")));
+      await page.keyboard.press("Escape");
+      await list.getByTestId("goal-solo").waitFor({ state: "detached" });
+      return (before ? "shown" : "hidden") + " at rest, opened and closed";
     });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
@@ -2404,9 +2437,9 @@ const drivers = {
         const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274): at 920 the sidebar is the
-        // narrow screen's sheet over a window that stays wide; 닫기 leaves the chat and the kept width as they were; at
-        // 930 the inspector stands again at its narrowest.
+        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274) beside the rail, the goal
+        // list at its narrowest and the frame's mat: at 930 the sidebar is the narrow screen's sheet over a window that
+        // stays wide; 닫기 leaves the chat and the kept width as they were; at 940 the inspector stands again at its narrowest.
         const frame = page.getByTestId("side-panel");
         const asSheet = async (at) => {
           await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "sheet");
@@ -2415,22 +2448,22 @@ const drivers = {
           check(look.frame === "sheet" && look.height === "half" && !look.inspector && look.wide && look.overflow === 0, "at " + at + " " + JSON.stringify(look));
           return look;
         };
-        await page.setViewportSize({ width: 920, height: size.height });
-        await asSheet(920);
+        await page.setViewportSize({ width: 930, height: size.height });
+        await asSheet(930);
         await frame.getByTestId("side-close").click();
         await frame.waitFor({ state: "detached" });
         const stored = await page.evaluate(() => localStorage.getItem("lina.report.width"));
-        check(new URL(page.url()).hash === "#/talk/ag-1" && stored === String(restored), "closed at 920: " + page.url() + ", kept " + stored);
+        check(new URL(page.url()).hash === "#/talk/ag-1" && stored === String(restored), "closed at 930: " + page.url() + ", kept " + stored);
         await page.getByTestId("report-card").first().click();
-        await asSheet(920);
-        await page.setViewportSize({ width: 930, height: size.height });
+        await asSheet(930);
+        await page.setViewportSize({ width: 940, height: size.height });
         await page.getByTestId("side-resize").waitFor();
         const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
-        const chat921 = await page.getByTestId("agent-talk").boundingBox();
-        check(narrowest >= 320 && narrowest <= 340 && chat921.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 930 the inspector is " + narrowest + " px, chat " + chat921.width + " px");
+        const chat940 = await page.getByTestId("agent-talk").boundingBox();
+        check(narrowest >= 320 && narrowest <= 340 && chat940.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 940 the inspector is " + narrowest + " px, chat " + chat940.width + " px");
         await page.setViewportSize(size);
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
-        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 920 the sheet, closed and reopened; at 930 the inspector at " + narrowest + " px, chat " + chat921.width + " px";
+        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 930 the sheet, closed and reopened; at 940 the inspector at " + narrowest + " px, chat " + chat940.width + " px";
       }
       const bar = await page.getByTestId("side-grab").boundingBox();
       await page.mouse.move(bar.x + 40, bar.y + bar.height / 2);

@@ -18,7 +18,7 @@
   position: relative;
   z-index: 5;
   --g-rail: 72px;
-  --g-width: 292px;
+  --g-width: 342px;
 }
 #goal-board,
 .g-detail {
@@ -101,10 +101,15 @@
   width: 21px;
   height: 21px;
 }
-#goal-board button:is(:hover, .active, [aria-pressed='true']),
+/* The current item, the chosen goal and a pressed control take the flat tint and its ink: no box, no bar and no ring. */
+#goal-board button:hover {
+  background: var(--hover);
+}
+#goal-board button:is(.active, [aria-pressed='true']),
 .g-item.chosen {
-  background: var(--soft);
-  color: var(--accent);
+  background: var(--flat-select);
+  color: var(--flat-ink);
+  box-shadow: none;
 }
 #goal-board .g-profile[aria-pressed='true'] .face {
   outline: 2px solid var(--accent);
@@ -284,6 +289,13 @@
   width: 29px;
   color: var(--placeholder);
 }
+/* With a pointer the related-work button shows on the chosen goal, under the pointer or with the keyboard on its row. */
+@media (min-width: 901px) and (not (pointer: coarse)) {
+  #goal-board .g-item:not(.chosen, :hover, :focus-within) .g-icon[aria-pressed='false'] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 #goal-board .g-item .icon {
   width: 15px;
   height: 15px;
@@ -355,10 +367,11 @@
   border-radius: 50%;
   margin: 2px;
 }
-.g-lit {
-  background: var(--soft) !important;
-  box-shadow: inset 0 0 0 1.5px var(--ring) !important;
-  border-radius: var(--r-ctl);
+/* Open related work marks what it links by ink alone. */
+#goal-board .g-item.g-lit:not(.chosen) .g-row span,
+#goal-board :is(.g-chat, .g-profile).g-lit:not(.active) {
+  color: var(--accent);
+  font-weight: 650;
 }
 .g-peek h2 {
   margin-bottom: 12px;
@@ -428,9 +441,6 @@
   background: var(--soft);
   color: var(--accent);
 }
-#goal-board .g-mini .g-all[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
-}
 #goal-board .g-mini .g-reopen {
   margin-bottom: 7px;
 }
@@ -440,16 +450,19 @@
 .g-mini .g-tools {
   flex: none;
 }
-#goal-board .g-item.chosen .g-row {
-  color: var(--accent);
+#goal-board .g-item.chosen :is(.g-row, .g-row small, .g-icon) {
+  color: var(--flat-ink);
   font-weight: 660;
 }
-#goal-board .g-item.chosen {
-  box-shadow: inset 3px 0 var(--accent);
-}
 #goal-board .g-item .g-icon[aria-pressed='true'] {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--on-accent);
+}
+#goal-board .g-mini:not(.g-wide) .quiet-mark {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  box-shadow: 0 0 0 2px var(--bg-2);
 }
 .g-detail.g-peek {
   z-index: 1;

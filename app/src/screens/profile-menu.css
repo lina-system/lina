@@ -1,0 +1,38 @@
+/* The owner's button: a dot for unread notices, a disc only while do-not-disturb is on. */
+.person-face { position: relative; display: flex; align-items: center; gap: 9px; width: 100%; min-height: var(--touch-min); padding: 0 10px; border-radius: var(--r-ctl); text-align: left; transition: background-color var(--motion); }
+.person-face:hover { background: var(--hover); }
+.person-mark { position: relative; display: grid; flex: none; }
+.person-face .mark { width: 26px; height: 26px; font-size: 12px; }
+.person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar); }
+.person-quiet { display: grid; place-items: center; flex: none; width: 18px; height: 18px; margin-left: auto; border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
+.person-quiet > .icon { width: 12px; height: 12px; stroke-width: 2; }
+.person-face > .icon { display: none; flex: none; margin-left: auto; color: var(--label-2); }
+.person-quiet + .icon { margin-left: 0; }
+[data-layout="phone"] .person-face > .icon { display: block; }
+.split[data-rail=compact] .person-quiet { position: absolute; right: 2px; bottom: 5px; box-shadow: 0 0 0 2px var(--sidebar); }
+
+/* The profile menu, a modal dialog placed by its button (profile-menu.tsx sets --menu-left and --menu-top). */
+.profile-menu { position: fixed; inset: auto; left: var(--menu-left); top: var(--menu-top); width: min(308px, calc(100vw - 20px)); max-width: none; max-height: calc(100dvh - 20px); margin: 0; padding: 7px; overflow: auto; border: var(--line) solid var(--separator); border-radius: var(--r-menu); background: var(--raised); color: var(--label); box-shadow: var(--shadow-float); }
+.profile-menu::backdrop { background: transparent; }
+.profile-top { display: flex; align-items: center; gap: 4px; min-height: 58px; margin-bottom: 5px; padding: 0 0 6px 12px; border-bottom: var(--line) solid var(--separator); }
+.profile-top > .tool { width: var(--touch-min); height: var(--touch-min); border-radius: var(--r-block); }
+.profile-top > h2, .profile-me { flex: 1; min-width: 0; font-size: 15px; font-weight: 660; }
+.profile-me { display: flex; align-items: center; gap: 11px; }
+.profile-me > .mark { width: 33px; height: 33px; font-size: 14px; }
+.profile-row { display: flex; align-items: center; gap: 11px; width: 100%; min-height: var(--touch-min); padding: 0 12px; border-radius: var(--r-block); font-size: 14px; font-weight: 540; letter-spacing: -0.015em; white-space: nowrap; text-align: left; }
+:is(a, button).profile-row:hover:not(:disabled) { background: var(--hover); }
+.profile-row:disabled { opacity: 0.5; }
+.profile-row > .icon { flex: none; color: var(--label-2); }
+.profile-row > small { margin-left: auto; color: var(--label-2); font-size: var(--text-small); font-weight: 480; }
+.profile-row > :is(.switch, .icon:last-child, [role="group"]) { margin-left: auto; }
+.profile-row > small + :is(.switch, .icon:last-child) { margin-left: 0; }
+.profile-mode { padding-block: 3px; padding-right: 10px; }
+.profile-mode > [role="group"] { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-block); background: var(--bg-2); box-shadow: 0 0 0 var(--line) var(--separator); }
+.profile-mode button { min-height: 32px; padding: 0 11px; border-radius: var(--r-ctl); color: var(--label-2); font-size: 13px; }
+.profile-mode button[aria-pressed="true"] { background: var(--raised); color: var(--accent); font-weight: 650; box-shadow: var(--shadow-raise); }
+/* The notices take the menu's place: their list scrolls under its head and reads the older page at its end. */
+.profile-notices { max-height: 60vh; margin: -7px; padding-bottom: 7px; overflow-y: auto; overscroll-behavior: contain; }
+.profile-notices > .profile-top { position: sticky; top: 0; z-index: 1; margin: 0 0 5px; padding: 7px 7px 6px; background: var(--raised); }
+.profile-notices .rows { margin: 0; border-radius: 0; background: none; }
+[data-layout="phone"] .profile-menu::backdrop { background: var(--scrim); }
+[data-layout="phone"] .profile-mode button { min-height: var(--touch-min); }
