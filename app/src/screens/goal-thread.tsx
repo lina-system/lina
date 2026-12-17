@@ -9,7 +9,7 @@ import { AgentMark, ErrorLine, useApp } from "../ui/parts";
 import { SEP, THREAD_WORD as T, W } from "../words";
 import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
-import { failedLine, goalStatus, keptLines, talkError, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
+import { failedLine, goalStatus, keptLines, talkError, TalkControls, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
 import { hasAttached, NO_ATTACHED, partsOf, type Attached } from "./talk-attach";
 import { TalkField } from "./talk-field";
 
@@ -147,6 +147,6 @@ function Conversation({ goal }: { goal: GoalItem }) {
         <CardReports id={id} />
       </div>
     </div>
-    <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout.approval}{composer}</div>
+    <TalkControls jumpSlot={jumpSlot}>{layout.approval}{composer}</TalkControls>
   </section>;
 }

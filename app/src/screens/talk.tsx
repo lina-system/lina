@@ -204,6 +204,29 @@ function AgentLine({ text, streaming, steps }: { text: string; streaming: boolea
   );
 }
 
+/** Widths the chat's layout turns on: the composer's short of one row, the docked card's with room beside its words, and the thread's with room for the face beside a full column. */
+const ROOM = { narrow: 404, beside: 520, gutter: 792 } as const;
+
+/**
+ * The controls under a thread: the place of the button back to the latest, the docked approval and the composer. From
+ * here the chat reads how much room it has and says so on itself (`data-room`), for what follows the room: the face in
+ * the gutter, the docked card's buttons beside its words, the field on a row of its own. A size container would ask
+ * that in CSS, but Safari lays a container out once without what a render has just put in it. A top line that changed
+ * left the page shorter for that pass, the window held at its end moved up, and that read as the owner reading up.
+ */
+export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLDivElement | null>; children: ComponentChildren }) {
+  const controls = useRef<HTMLDivElement>(null);
+  const turnsOf = () => controls.current?.closest(".agent-talk")?.querySelector<HTMLElement>(".agent-talk-turns");
+  useResize(() => [controls.current, turnsOf()], () => {
+    const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
+    if (!el || !chat || !turns) return;
+    const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+    const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
+    if (chat.dataset.room !== room) chat.dataset.room = room;
+  }, []);
+  return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
+}
+
 function DockedApproval({ id, label }: { id: string; label?: string }) {
   const dock = useRef<HTMLDivElement>(null);
   useResize(() => dock.current, () => {
@@ -1224,7 +1247,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
           : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
-      <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>
+      <TalkControls jumpSlot={jumpSlot}>{layout?.approval}{composer}</TalkControls>
     </section>
   );
 }

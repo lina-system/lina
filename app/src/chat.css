@@ -12,9 +12,10 @@
 }
 
 /* The thread scrolls above the controls and ends there. Both scrollbar gutters are kept so a drawn scrollbar does not
-   move the column off centre; --chat-sb (one gutter, set by the window) narrows the controls by the same amount. The
-   thread is a size container: what it draws can follow the pane's width, whatever stands beside the pane. */
-.agent-talk-turns { container: thread / inline-size; flex: 1; min-height: 0; overflow-y: auto; padding: var(--chat-top) var(--chat-gutter) 16px; scrollbar-gutter: stable both-edges; }
+   move the column off centre; --chat-sb (one gutter, set by the window) narrows the controls by the same amount. What
+   follows the pane's width, whatever stands beside the pane, reads data-room, which the chat sets on itself from its
+   own widths (TalkControls): narrow, beside, gutter. */
+.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: var(--chat-top) var(--chat-gutter) 16px; scrollbar-gutter: stable both-edges; }
 .agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
 
 .talk { display: flex; flex-direction: column; width: 100%; max-width: var(--chat-col); margin: 0 auto; padding: 0; list-style: none; }
@@ -28,17 +29,15 @@
 .talk > .talk-day + li { margin-top: 16px; }
 .talk-group { min-width: 0; }
 /* Agent words sit flat on the page at the column's left edge. The face stands at the start of the name row; where a
-   wide window's pane leaves 48 px beside a full column, it hangs in the gutter and the name takes the edge. The query
-   measures the thread inside its 32 px gutters: 792 px there is a pane of 856 px. */
+   wide window's pane leaves 48 px beside a full column, it hangs in the gutter and the name takes the edge: the thread
+   is 792 px inside its 32 px gutters, a pane of 856 px. */
 .talk-group.is-agent { display: grid; grid-template-columns: var(--chat-face) minmax(0, 1fr); column-gap: 8px; row-gap: var(--chat-inside); align-items: start; }
 .talk-group.is-agent > .mark { grid-column: 1; grid-row: 1; align-self: center; width: var(--chat-face); height: var(--chat-face); font-size: 11px; }
 .is-agent > .talk-lines { display: contents; }
 .is-agent > .talk-lines > * { grid-column: 2; min-width: 0; }
 .is-agent > .talk-lines > :not(.talk-by) { grid-column: 1 / -1; }
-@container thread (min-width: 792px) {
-  [data-layout="wide"] .talk-group.is-agent { margin-left: calc(-1 * (var(--chat-face) + 8px)); }
-  [data-layout="wide"] .is-agent > .talk-lines > :not(.talk-by) { grid-column: 2; }
-}
+[data-layout="wide"] [data-room~="gutter"] .talk-group.is-agent { margin-left: calc(-1 * (var(--chat-face) + 8px)); }
+[data-layout="wide"] [data-room~="gutter"] .is-agent > .talk-lines > :not(.talk-by) { grid-column: 2; }
 /* The name row: the agent's name and the time of its reply, 28 px tall. */
 .talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .talk-name { color: var(--label); font-size: 14px; font-weight: 650; }
@@ -89,22 +88,20 @@
 :is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile:last-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 
 /* The controls stand under the thread, one column: the chat's newest waiting approval, whatever came after it in the
-   thread, then the composer. On a wide window they are part of the page and the thread ends above them. They are a size
-   container, so the card and the composer lay themselves out by the room they have. */
-.talk-controls { container: controls / inline-size; position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); align-self: center; width: min(var(--chat-col), 100% - 2 * (var(--chat-gutter) + var(--chat-sb, 0px))); margin: 6px 0 var(--chat-below); }
+   thread, then the composer. On a wide window they are part of the page and the thread ends above them. The card and
+   the composer lay themselves out by the room the controls have (data-room). */
+.talk-controls { position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); align-self: center; width: min(var(--chat-col), 100% - 2 * (var(--chat-gutter) + var(--chat-sb, 0px))); margin: 6px 0 var(--chat-below); }
 .talk-controls > .empty { padding-inline: 0; }
 /* The docked approval card: a flat panel. Where there is room its words stand at the left and its two buttons at the
    right; in a narrow pane and on a phone the buttons split its width under the words. */
 .talk-dock { position: relative; }
 .talk-dock > .item-card { max-width: none; border-radius: var(--r-item); background: var(--bg-2); }
-@container controls (min-width: 520px) {
-  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval > * { grid-column: 1 / -1; }
-  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval > .item-card-row { grid-column: 1; grid-row: 1; padding: 12px 16px; background: none; }
-  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval > .item-card-tiles { grid-column: 2; grid-row: 1; display: flex; gap: 6px; padding: 0 16px 0 0; }
-  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile { min-width: 74px; min-height: 36px; padding: 0 15px; font-size: 14px; }
-  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile:not(:last-child) { background: var(--bg); }
-}
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > * { grid-column: 1 / -1; }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > .item-card-row { grid-column: 1; grid-row: 1; padding: 12px 16px; background: none; }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > .item-card-tiles { grid-column: 2; grid-row: 1; display: flex; gap: 6px; padding: 0 16px 0 0; }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile { min-width: 74px; min-height: 36px; padding: 0 15px; font-size: 14px; }
+[data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile:not(:last-child) { background: var(--bg); }
 
 /* The composer: one surface the column's width. A line across its top says where the next message goes or what the
    agent is doing; under it the tools, the field and the send button share one row. Its surface is drawn under the field,
@@ -119,7 +116,7 @@
 .talk-form .note.is-inline textarea:focus { outline: none; box-shadow: none; }
 .agent-talk-form:has(textarea:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: 2px; }
 /* The composer's width is short of a row for the tools, the field and the send button: the field takes a row above them. */
-@container controls (max-width: 404px) { .agent-talk-form > .note.is-inline { order: -1; flex-basis: 100%; } }
+[data-room~="narrow"] .agent-talk-form > .note.is-inline { order: -1; flex-basis: 100%; }
 /* A low phone window keeps a composer with one tool on one row. */
 @media (max-height: 570px) { .stack .agent-talk-form:not(:has(.talk-goals, .talk-quote-open)) > .note.is-inline { order: 0; flex: 1 1 0; } }
 .talk-goals { flex: none; }

@@ -268,6 +268,23 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
     expect(m).toEqual({ phone: true, column: 760, controls: 760, composer: 760, card: 760, left: 0 });
   });
 
+  test("390: choosing a goal for the next message leaves the thread at its end", async ({ page }) => {
+    await page.setViewportSize(SIZES[2].viewport);
+    await openLayout(page, false);
+    // The window follows a size change in the frame after it, so each reading waits for that frame to be drawn.
+    const read = () => page.evaluate(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const main = document.querySelector(".phone-main")!;
+      return { fromEnd: Math.round(main.scrollHeight - main.clientHeight - main.scrollTop), jump: document.querySelector("[data-testid=talk-jump]") !== null };
+    });
+    expect(await read()).toEqual({ fromEnd: 0, jump: false });
+    await page.getByTestId("choose-goal").click();
+    await page.getByTestId("goal-options").getByRole("button").first().click();
+    await expect(page.locator(".talk-target")).toBeVisible();
+    await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+    expect(await read()).toEqual({ fromEnd: 0, jump: false });
+  });
+
   for (const size of SIZES) {
     test(`${size.name}: the composer's top line is ruled off, and its tools, field and send button ${size.viewport.width < 900 ? "stand in two rows, the field above" : "share one row"}`, async ({ page }) => {
       await page.setViewportSize(size.viewport);
