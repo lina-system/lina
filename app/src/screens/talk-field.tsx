@@ -51,13 +51,15 @@ interface FieldProps {
   readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
   readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly quote?: QuoteControl; readonly children?: ComponentChildren;
   readonly goalPicker?: ComponentChildren;
+  /** What the empty field shows: who the message goes to. */
+  readonly placeholder?: string;
   readonly goal: string | undefined;
   readonly reading: number;
   readonly onReading: (change: 1 | -1) => void;
   readonly card?: string;
 }
 
-export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, goal, reading, onReading }: FieldProps) {
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, placeholder, goal, reading, onReading }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
@@ -194,17 +196,17 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
       onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>
-      <KoreanInput label={quote?.chosen ? W.talkQuoteQuestion : W.talkField} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />
+      {children}
+      <AttachedRow attached={attached} onChange={onAttached} />
       <button type="button" class="talk-attach" aria-label={W.talkAttachPicture} data-testid="talk-attach" onClick={() => picker.current?.click()}><PictureGlyph /></button>
       {quote ? <QuoteSlot key={agent} agent={agent} control={quote} reading={reading > 0} onChosen={focusField} /> : null}
       <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} data-testid="talk-picker"
         onChange={(event) => { const input = event.currentTarget, files = Array.from(input.files ?? []); input.value = ""; void take(files); }} />
       {goalPicker}
+      <KoreanInput label={quote?.chosen ? W.talkQuoteQuestion : W.talkField} placeholder={quote?.chosen ? undefined : placeholder} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />
       {streaming && !posting && !quote?.chosen && canSend ? <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>{W.afterThis}</button> : null}
       {open ? <button type="button" class="talk-stop" aria-label={W.talkStop} data-testid="talk-stop" onClick={onStop}><TalkSvg rect /></button> : null}
       <button type="button" class="talk-send" aria-label={W.send} disabled={posting || !(canSend || reading > 0)} onClick={() => { sendOnce(onSend); focusField(); }}><TalkSvg d="M12 19V5M5 12l7-7 7 7" /></button>
-      {children}
-      <AttachedRow attached={attached} onChange={onAttached} />
       {listed ? <ReferenceList entries={entries} active={active} onActive={setActive} onChoose={choose} /> : null}
     </div>
   );

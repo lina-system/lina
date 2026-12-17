@@ -1,19 +1,20 @@
 /* The chat window (docs/design/chat.md). One centred column at most --chat-col wide between the sidebars; every block an
-   agent turn produces starts at its left edge. On a wide window the agent's face hangs in the gutter left of the column, on
-   a phone it sits on the name row above. The composer is one surface the column's width; the waiting approval card docks
-   16px above it. Spacing has three steps: 16 when the speaker changes, 7 between related blocks, 2 inside one answer. */
+   agent turn produces starts at its left edge. The agent's face sits at the start of the name row and hangs in the gutter
+   where the pane leaves room beside the column. Under the thread stand the controls, the column's width: the waiting
+   approval card, then the composer. Spacing has three steps: 16 when the speaker changes, 7 between related blocks, 2
+   inside one answer. */
 .agent-talk {
-  --chat-col: 760px; --chat-face: 26px; --chat-dock: 16px; --chat-below: 16px; --chat-fade: 16px;
+  --chat-col: 760px; --chat-face: 26px; --chat-top: 22px; --chat-dock: 8px; --chat-below: 22px;
   --chat-speaker: 16px; --chat-related: 7px; --chat-inside: 2px;
-  --chat-gutter: calc(var(--inset) + var(--chat-face) + 8px);
+  --chat-gutter: 32px;
   --chat-page: var(--bg); --chat-card: var(--raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
 }
 
-/* The thread scrolls under the composer; its padding leaves the composer's height and the dock gap free at the end. Both
-   scrollbar gutters are kept so a drawn scrollbar does not move the column off centre; --chat-sb (one gutter, set by the
-   window) moves the composer in by the same amount. */
-.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 22px var(--chat-gutter) calc(var(--composer-h, 76px) + var(--chat-below) + var(--chat-dock)); scrollbar-gutter: stable both-edges; }
+/* The thread scrolls above the controls and ends there. Both scrollbar gutters are kept so a drawn scrollbar does not
+   move the column off centre; --chat-sb (one gutter, set by the window) narrows the controls by the same amount. The
+   thread is a size container: what it draws can follow the pane's width, whatever stands beside the pane. */
+.agent-talk-turns { container: thread / inline-size; flex: 1; min-height: 0; overflow-y: auto; padding: var(--chat-top) var(--chat-gutter) 16px; scrollbar-gutter: stable both-edges; }
 .agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
 
 .talk { display: flex; flex-direction: column; width: 100%; max-width: var(--chat-col); margin: 0 auto; padding: 0; list-style: none; }
@@ -23,20 +24,25 @@
 .talk-day { display: flex; gap: 16px; align-items: center; justify-content: center; color: var(--label-2); font-size: 11.5px; line-height: 24px; }
 .stack .talk-day { font-size: var(--text-small); }
 
-/* Agent words sit flat on the page at the column's left edge; the face is outside the column on a wide window. */
 .stack .talk-day::before, .stack .talk-day::after { content: ""; flex: 1; height: var(--line); background: var(--separator); }
 .talk > .talk-day + li { margin-top: 16px; }
 .talk-group { min-width: 0; }
-.talk-group.is-agent { display: grid; grid-template-columns: var(--chat-face) minmax(0, 1fr); column-gap: 8px; row-gap: var(--chat-inside); align-items: start; margin-left: calc(-1 * (var(--chat-face) + 8px)); }
+/* Agent words sit flat on the page at the column's left edge. The face stands at the start of the name row; where a
+   wide window's pane leaves 48 px beside a full column, it hangs in the gutter and the name takes the edge. The query
+   measures the thread inside its 32 px gutters: 792 px there is a pane of 856 px. */
+.talk-group.is-agent { display: grid; grid-template-columns: var(--chat-face) minmax(0, 1fr); column-gap: 8px; row-gap: var(--chat-inside); align-items: start; }
 .talk-group.is-agent > .mark { grid-column: 1; grid-row: 1; align-self: center; width: var(--chat-face); height: var(--chat-face); font-size: 11px; }
 .is-agent > .talk-lines { display: contents; }
 .is-agent > .talk-lines > * { grid-column: 2; min-width: 0; }
+.is-agent > .talk-lines > :not(.talk-by) { grid-column: 1 / -1; }
+@container thread (min-width: 792px) {
+  [data-layout="wide"] .talk-group.is-agent { margin-left: calc(-1 * (var(--chat-face) + 8px)); }
+  [data-layout="wide"] .is-agent > .talk-lines > :not(.talk-by) { grid-column: 2; }
+}
 /* The name row: the agent's name and the time of its reply, 28 px tall. */
 .talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .talk-name { color: var(--label); font-size: 14px; font-weight: 650; }
 .talk > .talk-card + .talk-group.is-agent > .mark, .talk > .talk-card + .talk-group.is-agent .talk-by { display: none; }
-.stack .talk-group.is-agent { margin-left: 0; }
-.stack .is-agent > .talk-lines > :not(.talk-by) { grid-column: 1 / -1; }
 .talk-turn { display: flex; min-width: 0; max-width: 100%; }
 .talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: var(--chat-inside); width: 100%; }
 .is-agent > .talk-lines > .talk-turn + .talk-turn { margin-top: calc(var(--chat-related) - var(--chat-inside)); }
@@ -52,8 +58,10 @@
 .talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
 .talk-turn[data-state="unsent"] { flex-direction: column; align-items: flex-end; }
-.talk-unsent { display: flex; align-items: center; gap: 8px; }
-.talk-unsent .text-button { min-height: 44px; }
+/* A message nobody answered is a touch fainter, and its line stands 4 px under it. */
+.talk-turn[data-state="unsent"] > :is(.talk-bubble, .talk-sent) { opacity: 0.88; }
+.talk-unsent { display: flex; align-items: center; gap: 4px; margin-top: -4px; }
+.talk-unsent .text-button { min-width: 44px; min-height: 44px; padding: 0 8px; font-size: var(--text-small); }
 .talk-time { color: var(--label-2); font-size: 11.5px; }
 .stack .talk-time { font-size: var(--text-small); }
 
@@ -80,34 +88,49 @@
 :is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile { min-height: 44px; border-radius: var(--r-pill); text-align: center; }
 :is(.talk-card, .talk-dock) > .item-card.is-approval .item-card-tile:last-child { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 
-/* The chat's newest waiting approval docks 16px above the composer, after the thread, whatever came after it there. */
-.talk-dock { position: sticky; z-index: 3; bottom: 0; max-width: var(--chat-col); margin: var(--chat-speaker) auto 0; }
-/* The floating layer: the docked card with its label, and the composer. What scrolls under it fades out over its top edge
-   instead of being cut; above the docked label the layer holds 8 px of its own page, and the label's row is the page too
-   (22 px of label and 8 px to the card). The two panes are glass (below): the thread shows through them only blurred. */
-.talk-dock:has(> .kind-label) { background: linear-gradient(var(--chat-page), var(--chat-page)) top / 100% 30px no-repeat; }
-.talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
-.talk-dock > .item-card { max-width: none; border-radius: var(--r-card); box-shadow: var(--shadow-float); }
-.talk-controls { position: sticky; bottom: var(--chat-below); z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); margin: 0 var(--inset) var(--chat-below); }
-.talk-controls > .talk-dock { position: relative; bottom: auto; max-width: none; margin: 0; }
+/* The controls stand under the thread, one column: the chat's newest waiting approval, whatever came after it in the
+   thread, then the composer. On a wide window they are part of the page and the thread ends above them. They are a size
+   container, so the card and the composer lay themselves out by the room they have. */
+.talk-controls { container: controls / inline-size; position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); align-self: center; width: min(var(--chat-col), 100% - 2 * (var(--chat-gutter) + var(--chat-sb, 0px))); margin: 6px 0 var(--chat-below); }
+.talk-controls > .empty { padding-inline: 0; }
+/* The docked approval card: a flat panel. Where there is room its words stand at the left and its two buttons at the
+   right; in a narrow pane and on a phone the buttons split its width under the words. */
+.talk-dock { position: relative; }
+.talk-dock > .item-card { max-width: none; border-radius: var(--r-item); background: var(--bg-2); }
+@container controls (min-width: 520px) {
+  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval > * { grid-column: 1 / -1; }
+  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval > .item-card-row { grid-column: 1; grid-row: 1; padding: 12px 16px; background: none; }
+  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval > .item-card-tiles { grid-column: 2; grid-row: 1; display: flex; gap: 6px; padding: 0 16px 0 0; }
+  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile { min-width: 74px; min-height: 36px; padding: 0 15px; font-size: 14px; }
+  [data-layout="wide"] .talk-dock > .item-card.is-docked.is-approval .item-card-tile:not(:last-child) { background: var(--bg); }
+}
 
-.agent-talk-form { position: absolute; z-index: 4; left: calc(var(--chat-gutter) + var(--chat-sb, 0px)); right: calc(var(--chat-gutter) + var(--chat-sb, 0px)); bottom: var(--chat-below); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; max-width: var(--chat-col); margin: 0 auto; padding: 9px; border-radius: var(--r-card); }
-/* The surface is drawn under the field. Behind it the page fades in over the 16 px above it and covers the strip below
-   it, so nothing of the thread shows there; the pane itself is glass. */
-.agent-talk-form::before { content: ""; position: absolute; inset: 0; z-index: -1; border: var(--field-line-width) solid var(--field-line); border-radius: inherit; background: var(--chat-card); box-shadow: var(--shadow-float); pointer-events: none; }
-.agent-talk-form::after { content: ""; position: absolute; top: calc(-1 * var(--chat-fade)); left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page)) top / 100% var(--chat-fade) no-repeat, linear-gradient(var(--chat-page), var(--chat-page)) bottom / 100% var(--chat-below) no-repeat; pointer-events: none; }
-.agent-talk-form > .note.is-inline { flex: 0 0 100%; min-width: 0; }
-.talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: calc(5 * 1.45em + 20px); padding: 10px 8px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: var(--text-read); line-height: 1.45; resize: none; overflow-y: auto; }
+/* The composer: one surface the column's width. A line across its top says where the next message goes or what the
+   agent is doing; under it the tools, the field and the send button share one row. Its surface is drawn under the field,
+   so the padding holds the edge's width too: 6 and 8 px inside the edge. */
+.agent-talk-form { position: relative; isolation: isolate; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; margin: 0; padding: calc(6px + var(--field-line-width)) calc(8px + var(--field-line-width)); border-radius: var(--r-card); }
+.agent-talk-form::before { content: ""; position: absolute; inset: 0; z-index: -1; border: var(--field-line-width) solid var(--field-line); border-radius: inherit; background: var(--chat-card); box-shadow: var(--shadow-field); pointer-events: none; }
+.agent-talk-form:focus-within::before { border-color: var(--accent); }
+.agent-talk-form > .note.is-inline { flex: 1 1 0; min-width: 0; }
+.talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: 144px; padding: 11px 6px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: var(--text-read); line-height: 1.45; letter-spacing: inherit; resize: none; overflow-y: auto; }
+/* Who the message goes to stays on one line, cut where the field ends, so an empty field is always one line tall. */
+.talk-form .note.is-inline textarea::placeholder { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .talk-form .note.is-inline textarea:focus { outline: none; box-shadow: none; }
 .agent-talk-form:has(textarea:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: 2px; }
-.talk-goals button { min-height: var(--touch-min); padding-inline: 6px; font-size: var(--text-small); color: var(--label-2); }
-.talk-goals li button { width: 100%; text-align: left; }
-.talk-goals li:hover { background: var(--fill); }
-.talk-waiting { position: sticky; top: 0; z-index: 1; max-width: var(--chat-col); max-height: 35dvh; margin: 0 auto 18px; overflow-y: auto; border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bar); backdrop-filter: var(--glass-blur); }
-.talk-waiting button { display: flex; align-items: center; gap: 10px; min-height: var(--touch-min); width: 100%; padding-inline: 12px; font-size: 14px; }
-.talk-waiting button:hover { background: var(--fill); }
-.talk-waiting strong { flex: none; }
-.talk-waiting span { text-align: left; flex: 1; color: var(--label-2); }
+/* The composer's width is short of a row for the tools, the field and the send button: the field takes a row above them. */
+@container controls (max-width: 404px) { .agent-talk-form > .note.is-inline { order: -1; flex-basis: 100%; } }
+/* A low phone window keeps a composer with one tool on one row. */
+@media (max-height: 570px) { .stack .agent-talk-form:not(:has(.talk-goals, .talk-quote-open)) > .note.is-inline { order: 0; flex: 1 1 0; } }
+.talk-goals { flex: none; }
+.talk-goals li button { width: 100%; min-height: var(--touch-min); text-align: left; }
+.talk-goals li:hover { background: var(--hover); }
+/* What waits on the owner in this chat: one flat line at the top of the thread, which opens to a line per item. */
+.talk-waiting { position: sticky; top: calc(-1 * var(--chat-top)); z-index: 1; max-width: var(--chat-col); max-height: 35dvh; margin: 0 auto 12px; overflow-y: auto; border-bottom: var(--line) solid var(--separator); background: var(--chat-page); }
+.talk-waiting button { display: flex; align-items: center; gap: 10px; min-height: var(--touch-min); width: 100%; color: var(--label-2); font-size: 13px; }
+.talk-waiting button:hover { background: var(--hover); }
+.talk-waiting strong { flex: none; color: var(--label); font-weight: 600; }
+.talk-waiting span { text-align: left; flex: 1; }
 .talk-waiting svg { flex: none; width: 16px; height: 16px; }
 .talk-waiting [aria-expanded="true"] svg { transform: rotate(180deg); }
 .talk-send, .talk-stop { display: grid; flex: none; width: 44px; height: 44px; border-radius: var(--r-round); }
@@ -115,52 +138,67 @@
 .agent-talk-form > .talk-stop, .agent-talk-form > .talk-after { margin-left: auto; }
 .agent-talk-form > :is(.talk-after, .talk-stop) + :is(.talk-stop, .talk-send) { margin-left: 0; }
 .talk-send { background: var(--accent-fill); color: var(--on-accent); }
-.talk-send svg, .talk-jump svg { width: 20px; height: 20px; }
-.talk-send:disabled { background: var(--fill); color: var(--label-2); }
+.talk-send svg { width: 18px; height: 18px; }
+.talk-jump svg { width: 20px; height: 20px; }
 .mark-person, .talk-stop { background: var(--fill); color: var(--label); }
 .talk-stop svg { width: 14px; height: 14px; }
 .talk-after { flex: none; align-self: center; padding: 8px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--text-small); white-space: nowrap; }
 .talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
-.agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0; padding: 4px 8px; }
-.agent-talk-form > .doing-line { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 8px; color: var(--label-2); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
-/* Where the next message goes when it is a goal (lina#793): one line right above the field, under the agent's doing line,
-   with the goal's name and the one way to take it back. */
-.agent-talk-form > .talk-target { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 0 0 8px; font-size: var(--text-small); line-height: 20px; }
+/* Lines above the field row, each the composer's width: where the message goes or what the agent is doing, ruled off
+   from what is under it; a refusal; what is attached. */
+.agent-talk-form > :is(p, .doing-line, .talk-attached, .talk-quote) { order: -2; flex: 0 0 100%; box-sizing: border-box; min-width: 0; margin: 0; }
+.agent-talk-form > :is(.sub, .write-error) { padding: 0 8px; }
+.agent-talk-form > :is(.doing-line, .talk-target) { display: flex; gap: 8px; align-items: center; min-height: 32px; padding: 0 8px; border-bottom: var(--line) solid var(--separator); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
+.agent-talk-form > .doing-line { color: var(--label-2); }
+.doing-ring { flex: none; width: 14px; height: 14px; }
+.doing-ring circle { fill: none; stroke: var(--separator); stroke-width: 2.6; }
+.doing-ring circle + circle { stroke: var(--dot, var(--label-2)); }
+/* Where the next message goes when it is a goal (lina#793): the goal's name and, in the agent's chat, the one way to
+   take it back. */
 .goal-source-picker, .talk-target > .text-button { max-width: 43%; min-width: 0; color: var(--accent); font-size: inherit; }
 .goal-source-picker { background: transparent; border: 0; }
 .talk-target-label { flex: none; color: var(--label-2); }
-.talk-target-name { min-width: 0; color: var(--accent); font-weight: 600; }
+.talk-target-name { flex: 1; min-width: 0; color: var(--label); font-weight: 700; }
 .talk-target-clear { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin-left: auto; border-radius: var(--r-round); color: var(--label-2); }
 .talk-target-clear svg { width: 14px; height: 14px; }
 .stack .talk-target-clear { width: var(--hit); height: var(--hit); }
-/* The quote on a goal's card in the chat (lina#800): above the title's whole-card link, filled while it is the target. */
-.item-card-quote { position: relative; z-index: 1; flex: none; min-height: 32px; padding: 0 12px; border-radius: var(--r-pill); background: var(--fill); color: var(--label-2); font-size: var(--text-small); font-weight: 600; }
-.item-card-quote[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+/* The quote on a goal's card in the chat (lina#800): above the title's whole-card link. While it is the target the
+   button is filled and the whole card takes the flat tint. */
+.item-card-quote { position: relative; z-index: 1; flex: none; min-height: 32px; padding: 0 14px; border-radius: var(--r-pill); color: var(--label-2); font-size: var(--text-small); font-weight: 550; white-space: nowrap; }
+.item-card-quote[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); }
+@media (hover: hover) { .item-card-quote[aria-pressed="false"]:hover { background: var(--hover); } }
+.item-card:has(.item-card-quote[aria-pressed="true"]) { background: var(--flat-select); }
 .stack .item-card-quote { min-height: var(--hit); }
-.talk-to-goal { max-width: 100%; padding: 0; color: var(--label-2); font-size: var(--text-small); line-height: 16px; text-align: right; }
-.talk-to-goal::before { content: "→ "; }
+.talk-to-goal { min-height: 28px; max-width: 100%; padding: 0; color: var(--label-2); font-size: var(--text-small); line-height: 16px; text-align: right; }
+.stack .talk-to-goal { min-height: var(--hit); }
 
-.talk-attach { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: var(--r-round); color: var(--label-2); }
-.talk-attach svg { width: 22px; height: 22px; }
-.agent-talk-form.is-dropping { outline: 2px solid var(--accent); outline-offset: -2px; }
-.talk-attached { order: -1; display: flex; flex-basis: 100%; align-items: center; gap: 8px; min-width: 0; padding: 0 0 8px; overflow-x: auto; }
+.talk-attach { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: var(--r-round); color: var(--label); }
+.talk-attach svg { width: 21px; height: 21px; }
+.talk-attach:is(.talk-quote-open, [aria-expanded]) svg { width: 20px; height: 20px; }
+@media (hover: hover) { .talk-attach:hover:not(:disabled) { background: var(--hover); } }
+.agent-talk-form.is-dropping { outline: 2px solid var(--accent); }
+.agent-talk-form.is-dropping::before { border-color: var(--accent); }
+.talk-attached { display: flex; align-items: center; gap: 8px; padding: 4px; overflow-x: auto; }
 .talk-thumb { position: relative; flex: none; width: 56px; height: 56px; }
 .talk-thumb img { display: block; width: 100%; height: 100%; border-radius: var(--r-block); background: var(--fill); object-fit: cover; }
-.talk-thumb-remove { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--r-round); background: rgb(0 0 0 / 0.6); color: #fff; }
+.talk-thumb-remove { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 24px; height: 24px; border: var(--line) solid var(--separator); border-radius: var(--r-round); background: var(--bg); color: var(--label); }
+.stack .talk-thumb-remove { width: 28px; height: 28px; }
 .talk-thumb-remove svg, .talk-chip-remove svg { width: 12px; height: 12px; }
 .talk-thumb-remove::after, .talk-chip-remove::after { content: ""; position: absolute; inset: -12px; }
-.talk-chip { display: inline-flex; flex: none; align-items: center; gap: 4px; min-width: 0; max-width: min(240px, 100%); min-height: 32px; padding: 0 8px; border-radius: var(--r-pill); background: var(--fill); color: var(--label); font-size: var(--text-small); line-height: 20px; }
+.stack .talk-thumb-remove::after { inset: -8px; }
+.talk-chip { display: inline-flex; flex: none; align-items: center; gap: 6px; min-width: 0; max-width: min(260px, 100%); min-height: 32px; padding: 0 10px; border: var(--line) solid var(--separator); border-radius: var(--r-pill); color: var(--label); font-size: var(--text-small); line-height: 20px; }
 .talk-chip > svg, .talk-mention svg { flex: none; width: 14px; height: 14px; color: var(--label-2); }
 .talk-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .talk-chip-remove { position: relative; display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: var(--r-round); color: var(--label-2); }
 /* The list of what @ can name floats 8px above the composer, as wide as it. */
-.talk-mention { position: absolute; z-index: 2; left: 0; right: 0; bottom: calc(100% + 8px); max-height: min(264px, 40vh); margin: 0; padding: 4px; overflow-y: auto; list-style: none; border: 1px solid var(--chat-line); border-radius: var(--r-card); background: var(--chat-card); box-shadow: var(--shadow-float); }
-.talk-mention > li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border-radius: var(--r-block); color: var(--label); font-size: var(--text-small); cursor: pointer; }
-.talk-mention > li.is-active { background: var(--fill); }
+.talk-mention { position: absolute; z-index: 2; left: 0; right: 0; bottom: calc(100% + 8px); max-height: min(264px, 40vh); margin: 0; padding: 0; overflow-y: auto; list-style: none; border: var(--line) solid var(--separator); border-radius: var(--r-box); background: var(--bg); box-shadow: var(--shadow-float); }
+.talk-mention > li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; color: var(--label); font-size: 13px; cursor: pointer; }
+.talk-mention > li.is-active { background: var(--soft); }
 .talk-mention svg { width: 16px; height: 16px; }
 .agent-talk:has(.talk-mention) .talk-jump-bar { visibility: hidden; }
 
-.talk-quote { order: -1; flex-basis: 100%; min-width: 0; margin: 0 0 8px; padding: 8px 12px; border-radius: var(--r-block); background: var(--fill); }
+.agent-talk-form > .talk-quote { margin: 4px 0; }
+.talk-quote { min-width: 0; padding: 8px 12px; border-radius: var(--r-block); background: var(--fill); }
 .talk-quote-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .talk-quote-to { flex: 1 1 0; min-width: 0; color: var(--label-2); font-size: var(--text-small); }
 .talk-quote-head .text-button { min-height: 32px; font-size: var(--text-small); white-space: nowrap; }
@@ -178,30 +216,33 @@
 /* A sent message's pictures and references sit under its words, on the right like the bubble. */
 .talk-turn.is-mine { flex-direction: column; align-items: flex-end; gap: 8px; }
 .talk-sent { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; }
-.talk-pictures, .talk-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 100%; }
+.talk-pictures, .talk-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; }
 .talk-picture { display: block; flex: none; width: 120px; height: 120px; border-radius: var(--r-block); background: var(--fill); object-fit: cover; }
 .stack .talk-picture { width: 96px; height: 96px; }
 .talk-turn[data-state="sending"] > .talk-sent { opacity: 0.6; }
 
-/* Back to the latest: at the column's right edge, 8 px above the floating layer (the docked card, else the composer). */
-.talk-jump-bar { position: sticky; bottom: calc(var(--chat-docked, 0px) - 8px); z-index: 5; display: flex; justify-content: flex-end; max-width: var(--chat-col); height: 0; margin: 0 auto; pointer-events: none; }
-.talk-jump { display: grid; position: relative; width: 40px; height: 40px; margin-top: -40px; border-radius: var(--r-round); background: var(--chat-card); color: var(--label); box-shadow: var(--shadow-float); pointer-events: auto; }
+/* Back to the latest: at the column's right edge, 8 px above the controls (the docked card, else the composer). */
+.talk-jump-bar { position: absolute; z-index: 5; top: -8px; right: 0; display: flex; justify-content: flex-end; height: 0; pointer-events: none; }
+.talk-jump { display: grid; position: relative; width: 44px; height: 44px; margin-top: -44px; border: var(--line) solid var(--separator); border-radius: var(--r-round); background: var(--bg); color: var(--label); pointer-events: auto; }
 .talk-jump-count { position: absolute; top: -8px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 16px; }
 
-/* Phone: the screen scrolls; the composer sticks 8px above the bottom strip and the thread uses the screen's width. */
-.stack .agent-talk { --chat-gutter: var(--inset); --chat-below: calc(8px + var(--phone-end)); height: auto; min-height: 100%; background: var(--bg-2); }
-.stack .agent-talk { --chat-page: var(--bg-2); }
-.stack .agent-talk-turns { overflow: visible; padding: 10px var(--chat-gutter) var(--chat-dock); scrollbar-gutter: auto; }
+/* Phone: the screen scrolls and the thread uses its width. The controls float: they stick 8 px above the bottom strip,
+   16 px apart, and the thread scrolls under them. What passes under fades out over the docked card's top edge instead of
+   being cut; above the docked label the layer holds 8 px of its own page, and the label's row is the page too (22 px of
+   label and 8 px to the card). Behind the composer the page fades in over the 16 px above it and covers the strip below
+   it, so nothing of the thread shows there. The two panes are glass (below). */
+.stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; --chat-page: var(--bg-2); height: auto; min-height: 100%; background: var(--bg-2); }
+.stack .agent-talk-turns { overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
-.talk-controls > .agent-talk-form { position: relative; inset: auto; max-width: none; margin: 0; padding: 5px; }
-.talk-controls .agent-talk-form > .note.is-inline { order: 1; flex: 1 0 calc(100% - var(--touch-min) - 8px); }
-.talk-controls .talk-send { order: 2; width: var(--touch-min); }
-.stack .talk-form .note.is-inline textarea { padding: 10px 12px; }
+.stack .talk-waiting { top: 0; }
+.stack .talk-controls { position: sticky; bottom: var(--chat-below); align-self: stretch; width: auto; margin: 0 var(--inset) var(--chat-below); }
+.stack .talk-dock:has(> .kind-label) { background: linear-gradient(var(--chat-page), var(--chat-page)) top / 100% 30px no-repeat; }
+.stack .talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
+.stack .talk-dock > .item-card { border-radius: var(--r-card); }
+.stack .agent-talk-form::after { content: ""; position: absolute; top: calc(-1 * var(--chat-fade)); left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page)) top / 100% var(--chat-fade) no-repeat, linear-gradient(var(--chat-page), var(--chat-page)) bottom / 100% var(--chat-below) no-repeat; pointer-events: none; }
 .stack .phone-main:has(> .agent-talk) { overflow-anchor: none; padding-bottom: 0; scroll-padding-bottom: 0; }
 .stack .agent-talk-turns .talk :is(button, a, [data-item], [data-search-hit]) { scroll-margin-block: calc(var(--touch-min) + 8px) calc(var(--chat-controls) + var(--touch-min)); }
 .stack .agent-talk-form > button.doing-line { min-height: var(--hit); }
-.talk-controls > .talk-jump-bar { position: absolute; top: -8px; right: 0; bottom: auto; }
-.stack .talk-jump { width: 44px; height: 44px; margin-top: -44px; transform: none; }
 
 @media (prefers-reduced-motion: reduce) { .talk-typing > span { animation: none; opacity: 0.6; } .talk-turn.is-arrived, .talk-card.is-arrived { animation: none; } }
 
@@ -210,7 +251,9 @@
 @keyframes step-shimmer { from { background-position: 100% center; } to { background-position: 0% center; } }
 @keyframes step-turn { to { transform: rotate(360deg); } }
 
-/* Tool steps: plain lines at the turn's left edge, 22 px each, a summary row as wide as its content; open, one row per step. */
+/* Tool steps: plain lines at the turn's left edge, 22 px each, a summary row as wide as its content; open, one row per
+   step. A step is its mark, what it was and what it was given in the text colour, then how it ended in grey. The marks
+   have no colour of their own: a failed step says so in words. */
 .steps { align-self: flex-start; box-sizing: border-box; width: fit-content; max-width: 100%; color: var(--label-2); font-size: 12px; line-height: 1.5; }
 .steps.is-open { width: 100%; }
 .steps-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 22px; text-align: left; }
@@ -218,47 +261,41 @@
 button.steps-row { position: relative; min-height: 26px; }
 .stack button.steps-row { min-height: 32px; }
 .stack button.steps-row::after { content: ""; position: absolute; inset: calc((32px - var(--hit)) / 2) 0; }
-.steps-title, .step-name { flex: none; font-weight: 600; }
+.steps-title { flex: none; }
+.step-words { min-width: 0; color: var(--label); }
 .steps-time { flex: none; color: var(--label-2); font-variant-numeric: tabular-nums; }
-.steps-list { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
-.step { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; align-items: start; align-content: center; min-height: 22px; }
-.step > .step-icon { margin-top: 1px; }
-.step-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.step-head { display: flex; align-items: baseline; gap: 8px; color: var(--label); }
+.steps-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.step { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 8px; min-width: 0; min-height: 22px; }
 /* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
-.step-found { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 8px; border-left: 2px solid var(--chat-line); list-style: none; color: var(--label-2); font-size: 12px; line-height: 18px; }
-.step-input { align-self: flex-start; max-width: 100%; padding: 0 6px; border-radius: var(--r-row); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: var(--font-mono); font-size: 11.5px; line-height: 18px; }
-.steps.is-one .step-input { align-self: center; min-width: 0; }
-.step-icon { flex: none; width: 16px; height: 16px; }
-.step-icon.is-done { color: var(--green); }
-.step-icon.is-failed { color: var(--red); }
+.step-found { display: flex; flex: 0 0 100%; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; margin: 0 0 10px 6px; padding: 2px 12px; border-left: 2px solid var(--separator); list-style: none; color: var(--label-2); font-size: 13px; line-height: 18px; }
+.step-icon { flex: none; width: 14px; height: 14px; }
 .step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
-.step-chevron { width: 14px; height: 14px; color: var(--label-2); transition: transform var(--motion); }
+.step-chevron { color: var(--label-2); transition: transform var(--motion); }
 .step-chevron.is-open { transform: rotate(180deg); }
 .step.is-running .step-name { color: var(--accent); }
 .step-shimmer { min-width: 0; overflow: hidden; background: linear-gradient(to right, var(--label-2) 35%, var(--label) 50%, var(--label-2) 65%); background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; animation: step-shimmer 2.2s linear infinite; }
 
-/* Code: the language and a copy button on a head row, the lines numbered. */
-.code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-box); background: var(--chat-block); }
-.code-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 4px 0 16px; border-bottom: 1px solid var(--chat-line); }
-.code-lang { color: var(--label-2); font-family: var(--font-mono); font-size: 12px; }
-.code-copy { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); color: var(--label-2); }
-.code-copy:hover { background: var(--fill); color: var(--label); }
-.code-copy svg { width: 16px; height: 16px; }
-.stack .code-copy { width: var(--hit); height: var(--hit); }
-.code-block > .md-code { margin: 0; padding: 8px 0; border-radius: 0; background: none; counter-reset: code-line; font-size: 13px; line-height: 20px; }
+/* Code: a tinted head row with the language and the copy button, then the lines, numbered in a column as wide as the
+   last number. */
+.code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--separator); border-radius: var(--r-box); letter-spacing: normal; }
+.code-head { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--separator); background: var(--chat-block); color: var(--label-2); font-size: 13px; }
+.code-copy { min-height: 44px; padding: 0 4px; border-radius: var(--r-ctl); color: var(--accent); font-size: 13px; font-weight: 570; }
+.code-block > .md-code { margin: 0; padding: 12px 0 12px 16px; border-radius: 0; background: none; counter-reset: code-line; font-size: 13px; line-height: 1.8; }
 .code-line { display: block; padding-right: 16px; white-space: pre; }
-.code-line::before { content: counter(code-line); counter-increment: code-line; display: inline-block; width: 2.5em; margin-right: 16px; color: var(--label-2); text-align: right; -webkit-user-select: none; user-select: none; }
+.code-line::before { content: counter(code-line); counter-increment: code-line; display: inline-block; width: calc(var(--code-digits, 2) * 1ch); margin-right: 16px; color: var(--label-2); text-align: right; -webkit-user-select: none; user-select: none; }
 
-/* Tables: a header row, stripes, and sideways scrolling inside their own box. */
-.talk-bubble .md-table { border: 1px solid var(--chat-line); border-radius: var(--r-box); overflow-x: auto; -webkit-overflow-scrolling: touch; }
+/* Tables: a tinted header row, lines between the cells, stripes, numbers set right, and sideways scrolling inside their
+   own box. The box draws the outer edge, so the cells on it draw none of their own. */
+.talk-bubble .md-table { border: 1px solid var(--separator); border-radius: var(--r-box); overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .talk-bubble .md-table table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-.talk-bubble .md-table th, .talk-bubble .md-table td { padding: 8px 16px; border: 0; border-bottom: 1px solid var(--chat-line); line-height: 24px; white-space: nowrap; }
-.talk-bubble .md-table th { background: var(--chat-block); color: var(--label-2); font-size: 13px; font-weight: 600; }
+.talk-bubble .md-table th, .talk-bubble .md-table td { padding: 9px 14px; line-height: 1.45; text-align: left; white-space: nowrap; }
+.talk-bubble .md-table th { border: 0; background: var(--chat-block); font-weight: 600; }
+.talk-bubble .md-table td { border: 1px solid var(--separator); }
+.talk-bubble .md-table td:first-child { border-left: 0; }
+.talk-bubble .md-table td:last-child { border-right: 0; }
 .talk-bubble .md-table tbody tr:last-child td { border-bottom: 0; }
-.talk-bubble .md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--label) 3%, transparent); }
+.talk-bubble .md-table tbody tr:nth-child(even) td { background: var(--chat-block); }
 .talk-bubble .md-table :is(th, td).is-number { text-align: right; }
-.stack .talk-bubble .md-table :is(th, td) { padding: 8px 12px; }
 
 /* Questions: the options as round chips, the recommended one first, filled and marked with a star. */
 .item-card-star { display: none; }
@@ -274,13 +311,15 @@ button.steps-row { position: relative; min-height: 26px; }
 
 @media (prefers-reduced-motion: reduce) { .step-shimmer, .step-icon.is-running { animation: none; } }
 
-/* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. */
-.kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; text-overflow: ellipsis; }
+/* Kind label: the kind of request the agent took on, 8 px above the reply or card it belongs to; display only. A flat
+   pill: a tint with no edge. */
+.kind-label { align-self: flex-start; box-sizing: border-box; max-width: 100%; padding: 2px 8px; overflow: hidden; border-radius: var(--r-pill); background: var(--chat-block); color: var(--label-2); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; }
 .talk-turn.is-agent > .kind-label { margin-bottom: calc(8px - var(--chat-inside)); }
 :is(.talk-card, .talk-dock) > .kind-label { display: block; width: fit-content; margin-bottom: 8px; }
 
-/* Glass (lina#669, src/kit/glass.tsx): the composer and the docked approval card only. A tint that keeps what passes
-   behind unreadable, a strong blur, a thin low-alpha rim and a highlight; Chromium adds the refraction at the edges. */
+/* Glass (lina#669, src/kit/glass.tsx): the composer and the docked approval card on a phone, where the thread scrolls
+   under them; a wide window draws both solid. A tint that keeps what passes behind unreadable, a strong blur, a thin
+   low-alpha rim and a highlight; Chromium adds the refraction at the edges. */
 /* Around the panes the page stays: a ring drawn by each pane's shadow covers its rounded corners and the gaps between
    them (8 px around the card, 16 px around the composer, moved down 8 px so the fade above it still shows). The tint alone
    keeps what passes behind faint where a browser draws no blur. */

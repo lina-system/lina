@@ -108,7 +108,8 @@ export function cellNumber(cell: string): number | null {
 }
 
 function MdTable({ report, head, rows, align, heads, cells: body }: { report: boolean; head: readonly string[]; rows: readonly string[][]; align: readonly (string | undefined)[]; heads: readonly ComponentChildren[]; cells: readonly (readonly ComponentChildren[])[] }) {
-  const numbers = report ? head.map((_, c) => { const filled = rows.map((r) => (r[c] ?? "").trim()).filter(Boolean); return filled.length > 0 && filled.every((cell) => NUMBER_CELL.test(cell.replace(/[*_`]/g, ""))); }) : [];
+  // A column whose filled cells are all numbers is set right, in a reply as in a report; a written alignment still wins.
+  const numbers = head.map((_, c) => { const filled = rows.map((r) => (r[c] ?? "").trim()).filter(Boolean); return filled.length > 0 && filled.every((cell) => NUMBER_CELL.test(cell.replace(/[*_`]/g, ""))); });
   const style = (c: number) => (align[c] ? { textAlign: align[c] } : undefined);
   return (
     <div class={report ? "md-table report-table" : "md-table"} tabIndex={report ? 0 : undefined}>

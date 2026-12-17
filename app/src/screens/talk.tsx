@@ -16,7 +16,7 @@ import { ViewCard } from "../views/view-route";
 import { href, linkClick, navigate, openedAgain, type MessageTarget } from "../router";
 import { clock, clockAt } from "../time";
 import { type CardQuote, ItemCard } from "../ui/card";
-import { PanelIcon } from "../ui/icons";
+import { PanelIcon, TargetIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { GoalSourcePicker } from "./goal-sources";
@@ -400,8 +400,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
           );
         })}
       </ol>
-      {wide && layout.approval}
-      {jump && (jumpSlot.current ? createPortal(jump, jumpSlot.current) : <div class="talk-jump-bar">{jump}</div>)}
+      {jump && jumpSlot.current ? createPortal(jump, jumpSlot.current) : null}
     </>
   );
 }
@@ -943,7 +942,7 @@ function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => 
   if (!goals?.length) return null;
   return (
     <div ref={root} class="talk-goals">
-      <button type="button" aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}>{W.chooseGoal}</button>
+      <button type="button" class="talk-attach" aria-label={W.chooseGoal} title={W.chooseGoal} aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}><TargetIcon /></button>
       {open && <ul class="talk-mention" aria-label={W.chooseGoal} data-testid="goal-options">
         {goals.map(({ id, title }) => <li key={id}><button type="button" class="one-line" onClick={() => choose(id)}>{title}</button></li>)}
       </ul>}
@@ -1201,20 +1200,21 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const loading = (lines === null && !shown.length) || (message && checked !== message);
   const failed = historyError && (message || !shown.length);
   const layout = !loading && !failed && shown.length ? threadLayout(shown, store, clockNow) : null;
+  const to = target && destination === "open" ? W.talkFieldGoal(goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id))) : name ? W.talkFieldTo(name) : undefined;
   const composer = (
-    <TalkField agent={agent} goal={destination === "open" ? target?.id : undefined} reading={box.readingPictures}
+    <TalkField agent={agent} goal={destination === "open" ? target?.id : undefined} reading={box.readingPictures} placeholder={to}
       onReading={change => { box.readingPictures += change; box.window?.redraw(); }}
-      className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown"} streaming={streaming} open={posting || streaming || queued || !!waiting} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
-      {needsTarget ? <>
-        <span class="sub" role="status">{W.chooseDestination}</span>
+      className={wide ? "agent-talk-form" : "agent-talk-form glass"} text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown"} streaming={streaming} open={posting || streaming || queued || !!waiting} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
+      {needsTarget ? <p class="talk-target">
+        <span class="talk-target-label" role="status">{W.chooseDestination}</span>
         <button type="button" class="text-button" onClick={() => {
           setTalkTarget(store, agent, null);
           edit(draft => ({ ...draft, needsTarget: false }));
         }}>{W.chooseOrdinaryChat}</button>
-      </> : target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
+      </p> : target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
       {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
       <ErrorLine line={error ?? (!owns && !streaming && !queued ? flight.failure : undefined)} />
-      <Glass radius={20} />
+      {wide ? null : <Glass radius={20} />}
     </TalkField>
   );
   return (
@@ -1225,7 +1225,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
           : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
-      {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>}
+      <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>
     </section>
   );
 }

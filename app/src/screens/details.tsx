@@ -122,7 +122,11 @@ function DoneHead({ item, children }: { item: Item; children?: ComponentChildren
 
 const titleKey = (id: string) => `title:${id}`;
 
-function GoalTitle({ item, shown }: { item: Item; shown: string }) {
+/**
+ * A goal's title, which a press turns into its name field: Enter saves, Escape cancels, and leaving it saves a changed
+ * name. In a header bar (`bar`) the field covers the bar with `취소` and `저장` beside it and the refusal under it.
+ */
+export function GoalTitle({ item, shown, bar = false }: { item: Item; shown: string; bar?: boolean }) {
   const actions = useActions(), key = titleKey(item.id), field = useRef<{ from: string; text: string } | null>(null);
   const [text, setText] = useState<string | null>(null), [holdFocus, setHoldFocus] = useState(true);
   const open = () => { const from = storedTitle(item.title) ?? item.title; actions.dismiss(key); field.current = { from, text: from }; setHoldFocus(true); setText(from); };
@@ -133,8 +137,19 @@ function GoalTitle({ item, shown }: { item: Item; shown: string }) {
     if (await actions.rename(item.id, field.current.text)) close();
   };
   const leave = () => { if (!field.current || actions.busy(key)) return; if (field.current.text === field.current.from) close(); else void send(false); };
-  if (text === null) return <button type="button" class="detail-title-edit" aria-label={W.renameGoal(shown)} onClick={open}>{shown}</button>;
-  return <KoreanInput label={W.goalTitle} value={text} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={close} onBlur={leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
+  if (text === null) return <button type="button" class={bar ? "detail-title-edit one-line" : "detail-title-edit"} aria-label={W.renameGoal(shown)} title={bar ? W.renameGoal(shown) : undefined} onClick={open}>{shown}</button>;
+  const input = <KoreanInput label={W.goalTitle} value={text} onValue={(next) => { if (field.current) field.current.text = next; setText(next); }} onEnter={() => void send(true)} onEscape={close} onBlur={bar ? undefined : leave} autoFocus={holdFocus} disabled={actions.busy(key)} inline />;
+  if (!bar) return input;
+  // The buttons take a press without taking the focus, so a press on `취소` is not first a leave that saves.
+  const keepFocus = (event: MouseEvent) => event.preventDefault();
+  return (
+    <form class="rename-form" data-testid="goal-rename" onSubmit={(event) => { event.preventDefault(); void send(true); }} onFocusOut={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) leave(); }}>
+      {input}
+      <button type="button" class="text-button" onMouseDown={keepFocus} onClick={close}>{W.cancel}</button>
+      <button type="submit" class="text-button" onMouseDown={keepFocus} disabled={actions.busy(key) || !text.trim()}>{W.save}</button>
+      <ErrorLine line={actions.error(key)?.line} />
+    </form>
+  );
 }
 
 function TodoKeeper({ item }: { item: Item }) {

@@ -8,16 +8,18 @@ drawn page.
 
 ## Column
 
-- One message column, centred in the space between the sidebars, at most 760 px wide. When the right panel opens, the
-  column centres again in the space that is left.
+- One message column, centred in the space between the sidebars, at most 760 px wide and at least 32 px from the pane's
+  edges (16 px on a phone). When the right panel opens, the column centres again in the space that is left.
 - The thread keeps a scrollbar gutter on both sides, so a drawn scrollbar does not move the column off centre.
 
 ## One left edge
 
 - Everything an agent turn produces starts at the column's left edge: text, tables, code, tool steps, question cards
   (open and answered), task chips, approval cards (open and settled).
-- On a wide window, the agent's face hangs in the gutter left of the column, and the name sits beside it on the first row.
-- On a phone, the face and the name sit on a row above the turn, and the content below starts at the same x as the face.
+- The agent's face stands at the start of the name row with the name beside it, and the content below starts at the
+  same x as the face.
+- Where a wide window's pane leaves 48 px beside a full column (a pane 856 px wide or more), the face hangs in the gutter
+  left of the column and the name starts at the column's edge.
 - The name row is 28 px tall and holds the name and the time of the reply. The owner's messages show no time; the day
   label dates them.
 - A turn that continues after a card does not repeat the face and the name.
@@ -55,45 +57,53 @@ it; the engines differ by under 1 px.
 | Radius | Used by |
 | --- | --- |
 | `--r-card` (20 px) | Cards in the chat and the composer |
-| `--r-item` (16 px) | Item cards that keep their own width: goals, outputs and files |
+| `--r-item` (16 px) | Item cards that keep their own width: goals, outputs and files; the docked approval card on a wide window |
 | `--r-bubble` (14 px) | The owner's bubble |
-| `--r-box` (12 px) | Tables and code |
+| `--r-box` (12 px) | Tables, code and the list `@` opens |
 | `--r-pill` | Chips and the buttons of a card |
 
 ## Composer
 
-- The composer is one surface the column's width, floating 16 px above the bottom of the window (8 px above the bottom
-  strip on a phone).
-- A slim progress row runs across its top when an agent works on a goal: the goal's name and, once it has a plan, its
-  verified tasks out of its planned ones (`13/42`). Never the goal's sentence. Below it, the text field and a 44 px send
-  button share one row.
-- A picture button, 44 px, stands at the left of the text row. Pictures the owner pastes, drops or picks show above the
-  text row, inside the composer, as one row of 56 px previews with the references chosen with `@` after them as chips.
-  The row scrolls sideways, so the composer grows by one row at most; the thread's end padding follows the composer's
-  height. Every preview and chip has a remove button, a small mark with a 44 px touch area. A drop onto the composer
-  outlines it in the accent colour.
+- The composer is one surface the column's width, under the thread. On a wide window it stands in the page: the thread
+  ends 6 px above it and it keeps 22 px to the bottom of the window. It is solid there, the raised surface with a field
+  edge that takes the accent colour while the field has the focus. On a phone it floats 8 px above the bottom strip and
+  the thread scrolls under it (Glass, below).
+- A slim row runs across its top, ruled off from the field. When an agent works on a goal it holds the goal's name in the
+  accent colour and, once the goal has a plan, a small ring and its verified tasks out of its planned ones (`13/42`).
+  Never the goal's sentence. In a goal's own thread the row says `보낼 곳` and the goal's name.
+- Below it one row holds the tools, the text field and a 44 px send button, which keeps the accent fill. The tools stand
+  at the left, 44 px each: the picture button, the quote of a saved source and, as an icon, `목표 지정`. The empty field
+  says on one line who the message goes to (`Pesk에게 메시지`, `릴리스 노트 정리에 메시지`). A composer 404 px wide or
+  less gives the field a row of its own above the tools; a phone window 570 px tall or less keeps a composer with one
+  tool on one row.
+- Pictures the owner pastes, drops or picks show above that row, inside the composer, as one row of 56 px previews with
+  the references chosen with `@` after them as chips with a thin edge. The row scrolls sideways, so the composer grows by
+  one row at most. Every preview and chip has a remove button, a small mark with a 44 px touch area; a preview's sits on
+  its corner. A drop onto the composer outlines it in the accent colour.
 - Typing `@` opens a list 8 px above the composer, as wide as it, with the files and the address that can be named: at
-  most six rows of 44 px, scrolling inside. It is a solid surface, not glass, and it is drawn over the thread, over the
-  docked approval card and over the button back to the latest (which hides while it is open), never over the composer.
-  The chosen row is filled; the chip it adds goes to the attachments row and the `@word` leaves the text.
+  most six rows of 44 px, scrolling inside. It is a solid surface, and it is drawn over the thread, over the docked
+  approval card and over the button back to the latest (which hides while it is open), never over the composer. The
+  chosen row takes the soft tint; the chip it adds goes to the attachments row and the `@word` leaves the text.
 - A goal's card in the agent's chat has `인용`. Pressed, the next message from the same composer goes to that goal
   (`POST /goals/items/{id}/talk`), once; pressed again, it no longer does. Only an open goal's card in the thread has
   it: not a question or approval card, not the docked card, not a card in a list, the feed or a detail, and the goal's
-  detail has no button for it. A message not answered is sent again under the same id, so the goal takes it once, and it keeps its line and its resend when the chat is left for another agent and opened again; the same words sent twice are two messages. A row right above the text field says `보낼 곳` and the goal's name, with a
+  detail has no button for it. A message not answered is sent again under the same id, so the goal takes it once, and it keeps its line and its resend when the chat is left for another agent and opened again; the same words sent twice are two messages. While a goal is the target its `인용` is filled and its card takes the flat tint. A row right above the text field says `보낼 곳` and the goal's name, with a
   mark that takes it back. While it is set it takes the progress row's place, so the composer names one goal only;
   the progress row comes back once it is sent or taken back, and the panel button still opens the activity. Nothing else points the composer at a goal: not the progress row, not a new question, not
   the goal open in the panel, not a source quoted into the composer (that quote stays apart from the target). Sent, cleared, or on leaving the agent's chat, the composer writes to the agent again; a
   refused send brings the words and their goal back to an empty field and never sends them to the agent instead.
 - The message stays in the thread as the owner's line, with the goal's name under it in small grey type. The name opens
   the goal. The goal's reply is read in the goal, not in the thread (lina#793).
-- The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
-- The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
-  What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own page above the docked
-  label. No part of the layer overlaps another.
+- On a phone the thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip
+  below it.
+- On a phone the docked approval card with its kind label, the composer, and the button back to the latest are one
+  floating layer. What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own page
+  above the docked label. No part of the layer overlaps another.
 
 ## Glass
 
-- Only the composer and the docked approval card are glass. Nothing else in the app is.
+- Only the composer and the docked approval card are glass, and only on a phone, where the thread scrolls under them. On
+  a wide window both are solid, and nothing in the app is glass.
 - Each pane has a strong blur (24 px), a tint, a thin low-alpha rim and a highlight. Chromium also bends what passes
   behind the pane at its rounded edge (refraction). Safari and iPhone get the blur, the rim and the highlight.
 - The thread shows through a pane only blurred and tinted. Around the panes, in the gaps between them, at their rounded
@@ -105,18 +115,19 @@ it; the engines differ by under 1 px.
 
 ## Approval card
 
-- The chat's newest approval still waiting on the owner docks above the composer: the same width and centre, 16 px
-  above it, also when messages came after it. The thread scrolls under it. Another agent's approval never takes this
-  chat's dock.
-- Its two buttons split the card's width.
+- The chat's newest approval still waiting on the owner docks above the composer: the same width and centre, 8 px above
+  it on a wide window and 16 px on a phone, also when messages came after it. On a phone the thread scrolls under it.
+  Another agent's approval never takes this chat's dock.
+- On a wide window it is a flat panel with its words at the left and its two buttons at the right. In a pane that leaves
+  it under 520 px, and on a phone, the two buttons split the card's width under the words.
 - Once answered, the approval is drawn settled in the turn where it was asked.
 
 ## Sending
 
 - A sent message shows no delivery line. Nothing is drawn under it while it goes out except that it is a little fainter,
   and nothing after: a message that was sent looks the same as one from the history.
-- Only a send nobody answered is marked. It stays in the thread where it was sent, with a short grey line, `보내지 못함`,
-  and a text button, `다시 보내기`, under it at the right edge, 44 px tall. Nothing goes back into the field, which stays
+- Only a send nobody answered is marked. It stays in the thread where it was sent, a touch fainter, with a short grey
+  line, `보내지 못함`, and a small text button, `다시 보내기`, 4 px under it at the right edge, 44 px tall. Nothing goes back into the field, which stays
   free for the next message. A refusal by the core is no such mark: it is the red line, and the words return to the field.
 - Sending again posts the same message with the same id, so a message that had arrived is never posted twice, and the
   message shows once.
@@ -127,8 +138,23 @@ it; the engines differ by under 1 px.
 ## Back to the latest
 
 - When the owner has scrolled up, a round button returns to the newest message and counts what arrived meanwhile.
-- It sits at the column's right edge, 8 px above the floating layer: above a docked approval card, else above the
-  composer. It never overlaps the composer.
+- It is 44 px, the page colour with a thin edge, and sits at the column's right edge, 8 px above the controls: above a
+  docked approval card, else above the composer. It never overlaps the composer.
+
+## What waits on the owner
+
+- In an agent's chat one flat line at the top of the thread says how many items wait on the owner and names the first
+  (`기다리는 것 4`). It has no box, only a rule under it. It stays at the top while the thread scrolls and opens to one
+  line per item, each of which goes to that item's card.
+
+## Goal thread
+
+- A goal's thread uses the same column, spacing and composer. Its header holds the goal's title with the goal's state
+  beside it (under it on a phone), then two ways out: an icon to the goal's progress and results, and the agent's face
+  and name to that agent's ordinary chat (the face alone on a phone and in a window up to 1120 px wide).
+- A press on the title turns the header into the goal's name field with `취소` and `저장`. Enter or `저장` saves, Escape
+  or `취소` cancels, and leaving the field saves a changed name. A refusal shows under the header.
+- What the goal is doing now, what waits on the owner in it and its reports stand after the latest answer.
 
 ## Rendering
 
@@ -147,8 +173,9 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live
-  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name, input,
-  time. Several make a summary row (the first step's name,
+  turn did. They are plain lines of small text, 22 px each, with no box. One finished step is one row: mark, name and
+  input, time. The marks are grey glyphs with no colour of their own, so a failed step says `실패` before its time.
+  Several make a summary row (the first step's name,
   how many more, total time) that opens to one row per step. While a step runs, the row says what is going on, how many
   steps are done, and opens by itself.
 - **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address
@@ -157,14 +184,15 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
   address when there is no title, behind a thin line on the left. A step that found pages opens even when it is the
   turn's only step. The pages are written by the web, not the owner: the core marks them untrusted and masks them like
   other tool output, the app draws them as plain text and never as links, and the model is not sent them.
-- **Code.** A head row with the language and a copy button, then numbered lines. The numbers are not part of the text that
-  is copied or selected.
-- **Tables.** A header row, stripes, numbers aligned right, and sideways scrolling inside the table's own box.
+- **Code.** A tinted head row with the language and a `코드 복사` button, then numbered lines. The numbers are not part of
+  the text that is copied or selected.
+- **Tables.** A tinted header row, lines between the cells, stripes, numbers aligned right, and sideways scrolling inside
+  the table's own box.
 - **Question chips.** The options of a question are round chips. The recommended option is filled and marked with a
   star.
 - **Approval card.** What it is for in small words, the item in large words, who asks and where, then two buttons.
-- **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small pill sits
-  8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
+- **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small flat pill, a
+  tint with no edge, sits 8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
   one draws nothing in its place.
 
 ## Words

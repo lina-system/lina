@@ -40,11 +40,14 @@ function measure(scrolled: boolean): Measured {
     gap = +(k.top - a.bottom).toFixed(1);
     if (Math.abs(mid(a) - mid(k)) > 1) fails.push(`center: approval ${mid(a).toFixed(1)} vs composer ${mid(k).toFixed(1)}`);
     if (Math.abs(a.width - k.width) > 1) fails.push(`width: approval ${a.width.toFixed(1)} vs composer ${k.width.toFixed(1)}`);
-    if (gap < 12 - 0.5 || gap > 16 + 0.5) fails.push(`gap: approval to composer ${gap}`);
+    // 8 px on a wide window, where the controls stand in the page; 16 px on a phone, where they float.
+    const [least, most] = phone ? [12, 16] : [8, 8];
+    if (gap < least - 0.5 || gap > most + 0.5) fails.push(`gap: approval to composer ${gap}`);
   } else fails.push("no docked approval card");
-  // The floating layer: the docked card with its label, the composer and the button back to the latest. Nothing that
-  // scrolls under it shows through any of its parts, its top edge fades what passes under it, the label sits inside it
-  // with 8 px of the layer above it, and none of its parts overlaps another (docs/design/chat.md, Composer).
+  // The controls: the docked card with its label, the composer and the button back to the latest. Nothing of the thread
+  // shows through any of their parts and none of them overlaps another. On a phone they float: the top edge fades what
+  // passes under it and the label sits inside the layer with 8 px of it above. On a wide window they stand under the
+  // thread, which ends 6 px above them, and the composer keeps 22 px to the pane's bottom (docs/design/chat.md, Composer).
   const layer = ".talk-dock, .agent-talk-form, .talk-jump";
   for (const el of document.querySelectorAll(".talk-dock, .talk-dock > *, .agent-talk-form, .talk-jump")) {
     if (!drawn(el)) continue;
@@ -52,7 +55,7 @@ function measure(scrolled: boolean): Measured {
     if (el.matches(".talk-jump")) {
       if (b.top < view.top - 0.5) fails.push(`jump above chat by ${(view.top - b.top).toFixed(1)} px`);
       const controls = document.querySelector(".talk-dock") ?? composer;
-      if (phone && Math.abs(rect(controls).top - b.bottom - 8) > 0.5) fails.push(`gap: jump to controls ${(rect(controls).top - b.bottom).toFixed(1)}`);
+      if (Math.abs(rect(controls).top - b.bottom - 8) > 0.5) fails.push(`gap: jump to controls ${(rect(controls).top - b.bottom).toFixed(1)}`);
     }
     for (const fx of [0.25, 0.5, 0.75]) for (const fy of [0.25, 0.5, 0.75]) {
       const x = b.left + b.width * fx, y = b.top + b.height * fy, at = document.elementFromPoint(x, y);
@@ -61,15 +64,23 @@ function measure(scrolled: boolean): Measured {
   }
   const dock = document.querySelector(".talk-dock");
   if (dock) {
-    const fade = getComputedStyle(dock, "::before");
-    // The band above the dock: a fade of at least 12 px that ends in 8 px of the page, so the label never meets the cut.
-    const [band, stop] = [parseFloat(fade.height), parseFloat(/\)\s+([\d.]+)px\)$/.exec(fade.backgroundImage)?.[1] ?? "NaN")];
-    if (!fade.backgroundImage.includes("gradient") || !(stop >= 12) || band - stop < 8 - 0.5) fails.push(`fade: the docked card's top edge has ${fade.backgroundImage} over ${fade.height}`);
     const kind = dock.querySelector(":scope > .kind-label");
     if (kind && Math.abs(rect(kind).top - rect(dock).top) > 0.5) fails.push(`layer: the docked label is not at the layer's top (${(rect(kind).top - rect(dock).top).toFixed(1)} px)`);
   }
-  const under = getComputedStyle(composer, "::after");
-  if (!under.backgroundImage.includes("gradient") || parseFloat(under.top) > -12) fails.push(`fade: the composer's top edge has ${under.backgroundImage} ${under.top}`);
+  if (phone) {
+    if (dock) {
+      const fade = getComputedStyle(dock, "::before");
+      // The band above the dock: a fade of at least 12 px that ends in 8 px of the page, so the label never meets the cut.
+      const [band, stop] = [parseFloat(fade.height), parseFloat(/\)\s+([\d.]+)px\)$/.exec(fade.backgroundImage)?.[1] ?? "NaN")];
+      if (!fade.backgroundImage.includes("gradient") || !(stop >= 12) || band - stop < 8 - 0.5) fails.push(`fade: the docked card's top edge has ${fade.backgroundImage} over ${fade.height}`);
+    }
+    const under = getComputedStyle(composer, "::after");
+    if (!under.backgroundImage.includes("gradient") || parseFloat(under.top) > -12) fails.push(`fade: the composer's top edge has ${under.backgroundImage} ${under.top}`);
+  } else {
+    const controls = rect(document.querySelector(".talk-controls")!);
+    if (Math.abs(controls.top - view.bottom - 6) > 0.5) fails.push(`thread: it ends ${(controls.top - view.bottom).toFixed(1)} px above the controls`);
+    if (Math.abs(p.bottom - k.bottom - 22) > 0.5) fails.push(`below: the composer is ${(p.bottom - k.bottom).toFixed(1)} px above the pane's bottom`);
+  }
   const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock > .kind-label, .talk-jump");
   const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .steps, .kind-label, .talk-time, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
     .filter((el) => drawn(el) && (pinned(el) || (rect(el).bottom > view.top + 1 && rect(el).top < view.bottom - 1)))
@@ -222,6 +233,68 @@ test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
       expect(m).toEqual({ question: text, answer: text, field: "16px", speaker: 16, nameRow: 28, nameToStep: 2, stepToWords: 2, toCard: 7, timeBesideName: true });
     });
   }
+});
+
+test.describe("the agent's face, the gutter and the controls (docs/design/chat.md, One left edge, Composer, Approval card)", () => {
+  test.use({ serviceWorkers: "block" });
+  // The pane is 800 px in a 1152 px window and 1088 px in a 1440 px one: the face hangs from 856 px.
+  for (const [width, hangs] of [[1152, false], [1440, true]] as const) {
+    test(`${width}: the face ${hangs ? "hangs in the gutter beside a full column" : "stands at the start of the name row"}, and the column keeps 32 px to the pane`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await openLayout(page, false);
+      const m = await page.evaluate(() => {
+        const box = (selector: string, root: ParentNode = document) => root.querySelector(selector)!.getBoundingClientRect();
+        const turns = document.querySelector<HTMLElement>(".agent-talk-turns")!, bar = (turns.offsetWidth - turns.clientWidth) / 2;
+        const group = [...document.querySelectorAll(".talk-group.is-agent")].find((g) => g.querySelector(":scope > .mark")!.getClientRects().length > 0 && g.querySelector(".steps") !== null)!;
+        const [column, pane] = [box("ol.talk"), turns.getBoundingClientRect()];
+        const at = (selector: string) => Math.round((box(selector, group).left - column.left) * 10) / 10;
+        return { gutter: Math.round((column.left - pane.left - bar) * 10) / 10, column: Math.round(column.width), room: Math.round(((pane.width - 2 * bar - column.width) / 2) * 10) / 10, face: at(":scope > .mark"), name: at(".talk-name"), steps: at(".steps"), words: at(".talk-bubble") };
+      });
+      // The face is 26 px and stands 8 px from the name: in the row the name starts 34 px in, in the gutter the face starts 34 px out.
+      if (hangs) expect(m).toEqual({ gutter: m.room, column: 760, room: m.room, face: -34, name: 0, steps: 0, words: 0 });
+      else expect(m).toEqual({ gutter: 32, column: m.column, room: 32, face: 0, name: 34, steps: 0, words: 0 });
+      if (hangs) expect(m.room).toBeGreaterThanOrEqual(48);
+    });
+  }
+
+  for (const size of SIZES) {
+    test(`${size.name}: the composer's top line is ruled off, and its tools, field and send button ${size.viewport.width < 900 ? "stand in two rows, the field above" : "share one row"}`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await gotoSynthetic(page, "#/talk/ag-1", "", null);
+      await expect(page.getByTestId("doing-line")).toBeVisible();
+      const field = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" });
+      await expect(field).toHaveAttribute("placeholder", "Pesk에게 메시지");
+      const m = await page.evaluate(() => {
+        const form = document.querySelector(".agent-talk-form")!;
+        const box = (selector: string) => { const r = form.querySelector(selector)!.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, mid: (r.top + r.bottom) / 2 }; };
+        const [line, picture, text, send] = [box(".doing-line"), box("[data-testid=talk-attach]"), box("textarea"), box(".talk-send")];
+        const tools = [...form.querySelectorAll(".talk-attach")].map((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+        return {
+          rule: getComputedStyle(form.querySelector(".doing-line")!).borderBottomWidth, lineAbove: line.bottom <= Math.min(picture.top, text.top) + 0.5,
+          oneRow: picture.top < text.bottom && text.top < picture.bottom && send.top < text.bottom && text.top < send.bottom && picture.right <= text.left + 0.5 && text.right <= send.left + 0.5,
+          fieldAbove: text.bottom <= picture.top + 0.5 && Math.abs(picture.mid - send.mid) <= 0.5, sendAtEnd: Math.round(form.getBoundingClientRect().right - send.right), tools,
+        };
+      });
+      const phone = size.viewport.width < 900;
+      expect(m).toEqual({ rule: "1px", lineAbove: true, oneRow: !phone, fieldAbove: phone, sendAtEnd: 9, tools: [[44, 44], [44, 44], [44, 44]] });
+    });
+  }
+
+  test("1280: the docked approval card is a flat panel with its words at the left and its two buttons at the right; on a phone the buttons split its width", async ({ page }) => {
+    const read = () => page.evaluate(() => {
+      const card = document.querySelector(".item-card.is-docked")!, [row, tiles] = [card.querySelector(".item-card-row")!.getBoundingClientRect(), card.querySelector(".item-card-tiles")!.getBoundingClientRect()];
+      const buttons = [...card.querySelectorAll(".item-card-tile")].map((b) => b.getBoundingClientRect()), cs = getComputedStyle(card);
+      return { beside: row.right <= tiles.left + 0.5 && tiles.top >= row.top && tiles.bottom <= row.bottom, under: tiles.top >= row.bottom - 0.5, split: Math.abs(buttons[0].width - buttons[1].width) <= 0.5 && buttons[0].width > card.getBoundingClientRect().width / 3, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, tall: Math.round(buttons[0].height) };
+    });
+    await page.setViewportSize(SIZES[1].viewport);
+    await openLayout(page, false);
+    expect(await read()).toEqual({ beside: true, under: false, split: false, radius: "16px", shadow: "none", tall: 36 });
+    await page.setViewportSize(SIZES[2].viewport);
+    await openLayout(page, false);
+    const phone = await read();
+    expect(phone).toMatchObject({ beside: false, under: true, split: true, radius: "20px" });
+    expect(phone.tall).toBeGreaterThanOrEqual(44);
+  });
 });
 
 test.describe("reading up while the thread changes size (lina#745)", () => {
@@ -396,6 +469,10 @@ test.describe("agent parts (lina#668)", () => {
         await many.getByRole("button").click();
         await expect(many.locator(".step")).toHaveCount(3);
         await expect(many.locator(".step.is-failed")).toHaveCount(1);
+        // Plain lines with grey marks: a failed step says so in words, on its row and on the summary row.
+        await expect(many.locator(".step.is-failed")).toHaveText("명령 실행 · restic snapshots --host mail실패 · 1.3초");
+        await expect(many.getByRole("button")).toContainText("실패");
+        expect(await many.locator(".step").evaluateAll((rows) => rows.map((row) => [row.getBoundingClientRect().height, getComputedStyle(row).borderTopWidth, getComputedStyle(row.querySelector(".step-icon")!).color === getComputedStyle(row.querySelector(".steps-time")!).color]))).toEqual([[22, "0px", true], [22, "0px", true], [22, "0px", true]]);
         // The code block: its language, numbered lines, and the numbers are not part of the text.
         const code = labelled.getByTestId("code-block");
         await expect(code.locator(".code-lang")).not.toBeEmpty();
@@ -404,7 +481,7 @@ test.describe("agent parts (lina#668)", () => {
         expect(await code.locator("pre").evaluate((pre) => (pre as HTMLElement).innerText.split("\n")[0])).not.toMatch(/^\s*1/);
         if (browserName === "chromium") {
           await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-          await code.getByRole("button", { name: "복사" }).click();
+          await code.getByRole("button", { name: "코드 복사", exact: true }).click();
           await expect(code.getByRole("button", { name: "복사됨" })).toBeVisible();
           expect((await page.evaluate(() => navigator.clipboard.readText())).split("\n")).toHaveLength(lines);
         }
@@ -421,7 +498,7 @@ test.describe("agent parts (lina#668)", () => {
   }
 });
 
-test.describe("glass on the floating layer (lina#669)", () => {
+test.describe("glass on a phone's floating layer, solid panes on a wide window (lina#669)", () => {
   test.use({ serviceWorkers: "block" });
   const PANES = [".agent-talk-form", ".item-card.is-docked"] as const;
 
@@ -457,7 +534,7 @@ test.describe("glass on the floating layer (lina#669)", () => {
       const pane = document.querySelector(selector)!, cs = getComputedStyle(pane);
       const tint = parse(selector === ".agent-talk-form" ? getComputedStyle(pane, "::before").backgroundColor : cs.backgroundColor);
       return {
-        selector, filter: cs.backdropFilter, tintAlpha: tint.a, rim: getComputedStyle(pane.querySelector(".glass-rim")!).display,
+        selector, filter: cs.backdropFilter, tintAlpha: tint.a, rim: pane.querySelector(".glass-rim") ? getComputedStyle(pane.querySelector(".glass-rim")!).display : "none",
         // Without any blur (a browser that draws none), text behind the pane through its tint, and the composer's progress row.
         behind: +ratio(over(tint, words), over(tint, ground)).toFixed(2), own: +ratio(over(faintest, over(tint, ground)), over(tint, ground)).toFixed(2),
         refraction: /url\(/.test(cs.backdropFilter) && document.querySelector(`${selector} .glass-defs feDisplacementMap`) !== null,
@@ -465,7 +542,17 @@ test.describe("glass on the floating layer (lina#669)", () => {
     });
   }
 
-  for (const size of [SIZES[0], SIZES[2]]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`${SIZES[0].name} ${colorScheme}: on a wide window the composer and the docked card are solid, and nothing is glass`, async ({ page }, info) => {
+      await openScrolled(page, SIZES[0], colorScheme);
+      const panes = await page.evaluate(readPanes, PANES);
+      await page.screenshot({ path: info.outputPath(`solid-${SIZES[0].name}-${colorScheme}.png`) });
+      for (const p of panes) expect([p.selector, p.filter, p.tintAlpha, p.rim, p.refraction]).toEqual([p.selector, "none", 1, "none", false]);
+      expect(await page.locator(".glass").count()).toBe(0);
+    });
+  }
+
+  for (const size of [SIZES[2]]) {
     for (const colorScheme of ["light", "dark"] as const) {
       test(`${size.name} ${colorScheme}: the composer and the docked card are glass, and text behind them never competes with their own`, async ({ page, browserName }, info) => {
         await openScrolled(page, size, colorScheme);
@@ -487,9 +574,9 @@ test.describe("glass on the floating layer (lina#669)", () => {
     }
   }
 
-  test("more contrast, and in Chromium reduced transparency, turn the glass into the solid surface", async ({ page, browserName }) => {
+  test("on a phone more contrast, and in Chromium reduced transparency, turn the glass into the solid surface", async ({ page, browserName }) => {
     await page.emulateMedia({ contrast: "more" });
-    await openScrolled(page, SIZES[1], "light");
+    await openScrolled(page, SIZES[2], "light");
     const solid = (panes: Awaited<ReturnType<typeof readPanes>>) => panes.every((p) => p.filter === "none" && p.tintAlpha === 1 && p.rim === "none");
     expect(solid(await page.evaluate(readPanes, PANES))).toBe(true);
     if (browserName !== "chromium") return;

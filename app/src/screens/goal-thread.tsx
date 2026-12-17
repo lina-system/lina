@@ -4,8 +4,10 @@ import type { Store } from "../data/store";
 import { Glass } from "../kit/glass";
 import { CardReports } from "../report/viewer";
 import { href, linkClick, type Route } from "../router";
+import { ActivityIcon } from "../ui/icons";
 import { AgentMark, ErrorLine, useApp } from "../ui/parts";
 import { SEP, THREAD_WORD as T, W } from "../words";
+import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
 import { failedLine, goalStatus, keptLines, talkError, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
 import { hasAttached, NO_ATTACHED, partsOf, type Attached } from "./talk-attach";
@@ -16,9 +18,12 @@ export function ThreadHead({ route: { id, agent } }: { route: Address }) {
   const { model, store } = useApp(), item = store.item(id) ?? model.items.get(id);
   if (item?.kind !== "goal" || item.agent !== agent) return <h1>{W.goals}</h1>;
   const name = model.names.get(agent) ?? agent;
+  // The title, which a press renames, with the goal's state beside it; then the way to its progress and results and
+  // the way to its agent's ordinary chat.
   return <div class="thread-head">
-    <div><h1 class="one-line">{item.title}</h1><small class="one-line">{name}{SEP}{goalProgress(item)}</small></div>
-    <a href={href({ name: "talk", id: agent })} onClick={linkClick} aria-label={`${name} ${T.ordinary}`} title={`${name} ${T.ordinary}`}><AgentMark id={agent} /><span class="thread-label">{T.ordinary}</span></a>
+    <div class="thread-title"><h1><GoalTitle key={id} item={item} shown={item.title} bar /></h1><small class="one-line">{goalProgress(item)}</small></div>
+    <a class="tool" href={href({ name: "goal", id })} onClick={linkClick} aria-label={T.results} title={T.results} data-testid="thread-detail"><ActivityIcon /></a>
+    <a class="thread-keeper" href={href({ name: "talk", id: agent })} onClick={linkClick} aria-label={`${name} ${T.ordinary}`} title={`${name} ${T.ordinary}`}><AgentMark id={agent} /><span class="thread-label">{name}</span></a>
   </div>;
 }
 
@@ -125,23 +130,23 @@ function Conversation({ goal }: { goal: GoalItem }) {
   };
   if (!history) return <p class="empty" role="status">{failed ? <>{W.historyFailed} <button class="text-button" onClick={() => box.view?.refresh()}>{W.retry}</button></> : W.loading}</p>;
   const lines = withGoalSends(keptLines(history), box.sends), layout = threadLayout(lines, store, now);
-  const composer = writable() ? <TalkField agent={agent} goal={id} className="agent-talk-form glass" text={box.text} attached={box.attached} reading={box.reading}
+  const composer = writable() ? <TalkField agent={agent} goal={id} className={wide ? "agent-talk-form" : "agent-talk-form glass"} placeholder={W.talkFieldGoal(goal.title)} text={box.text} attached={box.attached} reading={box.reading}
     onText={text => update({ text })} onAttached={attached => update({ attached })} onReading={delta => update({ reading: box.reading + delta })}
     onRefuse={error => update({ error })} posting={pending()} onSend={send} onEnter={send}
     open={false} streaming={false} afterThis={false} onAfterThis={() => {}} onStop={() => {}}>
-    <div class="doing-line"><span class="one-line">{W.goals}{SEP}{goal.title}</span></div>
-    <ErrorLine line={box.error} /><Glass radius={20} />
+    <p class="talk-target" data-testid="talk-target"><span class="talk-target-label">{W.sendTo}</span><span class="talk-target-name one-line">{goal.title}</span></p>
+    <ErrorLine line={box.error} />{wide ? null : <Glass radius={20} />}
   </TalkField> : <p class="empty" role="status">{T.unavailable}</p>;
   return <section class="agent-talk" aria-label={`${goal.title} ${W.talk}`} data-testid="goal-thread">
     <div class="agent-talk-turns">
+      {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
+      {/* What the goal is doing, what waits on the owner and its reports come after the latest answer. */}
       <div class="thread-context">
-        <a class="thread-detail" href={href({ name: "goal", id })} onClick={linkClick}>{T.results} <span>›</span></a>
         {goal.line && <p>{goal.line}</p>}
         {model.todos.rows.filter(t => t.goal_id === id).map(todo => <a key={todo.id} href={href({ name: "item", id: todo.id })} onClick={linkClick}>{W.todos}{SEP}{todo.title}</a>)}
         <CardReports id={id} />
       </div>
-      {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
     </div>
-    {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout.approval}{composer}</div>}
+    <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout.approval}{composer}</div>
   </section>;
 }

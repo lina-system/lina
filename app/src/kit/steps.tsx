@@ -5,7 +5,7 @@ import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { AgentTalkEvent, ToolStep, UsedTool } from "../api/client";
 import type { TalkBubble } from "../screens/talk";
-import { STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../words";
+import { REASON_WORD, SEP, STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../words";
 
 type FoundPage = NonNullable<UsedTool["found"]>["pages"][number];
 
@@ -43,8 +43,8 @@ const address = (url: string) => url.replace(/^https?:\/\//, "");
 // A step a newer core names that this app does not know reads as "other".
 const known = (step: string): ToolStep => (Object.hasOwn(STEP_DONE_WORD, step) ? (step as ToolStep) : "other");
 const svg = (cls: string, body: ComponentChildren) => <svg class={`step-icon ${cls}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>;
-const Done = () => svg("is-done", <><circle cx="12" cy="12" r="9" /><path d="m8.5 12 2.5 2.5 4.5-5" /></>);
-const Failed = () => svg("is-failed", <><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6M15 9l-6 6" /></>);
+const Done = () => svg("is-done", <path d="m5 12.5 4.5 4.5L19 7.5" />);
+const Failed = () => svg("is-failed", <path d="m6.5 6.5 11 11M17.5 6.5l-11 11" />);
 const Running = () => svg("is-running", <path d="M21 12a9 9 0 1 1-6.2-8.56" />);
 const Mark = ({ state }: { state: StepView["state"] }) => (state === "running" ? <Running /> : state === "failed" ? <Failed /> : <Done />);
 const Chevron = ({ open }: { open: boolean }) => svg(`step-chevron${open ? " is-open" : ""}`, <path d="m6 9 6 6 6-6" />);
@@ -52,9 +52,23 @@ const Chevron = ({ open }: { open: boolean }) => svg(`step-chevron${open ? " is-
 /** prompt-kit's TextShimmer: the live status word with a light passing over it. */
 export const Shimmer = ({ children }: { children: ComponentChildren }) => <span class="step-shimmer">{children}</span>;
 
+/** How a step ended and how long it took: a failed one says so in words, since its mark has no colour of its own. */
+const ended = (failed: boolean, ms: number | undefined) => [failed ? REASON_WORD.failed : null, ms === undefined ? null : stepTook(ms)].filter(Boolean).join(SEP);
+
+/** One step as a plain line: what it was and what it was given, then how it ended. */
+function StepLine({ step, name }: { step: StepView; name: string }) {
+  const end = ended(step.state === "failed", step.ms);
+  return (
+    <>
+      <span class="step-words one-line"><span class="step-name">{name}</span>{step.preview ? <>{SEP}<span class="step-input">{step.preview}</span></> : null}</span>
+      {end ? <span class="steps-time">{end}</span> : null}
+    </>
+  );
+}
+
 /**
  * The steps before a reply: a summary row (what, total time) at the turn's left edge that opens to one row per step,
- * each with its mark, name, time and input. While a step runs, the row says what is going on and how far along it is.
+ * each with its mark, name, input and time. While a step runs, the row says what is going on and how far along it is.
  */
 export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
   const running = [...steps].reverse().find((s) => s.state === "running"), [opened, setOpened] = useState<boolean | null>(null);
@@ -66,7 +80,7 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
     const [one] = steps;
     return (
       <div class="steps is-one" data-testid="tool-steps">
-        <div class="steps-row"><Mark state={one.state} /><span class="steps-title">{name(one)}</span>{one.preview ? <code class="step-input one-line">{one.preview}</code> : null}{one.ms !== undefined ? <span class="steps-time">{stepTook(one.ms)}</span> : null}</div>
+        <div class="steps-row"><Mark state={one.state} /><StepLine step={one} name={name(one)} /></div>
       </div>
     );
   }
@@ -75,7 +89,7 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
       <button type="button" class="steps-row" aria-expanded={open} onClick={() => setOpened(!open)}>
         {running ? <Running /> : failed ? <Failed /> : <Done />}
         {running ? <Shimmer>{STEP_WORD[known(running.step)]}</Shimmer> : <span class="steps-title">{name(steps[0])}{steps.length > 1 ? ` ${W.more(steps.length - 1)}` : ""}</span>}
-        <span class="steps-time">{running ? `${done}/${steps.length}` : stepTook(took)}</span>
+        <span class="steps-time">{running ? `${done}/${steps.length}` : ended(failed, took)}</span>
         <Chevron open={open} />
       </button>
       {open ? (
@@ -83,15 +97,12 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
           {steps.map((s) => (
             <li key={s.call} class={`step is-${s.state}`}>
               <Mark state={s.state} />
-              <div class="step-body">
-                <div class="step-head"><span class="step-name">{name(s)}</span>{s.ms !== undefined ? <span class="steps-time">{stepTook(s.ms)}</span> : null}</div>
-                {s.preview ? <code class="step-input one-line">{s.preview}</code> : null}
-                {s.found ? (
-                  <ul class="step-found" data-testid="step-found">
-                    {s.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}
-                  </ul>
-                ) : null}
-              </div>
+              <StepLine step={s} name={name(s)} />
+              {s.found ? (
+                <ul class="step-found" data-testid="step-found">
+                  {s.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}
+                </ul>
+              ) : null}
             </li>
           ))}
         </ol>
