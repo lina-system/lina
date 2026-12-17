@@ -90,7 +90,10 @@ const PREPARE: &str = "UPDATE goals.todos
     SET prepared = jsonb_build_object('line', $3::text, 'file', $4::jsonb, 'needs', $5::text, 'by', $2::text,
                                       'at', floor(extract(epoch FROM now()))::bigint)
     WHERE todo_id = $1 AND assigned_agent = $2 AND state = 'open'";
-const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
+// A person's answer can start waiting for the events lock before the turn that misses it
+// gets its timestamp. Stamp the answer under the lock so the driver sees it as newer.
+const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5,
+        state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at";

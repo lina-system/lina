@@ -69,6 +69,64 @@ async fn small(db: &Database) {
 }
 
 #[tokio::test]
+async fn forget_rebuilds_a_compacted_journal_before_the_first_request_after_restart() {
+    let db = database("talk_forget_old_summary");
+    small(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            ans(&format!("surviving-rosemary {}", old_answer()), UNDER),
+            ans("Second answer.", OVER),
+            says("withdrawn-lavender and surviving-rosemary"),
+            ans("Third answer.", UNDER)
+        },
+    );
+    say_ok(&core, "withdrawn-lavender").await;
+    say_ok(&core, "Second request.").await;
+    say_ok(&core, "Third request.").await;
+    assert!(is_refine(&m.requests()[2]));
+    let compacted = text_of(&msgs(&m.requests()[3])[0]);
+    has! { &compacted; BLOCK, "withdrawn-lavender", "surviving-rosemary" };
+    drop(core);
+
+    let c = owner(&db).await;
+    c.batch_execute("CREATE TEMP TABLE old_journal AS SELECT * FROM talk.session_lines")
+        .await
+        .unwrap();
+    let uid: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages WHERE role='user' AND content LIKE '%withdrawn-lavender%'",
+    )
+    .await;
+    let reference = format!("msg:{uid}");
+    let (deletion, core) = run(
+        &db,
+        rs! {
+            rcall!("remove", forget {"refs": [&reference]}), says("Done.")
+        },
+    );
+    say_ok(&core, &format!("Forget {reference}.")).await;
+    assert_eq!(
+        result_of(&deletion.requests()[1].body, "remove")["forgotten"],
+        json!([reference])
+    );
+    lacks! { &deletion.requests()[1].body.to_string(); "withdrawn-lavender" };
+    drop(core);
+    c.batch_execute(
+        "DELETE FROM talk.session_lines;
+        INSERT INTO talk.session_lines SELECT * FROM old_journal;
+        UPDATE world.agents SET context_window=100000 WHERE agent_id='alpha'",
+    )
+    .await
+    .unwrap();
+    let (after, core) = run(&db, rs! { says("Ready.") });
+    say_ok(&core, "Resume.").await;
+    let request = after.requests()[0].body.to_string();
+    lacks! { &request; "withdrawn-lavender" };
+    has! { &request; "surviving-rosemary" };
+}
+
+#[tokio::test]
 async fn compress_trigger_clipped_round_and_refusal() {
     let crossed = async |db: &Database, summary: Reply| -> ([[Value; 2]; 2], Request, Request) {
         small(db).await;

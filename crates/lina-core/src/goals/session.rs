@@ -282,13 +282,14 @@ pub(crate) fn render_prompt(
     )
 }
 
-/// Re-renders stored system prompt only when fixed rules changed; card-only changes render nothing.
+/// Re-renders stored system prompt when fixed rules changed or any briefing line/compiled text is no longer fresh.
 pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let row = tx.query_one(STORED, &[&turn.conversation]).await?;
     let stored: String = row.get(0);
     let stored_rules: Value = row.get(1);
     let rules = briefing::rules(tx, &turn.agent).await?;
-    if !briefing::holds_rules(&stored, &rules) {
+    if !briefing::holds_rules(&stored, &rules) || !briefing::fresh(tx, &turn.agent, &stored).await?
+    {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
             let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
@@ -302,6 +303,25 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Rechecks `stored` against live memory policy right before dispatch; on stale briefing, re-renders and
+/// stores the new system prompt in the same transaction.
+pub(crate) async fn refresh_prompt_if_stale(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    stored: &str,
+) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
+    let rules = briefing::rules(tx, &turn.agent).await?;
+    if briefing::holds_rules(stored, &rules) && briefing::fresh(tx, &turn.agent, stored).await? {
+        return Ok(None);
+    }
+    let agent_row = talk::required_agent(tx, &turn.agent).await?;
+    let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
+    let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
+    tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
+        .await?;
+    Ok(Some((sys, receipts)))
 }
 
 pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {

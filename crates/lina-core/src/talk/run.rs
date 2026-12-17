@@ -231,6 +231,7 @@ impl Retries {
 
 enum Answer {
     Result {
+        forget: bool,
         id: String,
         text: String,
         is_error: bool,
@@ -949,7 +950,6 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
-    record_prompt_reads(services, turn, &setup).await?;
     let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
@@ -977,8 +977,34 @@ async fn start(
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
-    let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
+    let (handle, reports) = launch(services, engine, turn, &mut setup, &tools).await?;
     Ok(Some((setup, tools, granted.access, handle, reports, base)))
+}
+
+async fn refresh_setup_prompt(
+    services: &Services,
+    turn: &Turn,
+    setup: &mut Setup,
+) -> Result<bool, Failure> {
+    if setup.final_record || super::transfer_show::review(turn) {
+        return Ok(false);
+    }
+    let stored = setup.prompt.clone();
+    let kind = setup.kind;
+    let refreshed = turn
+        .scoped(&services.store, async |tx| match kind {
+            Kind::App => super::refresh_prompt_if_stale(tx, turn, &stored).await,
+            Kind::Goal => session::refresh_prompt_if_stale(tx, turn, &stored).await,
+        })
+        .await
+        .map_err(Failure::store)?;
+    if let Some((prompt, rules)) = refreshed {
+        setup.prompt = prompt;
+        setup.prompt_rules = rules;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 async fn record_prompt_reads(
@@ -1004,7 +1030,7 @@ async fn launch(
     services: &Services,
     engine: &Engine,
     turn: &Turn,
-    setup: &Setup,
+    setup: &mut Setup,
     tools: &Tools,
 ) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
     let effort: Effort = setup
@@ -1018,8 +1044,8 @@ async fn launch(
             models.push(services.model.engine_model(&choice.model, window, true));
         }
     }
-    let open = Open {
-        system_prompt: crate::permissions::redact::stored(&setup.prompt),
+    let mut open = Open {
+        system_prompt: String::new(),
         tools: tools.engine_tools(setup.kind),
         models,
         model: setup.model.clone(),
@@ -1103,6 +1129,9 @@ async fn launch(
         )
         .map_err(|e| fail(Cause::Unreachable, e.to_string()));
     }
+    refresh_setup_prompt(services, turn, setup).await?;
+    record_prompt_reads(services, turn, setup).await?;
+    open.system_prompt = crate::permissions::redact::stored(&setup.prompt);
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => {
@@ -1332,8 +1361,10 @@ impl<'a> Conversing<'a, '_> {
                 },
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
-                    self.retry(false);
-                    pending += 1;
+                    match self.retry_or_relaunch(&host.tools, false).await {
+                        Ok(n) => pending = n,
+                        Err(failure) => return Ended::Failed(failure),
+                    }
                 }
                 covered = length.covered() => {
                     let due = match covered { Ok(due) => due, Err(e) => return Ended::Failed(Failure::store(e)) };
@@ -1372,14 +1403,14 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.deliver(Answer::Result { id: call.id, text, is_error: true, note: None }, &mut length);
+                                self.deliver(Answer::Result { forget: false, id: call.id, text, is_error: true, note: None }, &mut length);
                             }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { id: call.id, text, is_error, note }
+                                Answer::Result { forget: call.tool == "forget", id: call.id, text, is_error, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { id: call.id, text: reason, is_error: true, note: None };
+                                let answer = Answer::Result { forget: false, id: call.id, text: reason, is_error: true, note: None };
                                 self.shut(answer, ends, &mut length, &mut course);
                             }
                         }
@@ -1458,8 +1489,10 @@ impl<'a> Conversing<'a, '_> {
                             return settled(course, outcome, retries.heard);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
-                            self.retry(true);
-                            pending += 1;
+                            match self.retry_or_relaunch(&host.tools, true).await {
+                                Ok(n) => pending = n,
+                                Err(failure) => return Ended::Failed(failure),
+                            }
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
                         } else if course != Course::Running || pending == 0 {
@@ -1640,11 +1673,19 @@ impl<'a> Conversing<'a, '_> {
     fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Result {
+                forget,
                 id,
                 text,
                 is_error,
                 note,
-            } => self.handle.tool_result(id, text, is_error, note),
+            } => {
+                // A repository error can follow a committed withdrawal. Hold before the
+                // result unblocks the next request, then reopen from the saved tool result.
+                if forget {
+                    self.handle.hold();
+                }
+                self.handle.tool_result(id, text, is_error, note);
+            }
             Answer::Verdict {
                 id,
                 call,
@@ -1703,6 +1744,26 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    /// Rechecks briefing freshness before a retry; if stale, ends the running engine and relaunches with the
+    /// newly rendered prompt instead of retrying on the stale engine (lina#95).
+    async fn retry_or_relaunch(
+        &mut self,
+        tools: &Tools,
+        without_images: bool,
+    ) -> Result<u32, Failure> {
+        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await? {
+            self.handle.ender().end(End::Reopened);
+            while let Some(report) = self.reports.recv().await {
+                if let Report::End(end @ (End::Size | End::Store)) = report {
+                    return Err(ended_early(&end));
+                }
+            }
+            return self.resume(tools, without_images).await;
+        }
+        self.retry(without_images);
+        Ok(1)
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
         let mut heard = if self.setup.kind == Kind::Goal {
             compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
@@ -1711,9 +1772,14 @@ impl<'a> Conversing<'a, '_> {
                 .await
                 .map_err(Failure::store)?
         };
-        record_prompt_reads(self.services, self.turn, &self.setup).await?;
-        (self.handle, self.reports) =
-            launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
+        (self.handle, self.reports) = launch(
+            self.services,
+            self.engine,
+            self.turn,
+            &mut self.setup,
+            tools,
+        )
+        .await?;
         self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {
