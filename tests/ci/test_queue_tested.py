@@ -18,7 +18,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _ALL_LANES = {
     "core": "true", "macos": "true", "helper": "true", "ci_scripts": "true",
-    "app": "true", "contract": "true", "engine": "true", "library": "true", "browser": "true", "dev_red_fix": "false",
+    "app": "true", "contract": "true", "engine": "true", "library": "true", "browser": "true", "talk": "true", "dev_red_fix": "false",
 }
 _ENGINE_NATIVE_JOBS = {"engine-native-linux-x64", "engine-native-linux-arm64", "engine-native-darwin-arm64"}
 _ENGINE_TEST_JOBS = {

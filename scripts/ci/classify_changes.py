@@ -11,6 +11,8 @@ _APP, _ENGINE, _BROWSER = "app/", "engine/", "tests/browser/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
+# The talk routes of the core and what the real-core browser test starts them with (app/tests/core-talk.spec.ts).
+_TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "crates/lina-mock-magpie/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
@@ -38,6 +40,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     files = [f.strip() for f in files if f.strip()]
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
+    app = every or any(f.startswith((_APP, *_WIDE_PATHS)) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files)
     return {
         "helper": wide or any(f.startswith("helper/") for f in files),
         "macos": wide,
@@ -46,7 +49,8 @@ def classify(files: list[str]) -> dict[str, bool]:
             not f.startswith((_APP, _ENGINE, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
             for f in files
         ),
-        "app": every or any(f.startswith((_APP, *_WIDE_PATHS)) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files),
+        "app": app,
+        "talk": app or any(f.startswith(_TALK_PATHS) for f in files),
         "contract": every or any(
             not f.startswith((_APP, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
             for f in files
