@@ -25,7 +25,7 @@ import { CardResults } from "./results";
 import { RunActions } from "./run-actions";
 
 export const Header = ({ title, above, line, children }: { title: ComponentChildren; above?: ComponentChildren; line?: ComponentChildren; children?: ComponentChildren }) =>
-  <header class="detail-head"><FrameClose />{above}<h1 class="detail-title">{title}</h1>{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
+  <header class="detail-head"><FrameClose />{above}{title ? <h1 class="detail-title">{title}</h1> : null}{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
 
 function closeFrame() {
   const hash = window.location.hash || "#/", stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [hash];

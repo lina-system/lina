@@ -68,7 +68,7 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
     case "activity": return <Activity agent={agent} />;
     case "item": return <ItemScreen id={top.id} />;
     case "report": return <ReportView id={top.id} version={top.version} head={false} />;
-    case "result": return <ResultScreen run={top.run} path={top.path} />;
+    case "result": return <ResultScreen run={top.run} path={top.path} head={false} />;
   }
 }
 

@@ -457,6 +457,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     if (!pdf.ok || pdf.kind !== "bytes") throw new Error("missing PDF bytes");
     await waitFor(() => expect(v2.getByTestId("screen-file").textContent).toContain(`${pdf.blob.size} B`));
     expect(v2.getByTestId("side-title").textContent).toBe("이사 체크리스트.pdf");
+    expect(within(v2.getByTestId("screen-file")).queryByText("이사 체크리스트.pdf")).toBeNull();
   });
 
   test("todo detail omits reply field, links keeper chat unless beside it, and shows due day without 결정 필요", async () => {

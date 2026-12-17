@@ -126,9 +126,9 @@ function galleryRun(store: Store, run: string): Run | undefined {
 }
 
 /** A run's image steps to the run's other images by the buttons or a sideways swipe; any other file opens alone. */
-export function ResultScreen({ run, path }: { run: string; path: string }) {
+export function ResultScreen({ run, path, head }: { run: string; path: string; head?: boolean }) {
   const { store } = useApp(), open = useOpen(), start = useRef<Touch | null>(null);
-  const file = <DeskFileScreen key={href({ name: "result", run, path })} run={run} path={path} read={(source) => source.runFile(run, path)} />;
+  const file = <DeskFileScreen key={href({ name: "result", run, path })} run={run} path={path} head={head} read={(source) => source.runFile(run, path)} />;
   if (previewOf(path) !== "image") return file;
   const images = galleryRun(store, run)?.artifacts.filter((name) => previewOf(name) === "image") ?? [], index = images.indexOf(path);
   if (index < 0 || images.length < 2) return file;

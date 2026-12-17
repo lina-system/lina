@@ -53,5 +53,4 @@
 .desk-csv table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .desk-csv td { padding: 8px var(--gap); border: var(--line) solid var(--separator); white-space: pre; }
 .desk-csv tr:first-child { font-weight: 600; background: var(--bg-2); }
-.stack .detail.desk-file { padding: var(--inset); }
-.stack .desk-cards .canon-ref, .stack .desk-preview .desk-text { background: var(--bg); }
+:is(.stack, .side-panel) .detail.desk-file { padding: var(--inset); }

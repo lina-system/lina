@@ -113,7 +113,8 @@ button:disabled { cursor: default; }
 .no-match > .empty { padding-inline: 8px; padding-bottom: 8px; }
 .quick-add-form { margin: 0; padding: 6px var(--inset) 10px; }
 .quick-add-form > .note.is-inline:first-child { flex: 1 1 260px; }
-.quick-add-form > .note.quick-add-due { flex: none; width: 150px; }
+.quick-add-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.quick-add-end > .quick-add-due { flex: none; width: 150px; }
 .quick-add-form > .write-error { flex-basis: 100%; margin: 0; }
 .detail { max-width: 720px; padding: 20px var(--inset) 0; }
 .detail-head { display: grid; gap: 6px; margin-bottom: 18px; }
@@ -137,7 +138,7 @@ button:disabled { cursor: default; }
 .box .rows { margin: 0 calc(-1 * var(--inset)); }
 .nav-row .count-pair .count:not(.is-stopped-count), .box-text { font-size: var(--text-body); }
 .box-list { margin: 0; padding-left: 1.3em; list-style: disc; }
-.decision-row > .mark { margin-right: 6px; vertical-align: -4px; }
+.decision-row > .mark { margin-right: 6px; vertical-align: middle; }
 .fold summary { cursor: pointer; list-style: none; }
 .fold summary::-webkit-details-marker, .report-fold > summary::-webkit-details-marker { display: none; }
 .fold summary::before, .fold-toggle::before { content: "\203A"; display: inline-block; width: 12px; transition: transform var(--motion); }
@@ -489,6 +490,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .more-row .sub, .settings-value.is-grey, .detail-head .item-due { color: var(--label-2); }
 .report-body.md > * + * { margin-top: 0.9em; }
 .stack .detail { padding-top: 8px; }
+:is(.side-sheet, .detail-sheet) .detail { max-width: none; }
 .report-body :is(h2, h3, h4) { margin: 1.6em 0 0; line-height: 1.3; font-weight: 700; word-break: keep-all; }
 .report-body h2 { font-size: 1.35em; }
 .report-body h3 { font-size: 1.15em; }

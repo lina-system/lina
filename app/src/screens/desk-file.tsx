@@ -16,7 +16,7 @@ import { GoalSourceLinks } from "./goal-sources";
 import { useFileLookup } from "./use-file-lookup";
 import "./desk.css";
 
-type FileProps = { path: string; read: (source: Source) => Promise<DeskFile> } & (
+type FileProps = { path: string; read: (source: Source) => Promise<DeskFile>; head?: boolean } & (
   | { repo: string; run?: never }
   | { repo?: never; run?: string }
 );
@@ -27,7 +27,7 @@ export function DeskFileScreen(props: FileProps) {
   return <FileView key={JSON.stringify([props.repo, props.run, props.path, revision])} {...props} reload={reload} notice={notice} />;
 }
 
-function FileView({ repo, run, path, read, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
+function FileView({ repo, run, path, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
   const lookup = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
@@ -44,7 +44,7 @@ function FileView({ repo, run, path, read, reload, notice }: FileProps & { reloa
   const content = file?.ok && (file.kind === "bytes" ? file.blob : file.url);
   return (
     <article class="detail desk-file" data-testid="screen-file">
-      <Header title={name}
+      <Header title={head ? name : null}
         above={repo ? <p class="file-path" data-testid="file-path">{[repo, ...path.slice(0, Math.max(cut, 0)).split("/").filter(Boolean)].join(" › ")}</p> : null}
         line={file?.ok ? <>{[sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP)}{state ? <>{SEP}<span class="file-state" data-state={state} data-testid="file-state">{FILE_VERSION_WORD[state]}</span></> : null}</> : null} />
       {notice && <p role="alert">{notice}</p>}

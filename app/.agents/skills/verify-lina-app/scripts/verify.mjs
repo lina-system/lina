@@ -2384,7 +2384,7 @@ const drivers = {
       await page.waitForFunction(() => /^#\/talk\/ag-1\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
       const opened = await page.evaluate(() => location.hash);
       const file = page.getByTestId("side-panel").getByTestId("screen-file");
-      await file.getByText("이사 체크리스트.pdf").first().waitFor();
+      await page.getByTestId("side-panel").getByTestId("side-title").filter({ hasText: "이사 체크리스트.pdf" }).waitFor();
       await file.locator("canvas").waitFor();
       await page.screenshot({ path: path.join(evidenceRoot, "item-card", `pdf-${page.viewportSize().width}.png`) });
       await page.goBack();
