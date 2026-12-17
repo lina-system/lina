@@ -620,16 +620,21 @@ async fn offline_check_cannot_trace_parent_or_peer() {
         .spawn()
         .unwrap();
     let probe = r#"
-import ctypes, os, sys
+import os, sys
+sys.stderr = open('diagnostic', 'w')
+import ctypes
 lib = ctypes.CDLL(None, use_errno=True)
 assert os.getppid() == int(sys.argv[1])
 with open('results', 'w') as out:
     for pid in (os.getppid(), int(sys.argv[2]), 0):
-        assert lib.ptrace(16, pid, None, None) == -1
-        print(ctypes.get_errno(), file=out)
+        ctypes.set_errno(0)
+        result = lib.ptrace(16, pid, None, None)
+        print(result, ctypes.get_errno(), file=out, flush=True)
+        assert result == -1
     for operation in (lib.process_vm_readv, lib.process_vm_writev):
-        assert operation(0, None, 0, None, 0, 0) == -1
-        print(ctypes.get_errno(), file=out)
+        ctypes.set_errno(0)
+        result = operation(0, None, 0, None, 0, 0)
+        print(result, ctypes.get_errno(), file=out, flush=True)
 "#;
     let spec = json!({"command": {
         "argv": ["python3", "-c", probe, std::process::id().to_string(), peer.id().unwrap().to_string()],
@@ -640,6 +645,12 @@ with open('results', 'w') as out:
     let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
     assert!(peer.try_wait().unwrap().is_none());
     peer.kill().await.unwrap();
+    let results = fs::read_to_string(work.path().join("results"));
+    println!("parent, peer, PID 0, VM read, VM write (return, errno): {results:?}");
+    println!(
+        "probe: {:?}",
+        fs::read_to_string(work.path().join("diagnostic"))
+    );
     assert_eq!(
         failure.as_deref(),
         Some("sockets denied: unshare failed (errno 1)")
@@ -651,9 +662,7 @@ with open('results', 'w') as out:
             stdout_matches: true,
         }
     );
-    let results = fs::read_to_string(work.path().join("results")).unwrap();
-    println!("parent, peer, PID 0, VM read, VM write errno: {results:?}");
-    assert_eq!(results, "1\n1\n1\n1\n1\n");
+    assert_eq!(results.unwrap(), "-1 1\n".repeat(5));
 }
 
 #[tokio::test]
