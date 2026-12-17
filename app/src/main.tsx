@@ -4,12 +4,14 @@ import { bootstrapLabel } from "./data/http-source";
 import { chooseSource } from "./data/select";
 import { bindKeyboardInset } from "./keyboard-inset";
 import { registerServiceWorker } from "./pwa";
+import { bindTheme } from "./theme";
 import "./design/tokens.css";
 import "./app.css";
 import "./chat.css";
 import "./ui/canon/canon.css";
 import "./views/view.css";
 
+bindTheme();
 bindKeyboardInset();
 registerServiceWorker();
 

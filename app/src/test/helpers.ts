@@ -29,6 +29,12 @@ export async function openApp<S extends Source = SyntheticSource>(hash = "#/", o
   return Object.assign(view, { store, source });
 }
 
+/** The profile menu, opened from the owner's button: the notices, do-not-disturb and the scheme are in it. */
+export function openProfile(view: { getByTestId(id: string): HTMLElement }): HTMLElement {
+  fireEvent.click(view.getByTestId("person"));
+  return view.getByTestId("profile-menu");
+}
+
 export async function openFakeApp(hash = "#/talk/ag-1", source: Source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), wide = true) {
   setWide(wide);
   window.history.replaceState(null, "", `/app/${hash}`);

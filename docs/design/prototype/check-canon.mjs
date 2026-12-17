@@ -82,10 +82,16 @@ for (const phone of [false, true]) {
       )
     for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
       assert(
-        run(`Object.hasOwn(actions,'${action}')`) || ['share', 'dismiss', 'mention', 'note'].includes(action),
+        run(`Object.hasOwn(actions,'${action}')`) ||
+          ['share', 'dismiss', 'mention', 'note', 'profile'].includes(action),
         action,
       )
     return s
+  }
+  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  const onlyInProfile = (html, where) => {
+    assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
+    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -104,8 +110,8 @@ for (const phone of [false, true]) {
         ...Array(6).fill('talk'),
         'settings',
         'nodes',
-        'account',
       ])
+      onlyInProfile(html, path)
       assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
     } else {
       const rail = run('goalSidebar.mini()')
@@ -114,8 +120,10 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        [...top, 'settings', 'nodes', 'account'],
+        [...top, 'settings', 'nodes'],
       )
+      onlyInProfile(rail, 'rail')
+      assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
       assert.deepEqual(
         [...tree.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
         [0, 1, 2, 3, 4, 5],
@@ -127,6 +135,11 @@ for (const phone of [false, true]) {
     assert(!html.includes('data-do="layout:'))
   }
   run('m4=false')
+  const profile = run('profileRows()')
+  check('profile', profile)
+  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
+  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
+  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
   if (phone) {
     for (const path of ['goals', 'related/1']) check(path, run(`current=parse('${path}');screen(current)`))
   }
@@ -188,12 +201,17 @@ for (const phone of [false, true]) {
     `${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`,
   )
 }
+// The two dashes are a rule for words. A capture's compressed bytes read as one by chance, so captures are read for
+// everything else, and only names and text files for the dashes.
+const dash = /[\u2013\u2014]/
+const capture = /\.(?:png|jpe?g|pdf)$/
 const blocked =
-  /[\u2013\u2014]|\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
+  /\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
 for (const file of readdirSync(new URL('.', import.meta.url), { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue
   const path = file.parentPath + '/' + file.name
   const text = readFileSync(path, 'utf8')
-  assert(!blocked.test(file.name) && !blocked.test(text), 'Private or prohibited text in ' + file.name)
+  const dashed = dash.test(file.name) || (!capture.test(file.name) && dash.test(text))
+  assert(!blocked.test(file.name) && !blocked.test(text) && !dashed, 'Private or prohibited text in ' + file.name)
 }
 console.log(checked + ' renders checked. Shared tokens match. No prohibited text found.')

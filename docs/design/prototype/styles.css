@@ -195,9 +195,126 @@ aside {
 .brand svg {
   color: var(--accent);
 }
-.brand .quiet { margin-left: auto; border-radius: var(--r-ctl); box-shadow: none; }
-.brand .quiet.active { background: var(--soft); }
-.brand .quiet.active svg { fill: var(--accent); }
+/* The profile menu, opened from the owner's button: do-not-disturb and the scheme are set here and nowhere else. */
+#profile-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 7px;
+  width: min(308px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-menu);
+  background: var(--raised);
+  color: var(--label);
+  box-shadow: var(--shadow-float);
+}
+#profile-menu::backdrop {
+  background: transparent;
+}
+#profile-menu :is(button, .pm-mode) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--r-block);
+  box-shadow: none;
+  background: none;
+  color: var(--label);
+  font-size: 14px;
+  font-weight: 540;
+  white-space: nowrap;
+}
+#profile-menu > button {
+  width: 100%;
+}
+#profile-menu button:hover {
+  background: var(--hover);
+}
+#profile-menu .pm-top {
+  display: flex;
+  align-items: center;
+  margin-bottom: 5px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--separator);
+}
+#profile-menu .pm-top button:first-child {
+  flex: 1;
+  min-height: 58px;
+}
+#profile-menu .pm-top .face {
+  width: 33px;
+  height: 33px;
+}
+#profile-menu strong {
+  font-size: 15px;
+  font-weight: 660;
+}
+#profile-menu .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--label-2);
+}
+#profile-menu :is(.pm-top button:first-child, button[data-do^='go'], [role='switch']) > :last-child {
+  margin-left: auto;
+}
+#profile-menu .pm-mode {
+  padding: 3px 10px 3px 12px;
+}
+#profile-menu .pm-mode > div {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: var(--r-block);
+  background: var(--bg-2);
+  box-shadow: 0 0 0 1px var(--separator);
+}
+#profile-menu .pm-mode button {
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: var(--r-ctl);
+  color: var(--label-2);
+  font-size: 13px;
+}
+#profile-menu .pm-mode button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: var(--shadow-raise);
+}
+[data-do='profile'] {
+  position: relative;
+}
+.quiet-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+[data-do='profile'] .quiet-mark .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+@media (max-width: 900px) {
+  #profile-menu::backdrop {
+    background: var(--scrim);
+  }
+  #profile-menu .pm-mode button {
+    min-height: 44px;
+  }
+}
 .settings h2 { margin-top: var(--inset); }
 .settings .row small { margin-left: auto; }
 .settings .hours { flex-wrap: wrap; align-items: end; padding-inline: 0; }
