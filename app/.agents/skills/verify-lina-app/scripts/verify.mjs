@@ -506,6 +506,7 @@ export async function deskContext(page) {
     const work = context.locator(`a[href="${target}"]`);
     const run = await context.locator('a[href^="#/runs/"]').getAttribute("href");
     await work.click();
+    if (target.startsWith("#/goals/")) await page.getByRole("tab", { name: "결과물", exact: true }).click();
     const result = page.getByTestId("item-results").getByRole("link").nth(1);
     check(await text(result) === "contract.pdf", "the second result is not the contract");
     await result.click();
@@ -578,24 +579,34 @@ const drivers = {
       await title.focus();
       await page.keyboard.press("Enter");
       const goal = page.getByTestId("screen-goal");
+      const tab = (name) => goal.getByRole("tab", { name, exact: true });
       const read = async () => {
-        await goal.getByTestId("finish-not_proven").waitFor();
-        return goal.locator("section.box:not([data-testid=item-results])").evaluateAll((all) => Object.fromEntries(all.map((box) => [box.dataset.testid, box.innerText.split("\n").map((text) => text.trim()).filter(Boolean)])));
+        const boxes = {};
+        for (const name of ["진행", "근거", "질문·승인"]) {
+          await tab(name).click();
+          const shown = goal.getByRole("tabpanel");
+          check(await shown.count() === 1, `${await shown.count()} tabs show at once`);
+          boxes[name] = await shown.locator("section.box").evaluateAll((all) => Object.fromEntries(all.map((box) => [box.dataset.testid, box.innerText.split("\n").map((text) => text.trim()).filter(Boolean)])));
+        }
+        return boxes;
       };
-      const told = await read(), order = Object.keys(told);
-      check(JSON.stringify(order) === JSON.stringify(["item-why", "item-expected", "finish-result", "finish-proven", "finish-not_proven", "item-decided", "item-history"]), "the report's boxes are " + JSON.stringify(order));
+      const boxes = await read(), order = Object.fromEntries(Object.entries(boxes).map(([name, each]) => [name, Object.keys(each)])), told = Object.assign({}, ...Object.values(boxes));
+      check(JSON.stringify(order) === JSON.stringify({ "진행": ["item-why", "item-expected", "finish-result", "item-history"], "근거": ["finish-proven", "finish-not_proven"], "질문·승인": ["item-decided"] }), "the report's boxes are " + JSON.stringify(order));
       const wanted = {
         "item-expected": ["기대 결과", "이사 전날까지 할 일 14개가 날짜순으로 한 장에 있음"], "finish-result": ["실제 결과", line],
         "finish-proven": ["자동 검증", "업체 연락처 모으기", "업체 세 곳의 전화번호가 표에 있음", "공유 폴더 열어 보기", "공유 폴더에서 체크리스트가 열림"],
-        "finish-not_proven": ["에이전트 판단", "체크리스트 쓰기", "할 일이 날짜순으로 한 장에 있음"],
+        "finish-not_proven": ["에이전트 판단", "체크리스트 쓰기", "할 일이 날짜순으로 한 장에 있음", "이사 체크리스트.pdf", "짐 배치도.png", "이사 경로.png", "이사 메모.md", "이삿짐 사진.png", "견적 비교.md"],
       };
       for (const [id, lines] of Object.entries(wanted)) check(JSON.stringify(told[id]) === JSON.stringify(lines), `${id} reads ${JSON.stringify(told[id])}`);
+      await tab("근거").click();
       const task = goal.getByTestId("finish-proven").getByRole("link").first();
       await task.focus();
       await page.keyboard.press("Enter");
       await page.getByTestId("screen-item").locator(".detail-title").filter({ hasText: "업체 연락처 모으기" }).waitFor();
       await page.getByTestId("side-back").click();
-      check(JSON.stringify(await read()) === JSON.stringify(told), "the report reads otherwise after its task");
+      check(await tab("근거").getAttribute("aria-selected") === "true", "going back from the task left the tab it was opened from");
+      check(JSON.stringify(await read()) === JSON.stringify(boxes), "the report reads otherwise after its task");
+      await tab("진행").click();
       await goal.getByTestId("finish-result").scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(evidenceRoot, "item-detail", `goal-finish-${page.viewportSize().width}.png`) });
       await page.keyboard.press("Escape");
@@ -644,6 +655,23 @@ const drivers = {
       check(read["k-108"] === "검증 중", "the checking task reads " + read["k-108"]);
       check(read.G3 === "결정 필요", "the goal waiting on the person reads " + read.G3);
       return JSON.stringify(read);
+    });
+    await step("a goal's tabs: 진행 first, the arrow keys move along them, 워커 reads each step's latest run, and an empty tab reads 없음", async () => {
+      await openApp(page, "#/items/G9", "&cards=demo");
+      const goal = page.getByTestId("screen-goal"), tabs = goal.getByRole("tab"), selected = goal.getByRole("tab", { selected: true });
+      await tabs.first().waitFor();
+      check((await tabs.allInnerTexts()).join() === "진행,근거,워커,질문·승인,결과물" && (await selected.innerText()) === "진행", "the tabs read " + (await tabs.allInnerTexts()).join() + ", open on " + (await selected.innerText()));
+      await selected.focus();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight");
+      check((await selected.innerText()) === "워커" && (await page.evaluate(() => document.activeElement.textContent)) === "워커", "two steps right opened " + (await selected.innerText()));
+      const workers = await goal.getByRole("tabpanel").getByRole("link").evaluateAll((rows) => rows.map((row) => [row.querySelector("strong").innerText, row.querySelector("small").innerText.split(" · ")[0], row.lastElementChild.innerText].join(" | ")));
+      check(JSON.stringify(workers) === JSON.stringify(["체크리스트 쓰기 | Pesk | 검증 통과", "업체 연락처 모으기 | Pesk | 검증 통과", "공유 폴더 열어 보기 | Pesk | 검증 통과"]), "the workers read " + JSON.stringify(workers));
+      await openApp(page, "#/items/G1");
+      await goal.getByRole("tab", { name: "결과물", exact: true }).click();
+      const none = (await goal.getByRole("tabpanel").innerText()).trim();
+      check(none === "없음", "a goal with no result reads " + none);
+      return workers.join("; ");
     });
     await step("a goal keeps each task's state and shows current work when folded", async () => {
       await openApp(page, "#/items/G2");
@@ -888,6 +916,7 @@ const drivers = {
           for (const [run, status] of Object.entries(headings)) {
             const before = reads.length;
             await own.goto(`/app/#/${parent}items/${id}`);
+            if (id === "G3") await own.getByRole("tab", { name: "결과물", exact: true }).click();
             const list = own.getByTestId("item-results"), group = list.getByRole("group", { name: `${title} · ${status}`, exact: true });
             const link = group.getByRole("link", { name: "archive/notes.md" });
             await link.waitFor();
@@ -1586,8 +1615,8 @@ const drivers = {
       await page.setViewportSize({ width: 390, height: 844 });
       return "scroll kept at " + after;
     });
-    await step("the goal list's header ends with the menu icon, which pushes the root menu; back returns to the list", async () => {
-      await openApp(page, "#/threads");
+    for (const [name, hash, shown] of [["목표", "#/threads", "goal-list"], ["릴리스 노트 정리", "#/threads/ag-1/G1", "goal-thread"]]) await step(`the header of ${hash} ends with the menu icon, which pushes the root menu; back returns to it`, async () => {
+      await openApp(page, hash);
       const menu = page.locator(".navbar").getByRole("link", { name: "메뉴" });
       const [bar, icon] = [await page.locator(".navbar").boundingBox(), await menu.boundingBox()];
       check(icon.width >= 44 && icon.height >= 44, "the menu icon is " + icon.width + " by " + icon.height);
@@ -1597,9 +1626,9 @@ const drivers = {
       await page.waitForFunction(() => location.hash === "#/talk");
       await page.getByTestId("sidebar").waitFor();
       await page.goBack();
-      await page.waitForFunction(() => location.hash === "#/threads");
-      await page.getByTestId("goal-list").waitFor();
-      return "목표 → 메뉴 (#/talk) → back → 목표";
+      await page.waitForFunction((hash) => location.hash === hash, hash);
+      await page.getByTestId(shown).waitFor();
+      return `${name} → 메뉴 (#/talk) → back → ${name}`;
     });
     await step("under reduced motion the screens swap at once", async () => {
       await page.emulateMedia({ reducedMotion: "reduce" });
@@ -2193,32 +2222,30 @@ const drivers = {
       await card(id).getByRole("group").waitFor({ state: "detached", timeout: 10_000 });
       return card(id).evaluate((element) => ({ folded: element.classList.contains("is-folded"), text: element.innerText.replace(/\s+/g, " ").trim(), size: getComputedStyle(element.querySelector(".item-card-title")).fontSize, check: element.querySelector(".item-card-mark").classList.contains("is-done") }));
     };
-    await step("open the first agent's window on the cards: the row's frame, title and status line", async () => {
+    await step("open the first agent's window on the cards: a to-do is a flat row across the column, its title and one small line", async () => {
       await open();
       const look = await card("c-todo").evaluate((element) => {
         const style = (node) => getComputedStyle(node);
         const rowNode = element.querySelector(".item-card-row");
         const title = element.querySelector(".item-card-title");
         const status = element.querySelector(".item-card-status");
-        const face = status.firstElementChild.getBoundingClientRect();
         const column = element.closest("[data-testid=agent-talk] .talk").getBoundingClientRect().width;
         return {
-          width: Math.round(element.getBoundingClientRect().width), column: Math.round(column), border: `${style(element).borderTopWidth} ${style(element).borderTopStyle}`, radius: style(element).borderTopLeftRadius,
-          padding: `${style(rowNode).paddingTop} ${style(rowNode).paddingLeft}`, gap: Math.round(title.getBoundingClientRect().left - element.querySelector(".item-card-mark").getBoundingClientRect().right),
-          title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, face: `${Math.round(face.width)}x${Math.round(face.height)}`, faceFirst: status.firstElementChild.classList.contains("mark"),
+          width: Math.round(element.getBoundingClientRect().width), column: Math.round(column), sides: `${style(element).borderLeftWidth} ${style(element).borderRightWidth}`, radius: style(element).borderTopLeftRadius,
+          padding: `${style(rowNode).paddingTop} ${style(rowNode).paddingLeft}`, tall: Math.round(rowNode.getBoundingClientRect().height), gap: Math.round(title.getBoundingClientRect().left - element.querySelector(".item-card-mark").getBoundingClientRect().right),
+          title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, under: status.getBoundingClientRect().top >= title.getBoundingClientRect().bottom - 1, faces: status.querySelectorAll(".mark").length,
         };
       });
-      check(look.width === Math.min(460, look.column) && look.border === "1px solid" && look.radius === "16px", `the card is ${look.width} px in a ${look.column} px column, ${look.border}, ${look.radius}`);
-      check(look.padding === "13px 14px" && look.gap === 12 && look.title === "17px 600" && look.status === "14px" && look.face === "18x18" && look.faceFirst, "the row reads " + JSON.stringify(look));
+      check(look.width === look.column && look.sides === "0px 0px" && look.radius === "0px", `the row is ${look.width} px in a ${look.column} px column, side borders ${look.sides}, ${look.radius}`);
+      check(look.padding === "6px 4px" && look.tall >= 48 && look.gap === 12 && look.title === "14px 600" && look.status === "12px" && look.under && look.faces === 0, "the row reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
-    await step("read the marks: checkbox, question's circle, rings, done check; no chevron, count or time on a face", async () => {
+    await step("read the marks: checkbox, rings, done check, none on a question; no chevron, count or time on a face", async () => {
       const marks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const box = (node) => node.getBoundingClientRect();
         const style = (node) => getComputedStyle(node);
         const checkbox = of("c-todo").querySelector(".item-card-mark");
-        const question = of("c-ask-1").querySelector(".item-card-mark");
         const ring = (id) => {
           const svg = of(id).querySelector(".item-card-ring");
           const fill = svg.querySelector(".item-card-ring-fill"), track = svg.querySelector(".item-card-ring-track");
@@ -2227,23 +2254,23 @@ const drivers = {
         const faces = [...document.querySelectorAll("[data-testid=agent-talk] .talk-card")].map((node) => node.innerText.replace(/\s+/g, " ").trim());
         return {
           checkbox: { tag: checkbox.tagName, size: `${Math.round(box(checkbox).width)}x${Math.round(box(checkbox).height)}`, border: `${style(checkbox).borderTopWidth} ${style(checkbox).borderTopStyle}`, radius: style(checkbox).borderTopLeftRadius },
-          question: { tag: question.tagName, size: `${Math.round(box(question).width)}x${Math.round(box(question).height)}`, border: `${style(question).borderTopWidth} ${style(question).borderTopStyle}`, focusable: question.tabIndex >= 0 },
-          agentColour: style(document.querySelector("[data-testid=agent-talk] .item-card-status .mark")).backgroundColor,
+          questionMarks: document.querySelectorAll("[data-testid=agent-talk] .item-card.is-question .item-card-mark").length,
+          agentColour: style(document.querySelector(".talk-head .mark")).backgroundColor,
           G6: ring("G6"), G7: ring("G7"), G8: ring("G8"),
           G8status: of("G8").querySelector(".item-card-status > .one-line").innerText.trim(),
-          G9: { check: of("G9").querySelector(".item-card-mark").classList.contains("is-done"), size: Math.round(box(of("G9").querySelector(".item-card-mark")).width), struck: style(of("G9").querySelector(".item-card-title")).textDecorationLine, file: of("G9").querySelector(".item-card-file")?.innerText.trim(), divider: `${style(of("G9").querySelector(".item-card-file")).borderTopWidth} ${style(of("G9").querySelector(".item-card-file")).borderTopStyle}` },
+          G9: { check: of("G9").querySelector(".item-card-mark").classList.contains("is-done"), size: Math.round(box(of("G9").querySelector(".item-card-mark")).width), struck: style(of("G9").querySelector(".item-card-title")).textDecorationLine, file: of("G9").querySelector(".item-card-file")?.innerText.trim(), fileEdge: `${style(of("G9").querySelector(".item-card-file")).borderLeftWidth} ${style(of("G9").querySelector(".item-card-file")).borderLeftStyle} ${style(of("G9").querySelector(".item-card-file")).borderTopLeftRadius}`, fileTall: Math.round(box(of("G9").querySelector(".item-card-file")).height) },
           goalFaces: ["G6", "G7", "G8", "G9"].map((id) => of(id).innerText.replace(of(id).querySelector(".item-card-spend")?.innerText ?? "", "").replace(/\s+/g, " ").trim()),
           chevrons: document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron").length,
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
       });
-      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "26x26" && marks.checkbox.border === "2px solid" && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
-      check(marks.question.tag !== "BUTTON" && marks.question.size === "26x26" && marks.question.border === "2px dashed" && !marks.question.focusable, "the question's mark is " + JSON.stringify(marks.question));
-      check(marks.G6.size === "28x28" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
+      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "19x19" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
+      check(marks.questionMarks === 0, `${marks.questionMarks} questions carry a mark`);
+      check(marks.G6.size === "20x20" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
       check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
-      check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "4px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
+      check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "2.6px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
-      check(marks.G9.check && marks.G9.size === 26 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.divider === "1px solid", "the done goal is " + JSON.stringify(marks.G9));
+      check(marks.G9.check && marks.G9.size === 19 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.fileEdge === "1px solid 16px" && marks.G9.fileTall === 44, "the done goal is " + JSON.stringify(marks.G9));
       const spend = card("G7").getByTestId("item-card-spend");
       check((await spend.textContent()) === "예산 50 · 사용 12 · 남음 38 · 앨범", "missing goal budget or result");
       const result = spend.getByRole("link", { name: "앨범" });
@@ -2253,34 +2280,40 @@ const drivers = {
       check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: round chips in a row, the recommended one first, filled and starred, pictures two in a row, the rest control", async () => {
+    await step("read the questions: the kind line, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
         const tiles = (id) => [...of(id).querySelectorAll(".item-card-tile")];
-        const filled = (node) => style(node).backgroundColor !== style(of("c-ask-3").querySelector(".item-card-tile")).backgroundColor;
+        const chip = (node) => node.querySelector("img + .item-card-word") ?? node;
+        const filled = (node) => style(chip(node)).backgroundColor !== style(of("c-ask-3").querySelector(".item-card-tile")).backgroundColor;
         const text = tiles("c-ask-1").map((node) => node.getBoundingClientRect());
         const pictures = tiles("c-ask-2").map((node) => node.getBoundingClientRect());
         const images = [...of("c-ask-2").querySelectorAll(".item-card-tile img")].map((node) => node.getBoundingClientRect());
         const title = of("c-ask-1").querySelector(".item-card-title");
         return {
-          text: tiles("c-ask-1").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius,
+          text: tiles("c-ask-1").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), radius: style(tiles("c-ask-1")[0]).borderTopLeftRadius, tall: [...tiles("c-ask-1"), ...tiles("c-ask-2")].map((node) => Math.round(chip(node).getBoundingClientRect().height)),
           chipGap: Math.round(text[1].left - text[0].right), inRow: Math.round(text[0].top) === Math.round(text[1].top),
           starred: tiles("c-ask-1").map((node) => node.querySelector(".item-card-star") !== null && style(node.querySelector(".item-card-star")).display !== "none"),
           pictures: tiles("c-ask-2").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")), pictureRow: Math.round(pictures[0].top) === Math.round(pictures[1].top), pictureGap: Math.round(pictures[1].left - pictures[0].right),
           pictureAbove: images.every((image, index) => image.bottom <= tiles("c-ask-2")[index].querySelector("span").getBoundingClientRect().top + 1), ratios: images.map((image) => Number((image.width / image.height).toFixed(2))),
           plain: tiles("c-ask-3").map((node) => node.innerText.trim() + (filled(node) ? "*" : "")),
           rest: ["c-ask-1", "c-ask-2", "c-ask-3"].filter((id) => [...of(id).querySelectorAll("button")].some((node) => node.innerText.trim() === "나머지는 추천대로")),
-          status: ["c-todo", "c-ask-1", "c-ask-3"].map((id) => of(id).querySelector(".item-card-status > .one-line").innerText.trim()),
+          status: of("c-todo").querySelector(".item-card-status > .one-line").innerText.trim(),
+          above: ["c-ask-1", "c-ask-3"].map((id) => of(id).querySelector(".item-card-above").innerText.trim()),
+          aboveTitle: ["c-ask-1", "c-ask-3"].every((id) => of(id).querySelector(".item-card-above").getBoundingClientRect().bottom <= of(id).querySelector(".item-card-title").getBoundingClientRect().top),
+          frame: `${style(of("c-ask-1")).borderLeftWidth} ${style(of("c-ask-1")).borderLeftStyle} ${style(of("c-ask-1")).borderTopLeftRadius}`,
           titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };
       });
       check(JSON.stringify(asks.text) === JSON.stringify(["가족만*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "999px" && asks.chipGap === 8 && asks.inRow && JSON.stringify(asks.starred) === JSON.stringify([true, false, false]), "the text chips read " + JSON.stringify(asks));
-      check(asks.pictures[0] === "바다*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 10 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
+      check(asks.pictures[0] === "바다*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
       check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));
-      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status[0]) && asks.status[1] === "가족 사진첩 정리" && asks.status[2] === asks.status[0].split(" · ")[1], "the status lines read " + JSON.stringify(asks.status));
+      check(asks.tall.every((tall) => tall === (page.viewportSize().width < 900 ? 44 : 36)), "the chips are " + JSON.stringify(asks.tall) + " px tall");
+      const name = asks.status.split(" · ")[1];
+      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "1px solid 20px", "the kind lines read " + JSON.stringify(asks));
       check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
       return JSON.stringify(asks);
     });
@@ -2317,7 +2350,7 @@ const drivers = {
       await card("c-ask-1").getByRole("button", { name: "친구까지", exact: true }).click();
       const look = await folded("c-ask-1");
       const record = await row("c-ask-1");
-      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === "15px" && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === "14px" && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
       check((await card("c-ask-2").getByRole("button", { name: "나머지는 추천대로" }).count()) === 0, "the rest control stays with one question left on the goal");
       return `answer ${record.todo.answer}; ${JSON.stringify(look)}`;
     });
@@ -2334,7 +2367,7 @@ const drivers = {
       await card("c-ask-2").getByRole("button", { name: "산", exact: true }).click();
       const look = await folded("c-ask-2");
       const record = await row("c-ask-2");
-      check(record.todo.answer.startsWith("![산](") && look.text.endsWith(" · 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer.startsWith("![산](") && look.text.endsWith("? 산") && look.folded, `the record answers ${record.todo.answer.slice(0, 12)}…; the card reads ${JSON.stringify(look)}`);
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
     await step("tap a goal's title: its detail opens in the agent's sidebar, and the browser's back closes it", async () => {
@@ -2346,7 +2379,7 @@ const drivers = {
       await card("G9").waitFor();
       return "#/talk/ag-1/items/G7";
     });
-    await step("tap the done goal's file strip: the file opens, not the goal's detail", async () => {
+    await step("tap the done goal's file card: the file opens, not the goal's detail", async () => {
       await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
       await page.waitForFunction(() => /^#\/talk\/ag-1\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
       const opened = await page.evaluate(() => location.hash);
@@ -2362,6 +2395,7 @@ const drivers = {
     const capture = (view) => page.screenshot({ path: path.join(evidenceRoot, "item-card", `${view}-${width}.png`) });
     await step("open the goal's work record and read the pull request row and the missing image", async () => {
       await card("G9").getByRole("button", { name: "이사 체크리스트", exact: true }).click();
+      await panel.getByRole("tab", { name: "결과물", exact: true }).click();
       const pull = results.getByTestId("result-pull");
       check((await pull.innerText()).replace(/\s+/g, " ").trim() === "PR lina/k-204", "the pull request row does not read PR and its branch");
       check(await pull.locator("a").count() === 0 && !(await results.innerText()).includes("/forge/pulls"), "the core's pull request path is shown or linked");
@@ -2411,10 +2445,10 @@ const drivers = {
       await panel.getByTestId("side-close").click();
       return "markdown table rendered, preview returned 410";
     });
-    await step("read and tap the report row: document mark, conclusion, the agent's action; it opens the report", async () => {
+    await step("read and tap the report card: document mark, conclusion, the agent's action; it opens the report", async () => {
       const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");
-      const look = await report.evaluate((element) => ({ tag: element.tagName, title: element.querySelector(".item-card-title").innerText.trim(), status: element.querySelector(".item-card-status").innerText.replace(/\s+/g, " ").trim(), mark: Math.round(element.querySelector(".item-card-mark").getBoundingClientRect().width), face: element.querySelector(".item-card-status").firstElementChild.classList.contains("mark") }));
-      check(look.tag === "A" && look.title === "차트, 흐름도, 확인 기록까지" && look.status.endsWith("읽어만 보시면 돼요.") && look.face && look.mark === 26, "the report row reads " + JSON.stringify(look));
+      const look = await report.evaluate((element) => ({ tag: element.tagName, title: element.querySelector(".report-card-title").innerText.trim(), status: element.querySelector(".report-card-line").innerText.replace(/\s+/g, " ").trim(), mark: element.firstElementChild.tagName, face: Math.round(element.querySelector(".report-card-line > .mark").getBoundingClientRect().width) }));
+      check(look.tag === "A" && look.title === "차트, 흐름도, 확인 기록까지" && look.status.endsWith("읽어만 보시면 돼요.") && look.face === 19 && look.mark === "svg", "the report card reads " + JSON.stringify(look));
       await report.click();
       await page.waitForFunction(() => location.hash === "#/talk/ag-1/reports/rep_5e1f0a7c2b90");
       return JSON.stringify(look);
@@ -2425,7 +2459,7 @@ const drivers = {
       const [one, two] = [await folded("c-ask-1"), await folded("c-ask-2")];
       const [first, second, third] = [await row("c-ask-1"), await row("c-ask-2"), await row("c-ask-3")];
       check(first.todo.answer === "가족만" && second.todo.answer.startsWith("![바다](") && third.state === "waiting" && (await card("c-ask-3").getByRole("group").count()) === 1, `answers ${first.todo.answer}, ${second.todo.answer.slice(0, 12)}…, c-ask-3 ${third.state}`);
-      check(one.folded && two.folded && two.text.endsWith(" · 바다"), `the cards read ${one.text} and ${two.text}`);
+      check(one.folded && two.folded && two.text.endsWith("? 바다"), `the cards read ${one.text} and ${two.text}`);
       const options = card("c-ask-3").getByRole("group").getByRole("button");
       check(await options.count() === 2 && await options.first().isEnabled() && await options.last().isEnabled(), "the question without a recommendation lost its options");
       check(await page.getByRole("button", { name: "나머지는 추천대로" }).count() === 0, "the bulk button remains after the answers");
@@ -2441,14 +2475,14 @@ const drivers = {
     const BROKEN = "rep_9c2e7f41d6a3";
     // The report opens in the agent's sidebar: beside the chat on a wide window, a sheet over it on a phone (lina-app#514).
     const viewer = () => page.getByTestId("side-panel");
-    const heading = () => viewer().getByRole("heading", { level: 1 });
+    const heading = () => viewer().getByTestId("side-title");
     await step("open the first agent's window: one card per report, its conclusion and the agent, no body and no time", async () => {
       await openApp(page, "#/talk/ag-1", "&reports=demo");
       const cards = page.getByTestId("agent-talk").getByTestId("report-card");
       await cards.nth(1).waitFor({ timeout: 10_000 });
-      // The same row as an item's card (lina-app#293): the summary as the title, the agent's face and name under it.
-      const lines = await cards.evaluateAll((nodes) => nodes.map((node) => [node.querySelector(".item-card-title").innerText.trim(), node.querySelector(".item-card-status > .one-line").innerText.trim()].join(" | ")));
-      check(lines.length === 2 && lines[0] === "차트, 흐름도, 확인 기록까지 | Pesk" && lines[1] === "백업 세 곳의 상태 | Pesk", "the cards read " + JSON.stringify(lines));
+      // The summary as the title (lina-app#293), under it the agent's face and name and the report's own title.
+      const lines = await cards.evaluateAll((nodes) => nodes.map((node) => [node.querySelector(".report-card-title").innerText.trim(), node.querySelector(".report-card-line > .one-line").innerText.trim()].join(" | ")));
+      check(lines.length === 2 && lines[0] === "차트, 흐름도, 확인 기록까지 | Pesk · 가상 릴리스 변경 정리 · 중간 보고" && lines[1] === "백업 세 곳의 상태 | Pesk · 가상 백업 점검 메모", "the cards read " + JSON.stringify(lines));
       const words = await page.getByTestId("agent-talk").innerText();
       check(!words.includes("묶음별 변경") && !words.includes("[[report:"), "the chat holds the report's body or its reference line");
       return lines.join(" / ");
