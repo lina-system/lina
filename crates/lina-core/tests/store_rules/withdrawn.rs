@@ -54,7 +54,7 @@ async fn keep_source(w: &World, message: i64, origin: &str) -> i64 {
 async fn source_span_line(w: &World) -> (i64, i64, i64) {
     let source = keep_source(w, w.msg, "https://example.com/ferry").await;
     let span: i64 = one(&w.a, "SELECT memory.add_span($1, 0, 9)", &[&source]).await;
-    let page: String = one(&w.a, "SELECT memory.person_page('soren', false)", &[]).await;
+    let page: String = one(&w.a, "SELECT memory.page_of('person:soren', false)", &[]).await;
     let q = "SELECT memory.add_line($1, NULL, '2026-01-02'::date, $2, $3, $4)";
     let (text, messages, spans) = ("the ferry leaves early", vec![w.msg], vec![span]);
     let line: i64 = one(&w.a, q, &[&page, &text, &messages, &spans]).await;

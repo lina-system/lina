@@ -15,7 +15,7 @@ fn repository(root: &std::path::Path) -> Git {
 
 async fn refine(s: &Store, text: &str, summary: &str) -> i64 {
     sc! { s, "a", |tx| {
-        let id = tx.query_one("SELECT memory.add_line(memory.person_page('owner', false), NULL, current_date, $1, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[&text]).await?.get(0);
+        let id = tx.query_one("SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[&text]).await?.get(0);
         tx.execute("SELECT memory.set_compiled('person:owner', $1)", &[&summary]).await?;
         Ok(id)
     } }
@@ -331,7 +331,7 @@ async fn a_forgotten_source_leaves_its_line_out_and_later_facts_still_publish() 
         "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:source'"
     );
     sc! { &s, "a", |tx| {
-        tx.execute("SELECT memory.add_line(memory.person_page('owner', false), NULL, current_date, 'Blueberries in June', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:fresh'))", &[]).await?;
+        tx.execute("SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, 'Blueberries in June', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:fresh'))", &[]).await?;
         Ok(())
     } };
     pages::sync(&s, &forge).await.unwrap();
@@ -487,13 +487,13 @@ async fn reverting_a_refinement_restores_search_and_compiled_truth_without_touch
         c,
         "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
     );
-    ex!(c, "SELECT memory.person_page('owner', false)");
+    ex!(c, "SELECT memory.page_of('person:owner', false)");
     ex!(
         c,
         "INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'owner', 'Protected entry')"
     );
     sc! { &s, "a", |tx| {
-        tx.execute("SELECT memory.add_line(memory.person_page('owner', true), NULL, current_date, 'Hidden detail', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[]).await?;
+        tx.execute("SELECT memory.add_line(memory.page_of('person:owner', true), NULL, current_date, 'Hidden detail', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[]).await?;
         Ok(())
     } };
     let first = refine(&s, "Apricots in May", "First summary").await;
@@ -745,7 +745,7 @@ async fn losing_channel_confirmation_blocks_an_old_version_of_the_fact() {
     let forge = repository(&tmp_dir("brain-channel"));
     batch!(c, include_str!("../fixtures/channels/confirmation.sql"));
     let line: i64 = sc! { &s, "a", |tx| {
-        let page: String = tx.query_one("SELECT memory.person_page('owner', false)", &[]).await?.get(0);
+        let page: String = tx.query_one("SELECT memory.page_of('person:owner', false)", &[]).await?.get(0);
         let id = tx.query_one("SELECT memory.add_channel_line($1, NULL, current_date, 'Nine AM sailing', 1)", &[&page]).await?.get(0);
         tx.execute("SELECT memory.add_channel_line($1, NULL, current_date, 'Morning departure at nine', 3)", &[&page]).await?;
         Ok(id)
@@ -791,10 +791,10 @@ async fn losing_channel_confirmation_blocks_an_old_version_of_the_fact() {
 
 #[tokio::test]
 async fn a_marked_owner_file_keeps_control_of_the_summary_on_restore() {
-    let db = db_init("brain_marked", &["a"]);
+    let db = db_init("history_marked", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    let forge = repository(&tmp_dir("brain-marked"));
+    let forge = repository(&tmp_dir("history-marked"));
     ex!(
         c,
         "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
@@ -2026,7 +2026,7 @@ async fn losing_confirmation_blocks_restoring_a_contested_snapshot_and_summary()
     let db = db_init("brain_contested_lost_confirm", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    batch!(c, "SELECT memory.person_page('owner', false);
+    batch!(c, "SELECT memory.page_of('person:owner', false);
         INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
             ('a:ext', 'messages', 'a', 'user', 'outside', 'agent', 'External rumor', 'e', now()),
             ('a:rival', 'agent', 'a', 'user', 'owner', 'agent', 'Owner rival', 'r', now()),
@@ -2286,7 +2286,7 @@ async fn reverting_superseding_of_three_way_contested_group_restores_all_three_l
         ('a:m4', 'agent', 'a', 'user', 'owner', 'agent', 'Final figure', 's4', now())");
 
     let (l1, l2, l3): (i64, i64, i64) = sc! { &s, "a", |tx| {
-        let page: String = tx.query_one("SELECT memory.person_page('owner', false)", &[]).await?.get(0);
+        let page: String = tx.query_one("SELECT memory.page_of('person:owner', false)", &[]).await?.get(0);
         let l1: i64 = tx.query_one(
             "SELECT line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.',
                 (SELECT message_id FROM talk.messages WHERE uid = 'a:m1'), NULL, NULL, 'q1_revenue')",
@@ -2379,7 +2379,7 @@ async fn reverting_later_dated_repeat_restores_contested_pair_with_original_date
         ('a:m3', 'agent', 'a', 'user', 'owner', 'agent', 'Repeated figure later', 's3', now())");
 
     let (line_a, line_b): (i64, i64) = sc! { &s, "a", |tx| {
-        let page: String = tx.query_one("SELECT memory.person_page('owner', false)", &[]).await?.get(0);
+        let page: String = tx.query_one("SELECT memory.page_of('person:owner', false)", &[]).await?.get(0);
         let a: i64 = tx.query_one(
             "SELECT line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.',
                 (SELECT message_id FROM talk.messages WHERE uid = 'a:m1'), NULL, NULL, 'q1_revenue')",
