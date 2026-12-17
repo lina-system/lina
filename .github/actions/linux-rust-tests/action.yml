@@ -6,7 +6,10 @@ runs:
   steps:
     - name: Check make before loading the profile
       shell: bash
-      run: cargo test --locked -p lina-core --bin lina-node make_writes_in_work_even_when_sockets_are_denied -- --nocapture
+      run: |
+        cargo test --locked -p lina-core --bin lina-node make_writes_in_work_even_when_sockets_are_denied -- --nocapture |
+          tee "$RUNNER_TEMP/offline-check.log"
+        grep -F 'sockets denied:' "$RUNNER_TEMP/offline-check.log"
     - name: Load the shipped AppArmor profile for both lina-node executables
       shell: bash
       run: |

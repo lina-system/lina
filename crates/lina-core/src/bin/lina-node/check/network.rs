@@ -71,45 +71,67 @@ fn setup(uid: &[u8], gid: &[u8]) -> Result<(), (u8, i32)> {
     write_map(c"/proc/self/gid_map", gid).map_err(|e| (6, e))
 }
 
-pub(super) fn prepare(cmd: &mut Command) -> io::Result<PipeReader> {
-    let (reader, writer) = io::pipe()?;
-    // Map only the invoking IDs to non-root IDs so exec loses namespace capabilities.
-    let uid = format!("1000 {} 1\n", rustix::process::geteuid().as_raw());
-    let gid = format!("1000 {} 1\n", rustix::process::getegid().as_raw());
-    let offline = socket_filter(false);
-    let loopback = socket_filter(true);
-    let bind = lina_core::wire::landlock::ephemeral_bind();
+pub(super) enum Mode {
+    Private,
+    Offline,
+}
+
+pub(super) fn prepare(cmd: &mut Command, mode: Mode) -> io::Result<Option<PipeReader>> {
+    let filter = socket_filter(matches!(mode, Mode::Private));
     // SAFETY: only allocation-free syscalls and stack data between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
-            let result = setup(uid.as_bytes(), gid.as_bytes()).and_then(|()| {
-                bind.as_ref()
-                    .map_err(|e| (7, e.raw_os_error().unwrap_or(libc::EOPNOTSUPP)))?
-                    .restrict()
-                    .map_err(|e| (7, e.raw_os_error().unwrap_or(libc::EIO)))
-            });
-            // Drop effective, permitted and inheritable capabilities even after partial setup.
+            Ok(())
+        });
+    }
+    let report = match mode {
+        Mode::Private => Some(private(cmd)?),
+        Mode::Offline => None,
+    };
+    // SAFETY: the capability buffers and filter stay live throughout their syscalls.
+    unsafe {
+        cmd.pre_exec(move || {
             // Linux capability v3 uses a two-word header and two triples of u32.
             let header = [0x2008_0522_u32, 0];
             let empty = [0_u32; 6];
             if libc::syscall(libc::SYS_capset, header.as_ptr(), empty.as_ptr()) < 0 {
                 return Err(io::Error::last_os_error());
             }
-            match result {
-                Ok(()) => deny(&loopback),
-                Err((step, error)) => {
-                    deny(&offline)?;
-                    let mut msg = [step; 5];
-                    msg[1..].copy_from_slice(&error.to_ne_bytes());
-                    if rustix::io::write(&writer, &msg)? != msg.len() {
-                        return Err(io::Error::from_raw_os_error(libc::EIO));
-                    }
-                    Ok(())
+            deny(&filter)
+        });
+    }
+    Ok(report)
+}
+
+fn private(cmd: &mut Command) -> io::Result<PipeReader> {
+    let (reader, writer) = io::pipe()?;
+    // Map only the invoking IDs to non-root IDs so exec loses namespace capabilities.
+    let uid = format!("1000 {} 1\n", rustix::process::geteuid().as_raw());
+    let gid = format!("1000 {} 1\n", rustix::process::getegid().as_raw());
+    let bind = lina_core::wire::landlock::ephemeral_bind();
+    // SAFETY: only allocation-free syscalls and stack data between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            let result = setup(uid.as_bytes(), gid.as_bytes()).and_then(|()| {
+                bind.as_ref()
+                    .map_err(|e| (7, e.raw_os_error().unwrap_or(libc::EOPNOTSUPP)))?
+                    .restrict()
+                    .map_err(|e| (7, e.raw_os_error().unwrap_or(libc::EIO)))
+            });
+            if let Err((step, error)) = result {
+                // A partial user namespace may lack ID maps. Never exec there:
+                // make cannot reset IDs when it starts a recipe shell.
+                let mut msg = [step; 5];
+                msg[1..].copy_from_slice(&error.to_ne_bytes());
+                if rustix::io::write(&writer, &msg)? != msg.len() {
+                    return Err(io::Error::from_raw_os_error(libc::EIO));
                 }
+                return Err(io::Error::from_raw_os_error(error));
             }
+            Ok(())
         });
     }
     Ok(reader)

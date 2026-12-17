@@ -498,7 +498,18 @@ async fn make_writes_in_work_even_when_sockets_are_denied() {
     let work = TempDir::new("check-make");
     write(
         &work.path().join("Makefile"),
-        "test:\n\t@echo checked >> check-count\n\t@echo ok\n",
+        "test:\n\t@echo checked >> check-count\n\t@python3 sockets.py\n\t@echo ok\n",
+    );
+    write(
+        &work.path().join("sockets.py"),
+        r#"import errno, socket
+try:
+    socket.socket().close()
+except PermissionError as error:
+    assert error.errno == errno.EACCES
+    with open('denied', 'w') as marker:
+        marker.write('EACCES')
+"#,
     );
     let spec = json!({"command": {
         "argv": ["make", "test"],
@@ -518,6 +529,17 @@ async fn make_writes_in_work_even_when_sockets_are_denied() {
         fs::read_to_string(work.path().join("check-count")).unwrap(),
         "checked\n"
     );
+    if failure.is_some() {
+        assert_eq!(
+            fs::read_to_string(work.path().join("denied")).unwrap(),
+            "EACCES"
+        );
+    } else {
+        assert!(!work.path().join("denied").exists());
+    }
+    if std::env::var("LINA_REQUIRE_NETNS").as_deref() == Ok("1") {
+        assert_eq!(failure, None);
+    }
 }
 
 #[tokio::test]
