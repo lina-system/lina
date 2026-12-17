@@ -5,7 +5,7 @@ import { readStorage, writeStorage } from "../data/storage";
 import { href, plainClick } from "../router";
 import type { SideItem } from "../side";
 import { ago, dateClock } from "../time";
-import { ReportIcon } from "../ui/icons";
+import { ChevronIcon, ReportIcon } from "../ui/icons";
 import { AgentMark, agentName, Box, useApp, useDismiss, useResize } from "../ui/parts";
 import { useLinkClick, useOpen } from "../ui/side-nav";
 import { REPORT_WORD, SEP, W } from "../words";
@@ -22,26 +22,29 @@ export function reportLinkClick(event: MouseEvent, open: (item: SideItem) => voi
   open({ kind: "report", id });
 }
 
-const ReportRow = ({ title, agent, status }: { title: string; agent: string | undefined; status: string }) => (
-  <span class="item-card-row">
-    <span class="item-card-mark is-report"><ReportIcon /></span>
-    <span class="item-card-text"><span class="item-card-title">{title}</span><span class="item-card-status"><AgentMark id={agent} /><span class="one-line">{status}</span></span></span>
-  </span>
+const ReportRow = ({ title, agent, line }: { title: string; agent: string | undefined; line: string }) => (
+  <>
+    <ReportIcon />
+    <span class="report-card-text"><span class="report-card-title">{title}</span><span class="report-card-line"><AgentMark id={agent} /><span class="one-line">{line}</span></span></span>
+    <ChevronIcon />
+  </>
 );
 
 export function ReportCard({ id, reference, known, action }: { id: string; reference?: ReportReference; known?: CoreReportSummary; action?: string }) {
   const { model, store } = useApp(), open = useOpen();
   useEffect(() => { if (!known) store.ensure([["report", id]]); }, [id, Boolean(known)]);
   const report = store.get("report", id) ?? known, title = report?.summary || report?.title || reference?.summary || REPORT_WORD.report;
+  // Under a summary the line names the report as well; a card whose title is the report's name does not repeat it.
+  const line = action || [report ? agentName(model, report.agent) : "", report?.summary ? report.title : ""].filter(Boolean).join(SEP);
   return (
-    <a class="item-card report-card" href={href({ name: "report", id })} data-testid="report-card" data-report={id} onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); open({ kind: "report", id }); }}>
-      <ReportRow title={title} agent={report?.agent} status={action || (report ? agentName(model, report.agent) : "")} />
+    <a class="report-card" href={href({ name: "report", id })} data-testid="report-card" data-report={id} onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); open({ kind: "report", id }); }}>
+      <ReportRow title={title} agent={report?.agent} line={line} />
     </a>
   );
 }
 
 export const DraftReportCard = ({ title, line, agent }: { title: string; line: string; agent: string | undefined }) => (
-  <div class="item-card report-card" data-testid="report-draft"><ReportRow title={title || REPORT_WORD.report} agent={agent} status={line} /></div>
+  <div class="report-card" data-testid="report-draft"><ReportRow title={title || REPORT_WORD.report} agent={agent} line={line} /></div>
 );
 
 export function CardReports({ id }: { id: string }) {

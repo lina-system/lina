@@ -276,6 +276,17 @@ describe("todos, cards, goals, and agents", () => {
     return threadOf([...lines], 300).flatMap((p) => (p.kind === "card" ? [`card:${p.line.ref.id}`] : p.kind === "asked" ? [`asked:${p.asked.answer ?? p.asked.state}`] : p.kind === "group" ? p.lines.map((l) => l.text) : []));
   };
 
+  test("an open question's card says above its title that it is a question, whose and for which goal; an approval offers approving first", () => {
+    const goal = makeGoal({ id: "g1", title: "가계부 자동 정리" });
+    const inGoal = makeTodo({ id: "q1", title: "어느 카드로 할까요?", goal_id: goal.id, todo: { options: ["신한", "국민"] } });
+    expect(cardOf(inGoal, ctx([goal, inGoal]))).toMatchObject({ above: "질문 · 리나 · 가계부 자동 정리", status: "" });
+    expect(cardOf(lapsed, ctx([lapsed]))).toMatchObject({ above: "질문 · 리나", status: "" });
+    // The person's own to-do is a row with its mark: nothing stands above its title.
+    expect(cardOf(own, ctx([own])).above).toBeNull();
+    const approval = makeTodo({ id: "ap", title: "secret_share", todo: { options: ["reject", "approve"], approval: approvalOf("secret-share") } });
+    expect(cardOf(approval, ctx([approval]))).toMatchObject({ above: null, options: [{ value: "approve" }, { value: "reject" }] });
+  });
+
   test("agent-opened vs person to-dos: marks, groups, and inline lapsed card placement", () => {
     const rows = [own, agents, lapsed, bare];
     expect(cardOf(own, ctx(rows)).mark).toEqual({ kind: "checkbox", ticked: false });

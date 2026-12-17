@@ -166,6 +166,7 @@ export const W = {
   rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌림 · 되돌리기도 기록에 남음", rollbackConfirm: "이전 설정으로 되돌리기",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
+  progressOf: (done: number, planned: number) => `진행 ${done}/${planned}`,
   progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
 };
 

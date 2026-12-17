@@ -5,7 +5,7 @@ import { cardOf, type Card } from "../model/card";
 import { heldQuestion } from "../model/todos";
 import { DETAIL_WORD, SEP, W } from "../words";
 import { useActions } from "./actions";
-import { AgentMark, ErrorLine, useApp } from "./parts";
+import { AgentMark, ErrorLine, OutputFace, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
@@ -25,12 +25,12 @@ export function CardMark({ card }: { card: Card }) {
     const agent = model.agents.find((each) => each.id === card.agent);
     // No count draws no circle at all, so it reads neither as 0% nor as a question's dashed circle.
     if (mark.part === null) {
-      return <svg class="item-card-ring is-unknown" viewBox="0 0 28 28" role="img" aria-label={W.progressUnknown}><line x1="8" y1="14" x2="20" y2="14" class="item-card-ring-dash" /></svg>;
+      return <svg class="item-card-ring is-unknown" viewBox="0 0 20 20" role="img" aria-label={W.progressUnknown}><line x1="6" y1="10" x2="14" y2="10" class="item-card-ring-dash" /></svg>;
     }
     return (
-      <svg class="item-card-ring" viewBox="0 0 28 28" role="img" aria-label={W.progressPercent(mark.part)} style={agent ? { "--dot": `var(--agent-${agent.index % 6})` } : undefined}>
-        <circle cx="14" cy="14" r="12" class="item-card-ring-track" />
-        {mark.part ? <circle cx="14" cy="14" r="12" class="item-card-ring-fill" pathLength={1} stroke-dasharray={`${mark.part} 1`} transform="rotate(-90 14 14)" /> : null}
+      <svg class="item-card-ring" viewBox="0 0 20 20" role="img" aria-label={W.progressPercent(mark.part)} style={agent ? { "--dot": `var(--agent-${agent.index % 6})` } : undefined}>
+        <circle cx="10" cy="10" r="8" class="item-card-ring-track" />
+        {mark.part ? <circle cx="10" cy="10" r="8" class="item-card-ring-fill" pathLength={1} stroke-dasharray={`${mark.part} 1`} transform="rotate(-90 10 10)" /> : null}
       </svg>
     );
   }
@@ -63,20 +63,23 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
   const busy = actions.cardBusy(id);
   const deadline = item.kind === "todo" && card.approval ? item.todo.approval?.data?.valid_until : undefined;
   const left = deadline === undefined ? null : typeof deadline === "number" ? Math.ceil(deadline - now) : 0;
-  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
+  // An open question or approval is a card of words and buttons with no mark; every other card is a row behind its mark.
+  const asks = card.mark.kind === "question";
+  const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
-      {glass ? <Glass radius={20} /> : null}
+      {glass ? <Glass radius={14} /> : null}
       <div class="item-card-row">
-        <CardMark card={card} />
+        {asks ? null : <CardMark card={card} />}
         <span class="item-card-text">
+          {card.above ? <span class="item-card-above one-line">{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
-            card.status ? <span class="item-card-answer"><span class="item-card-sep">{SEP}</span>{card.status}</span> : null
-          ) : (
-            <span class="item-card-status"><AgentMark id={card.agent} /><span class={card.approval?.wraps || left !== null ? undefined : "one-line"}>{card.status}{left !== null && SEP + W.approvalTime(left)}</span></span>
-          )}
+            card.status ? <span class="item-card-answer">{card.status}</span> : null
+          ) : card.status || left !== null ? (
+            <span class="item-card-status"><span class={card.approval?.wraps || left !== null ? undefined : "one-line"}>{[card.status, left !== null && W.approvalTime(left)].filter(Boolean).join(SEP)}</span></span>
+          ) : null}
         </span>
         {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
           <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
@@ -101,7 +104,9 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
         </div>
       ) : null}
       {item.kind === "todo" && !card.folded ? <PreparedLines item={item} class="prepared item-card-prepared" /> : null}
-      {file ? <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>{file.name}</button> : null}
+      {file ? (
+        <button type="button" class="output-card item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}><OutputFace name={file.name} /></button>
+      ) : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>
   );

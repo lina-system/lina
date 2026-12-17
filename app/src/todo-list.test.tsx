@@ -402,10 +402,10 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       // A title of its own (a secret's name, a mail's subject) reads as words; only a command is drawn as code.
       expect(card.querySelector(".item-card-command")?.classList.contains("is-code")).toBe(!approval.data?.title);
       expect(card.querySelector(".item-card-status")?.textContent).toMatch(status);
-      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["거절", "승인"]);
+      expect([...card.querySelectorAll(".item-card-tile")].map((t) => t.textContent)).toEqual(["승인", "거절"]);
       expect(card.querySelector(".is-recommended")).toBeNull();
       for (const raw of ["secret_delete", "secret_share", "approve", "reject", "find -delete"]) expect(card.textContent?.replaceAll(COMMAND, "")).not.toContain(raw);
-      (card.querySelectorAll(".item-card-tile")[1] as HTMLButtonElement).click();
+      (card.querySelectorAll(".item-card-tile")[0] as HTMLButtonElement).click();
       // Answered, it leaves the dock above the composer and is drawn folded where it was asked.
       const folded = await waitFor(() => { const each = within(v.getByTestId("agent-talk")).getByTestId("item-card"); expect(each.classList.contains("is-folded")).toBe(true); return each; });
       expect(folded.getAttribute("aria-label")).toBe(`${approval.words.text} · 승인`);

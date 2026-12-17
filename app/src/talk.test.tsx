@@ -579,7 +579,9 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
       await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
       return { view, box: within(view.getByTestId("agent-talk")) };
     };
-    const conv = (view: ReturnType<typeof render>) => [...view.getByTestId("agent-talk").querySelectorAll("[data-testid=talk-mine], [data-testid=talk-reply], [data-testid=talk-answered]")].map((l) => `${l.getAttribute("data-testid")}: ${l.textContent}`);
+    // A folded card reads its question, then its answer on the line under it.
+    const readsAs = (card: Element) => [card.querySelector(".item-card-title")?.textContent, card.querySelector(".item-card-answer")?.textContent].filter(Boolean).join(SEP);
+    const conv = (view: ReturnType<typeof render>) => [...view.getByTestId("agent-talk").querySelectorAll("[data-testid=talk-mine], [data-testid=talk-reply], [data-testid=talk-answered]")].map((l) => `${l.getAttribute("data-testid")}: ${l.matches("[data-testid=talk-answered]") ? readsAs(l) : l.textContent}`);
     const first = await openFake(src1);
     expect(conv(first.view)).toEqual(["talk-mine: 표지를 골라 주세요", "talk-reply: 볼게요.", "talk-answered: 어느 쪽으로 할까요? · 그림", "talk-reply: 그림으로 갈게요.", "talk-answered: 승인 · 거절", "talk-answered: 제목은 뭐로 할까요? · 봄 소식으로 해 주세요"]);
     for (const f of first.box.getAllByTestId("talk-answered")) {
@@ -588,7 +590,7 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
       expect(f.querySelector(".talk-bubble")).toBeNull();
       expect(within(f).queryAllByRole("button")).toEqual([]);
     }
-    const mark = (box: typeof first.box, text: string) => box.getAllByTestId("talk-answered").find((f) => f.textContent === text)?.querySelector(".item-card-mark");
+    const mark = (box: typeof first.box, text: string) => box.getAllByTestId("talk-answered").find((f) => readsAs(f) === text)?.querySelector(".item-card-mark");
     expect(mark(first.box, "승인 · 거절")?.className).toBe("item-card-mark is-declined");
     expect(mark(first.box, "어느 쪽으로 할까요? · 그림")?.className).toContain("is-done");
     for (const name of ["어느 쪽으로 할까요? · 그림", "승인 · 거절", "제목은 뭐로 할까요? · 봄 소식으로 해 주세요"]) expect(first.box.getByRole("group", { name }).getAttribute("data-testid")).toBe("talk-answered");
@@ -627,7 +629,7 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     source.scene.rows.push(makeTodo({ id: ID, title: RULE, agent: "ag-1", since: source.scene.now, todo: { options: ["approve", "reject"], judgement: true, approval } }));
     // Each part of the chat that draws the approval, with what it holds: a label counts only in the part of its card or line.
     const drawn = (chat: HTMLElement) => [...chat.querySelectorAll(".talk-card, [data-testid=talk-dock]")]
-      .map((part) => [...part.querySelectorAll(`[data-testid=kind-label], [data-testid=item-card][data-item=${ID}], [data-testid=talk-answered]`)].map((el) => (el.matches("[data-testid=item-card]") ? "card" : el.textContent)))
+      .map((part) => [...part.querySelectorAll(`[data-testid=kind-label], [data-testid=item-card][data-item=${ID}], [data-testid=talk-answered]`)].map((el) => (el.matches("[data-testid=item-card]") ? "card" : el.matches("[data-testid=talk-answered]") ? [el.querySelector(".item-card-title")?.textContent, el.querySelector(".item-card-answer")?.textContent].join(SEP) : el.textContent)))
       .filter((held) => held.length);
 
     const view = await openApp("#/talk/ag-1", { source }), chat = view.getByTestId("agent-talk");

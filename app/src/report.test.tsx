@@ -65,8 +65,8 @@ describe("report viewer, references, versions, inspector and live report card", 
     const talk = within(v1.getByTestId("agent-talk"));
     await waitFor(() => expect(talk.getAllByTestId("report-card")).toHaveLength(2));
     const [long, legacy] = talk.getAllByTestId("report-card");
-    await waitFor(() => expect(long.querySelector(".item-card-title")?.textContent).toBe("차트, 흐름도, 확인 기록까지"));
-    expect(long.querySelector(".item-card-status")?.textContent).not.toContain("업데이트");
+    await waitFor(() => expect(long.querySelector(".report-card-title")?.textContent).toBe("차트, 흐름도, 확인 기록까지"));
+    expect(long.querySelector(".report-card-line")?.textContent).not.toContain("업데이트");
     expect(v1.getByTestId("agent-talk").textContent).not.toContain("[[report:");
     const depth = stack().length;
     fireEvent.click(long);
@@ -248,7 +248,7 @@ describe("report viewer, references, versions, inspector and live report card", 
       await pass(500);
       return view;
     };
-    const cards = (root: ParentNode) => [...root.querySelectorAll("[data-testid=agent-talk] .report-card")].map((n) => ({ title: n.querySelector(".item-card-title")?.textContent, line: n.querySelector(".item-card-status .one-line")?.textContent, report: n.getAttribute("data-report") }));
+    const cards = (root: ParentNode) => [...root.querySelectorAll("[data-testid=agent-talk] .report-card")].map((n) => ({ title: n.querySelector(".report-card-title")?.textContent, line: n.querySelector(".report-card-line .one-line")?.textContent, report: n.getAttribute("data-report") }));
 
     const s1 = new Writing();
     const v1 = await ask(s1);

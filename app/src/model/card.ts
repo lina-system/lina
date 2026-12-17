@@ -70,6 +70,8 @@ export interface CardOption { readonly value: string; readonly label: string; re
 
 export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
+  /** An open question's small line above its title: that it is a question, whose it is and which goal it belongs to. */
+  readonly above: string | null;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
   readonly spend: Spend | null;
@@ -81,7 +83,7 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
@@ -117,7 +119,8 @@ export function cardOf(item: Item, context: CardContext): Card {
     const { words } = approval;
     return {
       ...card, mark, struck, title: words.action, status: [name || item.agent, ...words.beside].join(SEP),
-      options: choices(item).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
+      // Approving comes first, as the filled button; refusing stands beside it.
+      options: choices(item).sort((a, b) => Number(b === "approve") - Number(a === "approve")).map((value): CardOption => ({ value, label: answerLabel(item, value), picture: null, recommended: false })),
       approval: { line: words.about ?? null, code: words.command, wraps: words.beside.length > 0 },
     };
   }
@@ -128,9 +131,12 @@ export function cardOf(item: Item, context: CardContext): Card {
   const canTakeRest = (row: Item) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id
     && !closed(row) && (row.on_person || row.todo.went_ahead) && !row.todo.approval && !row.todo.judgement
     && row.todo.options.length > 0 && !!row.todo.recommend;
+  // A goal's ask with no line of its own has the goal's title in its own title, so only the agent names it.
+  const owner = (asked && !item.line) || !goal?.title ? name : goal.title;
   return {
     ...card, mark, struck, title: todoTitle(item, goal?.title),
-    status: wentAhead ? `${W.byDefault}${SEP}${taken}` : (asked && !item.line) || !goal?.title ? name : goal.title,
+    above: mark.kind === "question" ? [W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
+    status: wentAhead ? `${W.byDefault}${SEP}${taken}` : mark.kind === "question" ? "" : owner,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
     pictures: options.every((option) => option.picture !== null),
     rest: canTakeRest(item) && context.rows.some((row) => row.id !== item.id && canTakeRest(row)),

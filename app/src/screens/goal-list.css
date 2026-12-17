@@ -110,7 +110,7 @@
 .goal-solo > b { display: flex; align-items: center; min-height: 32px; padding-right: 36px; font-size: 15px; font-weight: 680; letter-spacing: -0.03em; }
 .goal-solo[data-preview] > b { padding-right: 0; }
 .goal-list .goal-solo > button { position: absolute; top: 8px; right: 8px; width: 32px; min-height: 32px; border-radius: var(--r-ctl); }
-.goal-solo a, .thread-context a { color: var(--accent); }
+.goal-solo a { color: var(--accent); }
 .split .goal-solo { position: fixed; z-index: 5; top: calc(var(--frame-inset) + var(--toolbar) + 8px); left: calc(var(--rail) + var(--goals) + 8px); width: min(342px, calc(100vw - var(--rail) - var(--goals) - 18px)); max-height: calc(100dvh - var(--toolbar) - 36px); overflow-y: auto; box-shadow: var(--shadow-float); }
 .stack .goal-solo { margin-bottom: 8px; }
 .stack .goal-solo[data-preview] { position: fixed; z-index: 5; inset: auto 10px max(10px, var(--safe-bottom)); max-height: 43dvh; margin: 0; padding: 16px; border-radius: var(--r-menu); box-shadow: var(--shadow-float); }
@@ -132,9 +132,7 @@
 @media (hover: hover) { .thread-keeper:hover { background: var(--hover); } }
 @media (max-width: 1120px) { .split .thread-keeper { padding-inline: 6px; } .split .thread-label { display: none; } }
 /* What the goal is doing, what waits on the owner and its reports, after the latest answer. */
-.thread-context { max-width: var(--chat-col); margin: 16px auto 0; display: grid; gap: 8px; color: var(--label-2); font-size: 14px; overflow-wrap: anywhere; }
-.thread-context:empty { display: none; }
-.thread-context p { margin: 0; }
+.thread-context { display: grid; gap: 16px; max-width: var(--chat-col); margin: 16px auto 0; }
 
 /* The phone reaches the goal list by an icon in a pushed screen's header and by a pill in the root menu. */
 .stack .goal-menu { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); }
@@ -178,4 +176,3 @@
 .stack .thread-keeper { padding: 0 8px; }
 .stack .thread-label { display: none; }
 .stack .thread-keeper .mark { width: 28px; height: 28px; font-size: 13px; }
-.stack .thread-context a { display: flex; align-items: center; min-height: var(--touch-min); }
