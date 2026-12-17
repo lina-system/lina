@@ -19,7 +19,8 @@ pub(crate) const PLAIN: &str = "  Plan the week.\n\n한국어도 그대로, let 
 pub(crate) fn plain_request(body: &Value) -> Value {
     let day = Regex::new(r"\d{4}-\d{2}-\d{2}").unwrap();
     let clock = Regex::new(r"\d{2}:\d{2}").unwrap();
-    let weekday = Regex::new(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(day|sday|nesday|urday)?\b").unwrap();
+    let weekday =
+        Regex::new(r"\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(day|sday|nesday|rsday|urday)?\b").unwrap();
     let roles: Vec<&str> = body["messages"]
         .as_array()
         .unwrap()
