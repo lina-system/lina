@@ -175,7 +175,7 @@ const INSERT: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id,
 const SEED: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, t.n - 1, t.line FROM unnest($3::text[]) WITH ORDINALITY AS t(line, n)
     WHERE NOT EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = $2)";
-const READ: &str = "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq";
+const READ: &str = "SELECT line FROM talk.session_lines WHERE conversation_id = $1 AND seq >= $2::bigint ORDER BY seq";
 const ASSISTANT: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
         role, scope, content, content_sha256, ts, tool_calls)
     VALUES ($1, 'agent', $2, $3, $3, $6, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)
@@ -378,6 +378,15 @@ pub(crate) async fn count(
 }
 
 pub async fn read(tx: &Transaction<'_>, session: &Conversation) -> Result<Vec<String>, StoreError> {
-    let rows = tx.query(READ, &[&session.id]).await?;
+    read_from(tx, session, 0).await
+}
+
+pub(crate) async fn read_from(
+    tx: &Transaction<'_>,
+    session: &Conversation,
+    base: usize,
+) -> Result<Vec<String>, StoreError> {
+    let base = i64::try_from(base).expect("a journal offset fits in a database sequence");
+    let rows = tx.query(READ, &[&session.id, &base]).await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }

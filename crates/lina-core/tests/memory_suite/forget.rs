@@ -1,0 +1,2469 @@
+//! Core-enforced forgetting: scope separation, person-vs-agent authority, anti-recreation,
+//! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
+
+use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
+use lina_core::memory::briefing;
+use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
+use lina_core::memory::keep::channels::{self, ChannelMessage};
+use lina_core::memory::pages;
+use lina_core::store::AgentId;
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
+
+fn repository(root: &std::path::Path) -> Git {
+    git_cfg(
+        root,
+        &[],
+        &["init", "--bare", "--initial-branch=main", "brain.git"],
+    );
+    Git::new(&format!("file://{}/{{repo}}.git", root.display()), root)
+}
+
+pub(super) async fn insert_turn_msg(
+    c: &Client,
+    conv: Uuid,
+    agent: &str,
+    state: &str,
+    uid: &str,
+    speaker_ref: Option<&str>,
+    content: &str,
+) -> (Uuid, i64, i64) {
+    let turn_id = Uuid::new_v4();
+    let seq: i64 = q1!(
+        c,
+        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, $3, $4, 'test-model', 'medium') RETURNING seq",
+        turn_id,
+        conv,
+        agent,
+        state
+    );
+    let msg_id: i64 = q1!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+         VALUES ($1, 'agent', $2, $3, 'user', 'owner', $4, 'agent', $5, md5($5), now())
+         RETURNING message_id",
+        uid,
+        agent,
+        turn_id,
+        speaker_ref,
+        content
+    );
+    (turn_id, msg_id, seq)
+}
+
+#[tokio::test]
+async fn forget_line_and_message_scope_authority_and_anti_recreation() {
+    let db = db_init("forget_core_scope", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+
+    let conv_a = open_conv(&c, "a", "app").await;
+    let conv_b = open_conv(&c, "b", "app").await;
+
+    let page_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ('person:owner', '*', 'person', 'owner', 'Alice keeps honeybees on the roof.', 'owner')
+         RETURNING page_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.refinement_heads (page_id, generation) VALUES ($1, 1)
+         ON CONFLICT (page_id) DO UPDATE SET generation = 1",
+        page_id
+    );
+
+    let (src_turn_id, src_msg_id, src_seq) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "complete",
+        "a:m1",
+        Some("person:alice"),
+        "I keep honeybees on the roof and I like green tea.",
+    )
+    .await;
+
+    let bees_line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Alice keeps honeybees on the roof.')
+         RETURNING line_id"
+    );
+    let tea_line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Alice likes green tea.')
+         RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a'), ($3, $2, 'a')",
+        bees_line,
+        src_msg_id,
+        tea_line
+    );
+    ex!(
+        c,
+        "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+         VALUES ('a', $1, 0, $2, $2, 'Alice mentioned honeybees and tea.')",
+        conv_a,
+        src_seq
+    );
+
+    // 1. Different person sharing the same agent cannot forget Alice's shared line even when readable.
+    let (bob_turn, _, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "running",
+        "a:m2",
+        Some("person:bob"),
+        &format!("Forget line:{bees_line}"),
+    )
+    .await;
+    let err = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        bob_turn,
+        &[TargetRef::Line(bees_line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap_err();
+    ok!(
+        matches!(err, ForgetError::Refused { .. }),
+        "bob must be refused: {err:?}"
+    );
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        bob_turn
+    );
+
+    // 2. Read request and negated request are refused; stale turn is refused.
+    let (read_turn, _, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "running",
+        "a:m3",
+        Some("person:alice"),
+        &format!("Show me line:{bees_line}"),
+    )
+    .await;
+    ok!(matches!(
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("a"),
+            read_turn,
+            &[TargetRef::Line(bees_line)],
+            Scope::Item,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        read_turn
+    );
+
+    // 3. Same person across another agent (b) can forget her shared line; private source message and other line remain intact.
+    let (alice_b_turn, _, _) = insert_turn_msg(
+        &c,
+        conv_b,
+        "b",
+        "running",
+        "b:m1",
+        Some("person:alice"),
+        &format!("Please forget line:{bees_line}."),
+    )
+    .await;
+    // Scope expansion beyond explicit selection is refused.
+    ok!(matches!(
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("b"),
+            alice_b_turn,
+            &[TargetRef::Line(bees_line), TargetRef::Line(tea_line)],
+            Scope::Item,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+
+    let out = forget::run(
+        &s,
+        None,
+        &AgentId::new("b"),
+        alice_b_turn,
+        &[TargetRef::Line(bees_line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(out.forgotten, vec![format!("line:{bees_line}")]);
+    eq!(out.reason, "forgotten");
+
+    // Repeat is idempotent.
+    let repeat = forget::run(
+        &s,
+        None,
+        &AgentId::new("b"),
+        alice_b_turn,
+        &[TargetRef::Line(bees_line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    ok!(repeat.forgotten.is_empty());
+    eq!(repeat.already_forgotten, vec![format!("line:{bees_line}")]);
+
+    eq!(cnt!(c, "memory.lines WHERE line_id = $1", bees_line), 0);
+    eq!(
+        cnt!(
+            c,
+            "memory.forgotten WHERE kind = 'line' AND target_key = $1 AND reason = 'forgotten'",
+            format!("line:{bees_line}")
+        ),
+        1
+    );
+    let tea_state: String = q1!(
+        c,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        tea_line
+    );
+    eq!(tea_state, "current");
+    let src_still_live: bool = q1!(
+        c,
+        "SELECT forgotten_at IS NULL AND content <> '' FROM talk.messages WHERE message_id = $1",
+        src_msg_id
+    );
+    ok!(
+        src_still_live,
+        "forgetting a shared line must leave private source message intact"
+    );
+
+    // 4. Explicit msg: deletion removes source message, drops covering summaries, clears compiled text,
+    //    bumps refinement_heads.generation (#762), records opaque ledger without copying deleted text,
+    //    and preserves the requesting order message.
+    let (alice_msg_turn, order_msg_id, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "running",
+        "a:m4",
+        Some("person:alice"),
+        "Delete msg:a:m1 from memory.",
+    )
+    .await;
+    // Cannot delete the requesting message itself.
+    ok!(matches!(
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("a"),
+            alice_msg_turn,
+            &[TargetRef::Message("a:m4".into())],
+            Scope::Item,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+
+    let msg_out = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        alice_msg_turn,
+        &[TargetRef::Message("a:m1".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(msg_out.forgotten, vec!["msg:a:m1".to_owned()]);
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        alice_msg_turn
+    );
+
+    let msg_forgotten: bool = q1!(
+        c,
+        "SELECT forgotten_at IS NOT NULL AND content = '' FROM talk.messages WHERE message_id = $1",
+        src_msg_id
+    );
+    ok!(msg_forgotten);
+    let order_preserved: bool = q1!(
+        c,
+        "SELECT forgotten_at IS NULL AND content <> '' FROM talk.messages WHERE message_id = $1",
+        order_msg_id
+    );
+    ok!(order_preserved);
+    eq!(
+        cnt!(c, "talk.summaries WHERE conversation_id = $1", conv_a),
+        0
+    );
+    let conv_stale: bool = q1!(
+        c,
+        "SELECT stale FROM talk.conversations WHERE conversation_id = $1",
+        conv_a
+    );
+    ok!(conv_stale);
+    let generation: i64 = q1!(
+        c,
+        "SELECT generation FROM memory.refinement_heads WHERE page_id = $1",
+        page_id
+    );
+    ok!(
+        generation > 1,
+        "refinement_heads.generation must bump on forget"
+    );
+
+    // Ledger holds reason 'forgotten' and never copies deleted text.
+    let ledger_leaks: i64 = q1!(
+        c,
+        "SELECT count(*) FROM memory.forgotten WHERE target_key ILIKE '%honeybees%' OR reason <> 'forgotten'"
+    );
+    eq!(ledger_leaks, 0);
+
+    // 5. Anti-recreation: re-inserting forgotten message uid or linking forgotten message fails,
+    //    while a separate later statement from Alice is allowed.
+    let reinsert_msg = c
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts)
+             VALUES ('a:m1', 'agent', 'a', 'user', 'owner', 'agent', 'replayed', 'r', now())",
+            &[],
+        )
+        .await;
+    ok!(
+        reinsert_msg.is_err(),
+        "re-inserting a forgotten message uid must fail"
+    );
+
+    let (_, later_msg_id, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "complete",
+        "a:m5",
+        Some("person:alice"),
+        "I keep honeybees again this summer.",
+    )
+    .await;
+    let later_line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Alice keeps honeybees again this summer.')
+         RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a')",
+        later_line,
+        later_msg_id
+    );
+
+    // 6. Kept source and span deletion (#1899).
+    let (kept_turn, kept_msg_id, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "complete",
+        "a:m5b",
+        Some("person:alice"),
+        "Attached tax file.",
+    )
+    .await;
+    let sha64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let kept_source: i64 = q1!(
+        c,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('a', $1, $2, 'file', 'vault/tax-2025.pdf', $3, 19, 'Tax return line 12.') RETURNING source_id",
+        kept_turn,
+        kept_msg_id,
+        sha64
+    );
+    let kept_span: i64 = q1!(
+        c,
+        "INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+         VALUES ($1, 'a', 0, 19, $2) RETURNING span_id",
+        kept_source,
+        sha64
+    );
+    let (src_turn, _, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        "running",
+        "a:m6",
+        Some("person:alice"),
+        &format!("Forget source:{kept_source}."),
+    )
+    .await;
+    let _ = src_turn_id;
+    let src_out = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        src_turn,
+        &[TargetRef::Source(kept_source)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(src_out.forgotten, vec![format!("source:{kept_source}")]);
+    eq!(
+        cnt!(c, "memory.sources WHERE source_id = $1", kept_source),
+        0
+    );
+    eq!(cnt!(c, "memory.spans WHERE span_id = $1", kept_span), 0);
+}
+
+#[tokio::test]
+async fn forget_preserves_owner_revisions_at_the_generated_path() {
+    let db = db_init("forget_owner_versions", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let root = tmp_dir("forget-owner-versions");
+    let forge = repository(&root);
+    let page: i64 = q1!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('seasons', '*', 'person', 'Seasons', '', 'seasons') RETURNING page_id"
+    );
+    let path = format!("Refinements/{page}.md");
+    ex!(
+        c,
+        "SELECT memory.set_compiled('seasons', 'Generated summer')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let generated = forge.read(BRAIN, None, &path).await.unwrap();
+    let owner = Author {
+        name: "Owner".into(),
+        email: "owner@example.invalid".into(),
+    };
+    let note = b"Owner notes.\n---\n## Timeline\n- Kiwis in August\n";
+    for text in [b"First owner draft".as_slice(), note] {
+        forge
+            .commit(
+                BRAIN,
+                Change::Write(&[(path.clone(), text.to_vec())]),
+                &owner,
+                "Owner edit",
+            )
+            .await
+            .unwrap();
+    }
+    pages::sync(&s, &forge).await.unwrap();
+    let conv = open_conv(&c, "a", "app").await;
+    for (uid, scope, order) in [
+        ("a:item", Scope::Item, "Delete page:seasons."),
+        (
+            "a:history",
+            Scope::PageAndHistory,
+            "Delete page:seasons and all its history.",
+        ),
+    ] {
+        let (turn, _, _) =
+            insert_turn_msg(&c, conv, "a", "running", uid, Some("person:owner"), order).await;
+        forget::run(
+            &s,
+            Some(&forge),
+            &AgentId::new("a"),
+            turn,
+            &[TargetRef::Page("seasons".into())],
+            scope,
+        )
+        .await
+        .unwrap();
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(forge.read(BRAIN, None, &path).await.unwrap(), note);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE grade = 'owner' AND text = 'Kiwis in August' AND state = 'current'"
+            ),
+            1
+        );
+    }
+    let history = git_cfg(
+        &root,
+        &[],
+        &["--git-dir=brain.git", "log", "--all", "-p", "--", &path],
+    );
+    assert!(
+        history.contains("First owner draft") && history.contains("Kiwis in August"),
+        "{history}"
+    );
+    assert!(!history.contains("Generated summer"));
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[(path.clone(), generated)]),
+            &owner,
+            "Restore generated version",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(cnt!(c, "memory.pages WHERE path = $1", path), 0);
+}
+
+#[tokio::test]
+async fn forget_blocks_baseline_and_published_summary_restoration() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        SELECT memory.set_compiled('person:owner', 'Original secret');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, speaker_ref, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'person:owner', 'agent', 'Private source', 'x', now());
+        INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'agent', 'Secret'), ('person:owner', current_date, 'agent', 'Keep');
+        INSERT INTO memory.line_sources (line_id, message_id) SELECT line_id, message_id FROM memory.lines CROSS JOIN talk.messages WHERE uid = 'a:source';");
+    db.migrate("lina");
+    let s = lina_core::store::Store::connect(&db.app_dsn("lina"), 2)
+        .await
+        .unwrap();
+    let forge = repository(&tmp_dir("forget-summary-restore"));
+    ex!(
+        c,
+        "SELECT memory.set_compiled('person:owner', 'Published secret')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let page: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    let path = format!("Refinements/{page}.md");
+    let published = forge.read(BRAIN, None, &path).await.unwrap();
+    assert!(published.starts_with(b"Published secret"));
+    let line: i64 = q1!(c, "SELECT line_id FROM memory.lines WHERE text = 'Secret'");
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:forget",
+        Some("person:owner"),
+        &format!("Forget line:{line}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    let cleared = forge.read(BRAIN, None, &path).await.unwrap();
+    assert!(!String::from_utf8_lossy(&cleared).contains("secret"));
+    let mut summaries = Vec::<String>::new();
+    for change in [
+        Change::Remove(&[(path.clone(), cleared)]),
+        Change::Write(&[(path, published)]),
+    ] {
+        forge
+            .commit(BRAIN, change, &Author::core(), "Revert refinement")
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            pages::sync(&s, &forge).await.unwrap();
+            summaries.push(q1!(
+                c,
+                "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+            ));
+        }
+    }
+    assert_eq!(summaries, ["", "", "", ""]);
+    assert_eq!(
+        cnt!(c, "memory.lines WHERE text = 'Keep' AND state = 'current'"),
+        1
+    );
+    assert_eq!(cnt!(c, "memory.lines WHERE text = 'Secret'"), 0);
+}
+
+#[tokio::test]
+async fn forget_brain_page_and_history_in_disposable_repository() {
+    let db = db_init("forget_brain_repo", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let root = tmp_dir("forget-brain");
+    let forge = repository(&root);
+
+    let secret_v1 = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nFirst draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let keep_v1 =
+        b"---\ntype: person\ntitle: Keep Me\n---\n\nUnrelated page version one.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/secret-note.md".into(), secret_v1),
+                ("people/keep-me.md".into(), keep_v1.clone()),
+            ]),
+            &Author::core(),
+            "Initial pages",
+        )
+        .await
+        .unwrap();
+
+    let secret_v2 = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nSecond draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let keep_v2 =
+        b"---\ntype: person\ntitle: Keep Me\n---\n\nUnrelated page version two.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/secret-note.md".into(), secret_v2),
+                ("people/keep-me.md".into(), keep_v2.clone()),
+            ]),
+            &Author::core(),
+            "Update both pages",
+        )
+        .await
+        .unwrap();
+
+    pages::sync(&s, &forge).await.unwrap();
+    let page_id: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'secret-note'"
+    );
+    let latest = b"Refinement summary of secret.\n".to_vec();
+    let prior = b"Old summary.\n\n---\n## Timeline\n- Old private fact.\n".to_vec();
+    ex!(c, "INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, summary_chars)
+        VALUES ($1, 1, encode(sha256($2), 'hex'), '{}', 0), ($1, 2, encode(sha256($3), 'hex'), '{}', 0)", page_id, prior, latest);
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[(format!("Refinements/{page_id}.md"), latest)]),
+            &Author::core(),
+            "Add refinement view",
+        )
+        .await
+        .unwrap();
+
+    let conv = open_conv(&c, "a", "app").await;
+
+    // 1. Narrower request (one in-file line) removes only that bullet, preserving the rest of the page and unrelated pages.
+    let line_one: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'secret-note' AND text = 'Secret fact one'"
+    );
+    let (line_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:l1",
+        Some("person:owner"),
+        &format!("Forget line:{line_one}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        line_turn,
+        &[TargetRef::Line(line_one)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    let after_line = String::from_utf8(
+        forge
+            .read(BRAIN, None, "people/secret-note.md")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    ok!(!after_line.contains("Secret fact one"));
+    ok!(after_line.contains("Keepable fact two"));
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        line_turn
+    );
+
+    // 2. Requesting page_and_history without asking for history is refused.
+    let (no_hist_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:p1",
+        Some("person:owner"),
+        "Delete page:secret-note.",
+    )
+    .await;
+    ok!(matches!(
+        forget::run(
+            &s,
+            Some(&forge),
+            &AgentId::new("a"),
+            no_hist_turn,
+            &[TargetRef::Page("secret-note".into())],
+            Scope::PageAndHistory,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        no_hist_turn
+    );
+
+    // 3. Explicit page + history deletion removes the file and Refinements/<page_id>.md from HEAD
+    //    and every reachable commit, while preserving people/keep-me.md and both of its revisions.
+    let (purge_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:p2",
+        Some("person:owner"),
+        "Delete page:secret-note and all its history.",
+    )
+    .await;
+    let out = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        purge_turn,
+        &[TargetRef::Page("secret-note".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(out.forgotten, vec!["page:secret-note".to_owned()]);
+
+    let log_secret = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/secret-note.md",
+            &format!("Refinements/{page_id}.md"),
+        ],
+    );
+    eq!(
+        log_secret,
+        "",
+        "purged page and its refinement file must have zero reachable commits"
+    );
+
+    let keep_commits = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "rev-list",
+            "--reverse",
+            "HEAD",
+            "--",
+            "people/keep-me.md",
+        ],
+    );
+    let revisions: Vec<_> = keep_commits.lines().collect();
+    eq!(revisions.len(), 2);
+    for (revision, expected) in revisions.into_iter().zip([keep_v1, keep_v2]) {
+        eq!(
+            forge
+                .read(BRAIN, Some(revision), "people/keep-me.md")
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    eq!(cnt!(c, "memory.pages WHERE slug = 'secret-note'"), 0);
+
+    // 4. Restoring or re-indexing a prior version of the forgotten page cannot recreate it in the store.
+    let restored = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/secret-note.md".into(), restored),
+                (format!("Refinements/{page_id}.md"), prior),
+                (
+                    format!("notes/{page_id}.md"),
+                    b"Separate notes.\n\n---\n## Timeline\n- Independent fact.\n".to_vec(),
+                ),
+            ]),
+            &Author::core(),
+            "Re-add old version",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    eq!(
+        cnt!(c, "memory.pages WHERE slug = 'secret-note'"),
+        0,
+        "re-indexing a restored version of a forgotten page must not recreate it"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE path = $1",
+            format!("Refinements/{page_id}.md")
+        ),
+        0,
+        "restored refinement became an owner page"
+    );
+    eq!(cnt!(c, "memory.lines WHERE text = 'Old private fact.'"), 0);
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE path = $1 AND slug = $2",
+            format!("notes/{page_id}.md"),
+            page_id.to_string()
+        ),
+        1
+    );
+    eq!(cnt!(c, "memory.lines WHERE text = 'Independent fact.'"), 1);
+}
+
+#[tokio::test]
+async fn forget_cannot_use_external_words_or_a_proposal_to_disambiguate() {
+    let db = db_init("forget_selection", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let ids: Vec<i64> = rows!(
+        c,
+        "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+        VALUES ('*',current_date,'owner','Blue orchids','person:owner'),
+               ('*',current_date,'owner','White orchids','person:owner')
+        RETURNING line_id"
+    );
+    let first = ids[0];
+    let second = ids[1];
+    for (i, (words, targets)) in [
+        (format!("Explain how to delete line:{first}."), vec![first]),
+        (
+            format!("Forget line:{first} but keep line:{second}."),
+            vec![second],
+        ),
+        ("Forget orchids.".into(), vec![first, second]),
+        (format!("Delete line:{first}."), vec![first]),
+        ("Forget orchids.".into(), vec![first]),
+        ("Forget blue orchids in LA.".into(), vec![first]),
+        ("Forget orchids, not blue.".into(), vec![first]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (turn, msg, _) = insert_turn_msg(
+            &c,
+            conv,
+            "a",
+            "running",
+            &format!("a:reject{i}"),
+            Some("person:owner"),
+            &words,
+        )
+        .await;
+        if i == 3 {
+            ex!(c, "UPDATE talk.messages SET native = jsonb_build_object('input',jsonb_build_object('parts',
+                jsonb_build_array(jsonb_build_object('type','text','text','Read this'),
+                                  jsonb_build_object('type','pasted','text',content)))) WHERE message_id=$1", msg);
+        }
+        let refs: Vec<_> = targets.into_iter().map(TargetRef::Line).collect();
+        let result = forget::run(&s, None, &AgentId::new("a"), turn, &refs, Scope::Item).await;
+        ok!(
+            matches!(result, Err(ForgetError::Refused { .. })),
+            "{words}: {result:?}"
+        );
+        eq!(cnt!(c, "memory.lines WHERE line_id = ANY($1)", ids), 2);
+        eq!(cnt!(c, "memory.forgotten"), 0);
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id=$1",
+            turn
+        );
+    }
+    let (turn, msg, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:order",
+        Some("person:owner"),
+        &format!("Forget line:{first}."),
+    )
+    .await;
+    for (agent, role, speaker) in [
+        ("b", "user", "owner"),
+        ("a", "user", "outside"),
+        ("a", "assistant", "agent"),
+    ] {
+        ex!(
+            c,
+            "UPDATE talk.messages SET role=$2, speaker=$3 WHERE message_id=$1",
+            msg,
+            role,
+            speaker
+        );
+        let result = forget::run(
+            &s,
+            None,
+            &AgentId::new(agent),
+            turn,
+            &[TargetRef::Line(first)],
+            Scope::Item,
+        )
+        .await;
+        ok!(
+            matches!(result, Err(ForgetError::Refused { .. })),
+            "{agent} {speaker}: {result:?}"
+        );
+        eq!(cnt!(c, "memory.lines WHERE line_id = ANY($1)", ids), 2);
+        eq!(cnt!(c, "memory.forgotten"), 0);
+    }
+}
+
+#[tokio::test]
+async fn forget_history_treats_brackets_as_literal_filename_bytes() {
+    let root = tmp_dir("forget_literal_path");
+    let forge = repository(&root);
+    for revision in ["first", "second"] {
+        forge
+            .commit(
+                BRAIN,
+                Change::Write(&[
+                    ("a[1].md".into(), format!("remove {revision}").into_bytes()),
+                    ("a1.md".into(), format!("keep {revision}").into_bytes()),
+                ]),
+                &Author::core(),
+                revision,
+            )
+            .await
+            .unwrap();
+    }
+    forge
+        .purge_path(BRAIN, &[lina_core::forge::Purge::Path("a[1].md")])
+        .await
+        .unwrap();
+    let history = |path: &str| {
+        git_cfg(
+            &root,
+            &[],
+            &[
+                "--git-dir=brain.git",
+                "rev-list",
+                "--all",
+                "--count",
+                "--",
+                path,
+            ],
+        )
+    };
+    eq!(history(":(literal)a[1].md"), "0");
+    eq!(history("a1.md"), "2");
+    for (rev, expected) in [("HEAD^:a1.md", "keep first"), ("HEAD:a1.md", "keep second")] {
+        eq!(
+            git_cfg(&root, &[], &["--git-dir=brain.git", "show", rev]),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn forget_history_retries_from_a_concurrent_writers_tip_without_partial_updates() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::{env, fs, process::Command};
+    if let Some(dir) = env::var_os("LINA_TEST_PURGE_WRITER") {
+        let root = std::path::Path::new(&dir);
+        let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), root);
+        forge
+            .purge_path(BRAIN, &[lina_core::forge::Purge::Path("remove.md")])
+            .await
+            .unwrap();
+        return;
+    }
+    let root = tmp_dir("purge_writer");
+    let forge = repository(&root);
+    let bare = root.join("brain.git");
+    let git = |args: &[&str]| git_cfg(&bare, &[], args);
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("remove.md".into(), b"old".to_vec())]),
+            &Author::core(),
+            "first",
+        )
+        .await
+        .unwrap();
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["tag", "-a", "v1", "-m", "snapshot"]);
+    let tag = git(&["rev-parse", "refs/tags/v1"]);
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("keep.md".into(), b"another writer".to_vec())]),
+            &Author::core(),
+            "second",
+        )
+        .await
+        .unwrap();
+    let newer = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "HEAD", &base, &newer]);
+    // Only the child process sees this Git shim. Advance the branch before receive-pack advertises it.
+    let shim = root.join("git");
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+export PATH="$ORIGINAL_PATH"
+repo="$LINA_TEST_PURGE_WRITER/brain.git"
+first="$LINA_TEST_PURGE_WRITER/first"
+if [ "$1" = push ] && [ ! -f "$first" ]; then
+    git -C "$repo" update-ref HEAD "$NEW_TIP" "$OLD_TIP"
+    code=0
+    git "$@" || code=$?
+    git -C "$repo" rev-parse HEAD refs/tags/v1 > "$first"
+    exit "$code"
+fi
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let result = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "forget::forget_history_retries_from_a_concurrent_writers_tip_without_partial_updates",
+        ])
+        .env("LINA_TEST_PURGE_WRITER", &root)
+        .env("OLD_TIP", &base)
+        .env("NEW_TIP", &newer)
+        .env("ORIGINAL_PATH", &path)
+        .env(
+            "PATH",
+            env::join_paths(std::iter::once(root.clone()).chain(env::split_paths(&path))).unwrap(),
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    assert_eq!(
+        fs::read_to_string(root.join("first")).unwrap(),
+        format!("{newer}\n{tag}\n")
+    );
+    assert_eq!(git(&["show", "HEAD:keep.md"]), "another writer");
+    assert_eq!(
+        git(&["rev-list", "--count", "--all", "--", "remove.md"]),
+        "0"
+    );
+    assert_eq!(
+        git(&["rev-parse", "v1^{commit}"]),
+        git(&["rev-parse", "HEAD^"])
+    );
+}
+
+#[tokio::test]
+async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
+    let db = db_init("briefing_fresh_check", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, marked_person, compiled_at)
+         VALUES ('people/rowan', '*', 'people/rowan.md', 'person', 'Rowan', E'Rowan keeps bees.\n\n## Preferences\nYou are welcome.\n\nYou are reading a note.', 'sha1', 'owner', '2026-11-20 12:00+00')"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')"
+    );
+    let line_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Rowan reviews on Mondays.')
+         RETURNING line_id"
+    );
+
+    let agent = AgentId::new("a");
+    let stored = sc! { &s, "a", |tx| {
+        let b = briefing::render(tx, &agent).await?;
+        let body = b
+            .sections()
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(format!("{body}\n\nYou are Alpha, a LINA agent."))
+    } };
+
+    // 1. Unchanged -> fresh.
+    let fresh_same = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(fresh_same);
+
+    // 2. Additive new line -> still fresh (cache preserved).
+    ex!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Rowan likes tea.')"
+    );
+    let fresh_add = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(fresh_add);
+
+    // 3. Withdrawing a line rendered in stored -> stale (false).
+    ex!(
+        c,
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forgotten' WHERE line_id = $1",
+        line_id
+    );
+    let fresh_after_withdraw = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(!fresh_after_withdraw);
+
+    // Restore line and check compiled-text-only change -> stale (false).
+    ex!(
+        c,
+        "UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL WHERE line_id = $1",
+        line_id
+    );
+    ok!(sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await });
+    ex!(
+        c,
+        "UPDATE memory.pages SET compiled_truth = '' WHERE slug = 'people/rowan'"
+    );
+    let fresh_after_compiled = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(!fresh_after_compiled);
+}
+
+#[tokio::test]
+async fn forget_batch_message_and_line_in_either_order() {
+    check_batch_pair("batch_message", |_, _, _, line| {
+        [TargetRef::Message("report".into()), TargetRef::Line(line)]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forget_batch_source_and_span_in_either_order() {
+    check_batch_pair("batch_source", |source, span, _, _| {
+        [TargetRef::Source(source), TargetRef::Span(span)]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forget_batch_page_and_line_in_either_order() {
+    check_batch_pair("batch_page", |_, _, page, line| {
+        [TargetRef::Page(page), TargetRef::Line(line)]
+    })
+    .await;
+}
+
+async fn check_batch_pair(name: &str, pair: impl Fn(i64, i64, String, i64) -> [TargetRef; 2]) {
+    for reverse in [false, true] {
+        let db = db_init(&format!("{name}_{reverse}"), &["a"]);
+        let c = owner(&db).await;
+        let s = store(&db, 1).await;
+        let source = crate::turn_extraction::seed_report(&c, "Acme sent crates.").await;
+        let span: i64 = q1!(c, "SELECT memory.add_span($1,0,16)", source);
+        let page: String = q1!(
+            c,
+            "SELECT memory.page_for('organization','Acme','{}',false,true)"
+        );
+        let line: i64 = q1!(
+            c,
+            "SELECT memory.add_line($1,NULL,current_date,'Sent crates','{}',ARRAY[$2::bigint],'read')",
+            page,
+            span
+        );
+        let other: i64 = q1!(
+            c,
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who) VALUES ('*',current_date,'owner','Keep this','person:owner') RETURNING line_id"
+        );
+        let mut refs = pair(source, span, page.clone(), line);
+        if reverse {
+            refs.reverse();
+        }
+        let names = refs.each_ref().map(TargetRef::display);
+        let conv: Uuid = q1!(
+            c,
+            "SELECT conversation_id FROM talk.conversations WHERE kind='app'"
+        );
+        let (turn, _, _) = insert_turn_msg(
+            &c,
+            conv,
+            "a",
+            "running",
+            "a:batch",
+            Some("person:owner"),
+            &format!("Forget {}.", names.join(" and ")),
+        )
+        .await;
+        let agent = AgentId::new("a");
+        let out = forget::run(&s, None, &agent, turn, &refs, Scope::Item)
+            .await
+            .unwrap();
+        assert_eq!(out.forgotten, names);
+        assert!(out.already_forgotten.is_empty());
+        assert_eq!(cnt!(c, "memory.lines WHERE line_id=$1", line), 0);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id=$1 AND text='Keep this'",
+                other
+            ),
+            1
+        );
+        let page_removed = refs.contains(&TargetRef::Page(page.clone()));
+        let msg_removed = refs.contains(&TargetRef::Message("report".into()));
+        assert_eq!(
+            cnt!(c, "memory.pages WHERE slug=$1", page),
+            i64::from(!page_removed)
+        );
+        assert_eq!(
+            cnt!(c, "memory.sources WHERE source_id=$1", source),
+            i64::from(page_removed)
+        );
+        assert_eq!(
+            cnt!(c, "memory.spans WHERE span_id=$1", span),
+            i64::from(page_removed)
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "talk.messages WHERE uid='report' AND forgotten_at IS NOT NULL"
+            ),
+            i64::from(msg_removed)
+        );
+        let again = forget::run(&s, None, &agent, turn, &refs, Scope::Item)
+            .await
+            .unwrap();
+        assert_eq!(again.already_forgotten, names);
+        assert!(again.forgotten.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn forget_batch_rejects_an_absent_or_private_target_without_disclosing_which() {
+    let db = db_init("batch_private", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let source = crate::turn_extraction::seed_report(&c, "Acme sent crates.").await;
+    let span: i64 = q1!(c, "SELECT memory.add_span($1,0,16)", source);
+    let conv: Uuid = q1!(
+        c,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id='a'"
+    );
+    let other = open_conv(&c, "b", "app").await;
+    insert_turn_msg(
+        &c,
+        other,
+        "b",
+        "complete",
+        "b:private",
+        Some("person:other"),
+        "Private note",
+    )
+    .await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:batch",
+        Some("person:owner"),
+        &format!("Forget source:{source} span:{span} msg:b:private msg:b:absent."),
+    )
+    .await;
+    let mut refusals = Vec::new();
+    for uid in ["b:private", "b:absent"] {
+        let refs = [
+            TargetRef::Span(span),
+            TargetRef::Source(source),
+            TargetRef::Message(uid.into()),
+        ];
+        let Err(ForgetError::Refused { message, clarify }) =
+            forget::run(&s, None, &AgentId::new("a"), turn, &refs, Scope::Item).await
+        else {
+            panic!("expected refusal")
+        };
+        assert!(!message.contains("Private note") && !message.contains("person:other"));
+        refusals.push((message.replace(uid, "target"), clarify));
+        assert_eq!(cnt!(c, "memory.sources WHERE source_id=$1", source), 1);
+        assert_eq!(cnt!(c, "memory.spans WHERE span_id=$1", span), 1);
+        assert_eq!(
+            cnt!(
+                c,
+                "talk.messages WHERE uid='b:private' AND content='Private note' AND forgotten_at IS NULL"
+            ),
+            1
+        );
+        assert_eq!(cnt!(c, "memory.forgotten"), 0);
+        assert_eq!(cnt!(c, "memory.pending_repo_purges"), 0);
+    }
+    assert_eq!(refusals[0], refusals[1]);
+}
+
+#[tokio::test]
+async fn forget_batch_refusal_rolls_back_earlier_deletions() {
+    let db = db_init("forget_batch_rollback", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+
+    let line_valid: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+         VALUES ('*', current_date, 'owner', 'Valid line that must survive rollback.', 'person:owner')
+         RETURNING line_id"
+    );
+    let missing_id: i64 = line_valid + 99_999;
+
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:batch-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_valid} and line:{missing_id}"),
+    )
+    .await;
+
+    let res = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Line(line_valid), TargetRef::Line(missing_id)],
+        Scope::Item,
+    )
+    .await;
+    ok!(
+        matches!(res, Err(ForgetError::Refused { .. })),
+        "expected Refused, got {res:?}"
+    );
+
+    let state: String = q1!(
+        c,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        line_valid
+    );
+    eq!(
+        state,
+        "current",
+        "earlier target must remain current after later refusal"
+    );
+    eq!(
+        cnt!(c, "memory.forgotten"),
+        0,
+        "refused batch must not commit any forget ledger rows"
+    );
+    eq!(
+        cnt!(c, "memory.pending_repo_purges"),
+        0,
+        "refused batch must not enqueue any repo purges"
+    );
+}
+
+#[tokio::test]
+async fn a_page_changed_after_the_read_aborts_the_entire_forget_commit() {
+    let root = tmp_dir("forget_concurrent_edit");
+    let forge = repository(&root);
+    let files = [
+        ("one.md".to_owned(), b"first".to_vec()),
+        ("two.md".to_owned(), b"old".to_vec()),
+    ];
+    let by = Author::core();
+    forge
+        .commit(BRAIN, Change::Write(&files), &by, "Seed")
+        .await
+        .unwrap();
+    let edited = [("two.md".to_owned(), b"changed".to_vec())];
+    let head = forge
+        .commit(BRAIN, Change::Write(&edited), &by, "Edit")
+        .await
+        .unwrap();
+    let removal = forge
+        .commit(BRAIN, Change::RemoveExact(&files), &by, "Forget")
+        .await;
+    assert!(matches!(
+        removal,
+        Err(lina_core::forge::ForgeError::Stale(Some(_)))
+    ));
+    assert_eq!(forge.head(BRAIN).await.unwrap(), Some(head));
+    assert_eq!(forge.read(BRAIN, None, "one.md").await.unwrap(), b"first");
+    assert_eq!(forge.read(BRAIN, None, "two.md").await.unwrap(), b"changed");
+    forge
+        .commit(BRAIN, Change::RemoveExact(&edited), &by, "Retry")
+        .await
+        .unwrap();
+    assert!(matches!(
+        forge.read(BRAIN, None, "two.md").await,
+        Err(lina_core::forge::ForgeError::Missing)
+    ));
+    assert_eq!(forge.read(BRAIN, None, "one.md").await.unwrap(), b"first");
+}
+
+#[tokio::test]
+async fn forget_repo_failure_persists_pending_purge_and_retries() {
+    let db = db_init("forget_repo_retry", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_repo_retry");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let page_body = b"---\ntype: person\ntitle: Secret Retry\nperson: owner\n---\n\nTemporary note.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret retry fact\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/secret-retry.md".into(), page_body)]),
+            &Author::core(),
+            "Seed secret retry page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    let (purge_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:retry-1",
+        Some("person:owner"),
+        "Delete page:secret-retry and all its history.",
+    )
+    .await;
+
+    // Make the bare Brain repository unreachable so the initial repo purge fails.
+    let live_repo = root.join("brain.git");
+    let offline_repo = root.join("brain.git.offline");
+    std::fs::rename(&live_repo, &offline_repo).unwrap();
+
+    let first = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        purge_turn,
+        &[TargetRef::Page("secret-retry".into())],
+        Scope::PageAndHistory,
+    )
+    .await;
+    ok!(
+        matches!(first, Err(ForgetError::Repo(_))),
+        "repo failure must not claim success, got {first:?}"
+    );
+    eq!(
+        cnt!(c, "memory.pending_repo_purges"),
+        1,
+        "failed repo purge must remain queued for retry"
+    );
+
+    // Restore repository reachability and retry the forget call.
+    std::fs::rename(&offline_repo, &live_repo).unwrap();
+    let retry = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        purge_turn,
+        &[TargetRef::Page("secret-retry".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(
+        retry.already_forgotten,
+        vec!["page:secret-retry".to_owned()]
+    );
+    eq!(
+        cnt!(c, "memory.pending_repo_purges"),
+        0,
+        "pending purge must clear once retry succeeds"
+    );
+
+    let log_secret = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/secret-retry.md",
+        ],
+    );
+    eq!(
+        log_secret,
+        "",
+        "retry must purge the page from all reachable Git history"
+    );
+}
+
+#[tokio::test]
+async fn forget_in_file_line_matches_complete_timeline_entries_including_multiline() {
+    let db = db_init("forget_in_file_exact", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_in_file_exact");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let page_body = b"---\ntype: person\ntitle: Bees\nperson: owner\n---\n\nNotes about bees.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n- 2026-11-02 | Keeps bees. Also keeps hens.\n- 2026-11-03 | Keeps bees\n  on the roof.\n- 2026-11-04 | Likes tea.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/bees.md".into(), page_body)]),
+            &Author::core(),
+            "Seed bees page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    let line_short: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'bees' AND text = 'Keeps bees.'"
+    );
+    let line_multi: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'bees' AND text = 'Keeps bees on the roof.'"
+    );
+
+    let (t1, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:bees-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_short}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t1,
+        &[TargetRef::Line(line_short)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        t1
+    );
+
+    let after_short =
+        String::from_utf8(forge.read(BRAIN, None, "people/bees.md").await.unwrap()).unwrap();
+    ok!(!after_short.contains("- 2026-11-01 | Keeps bees."));
+    ok!(after_short.contains("- 2026-11-02 | Keeps bees. Also keeps hens."));
+    ok!(after_short.contains("- 2026-11-03 | Keeps bees\n  on the roof."));
+    ok!(after_short.contains("- 2026-11-04 | Likes tea."));
+
+    let (t2, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:bees-2",
+        Some("person:owner"),
+        &format!("Forget line:{line_multi}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t2,
+        &[TargetRef::Line(line_multi)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let after_multi =
+        String::from_utf8(forge.read(BRAIN, None, "people/bees.md").await.unwrap()).unwrap();
+    ok!(!after_multi.contains("2026-11-03"));
+    ok!(!after_multi.contains("on the roof."));
+    ok!(after_multi.contains("- 2026-11-02 | Keeps bees. Also keeps hens."));
+    ok!(after_multi.contains("- 2026-11-04 | Likes tea."));
+}
+
+#[tokio::test]
+async fn forget_in_file_line_suppression_is_scoped_to_originating_page() {
+    let db = db_init("forget_in_file_scoped", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_in_file_scoped");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let page_a = b"---\ntype: person\ntitle: Page A\nperson: owner\n---\n\nNotes A.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n".to_vec();
+    let page_b = b"---\ntype: person\ntitle: Page B\nperson: owner\n---\n\nNotes B.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/page-a.md".into(), page_a.clone()),
+                ("people/page-b.md".into(), page_b),
+            ]),
+            &Author::core(),
+            "Seed two pages with identical unsourced bullet",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    let line_a: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'page-a' AND text = 'Keeps bees.'"
+    );
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:scoped-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_a}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Line(line_a)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // Re-adding the forgotten bullet to page-a must stay suppressed on page-a,
+    // while page-b's independent identical bullet survives pages::sync untouched.
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/page-a.md".into(), page_a)]),
+            &Author::core(),
+            "Re-add forgotten bullet to page-a",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-a' AND text = 'Keeps bees.'"
+        ),
+        0,
+        "forgotten bullet must stay suppressed on its originating page"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-b' AND text = 'Keeps bees.'"
+        ),
+        1,
+        "unrelated page with identical bullet text must survive sync untouched"
+    );
+}
+
+#[tokio::test]
+async fn forget_page_history_rewrites_annotated_tags() {
+    let db = db_init("forget_annotated_tag", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_annotated_tag");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let keep = b"---\ntype: person\ntitle: Keep\nperson: owner\n---\n\nKeep me.\n\n---\n\n## Timeline\n- 2026-11-01 | Safe fact.\n".to_vec();
+    let secret = b"---\ntype: person\ntitle: Tagged Secret\nperson: owner\n---\n\nRemove me.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret tagged fact.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/keep.md".into(), keep),
+                ("people/tagged-secret.md".into(), secret),
+            ]),
+            &Author::core(),
+            "Seed tagged secret page",
+        )
+        .await
+        .unwrap();
+
+    git_cfg(
+        &root,
+        &[
+            ("GIT_COMMITTER_NAME", "Owner"),
+            ("GIT_COMMITTER_EMAIL", "owner@localhost"),
+        ],
+        &[
+            "--git-dir=brain.git",
+            "tag",
+            "-a",
+            "v1",
+            "-m",
+            "release v1",
+            "HEAD",
+        ],
+    );
+    let old_tag_commit = git_cfg(
+        &root,
+        &[],
+        &["--git-dir=brain.git", "rev-parse", "v1^{commit}"],
+    );
+
+    pages::sync(&s, &forge).await.unwrap();
+
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:tag-1",
+        Some("person:owner"),
+        "Delete page:tagged-secret and all its history.",
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Page("tagged-secret".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+
+    let log_secret = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/tagged-secret.md",
+        ],
+    );
+    eq!(
+        log_secret,
+        "",
+        "purged page must not remain reachable via annotated tags or branches"
+    );
+
+    let tag_type = git_cfg(&root, &[], &["--git-dir=brain.git", "cat-file", "-t", "v1"]);
+    eq!(
+        tag_type,
+        "tag",
+        "annotated tag must remain an annotated tag"
+    );
+
+    let new_tag_commit = git_cfg(
+        &root,
+        &[],
+        &["--git-dir=brain.git", "rev-parse", "v1^{commit}"],
+    );
+    ok!(
+        new_tag_commit != old_tag_commit,
+        "annotated tag must point at the rewritten commit"
+    );
+    let tree_files = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "v1^{commit}",
+        ],
+    );
+    ok!(tree_files.contains("people/keep.md"));
+    ok!(!tree_files.contains("people/tagged-secret.md"));
+}
+
+#[tokio::test]
+async fn forget_indexes_unindexed_edits_on_other_pages_before_advancing_mark() {
+    let db = db_init("forget_index_mark", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_index_mark");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let page_one = b"---\ntype: person\ntitle: Page One\nperson: owner\n---\n\nOne.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret one.\n".to_vec();
+    let page_two_v1 = b"---\ntype: person\ntitle: Page Two\nperson: owner\n---\n\nTwo.\n\n---\n\n## Timeline\n- 2026-11-01 | Original two.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/page-one.md".into(), page_one),
+                ("people/page-two.md".into(), page_two_v1),
+            ]),
+            &Author::core(),
+            "Seed page-one and page-two",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    // Commit an unrelated edit to page-two directly in Brain without running pages::sync yet.
+    let page_two_v2 = b"---\ntype: person\ntitle: Page Two\nperson: owner\n---\n\nTwo.\n\n---\n\n## Timeline\n- 2026-11-01 | Original two.\n- 2026-11-02 | Fresh edit two.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/page-two.md".into(), page_two_v2)]),
+            &Author::core(),
+            "Owner edits page-two before forget",
+        )
+        .await
+        .unwrap();
+
+    let line_one: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'page-one' AND text = 'Secret one.'"
+    );
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:mark-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_one}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Line(line_one)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-one' AND text = 'Secret one.'"
+        ),
+        0
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-two' AND text = 'Fresh edit two.'"
+        ),
+        1,
+        "unrelated Brain edits committed before forget must be indexed, not skipped by mark"
+    );
+}
+
+#[tokio::test]
+async fn forget_message_backed_brain_bullet_is_not_recreated_on_later_sync() {
+    let db = db_init("forget_msg_backed_bullet", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_msg_backed_bullet");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let _ = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "a:src-msg",
+        Some("person:owner"),
+        "I keep secret bees.",
+    )
+    .await;
+
+    let sourced = b"---\ntype: person\ntitle: Sourced\nperson: owner\n---\n\nSourced page.\n\n---\n\n## Timeline\n- 2026-11-01 | owner | msg:a:src-msg | Keeps secret bees.\n".to_vec();
+    let other_v1 = b"---\ntype: person\ntitle: Other\nperson: owner\n---\n\nOther page.\n\n---\n\n## Timeline\n- 2026-11-01 | Safe fact.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/sourced.md".into(), sourced),
+                ("people/other.md".into(), other_v1),
+            ]),
+            &Author::core(),
+            "Seed sourced bullet and unrelated page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'sourced' AND text = 'Keeps secret bees.'"
+        ),
+        1
+    );
+
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:forget-src",
+        Some("person:owner"),
+        "Forget msg:a:src-msg",
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Message("a:src-msg".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'sourced' AND text = 'Keeps secret bees.'"
+        ),
+        0,
+        "forgetting the cited message must delete the dependent in-file line"
+    );
+
+    // Commit an unrelated edit to another Brain page and sync: the forgotten-message-backed bullet
+    // must NOT be recreated as an unsourced line.
+    let other_v2 = b"---\ntype: person\ntitle: Other\nperson: owner\n---\n\nOther page.\n\n---\n\n## Timeline\n- 2026-11-01 | Safe fact.\n- 2026-11-02 | Another safe fact.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/other.md".into(), other_v2)]),
+            &Author::core(),
+            "Unrelated edit to other page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'sourced' AND text = 'Keeps secret bees.'"
+        ),
+        0,
+        "subsequent sync must not recreate a bullet whose cited message was forgotten"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'other' AND text = 'Another safe fact.'"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn forget_page_history_upgrades_prior_item_only_page_forget() {
+    let db = db_init("forget_page_upgrade", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_page_upgrade");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let keep =
+        b"---\ntype: person\ntitle: Keep After Upgrade\nperson: owner\n---\n\nKeep.\n".to_vec();
+    let target =
+        b"---\ntype: person\ntitle: Upgrade Me\nperson: owner\n---\n\nSecret page.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/keep-after-upgrade.md".into(), keep),
+                ("people/upgrade-me.md".into(), target),
+            ]),
+            &Author::core(),
+            "Seed page for item then history forget",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    // 1. Item-only page deletion removes the page from DB and HEAD while leaving Git history intact.
+    let (t1, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:upg-1",
+        Some("person:owner"),
+        "Delete page:upgrade-me.",
+    )
+    .await;
+    let out1 = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t1,
+        &[TargetRef::Page("upgrade-me".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(out1.forgotten, vec!["page:upgrade-me".to_owned()]);
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        t1
+    );
+
+    let log_after_item = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/upgrade-me.md",
+        ],
+    );
+    ok!(
+        !log_after_item.is_empty(),
+        "item-only deletion should leave prior Git history until history purge is requested"
+    );
+
+    // 2. Subsequent PageAndHistory request upgrades the tombstone and purges Git history.
+    let (t2, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:upg-2",
+        Some("person:owner"),
+        "Delete page:upgrade-me and all its history.",
+    )
+    .await;
+    let out2 = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t2,
+        &[TargetRef::Page("upgrade-me".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(out2.forgotten, vec!["page:upgrade-me".to_owned()]);
+    ok!(out2.already_forgotten.is_empty());
+
+    let log_after_history = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/upgrade-me.md",
+        ],
+    );
+    eq!(
+        log_after_history,
+        "",
+        "upgrading item-only forget to page_and_history must purge reachable Git history"
+    );
+
+    // 3. Repeating PageAndHistory now reports already_forgotten.
+    let out3 = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t2,
+        &[TargetRef::Page("upgrade-me".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(out3.already_forgotten, vec!["page:upgrade-me".to_owned()]);
+}
+
+#[tokio::test]
+async fn forget_span_blocks_delayed_recreation_while_allowing_other_spans() {
+    let db = db_init("forget_span_recreate", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+
+    let (src_turn, src_msg, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "a:span-src",
+        Some("person:owner"),
+        "Attached report.",
+    )
+    .await;
+    let body = "First secret fact. Second kept fact.";
+    let source_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('a', $1, $2, 'file', 'vault/report.txt',
+             encode(sha256(convert_to($3, 'UTF8')), 'hex'), octet_length($3), $3)
+         RETURNING source_id",
+        src_turn,
+        src_msg,
+        body
+    );
+
+    let span_1: Option<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query_one("SELECT memory.add_span($1, 0, 18)", &[&source_id])
+            .await?
+            .get(0))
+    } };
+    let span_1 = span_1.expect("initial span creation must succeed");
+
+    let (forget_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:span-forget",
+        Some("person:owner"),
+        &format!("Forget span:{span_1}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        forget_turn,
+        &[TargetRef::Span(span_1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(cnt!(c, "memory.spans WHERE source_id = $1", source_id), 0);
+
+    // Delayed extraction retrying the exact forgotten span range must be suppressed cleanly.
+    let readded: Option<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query_one("SELECT memory.add_span($1, 0, 18)", &[&source_id])
+            .await?
+            .get(0))
+    } };
+    eq!(
+        readded,
+        None,
+        "re-adding a forgotten span range must return NULL without recreating it"
+    );
+    eq!(cnt!(c, "memory.spans WHERE source_id = $1", source_id), 0);
+
+    // A different non-forgotten span range on the same source still succeeds.
+    let sibling: Option<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query_one("SELECT memory.add_span($1, 19, 36)", &[&source_id])
+            .await?
+            .get(0))
+    } };
+    ok!(
+        sibling.is_some(),
+        "non-forgotten sibling span on the same source must still be created"
+    );
+    eq!(cnt!(c, "memory.spans WHERE source_id = $1", source_id), 1);
+}
+
+#[tokio::test]
+async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages() {
+    let db = db_init("forget_chan_redelivery", &["a"]);
+    let mut c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+
+    let msg_1 = ChannelMessage {
+        channel: "slack".into(),
+        account: "acct-1".into(),
+        room: "room-1".into(),
+        room_name: Some("general".into()),
+        id: "ext-1".into(),
+        sender: "user-1".into(),
+        sender_name: Some("Alice".into()),
+        sender_phone: None,
+        sender_mail: None,
+        ts: "2026-11-01T10:00:00Z".into(),
+        text: "Secret channel note.".into(),
+        attachments: Vec::new(),
+    };
+    let msg_2 = ChannelMessage {
+        id: "ext-2".into(),
+        ts: "2026-11-01T10:05:00Z".into(),
+        text: "Fresh channel note.".into(),
+        ..msg_1.clone()
+    };
+
+    eq!(
+        channels::ingest(&mut c, std::slice::from_ref(&msg_1))
+            .await
+            .unwrap(),
+        1
+    );
+    let chan_id: i64 = q1!(
+        c,
+        "SELECT message_id FROM memory.channel_messages WHERE key = 'ext-1'"
+    );
+
+    let (forget_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-forget",
+        Some("person:owner"),
+        &format!("Forget chan:{chan_id}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        forget_turn,
+        &[TargetRef::Channel(chan_id)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(cnt!(c, "memory.channel_messages"), 0);
+
+    // Re-delivering the forgotten (room_id, key) alongside a new message in the same batch
+    // must suppress the forgotten message while ingesting the new one normally.
+    let wrote = channels::ingest(&mut c, &[msg_1, msg_2]).await.unwrap();
+    eq!(
+        wrote,
+        1,
+        "only the non-forgotten new message should be written"
+    );
+    eq!(
+        cnt!(c, "memory.channel_messages WHERE key = 'ext-1'"),
+        0,
+        "redelivered forgotten channel message must not be recreated"
+    );
+    eq!(
+        cnt!(c, "memory.channel_messages WHERE key = 'ext-2'"),
+        1,
+        "new channel message in the same batch must ingest normally"
+    );
+}
+
+#[tokio::test]
+async fn forget_pending_compilation_cannot_restore_a_deleted_line() {
+    use lina_core::memory::{Consolidate, Refiner};
+    let db = db_init("forget_pending_compile", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('garden', '*', 'concept', 'Garden', 'Old summary')"
+    );
+    let line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, agent_id, at, grade, text) VALUES ('garden', '*', current_date, 'owner', 'Private fact') RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.lines (page_slug, agent_id, at, grade, text) VALUES ('garden', '*', current_date, 'owner', 'Kept fact')"
+    );
+    let job = Consolidate::default();
+    let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    let mock = crate::magpie::Magpie::start(
+        ["Private fact", "Kept fact"]
+            .map(|text| {
+                crate::magpie::Reply::Stream(
+                    vec![serde_json::json!({"compiled_truth":text}).to_string()],
+                    None,
+                )
+            })
+            .into(),
+    );
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let agent = AgentId::new("a");
+    let stale = job.refine(&gateway, &agent, &pending).await.unwrap();
+    assert_eq!(stale.as_deref(), Some("Private fact"));
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:delete-line",
+        Some("person:owner"),
+        &format!("Forget line:{line}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    sc!(&s, "a", |tx| job.store(tx, pending, stale).await);
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug = 'garden' AND compiled_truth = ''"
+        ),
+        1,
+        "late compilation restored deleted input"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.refine_marks WHERE refiner = 'consolidate' AND subject = 'garden'"
+        ),
+        0
+    );
+    let next_night = Consolidate::default();
+    let fresh = sc!(&s, "a", |tx| next_night.next(tx).await).unwrap();
+    let live = next_night.refine(&gateway, &agent, &fresh).await.unwrap();
+    let requests = mock.requests();
+    assert!(requests[0].body.to_string().contains("Private fact"));
+    assert!(!requests[1].body.to_string().contains("Private fact"));
+    assert!(requests[1].body.to_string().contains("Kept fact"));
+    sc!(&s, "a", |tx| next_night.store(tx, fresh, live).await);
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug = 'garden' AND compiled_truth = 'Kept fact'"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn forget_pending_leaf_summary_rechecks_messages() {
+    pending_summary("forget_pending_leaf", 0).await;
+}
+
+#[tokio::test]
+async fn forget_pending_parent_summary_rechecks_children() {
+    pending_summary("forget_pending_parent", 1).await;
+}
+
+async fn pending_summary(name: &str, depth: i32) {
+    use lina_core::memory::{Refiner, Summary};
+    let db = db_init(name, &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut seqs = Vec::new();
+    for i in 0..4 {
+        let (_, _, seq) = insert_turn_msg(
+            &c,
+            conv,
+            "a",
+            "complete",
+            &format!("a:part-{i}"),
+            Some("person:owner"),
+            if i == 0 { "Private fact" } else { "Kept fact" },
+        )
+        .await;
+        seqs.push(seq);
+        if depth == 1 {
+            ex!(
+                c,
+                "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, $3)",
+                conv,
+                seq,
+                if i == 0 { "Private fact" } else { "Kept fact" }
+            );
+        }
+    }
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:delete-msg",
+        Some("person:owner"),
+        "Forget msg:a:part-0",
+    )
+    .await;
+    let job = Summary::compressing(conv, 1);
+    let mock = crate::magpie::Magpie::start(vec![]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let agent = AgentId::new("a");
+    let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    let stale = job.refine(&gateway, &agent, &pending).await.unwrap();
+    assert!(stale.contains("Private fact"));
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Message("a:part-0".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    if depth == 1 {
+        eq!(cnt!(c, "talk.summaries WHERE depth = 0"), 3);
+        ex!(
+            c,
+            "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'Replacement child')",
+            conv,
+            seqs[0]
+        );
+    }
+    sc!(&s, "a", |tx| job.store(tx, pending, stale).await);
+    eq!(
+        cnt!(c, "talk.summaries WHERE depth = $1", depth),
+        0,
+        "late summary restored deleted input"
+    );
+    let fresh = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    let live = job.refine(&gateway, &agent, &fresh).await.unwrap();
+    assert!(!live.contains("Private fact"));
+    assert!(live.contains("Kept fact"));
+    assert!(mock.requests().is_empty());
+    sc!(&s, "a", |tx| job.store(tx, fresh, live.clone()).await);
+    eq!(
+        cnt!(
+            c,
+            "talk.summaries WHERE depth = $1 AND text = $2",
+            depth,
+            live
+        ),
+        1
+    );
+}

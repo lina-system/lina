@@ -116,10 +116,17 @@ pub struct Hit {
     pub text: Option<String>,
 }
 
+pub enum Purge<'a> {
+    Path(&'a str),
+    Versions(&'a str, &'a HashSet<String>),
+}
+
 pub enum Change<'a> {
     Write(&'a [(String, Vec<u8>)]),
     Add(&'a [(String, Vec<u8>)]),
     Remove(&'a [(String, Vec<u8>)]),
+    /// Abort the whole commit if any selected file has changed since it was read.
+    RemoveExact(&'a [(String, Vec<u8>)]),
 }
 
 enum Edit<'a> {
@@ -378,17 +385,23 @@ impl Git {
                 }
                 Edit::Apply(Change::Write(files)) => (files, false),
                 Edit::Apply(Change::Add(files)) => (files, true),
-                Edit::Apply(Change::Remove(files)) => {
+                Edit::Apply(Change::Remove(files) | Change::RemoveExact(files)) => {
+                    let exact = matches!(change, Edit::Apply(Change::RemoveExact(_)));
                     if let Some(h) = &head {
                         for (path, bytes) in files {
                             let hash = ["hash-object", "--stdin"];
                             let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
                             let at = format!("{h}:{path}");
                             let rev = ["rev-parse", "--quiet", "--verify", &at];
-                            if line(&dir, &rev).await.ok() == Some(oid) {
+                            let current = line(&dir, &rev).await.ok();
+                            if current == Some(oid) {
                                 git_idx(&dir, &idx, &["rm", "-q", "--cached", "--", path]).await?;
+                            } else if exact {
+                                return Err(ForgeError::Stale(current));
                             }
                         }
+                    } else if exact && !files.is_empty() {
+                        return Err(ForgeError::Stale(None));
                     }
                     (&[][..], false)
                 }
@@ -532,6 +545,225 @@ impl Git {
             .await
             .map_err(|_| ForgeError::Missing)?;
         Ok((bytes, version))
+    }
+
+    /// Rewrites reachable history to remove matching file versions from each commit tree while
+    /// preserving unrelated files, independent versions, commit metadata, and parent topology.
+    /// Retries once from a fresh mirror if a writer moves a branch or tag.
+    pub async fn purge_path(
+        &self,
+        repo: &str,
+        paths: &[Purge<'_>],
+    ) -> Result<Option<String>, ForgeError> {
+        let _writes = self.lock().await;
+        if paths.is_empty() {
+            return self.head(repo).await;
+        }
+        match self.purge_snapshot(repo, paths).await {
+            Err(ForgeError::Stale(_)) => self.purge_snapshot(repo, paths).await,
+            result => result,
+        }
+    }
+
+    async fn purge_snapshot(
+        &self,
+        repo: &str,
+        paths: &[Purge<'_>],
+    ) -> Result<Option<String>, ForgeError> {
+        let scratch = ScratchDir::new(&self.scratch).await?;
+        let dir = scratch.0.join("mirror");
+        let dir_str = dir.to_string_lossy().into_owned();
+        let url = self.url(repo);
+        git(
+            &scratch.0,
+            &["clone", "--quiet", "--mirror", "--", &url, &dir_str],
+        )
+        .await?;
+        let rev_out = git(&dir, &["rev-list", "--reverse", "--topo-order", "--all"]).await?;
+        let commits: Vec<String> = String::from_utf8_lossy(&rev_out)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        if commits.is_empty() {
+            return Ok(None);
+        }
+        let idx = scratch.0.join("purge-index");
+        let mut map: HashMap<String, String> = HashMap::with_capacity(commits.len());
+        let mut digests = HashMap::new();
+        let mut changed_any = false;
+        for old in &commits {
+            git_idx(&dir, &idx, &["read-tree", old]).await?;
+            for target in paths {
+                let path = match target {
+                    Purge::Path(path) => path,
+                    Purge::Versions(path, versions) => {
+                        use sha2::Digest as _;
+                        let tree = git(&dir, &["ls-tree", "-z", old, "--", path]).await?;
+                        let Some((mode, _, oid, _, _)) = parse_ls_tree(&tree).next() else {
+                            continue;
+                        };
+                        if !mode.starts_with("100") {
+                            continue;
+                        }
+                        use std::collections::hash_map::Entry;
+                        let digest = match digests.entry(oid) {
+                            Entry::Occupied(entry) => entry.into_mut(),
+                            Entry::Vacant(entry) => {
+                                let bytes = git(&dir, &["cat-file", "blob", entry.key()]).await?;
+                                entry.insert(format!("{:x}", sha2::Sha256::digest(bytes)))
+                            }
+                        };
+                        if !versions.contains(digest) {
+                            continue;
+                        }
+                        path
+                    }
+                };
+                git_idx(
+                    &dir,
+                    &idx,
+                    &["rm", "-q", "--cached", "--ignore-unmatch", "--", path],
+                )
+                .await?;
+            }
+            let new_tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
+            let old_tree = line(&dir, &["rev-parse", &format!("{old}^{{tree}}")]).await?;
+            let parents_raw = line(&dir, &["show", "-s", "--format=%P", old]).await?;
+            let old_parents: Vec<&str> = parents_raw.split_whitespace().collect();
+            let new_parents: Vec<String> = old_parents
+                .iter()
+                .map(|p| map.get(*p).cloned().unwrap_or_else(|| (*p).to_owned()))
+                .collect();
+            let parents_changed = old_parents
+                .iter()
+                .zip(&new_parents)
+                .any(|(o, n)| *o != n.as_str());
+            if new_tree == old_tree && !parents_changed {
+                map.insert(old.clone(), old.clone());
+                continue;
+            }
+            changed_any = true;
+            let meta = git(
+                &dir,
+                &[
+                    "show",
+                    "-s",
+                    "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B",
+                    "--date=raw",
+                    old,
+                ],
+            )
+            .await?;
+            let mut parts = meta.splitn(7, |&b| b == 0);
+            let an = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let ae = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let ad = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let cn = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let ce = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let cd = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let body = parts.next().unwrap_or_default();
+            let mut commit_args: Vec<&str> = vec!["commit-tree", &new_tree];
+            for p in &new_parents {
+                commit_args.push("-p");
+                commit_args.push(p);
+            }
+            let env = [
+                ("GIT_AUTHOR_NAME", OsStr::new(&an)),
+                ("GIT_AUTHOR_EMAIL", OsStr::new(&ae)),
+                ("GIT_AUTHOR_DATE", OsStr::new(&ad)),
+                ("GIT_COMMITTER_NAME", OsStr::new(&cn)),
+                ("GIT_COMMITTER_EMAIL", OsStr::new(&ce)),
+                ("GIT_COMMITTER_DATE", OsStr::new(&cd)),
+            ];
+            let new_oid = trim_lossy(&git_in(&dir, &commit_args, Some(body), &env).await?);
+            map.insert(old.clone(), new_oid);
+        }
+        if !changed_any {
+            return self.head(repo).await;
+        }
+        let refs_out = git(
+            &dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objecttype) %(objectname) %(*objectname)",
+                "refs/heads",
+                "refs/tags",
+            ],
+        )
+        .await?;
+        let refs = String::from_utf8_lossy(&refs_out);
+        let mut updates = Vec::new();
+        for entry in refs.lines() {
+            let mut fields = entry.split(' ');
+            let (Some(refname), Some(objtype), Some(old_oid)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let peeled = fields.next().unwrap_or("");
+            let new_oid = if objtype == "tag" {
+                let target = if peeled.is_empty() { old_oid } else { peeled };
+                let Some(new_target) = map.get(target) else {
+                    continue;
+                };
+                if new_target == target {
+                    continue;
+                }
+                let raw_tag = git(&dir, &["cat-file", "tag", old_oid]).await?;
+                let rewritten = rewrite_tag_object(&raw_tag, target, new_target);
+                trim_lossy(
+                    &git_in(
+                        &dir,
+                        &["hash-object", "-t", "tag", "-w", "--stdin"],
+                        Some(&rewritten),
+                        &[],
+                    )
+                    .await?,
+                )
+            } else if let Some(new_oid) = map.get(old_oid)
+                && new_oid != old_oid
+            {
+                new_oid.clone()
+            } else {
+                continue;
+            };
+            updates.push((refname, old_oid, new_oid));
+        }
+        if !updates.is_empty() {
+            let leases: Vec<_> = updates
+                .iter()
+                .map(|(name, old, _)| format!("--force-with-lease={name}:{old}"))
+                .collect();
+            let specs: Vec<_> = updates
+                .iter()
+                .map(|(name, _, new)| format!("{new}:{name}"))
+                .collect();
+            let mut args = vec!["push", "--quiet", "--atomic"];
+            args.extend(leases.iter().map(String::as_str));
+            args.extend(["--", url.as_str()]);
+            args.extend(specs.iter().map(String::as_str));
+            if let Err(error) = git(&dir, &args).await {
+                let remote = git(&dir, &["ls-remote", "--refs", "--", &url]).await?;
+                let remote = String::from_utf8_lossy(&remote);
+                let tips: HashMap<_, _> = remote
+                    .lines()
+                    .filter_map(|s| s.split_once('\t').map(|(oid, name)| (name, oid)))
+                    .collect();
+                for (name, old, _) in updates {
+                    if tips.get(name).copied() != Some(old) {
+                        return Err(ForgeError::Stale(tips.get(name).map(|oid| oid.to_string())));
+                    }
+                }
+                return Err(error);
+            }
+        }
+        if let Some(local) = self.local_folder(repo) {
+            let local_path = Path::new(&local);
+            let _ = git(local_path, &["reflog", "expire", "--expire=now", "--all"]).await;
+            let _ = git(local_path, &["gc", "--quiet", "--prune=now"]).await;
+        }
+        self.head(repo).await
     }
 
     pub async fn check_out_inbox(&self) -> Result<(), ForgeError> {
@@ -844,6 +1076,32 @@ async fn git_idx(dir: &Path, index: &Path, args: &[&str]) -> Result<Vec<u8>, For
 
 fn trim_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+fn rewrite_tag_object(raw: &[u8], old_target: &str, new_target: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw);
+    let (header, body) = match text.split_once("\n\n") {
+        Some((h, b)) => (h, Some(b)),
+        None => (text.as_ref(), None),
+    };
+    let old_line = format!("object {old_target}");
+    let new_line = format!("object {new_target}");
+    let rewritten_header = header
+        .lines()
+        .map(|l| if l == old_line { new_line.as_str() } else { l })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = rewritten_header.into_bytes();
+    if let Some(body) = body {
+        let stripped = body
+            .find("\n-----BEGIN ")
+            .map(|idx| &body[..=idx])
+            .or_else(|| body.starts_with("-----BEGIN ").then_some(""))
+            .unwrap_or(body);
+        out.extend_from_slice(b"\n\n");
+        out.extend_from_slice(stripped.as_bytes());
+    }
+    out
 }
 
 async fn git_in(

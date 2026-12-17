@@ -85,6 +85,8 @@ const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, se
 const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations AS c
      WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
+const STORED_PROMPT: &str =
+    "SELECT system_prompt, prompt_rules FROM talk.conversations WHERE conversation_id = $1";
 const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
 const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
 /// Each placement of a summary in one of the conversations' prefixes in `($2, $3]`, kept by the store as the placement
@@ -306,6 +308,13 @@ pub(crate) async fn agent(
     agent: &AgentId,
 ) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
+}
+
+pub(crate) async fn required_agent(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Row, StoreError> {
+    Ok(tx.query_one(AGENT, &[&agent.as_str()]).await?)
 }
 
 /// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
@@ -881,10 +890,23 @@ pub(crate) async fn set_prompt_rules(
     Ok(())
 }
 
-/// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life.
+/// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life
+/// or if any card line, compiled section, or rule in the stored briefing is no longer fresh (lina#95).
 pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
+        if let Some(row) = tx.query_opt(STORED_PROMPT, &[&turn.conversation]).await? {
+            let prompt: String = row.get(0);
+            if !briefing::fresh(tx, &turn.agent, &prompt).await? {
+                if let Some(agent_row) = agent(tx, &turn.agent).await? {
+                    let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
+                    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
+                    tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
+                        .await?;
+                }
+                return Ok(());
+            }
+        }
         if let Some(row) = tx
             .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
             .await?
@@ -907,6 +929,24 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
             .await?;
     }
     Ok(())
+}
+
+/// Rechecks `stored` against live memory policy right before dispatch; on stale briefing, re-renders and
+/// stores the new system prompt in the same transaction.
+pub(crate) async fn refresh_prompt_if_stale(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    stored: &str,
+) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
+    if briefing::fresh(tx, &turn.agent, stored).await? {
+        return Ok(None);
+    }
+    let agent_row = required_agent(tx, &turn.agent).await?;
+    let (new_system, rules) = system(tx, &turn.agent, &agent_row).await?;
+    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
+    tx.execute(RENDERED, &[&turn.conversation, &new_system, &rules_json])
+        .await?;
+    Ok(Some((new_system, rules)))
 }
 
 pub(crate) async fn complete(
