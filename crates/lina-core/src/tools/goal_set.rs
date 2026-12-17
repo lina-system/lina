@@ -102,6 +102,14 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
         left.join("; ")
     );
     ensure!(left.is_empty(), msg);
+    let missing = goals::uncovered(tx, goal.id).await?;
+    ensure!(
+        missing.is_empty(),
+        format!(
+            "Missing proof for {}. Plan a replacement with replaces set to the dropped task number.",
+            missing.join("; ")
+        )
+    );
     ensure!(
         tx.query_opt(VERIFIED_RUN_IN_GOAL_TREE, &[&goal.id.0])
             .await?
