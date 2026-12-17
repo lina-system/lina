@@ -60,8 +60,10 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
             CASE WHEN role = 'user' THEN cause END AS cause, CASE WHEN role = 'user' THEN resets_at END AS resets_at,
             forwarded, input, kind_label
         FROM (
-            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id, turns.state,
-                turns.cause, floor(extract(epoch FROM turns.resets_at))::bigint AS resets_at,
+            SELECT messages.message_id, messages.uid, messages.role, messages.content, messages.turn_id,
+                coalesce(reply.state, turns.state) AS state,
+                CASE WHEN reply.turn_id IS NULL THEN turns.cause ELSE reply.cause END AS cause,
+                floor(extract(epoch FROM CASE WHEN reply.turn_id IS NULL THEN turns.resets_at ELSE reply.resets_at END))::bigint AS resets_at,
                 extract(epoch FROM messages.ts)::float8 AS ts, messages.native -> 'ref' AS pointer,
                 messages.native ->> 'answers' AS answers, messages.native -> 'forwarded' AS forwarded,
                 messages.native -> 'input' AS input, messages.native ->> 'kind_label' AS kind_label,
@@ -70,6 +72,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
                          0) AS place
             FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
+                LEFT JOIN talk.turns AS reply ON reply.turn_id = (messages.native ->> 'reset_turn')::uuid
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.speaker = 'owner' OR talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE)

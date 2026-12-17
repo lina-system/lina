@@ -898,7 +898,7 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
-pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
+pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
             tx.execute(UNKNOWN, &[&turn.id]).await?;
@@ -915,6 +915,9 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
                 .await?
                 == 1
             {
+                if follow_up && !turn.routine {
+                    awaiting::defer(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
             }
             Ok(())
