@@ -477,23 +477,43 @@
 .g-detail.g-peek {
   z-index: 1;
 }
+/* A goal thread's header: the title with the goal's state beside it, then the agent's face and name. */
 .gt-title {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 8px;
   flex: 1;
+  min-width: 0;
   margin-left: 3px;
 }
+.gt-title h1 {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .gt-title small {
+  flex: none;
+  font-size: 12px;
   line-height: 1.3;
+  color: var(--label-2);
+  white-space: nowrap;
 }
 .gt-general .face {
-  width: 30px;
-  height: 30px;
+  width: 23px;
+  height: 23px;
 }
 .gt-general {
-  gap: 5px;
-  padding: 4px 7px;
+  gap: 8px;
+  padding: 4px 10px 4px 6px;
+  color: var(--label);
+  font-size: 14px;
+  font-weight: 550;
+}
+@media (max-width: 1120px) {
+  .gt-general .keeper-name {
+    display: none;
+  }
 }
 .gt-log .mine {
   margin-bottom: 18px;
@@ -562,9 +582,7 @@
 .gt-progress > div small {
   padding: 8px 0 0;
 }
-.gt-evidence .icon,
-.gt-general .icon,
-.gt-target .icon {
+.gt-evidence .icon {
   width: 18px;
   height: 18px;
   flex: none;
@@ -585,13 +603,27 @@
 .gt-evidence small {
   font-size: 12px;
 }
+/* Where the message goes: a line across the top of the goal's composer. */
 .gt-target {
-  color: var(--accent);
-  font-size: 13px;
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
-  padding-left: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 8px;
+  border-bottom: var(--border);
+  font-size: 12px;
+}
+.gt-target span {
+  flex: none;
+  color: var(--label-2);
+}
+.gt-target b {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .gt-new .mine {
   margin-top: 16px;
@@ -640,14 +672,14 @@
     line-height: 1.35;
   }
   .gt-header .gt-title {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
     margin: 0;
   }
   .gt-header .gt-general .face {
     width: 26px;
     height: 26px;
-  }
-  .gt-general .icon {
-    display: none;
   }
   .gt-log .gt-evidence > button,
   .gt-progress summary {

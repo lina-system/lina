@@ -183,8 +183,10 @@ test.describe("bottom strip and detail frame", () => {
       test.use({ colorScheme });
 
       for (const inset of [0, 300]) {
+        // The composer, whose field stands above its row of tools on a phone, ends right above the strip.
         const assertFieldGap = async (page: Page, top: number) => {
-          const box = (await field(page).boundingBox())!;
+          await expect(field(page)).toBeVisible();
+          const box = (await page.locator(".agent-talk-form").boundingBox())!;
           expect(top - (box.y + box.height) >= 6 && top - (box.y + box.height) <= 14).toBe(true);
           expect(await onTop(page, ".agent-talk-form textarea")).toBe(true);
         };
