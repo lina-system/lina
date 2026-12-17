@@ -62,6 +62,7 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 - `talk-steer` shows a message sent during a reply and lets it steer the turn
 - `talk-after` waits for the running turn when `이 다음에` is pressed
 - `talk-stop` ends the running turn through the core and starts the next as a new one
+- When history identifies an `awaiting_reset` message, `중단` cancels that wait by message ID. The limit line stays visible without typing dots. The same control stops the reply if it starts.
 - `talk-card` draws no work panel on the talk route
 - `doing-line` says above the field what the agent is doing: the turn's word, else one open goal; a press opens the activity
 - `talk-goal` opens a goal under `대화` in the agent's sidebar and closing it returns to the window

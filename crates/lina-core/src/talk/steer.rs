@@ -365,6 +365,7 @@ mod tests {
             conversation,
             id,
             message: opening(agent, id),
+            reset_for: None,
             content: "Hello.".to_owned(),
             routine: false,
         }
