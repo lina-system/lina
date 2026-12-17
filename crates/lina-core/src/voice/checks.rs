@@ -54,6 +54,17 @@ pub enum Check {
     First {
         patterns: Vec<Pattern>,
     },
+    /// The first sentence of the agent's first message neither matches one of the patterns nor says the person's
+    /// question back.
+    Opener {
+        never: Vec<Pattern>,
+    },
+    /// The last sentence of the agent's last message matches none of the patterns.
+    Closer {
+        never: Vec<Pattern>,
+    },
+    /// No message of the agent's own holds a list or a heading.
+    Plain {},
 }
 
 impl Check {
@@ -70,6 +81,9 @@ impl Check {
             Self::Judgement {} => "judgement",
             Self::OpenRecommendation { .. } => "open_recommendation",
             Self::First { .. } => "first",
+            Self::Opener { .. } => "opener",
+            Self::Closer { .. } => "closer",
+            Self::Plain {} => "plain",
         }
     }
 
@@ -108,8 +122,53 @@ impl Check {
                 .first()
                 .and_then(|bubble| prose_sentences(bubble).first().copied())
                 .is_some_and(|first| patterns.iter().any(|Pattern(p)| p.is_match(first))),
+            Self::Opener { never } => said
+                .bubbles
+                .first()
+                .and_then(|bubble| prose_sentences(bubble).first().copied())
+                .is_none_or(|first| {
+                    !never.iter().any(|Pattern(p)| p.is_match(first))
+                        && !says_back(&said.prompt, first)
+                }),
+            Self::Closer { never } => said
+                .bubbles
+                .last()
+                .and_then(|bubble| prose_sentences(bubble).last().copied())
+                .is_none_or(|last| !never.iter().any(|Pattern(p)| p.is_match(last))),
+            Self::Plain {} => !said.bubbles.iter().any(|b| b.lines().any(listed)),
         }
     }
+}
+
+/// Whether `first` is a question of `prompt` again: four words or more, at least four in five of them the question's.
+fn says_back(prompt: &str, first: &str) -> bool {
+    let first = words(first);
+    first.len() >= 4
+        && sentences(prompt)
+            .into_iter()
+            .filter(|s| Sentence::of(s) == Sentence::Question)
+            .any(|question| {
+                let question = words(question);
+                first.iter().filter(|w| question.contains(w)).count() * 5 >= first.len() * 4
+            })
+}
+
+/// Whether a line is a heading or an item of a list.
+fn listed(line: &str) -> bool {
+    let Some((mark, _)) = line.trim_start().split_once(' ') else {
+        return false;
+    };
+    let number = mark.strip_suffix(['.', ')']);
+    matches!(mark, "-" | "*" | "+" | "•")
+        || (!mark.is_empty() && mark.chars().all(|c| c == '#'))
+        || number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub(super) fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -349,7 +408,7 @@ fn sentences(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn prose_sentences(text: &str) -> Vec<&str> {
+pub(super) fn prose_sentences(text: &str) -> Vec<&str> {
     let (mut fence, mut out) = (None::<(char, usize)>, Vec::new());
     for line in text.lines() {
         let trimmed = line.trim_start();
