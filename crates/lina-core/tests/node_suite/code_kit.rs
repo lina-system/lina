@@ -276,6 +276,7 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
     let users = texts(&first.body, &["user"]);
     prompt_holds_the_method(&system, &users);
     assert_eq!(users[0].matches(BRIEF).count(), 1, "{users:?}");
+    assert!(users[0].contains("`Steps`"), "{users:?}");
 
     let (kit, names) = listed(&h, task, &system);
     assert_eq!(names, expected(&[]));

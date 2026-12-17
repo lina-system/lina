@@ -32,7 +32,7 @@ pub const CONTAINER_PREVIEW_PORT: u16 = 18080;
 /// Added to the brief only of a run whose task asked for a preview and that holds a port with both variables set.
 pub const NOTICE: &str = "\n\nFor this requested preview, you may run one server at 127.0.0.1:$LINA_PREVIEW_PORT under \
     $LINA_PREVIEW_BASE. Serve only this run's web result. Stop the server when the run ends. Start no other background \
-    helper. All approval rules still apply.\n";
+    process. All approval rules still apply.\n";
 /// How often a run whose port nothing of it listens on is looked at again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// Under the core's 30 s wait for the answer.

@@ -9,7 +9,8 @@ pub(crate) enum Task {
 const ROWS: &[(Option<Task>, &str)] = &[
     (
         None,
-        "Do the work of this run in this process and start no background helper.",
+        "Do the work of this run in this session and end every process you start before the run ends. Start no background \
+         process: no daemon, detached command or other agent program.",
     ),
     (None, "Work only in the folder you start in."),
     (
@@ -67,26 +68,49 @@ const ROWS: &[(Option<Task>, &str)] = &[
     ),
 ];
 
-/// Rows only a run of the worker engine is given: it has `lina_act`, and its node sends `PROGRESS.md` to the core.
-const ENGINE_ROWS: &[&str] = &[
-    "Keep PROGRESS.md in the folder you start in: what is done, what is left and what you are doing now, a few lines \
-     each. Bring it up to date after each step that finished. The runner sends it to the core as you go, so a later \
-     run of this task starts from it on any machine. Never commit it.",
-    "Declare whatever is sent, published, ordered, posted or submitted outside this machine with `lina_act` \
-     `begin` first, with all it sends as `content`, and act only when it answers `go`. When the receiver takes an \
-     idempotency key, pass it the act's `key`. Then report it with `lina_act` `end`. When `begin` answers \
-     `outcome_unknown`, do not act and end the run with `result: blocked`. A push of the branch is the runner's, \
-     not an act.",
+/// Rows only a run of the worker engine is given: it has `task` and `lina_act`, and its node sends `PROGRESS.md` to the
+/// core.
+const ENGINE_ROWS: &[(Option<Task>, &str)] = &[
+    (
+        None,
+        "A `task` call is part of this session, not a background process: its subagents work in this folder under this \
+         run's limits and end before the call returns.",
+    ),
+    (
+        Some(Task::Code),
+        "The steps of your method are part of this task, whatever the size of the change. Before you edit, open the file \
+         of the steps with `read` and write RESULT.md with a `Steps` list: one line `Open <step>` for each thing a \
+         numbered step asks for and each skill it names, as your method's page shows. Where a step delegates, such as \
+         an edit, make the `task` call and review what it did; do not do that step yourself. Change a line to `Ran \
+         <step>: <the tool you called, what it gave and each file it changed>` when that call returned. Change it to \
+         `Skipped <step>: <reason>, <detail>` only when the reason is `not named`, `for a person`, `outward`, `absent` \
+         or `blocked`, as your method's page defines them; run every other step, also on a small diff. Keep the list \
+         as the start of the free text. A result that is `done` has no `Open` line.",
+    ),
+    (
+        None,
+        "Keep PROGRESS.md in the folder you start in: what is done, what is left and what you are doing now, a few lines \
+         each. Bring it up to date after each step that finished. The runner sends it to the core as you go, so a later \
+         run of this task starts from it on any machine. Never commit it.",
+    ),
+    (
+        None,
+        "Declare whatever is sent, published, ordered, posted or submitted outside this machine with `lina_act` \
+         `begin` first, with all it sends as `content`, and act only when it answers `go`. When the receiver takes an \
+         idempotency key, pass it the act's `key`. Then report it with `lina_act` `end`. When `begin` answers \
+         `outcome_unknown`, do not act and end the run with `result: blocked`. A push of the branch is the runner's, \
+         not an act.",
+    ),
 ];
 
 pub(crate) fn rules(task: Task, engine: bool) -> String {
     let mut rules = String::from("\n\nRules of this run:");
-    let rows = ROWS
+    let engine_rows = ENGINE_ROWS.iter().filter(|_| engine);
+    for (_, row) in ROWS
         .iter()
+        .chain(engine_rows)
         .filter(|(kind, _)| kind.is_none_or(|k| k == task))
-        .map(|&(_, row)| row);
-    let engine_rows = ENGINE_ROWS.iter().copied().filter(|_| engine);
-    for row in rows.chain(engine_rows) {
+    {
         rules.push_str("\n- ");
         rules.push_str(row);
     }
