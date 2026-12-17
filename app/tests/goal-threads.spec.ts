@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentTalkPath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../src/api/client";
-import { APP, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
+import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
 import { longTalk } from "./long-talk";
 
 test.use({ serviceWorkers: "block" });
@@ -232,17 +232,35 @@ test("the related-work button shows on the chosen goal, under the pointer and wi
   await expect.poll(() => shown("G2"), "with the keyboard on its row").toBe(true);
 });
 
-test("a goal whose title is too long for its line stays as tall as the others, cut on that line, with the whole title in its tooltip", async ({ page }) => {
-  const phone = phoneViewport(page), whole = "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리";
-  // A phone's line is wide enough for this title, so the phone is the narrowest one the app supports.
+test("a goal row is one line with its state at the right, 35 px tall and 48 px on a phone, and a title too long for the line wraps whole", async ({ page }) => {
+  const phone = phoneViewport(page);
+  // A phone's line holds this fixture's long title, so the phone is the narrowest the app supports.
   if (phone) await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(`${APP}&todos=many${phone ? "#/threads" : "#/threads/ag-1/G1"}`);
-  await expect(list(page)).toBeVisible();
-  const long = goal(page, "G2");
-  await expect(long).toHaveAttribute("title", whole);
-  const heights = await list(page).locator("[data-goal]").evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height));
-  expect(new Set(heights), `rows are ${heights.join(", ")} px`).toEqual(new Set([phone ? 48 : 35]));
-  expect(await long.locator("span").evaluate(el => ({ words: el.textContent, cut: el.scrollWidth > el.clientWidth }))).toEqual({ words: whole, cut: true });
+  await expect(goal(page, "G2")).toBeVisible();
+  const rows = await list(page).locator("[data-goal]").evaluateAll(all => all.map(row => {
+    const words = document.createRange(), title = row.querySelector("a span")!.getBoundingClientRect(), state = row.querySelector("a small")!.getBoundingClientRect();
+    words.selectNodeContents(row.querySelector("a span")!);
+    const lines = new Set([...words.getClientRects()].map(line => Math.round(line.top))).size;
+    return { id: row.getAttribute("data-goal"), height: row.getBoundingClientRect().height, lines, beside: state.left >= title.right - 1 && state.top >= title.top - 1 && state.bottom <= title.bottom + 1 };
+  }));
+  const fits = rows.filter(row => row.lines === 1), long = rows.find(row => row.id === "G2")!;
+  expect(fits.length).toBeGreaterThan(3);
+  expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 35)));
+  expect(rows.filter(row => !row.beside).map(row => row.id), "rows whose state is not beside the title").toEqual([]);
+  expect(long.lines, "lines of the long title").toBeGreaterThan(1);
+  expect(await findClippedText(list(page))).toEqual([]);
+});
+
+test("the goal list is 270 px wide, 244 px in a window up to 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  for (const [width, wide] of [[901, 244], [960, 244], [1120, 244], [1121, 270], [1440, 270]] as const) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto(`${APP}#/threads/ag-1/G1`);
+    await expect(list(page)).toBeVisible();
+    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .goal-tabs")!.getBoundingClientRect().height }));
+    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 59 });
+  }
 });
 
 test("holding a goal or Space previews links until release and restores a previous solo", async ({ page }) => {

@@ -2440,9 +2440,9 @@ const drivers = {
         const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274) beside the rail, the goal
-        // list at its narrowest and the frame's mat: at 930 the sidebar is the narrow screen's sheet over a window that
-        // stays wide; 닫기 leaves the chat and the kept width as they were; at 940 the inspector stands again at its narrowest.
+        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274) beside the rail, the
+        // 244 px goal list and the frame's mat: at 1000 the sidebar is the narrow screen's sheet over a window that
+        // stays wide; 닫기 leaves the chat and the kept width as they were; at 1010 the inspector stands again at its narrowest.
         const frame = page.getByTestId("side-panel");
         const asSheet = async (at) => {
           await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "sheet");
@@ -2451,22 +2451,22 @@ const drivers = {
           check(look.frame === "sheet" && look.height === "half" && !look.inspector && look.wide && look.overflow === 0, "at " + at + " " + JSON.stringify(look));
           return look;
         };
-        await page.setViewportSize({ width: 930, height: size.height });
-        await asSheet(930);
+        await page.setViewportSize({ width: 1000, height: size.height });
+        await asSheet(1000);
         await frame.getByTestId("side-close").click();
         await frame.waitFor({ state: "detached" });
         const stored = await page.evaluate(() => localStorage.getItem("lina.report.width"));
-        check(new URL(page.url()).hash === "#/talk/ag-1" && stored === String(restored), "closed at 930: " + page.url() + ", kept " + stored);
+        check(new URL(page.url()).hash === "#/talk/ag-1" && stored === String(restored), "closed at 1000: " + page.url() + ", kept " + stored);
         await page.getByTestId("report-card").first().click();
-        await asSheet(930);
-        await page.setViewportSize({ width: 940, height: size.height });
+        await asSheet(1000);
+        await page.setViewportSize({ width: 1010, height: size.height });
         await page.getByTestId("side-resize").waitFor();
         const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
-        const chat940 = await page.getByTestId("agent-talk").boundingBox();
-        check(narrowest >= 320 && narrowest <= 340 && chat940.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 940 the inspector is " + narrowest + " px, chat " + chat940.width + " px");
+        const chat1010 = await page.getByTestId("agent-talk").boundingBox();
+        check(narrowest >= 320 && narrowest <= 340 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
         await page.setViewportSize(size);
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
-        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 930 the sheet, closed and reopened; at 940 the inspector at " + narrowest + " px, chat " + chat940.width + " px";
+        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the sheet, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";
       }
       const bar = await page.getByTestId("side-grab").boundingBox();
       await page.mouse.move(bar.x + 40, bar.y + bar.height / 2);

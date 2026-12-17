@@ -257,7 +257,7 @@
 .g-item:hover {
   background: var(--hover);
 }
-/* One line: the title, cut when it is too long for the line, and the state at the right. */
+/* The title and, on its line at the right, the state. A title too long for the line wraps. */
 .g-row {
   flex: 1;
   display: grid;
@@ -282,11 +282,9 @@
   transform: none;
 }
 .g-row span {
-  display: block;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .g-row small {
   margin: 0;
