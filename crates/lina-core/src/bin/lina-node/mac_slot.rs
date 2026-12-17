@@ -747,9 +747,9 @@ impl MacAccountSlot {
         Ok(())
     }
 
-    pub async fn remove_async(&self) {
+    pub async fn remove_async(&self) -> bool {
         if self.removed.load(Ordering::SeqCst) {
-            return;
+            return true;
         }
         let backend = self.backend.clone();
         let account = self.account.clone();
@@ -761,7 +761,9 @@ impl MacAccountSlot {
         .await;
         if let Ok(Ok(())) = res {
             self.removed.store(true, Ordering::SeqCst);
+            return true;
         }
+        false
     }
 }
 

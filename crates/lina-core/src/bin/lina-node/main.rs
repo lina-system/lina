@@ -179,12 +179,14 @@ struct Batch {
 
 impl Batch {
     fn running(&self) -> bool {
-        !self.drive.is_finished()
-            || self
-                .group
-                .get()
-                .is_some_and(|&g| process::test_kill_process_group(g) != Err(Errno::SRCH))
+        !self.drive.is_finished() || group_alive(&self.group)
     }
+}
+
+fn group_alive(group: &OnceLock<Pid>) -> bool {
+    group
+        .get()
+        .is_some_and(|&g| process::test_kill_process_group(g) != Err(Errno::SRCH))
 }
 
 fn room(facts: &Facts, held: impl Iterator<Item = Option<u32>>) -> u32 {
@@ -225,7 +227,8 @@ fn resolve_assigned_gpu(probed: &[ProbedGpu], index: u32) -> AssignedGpu {
 
 struct Holding {
     claim: Uuid,
-    stop: oneshot::Sender<()>,
+    stop: Option<oneshot::Sender<()>>,
+    accepted: Arc<OnceLock<()>>,
     tool: Option<String>,
     gpu: Option<u32>,
     notes: mpsc::UnboundedSender<Noted>,
@@ -247,6 +250,7 @@ struct Runner {
     sweep_gate: Arc<tokio::sync::Mutex<()>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
+    exits: outbox::Exits,
     batches: Vec<Batch>,
     full: bool,
     drives: HashMap<Uuid, JoinHandle<()>>,
@@ -446,11 +450,13 @@ impl Runner {
         };
         let (stop, mut stopped) = oneshot::channel();
         let (notes, noted) = mpsc::unbounded_channel();
+        let accepted = Arc::new(OnceLock::new());
         self.held.insert(
             run,
             Holding {
                 claim: given.claim,
-                stop,
+                stop: Some(stop),
+                accepted: Arc::clone(&accepted),
                 tool: given.tool.clone(),
                 gpu: given.gpu,
                 notes,
@@ -489,6 +495,7 @@ impl Runner {
                 let _ = before.await;
             }
             let ties = drive::Ties {
+                accepted: &accepted,
                 led: &led,
                 notes: noted,
                 gpu: assigned_gpu,
@@ -498,6 +505,10 @@ impl Runner {
             };
             let pending =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
+            // Waiting for the leader alone does not account for a surviving child.
+            while group_alive(&led) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             drop(guard);
             run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
             let Some(pending) = pending else {
@@ -508,14 +519,14 @@ impl Runner {
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
-                        _ = &mut stopped => return,
+                        _ = &mut stopped => break,
                         res = pending.deliver(&core) => match res {
                             Ok(_) => break,
                             Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
                     }
                     tokio::select! {
-                        _ = &mut stopped => return,
+                        _ = &mut stopped => break,
                         () = tokio::time::sleep(PAUSE) => {}
                     }
                 }
@@ -568,6 +579,10 @@ impl Runner {
                     () = &mut sleep => break,
                     Some(done) = reported.recv() => {
                         eprintln!("lina-node: finished run {}", done.run);
+                        // A stale end response can precede the stop on the next poll.
+                        if let Err(e) = self.exits.record(done) {
+                            eprintln!("lina-node: could not persist worker exit: {e}");
+                        }
                         // A stopped run can come back under a new claim before its old drive ends.
                         if self.held.get(&done.run).is_none_or(|h| h.claim != done.claim) {
                             continue;
@@ -631,6 +646,7 @@ impl PollDriver for Runner {
         let claims: Vec<Held> = self
             .held
             .iter()
+            .filter(|(_, h)| h.stop.is_some())
             .map(|(&run, h)| Held {
                 run,
                 claim: h.claim,
@@ -638,7 +654,14 @@ impl PollDriver for Runner {
             .collect();
         let answer = match self
             .core
-            .poll(&self.facts, avail, &gpus, &names, &failing, &claims)
+            .poll(
+                &self.facts,
+                avail,
+                &gpus,
+                (&names, &failing),
+                &claims,
+                &self.exits.pending,
+            )
             .await
         {
             Ok(answer) => answer,
@@ -647,9 +670,18 @@ impl PollDriver for Runner {
                 return PollStep::Error;
             }
         };
+        if let Err(e) = self.exits.acknowledged() {
+            eprintln!("lina-node: could not clear worker exits: {e}");
+        }
         for run in answer.stop {
-            if let Some(h) = self.held.remove(&run) {
-                let _ = h.stop.send(());
+            if let Some(h) = self.held.get_mut(&run)
+                && let Some(stop) = h.stop.take()
+            {
+                let _ = stop.send(());
+                // A released preparation can be reassigned while its reply is still in flight.
+                if h.accepted.get().is_none() {
+                    self.held.remove(&run);
+                }
             }
         }
         for noted in answer.notes {
@@ -1142,6 +1174,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
+        exits: outbox::Exits::open(folder)?,
         batches: Vec::new(),
         full: false,
         drives: HashMap::new(),

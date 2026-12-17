@@ -35,6 +35,12 @@ pub struct Held {
     pub claim: Uuid,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct Exited {
+    pub run: Uuid,
+    pub claim_hash: String,
+}
+
 #[derive(PartialEq, Serialize)]
 pub struct Failing {
     pub tool: &'static str,
@@ -417,13 +423,14 @@ impl Core {
         facts: &Facts,
         room: u32,
         free_gpus: &[u32],
-        tools: &[&str],
-        failing: &[Failing],
+        (tools, failing): (&[&str], &[Failing]),
         claims: &[Held],
+        exited: &[Exited],
     ) -> Result<Answer, CallError> {
         let body = json!({
             "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
-            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true, "accepts_device_sign_in":true,
+            "tools": tools, "failing": failing, "claims": claims, "exited": exited,
+            "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self

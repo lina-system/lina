@@ -85,7 +85,7 @@ enum RequestPoll {
         #[serde(default)]
         not_handed: bool,
     },
-    Regular(Poll),
+    Regular(Box<Poll>),
 }
 
 #[derive(Deserialize)]
@@ -102,6 +102,7 @@ struct Poll {
     free_gpus: Vec<u32>,
     tools: Vec<String>,
     claims: Vec<Held>,
+    exited: Option<Vec<Exited>>,
     facts: nodes::Facts,
     #[serde(default)]
     failing: Vec<nodes::FailingTool>,
@@ -109,6 +110,12 @@ struct Poll {
 
 fn present_live<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<live::Live>, D::Error> {
     live::Live::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct Exited {
+    run: Uuid,
+    claim_hash: String,
 }
 
 #[derive(Deserialize)]
@@ -1017,6 +1024,9 @@ async fn poll(
                     return Ok(Some((Vec::new(), Vec::new(), run, None, None, None, None)));
                 }
             };
+            for exit in poll.exited.iter().flatten() {
+                goals::confirm_exit(tx, machine, RunId(exit.run), &exit.claim_hash).await?;
+            }
             let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
@@ -1116,7 +1126,8 @@ async fn poll(
                     .as_ref()
                     .filter(|_| needs_kit)
                     .map(|f| f.version.as_str());
-                goals::runtime::reserve(tx, &c, kit, build, machine.0).await?
+                goals::runtime::reserve(tx, &c, kit, build, machine.0, poll.exited.is_some())
+                    .await?
             } else {
                 None
             };

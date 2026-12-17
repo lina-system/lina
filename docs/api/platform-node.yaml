@@ -448,6 +448,15 @@ components:
         tools: {type: array, items: {type: string}}
         failing: {type: array, items: {type: object, required: [tool, kind], properties: {tool: {type: string}, kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown], default: unknown}, exit_code: {type: integer, nullable: true}, tail: {type: string}}}}
         claims: {type: array, items: {$ref: '#/components/schemas/Held'}}
+        exited:
+          type: array
+          description: Include an empty array to advertise exit tracking. List assignments whose worker and process group have exited. Retry until a successful poll. Missing entries never confirm exit.
+          items:
+            type: object
+            required: [run, claim_hash]
+            properties:
+              run: {type: string, format: uuid}
+              claim_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: Lowercase SHA-256 of the 16 claim UUID bytes in network order.}
     Live:
       type: object
       description: The latest authenticated capacity report stays in core memory. With live the core renews held claims and makes no room-based placement. Report zero available memory and CPUs under backpressure or drain.

@@ -119,6 +119,12 @@ fn queued_match(fit: &str, pin: &str) -> String {
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (
+              SELECT FROM goals.runs occupied WHERE occupied.node_id = f.node_id
+                AND (occupied.state = 'running' OR occupied.exit_claim_hash IS NOT NULL)
+              HAVING bool_or(occupied.exit_claim_hash IS NOT NULL)
+                 AND sum(CASE WHEN occupied.gpu IS NULL THEN 1 ELSE (f.facts->>'gpu_slots')::bigint END)
+                     >= (f.facts->>'slots')::bigint)
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND {pin}
@@ -219,7 +225,7 @@ fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
          WHERE ({needs}->>'gpu_memory' IS NOT NULL OR {needs}->>'gpu_vendor' IS NOT NULL) \
            AND (g->>'index')::bigint = ANY ({free}) \
            AND NOT EXISTS (SELECT FROM goals.runs busy \
-               WHERE busy.state = 'running' AND busy.node_id = {node}.node_id \
+               WHERE (busy.state = 'running' OR busy.exit_claim_hash IS NOT NULL) AND busy.node_id = {node}.node_id \
                  AND busy.gpu = (g->>'index')::bigint AND busy.run_id <> {run}.run_id) \
            AND ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
            AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor') \
@@ -335,14 +341,19 @@ const SILENT: &str =
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
-const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
+const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
+        exit_claim_hash = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND r.start_accepted
+            AND r.runtime_offer->>'tracks_exit' = 'true'
+            THEN encode(sha256(uuid_send(r.claim)), 'hex') END,
+        exit_confirmed = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND ", super::runtime::started!(), "
+            THEN false END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
     FROM goals.tasks t
     WHERE r.run_id = $1 AND r.state = ANY ($2) AND t.task_id = r.task_id
       AND ($9::uuid IS NULL OR r.claim = $9) AND (NOT $10 OR r.lease_until < now())
-    RETURNING t.task_id, t.goal_id";
+    RETURNING t.task_id, t.goal_id");
 const WAITS: &str =
     "UPDATE goals.runs r SET state = 'queued', claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL, tool = t.tool,
         node_id = NULL, gpu = NULL, not_before = $3, cause = $4, state_at = now(),
@@ -1266,6 +1277,29 @@ pub async fn run_cancel(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreE
     Ok(move_run(tx, target, stopped).await?.is_some())
 }
 
+/// A receipt can settle only the cancelled assignment. It never renews a lease or changes the outcome.
+pub(crate) async fn confirm_exit(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    run: RunId,
+    claim_hash: &str,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    if let Some(row) = tx
+        .query_opt(
+            "UPDATE goals.runs r SET exit_confirmed=true, exit_claim_hash=NULL
+         FROM goals.tasks t WHERE t.task_id=r.task_id AND r.run_id=$1 AND r.node_id=$2
+           AND r.state='cancelled' AND r.exit_confirmed IS FALSE AND r.exit_claim_hash=$3
+         RETURNING t.goal_id",
+            &[&run.0, &machine.0, &claim_hash],
+        )
+        .await?
+    {
+        emit(tx, Kind::Run, run.0, Some(row.get(0))).await?;
+    }
+    Ok(())
+}
+
 pub async fn runs_recover_quiet(
     tx: &Transaction<'_>,
     now: SystemTime,
@@ -1459,10 +1493,9 @@ pub async fn run_read(
     super::answers::read(tx, run, claim, answers).await
 }
 
-const RUNS_RUNNING: &str =
-    "SELECT node_id, gpu FROM goals.runs WHERE state = 'running' AND node_id IS NOT NULL";
+const RUNS_RUNNING: &str = "SELECT node_id, gpu FROM goals.runs WHERE (state = 'running' OR exit_claim_hash IS NOT NULL) AND node_id IS NOT NULL";
 
-/// The runs running now: the node each runs on and the GPU it holds. The node registry reads its nodes' load here.
+/// Allocations still occupied, including cancelled workers awaiting exit.
 pub async fn runs_running(tx: &Transaction<'_>) -> Result<Vec<(Uuid, Option<i64>)>, StoreError> {
     query_map(tx, RUNS_RUNNING, &[], |r| (r.get(0), r.get(1))).await
 }

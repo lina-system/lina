@@ -930,6 +930,10 @@ components:
         mid_state: {type: string, nullable: true, enum: [awaiting_input, progress_stalled, account_limit, null], description: 'What holds a queued or running run: an open question of its task, no activity since the first stall threshold, or a usage limit that has not reset. Null when nothing does.'}
         no_node: {type: boolean}
         silent_since: {type: integer, nullable: true}
+        exit_confirmed:
+          type: boolean
+          nullable: true
+          description: False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking.
         started_runtime:
           description: Versions recorded at the first accepted start, or null if unavailable.
           oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]

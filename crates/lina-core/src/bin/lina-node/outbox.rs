@@ -2,7 +2,7 @@ use crate::{
     PAUSE, check,
     folder::Folder,
     owner,
-    protocol::{Core, Held, Report},
+    protocol::{Core, Exited, Held, Report},
 };
 use lina_core::goals::check::Reading;
 use lina_core::goals::{check::Request, delivery::Key};
@@ -12,6 +12,40 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 use tokio::time::sleep;
 use uuid::Uuid;
+
+/// Only the poll loop writes these receipts. A lost response replays the same batch.
+pub struct Exits {
+    path: PathBuf,
+    pub pending: Vec<Exited>,
+}
+
+impl Exits {
+    pub fn open(root: &Path) -> io::Result<Self> {
+        let path = root.join("worker-exits.json");
+        let pending = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(Self { path, pending })
+    }
+
+    pub fn record(&mut self, held: Held) -> io::Result<()> {
+        self.pending.push(Exited {
+            run: held.run,
+            claim_hash: lina_core::goals::resume::hash(held.claim.as_bytes()),
+        });
+        owner::write_synced_atomic(&self.path, &serde_json::to_vec(&self.pending)?)
+    }
+
+    pub fn acknowledged(&mut self) -> io::Result<()> {
+        if !self.pending.is_empty() {
+            clear(Some(&self.path))?;
+            self.pending.clear();
+        }
+        Ok(())
+    }
+}
 
 pub struct Pending {
     held: Held,

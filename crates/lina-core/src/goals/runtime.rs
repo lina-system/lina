@@ -90,6 +90,7 @@ pub(crate) async fn reserve(
     kit: Option<&str>,
     node: &str,
     machine: Uuid,
+    tracks_exit: bool,
 ) -> Result<Option<Value>, StoreError> {
     let setup = setup(
         claim.tool.as_deref(),
@@ -99,7 +100,8 @@ pub(crate) async fn reserve(
         kit,
     );
     let write = write_grant::granted_target(tx, claim.task.0, claim.run.0, machine, None).await?;
-    let offer = json!({"node":node,"setup":setup,"kit":kit,"write":write});
+    let offer =
+        json!({"node":node,"setup":setup,"kit":kit,"write":write,"tracks_exit":tracks_exit});
     let row = tx
         .query_one(
             "UPDATE goals.runs SET runtime_offer=$3
