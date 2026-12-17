@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use super::run::{STALLED, run_stalled};
 use super::{
-    Claim, Content, Decision, GoalId, Origin, RunId, decision_add, lock, query_map, run_result,
+    Claim, Content, Decision, GoalId, Kind, Origin, RunId, decision_add, event, lock, query_map,
+    run_result,
 };
 use crate::store::{StoreError, Transaction};
 
@@ -124,7 +125,8 @@ async fn mark(
         why: Some("The run wrote no activity while its node kept the lease."),
         turn: None,
     };
-    decision_add(tx, goal, decision).await
+    decision_add(tx, goal, decision).await?;
+    event(tx, Kind::Run, run.0).await
 }
 
 /// Run `r` of task `t` is still quiet on its `progress_stalled` mark `d`: it wrote nothing, kept its claim and had no

@@ -758,7 +758,18 @@ async fn the_run_line_says_stalled_only_while_the_core_marks_the_run() {
 
     q.at = quiet_for(21).await;
     assert_eq!(line().await, "Working, last activity 21 minutes ago.");
+    let before = s.last_event().await.unwrap();
     q.sweep(21).await;
+    q.sweep(22).await;
+    let told = s.events_after(before).await.unwrap();
+    let told = told
+        .iter()
+        .filter(|e| e.kind == "run" && e.id == run.to_string());
+    assert_eq!(
+        told.count(),
+        1,
+        "one run event tells an open task of its stall"
+    );
     assert_eq!(line().await, "Stalled, last activity 21 minutes ago.");
     q.wrote().await;
     assert_eq!(line().await, "Working.");
