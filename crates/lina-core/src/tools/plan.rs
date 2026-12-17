@@ -110,6 +110,8 @@ struct Add {
     proof: Vec<Proof>,
     #[serde(default)]
     outward: Vec<Outward>,
+    #[serde(default)]
+    paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +179,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "replaces": {"type": "integer", "minimum": 1, "description": "Number of the done or dropped task whose promised result needs fresh proof. Repeat its purpose and specify the corrected condition and proof."},
                     "repo": {"type": "string", "description": "The repository of a code task, as the work machine clones it with git: a URL or a path, e.g. 'https://example.com/owner/name.git'. A bare 'owner/name' is not cloneable"},
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
+                    "paths": {"type": "array", "items": {"type": "string"}, "description": "For a code task: the only files and folders, from the repository root, its branch may change, e.g. 'src/parser/' or 'docs/parser.md'; any when left out. A branch that changes another file, or moves one in or out of them, is rejected and comes back to you"},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Only for an explicit multi-model request from the [LINA skills] index: arena, swarm or interrogate."},
                     "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine"},
@@ -620,8 +623,13 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         if let Some(name) = task.skills.iter().find(|name| !skills::GATED.contains(&name.as_str())) {
             return Err(err(format!("the skill {name} is not in the index of gated multi-model requests")));
         }
+        ensure!(task.paths.is_empty() || matches!(task.kind, AddKind::Code), format!("only a code task takes paths, and '{}' is not one", task.title));
+        if let Some(path) = task.paths.iter().find(|p| !in_repository(p)) {
+            return Err(err(format!("a path of '{}' names a file or folder from the repository root, like src/ or docs/guide.md, and '{path}' does not", task.title)));
+        }
         let mut needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
         needs.replaces = task.replaces;
+        needs.paths = task.paths.clone();
         let mut skills = task.skills.clone();
         let kit = match task.kind {
             AddKind::Research => Some("research"),
@@ -640,6 +648,12 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             proof: task.proof.clone(), outward: task.outward.clone(),
         })
     }).collect()
+}
+
+/// A relative path inside the repository, with no empty, `.` or `..` part.
+fn in_repository(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    !path.is_empty() && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 /// Refuses a skill a task's run would not get, and joins the needs of the ones it would.

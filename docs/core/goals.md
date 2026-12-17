@@ -62,12 +62,13 @@ A task goes to its run by one handoff contract (lina#167, `crates/lina-core/src/
 | `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture` or `file`. | Required, at least one item, each with a `what`. |
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
 | `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
+| `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
 
 For a direct worker, a `test` proof requires a `command` condition. An incompatible proof refuses the whole batch before any task is written. A linked agent makes its own worker plan. The goal session sends independent tasks together within the live limit and orders dependencies and overlapping writes with `after`. The worker chooses the procedure. The person needs no setup.
 
 `outward` is a ceiling that the brief states. It approves nothing: the rules of the run and the approval floor still decide each step.
 
-When a node claims a run, the core builds the run's brief in one place: the handoff head (`Handoff::brief`: kind, what to reach, done-when, numbered proof, outward steps, then repository and base), a blank line, the stored brief, the rules of the run, and the note on files of earlier tasks. The head names no playbook. A part handed to another agent records its proof as a decision of the linked goal.
+When a node claims a run, the core builds the run's brief in one place: the handoff head (`Handoff::brief`: kind, what to reach, done-when, numbered proof, outward steps, then repository, base and the task's paths), a blank line, the stored brief, the rules of the run, and the note on files of earlier tasks. The head names no playbook. A part handed to another agent records its proof as a decision of the linked goal.
 
 The worker answers each numbered proof with one `proof <number>: <evidence>` header line in `RESULT.md`:
 
@@ -90,7 +91,7 @@ The `done_when` string can hold one JSON object. For example, `{"nonempty_files"
 | `command` | `{"argv":["make","test"],"timeout_secs":60,"stdout":"passed"}` | The same argument list exited with zero and stdout matched the optional pattern. The time limit is a positive integer in seconds. Give the program and its arguments separately. `plan` rejects an empty list, `true` and shell wrappers. |
 | `file` | `{"path":"report.json","json":{"field":"total","value":5}}` | The relative path was read. Optional `sha256` requires a matching 64-digit hexadecimal digest. Optional `json` requires the named top-level field and an equal value. An absent field differs from `null`. |
 | `url` | `{"url":"https://example.org/status","status":200,"body":"ready"}` | A GET to that address returned the required HTTP status and matched the optional body pattern. |
-| `forge_checks` | `["pushed","changes","merges"]` | Each named check passed for the same run and full commit ID. These three checks leave the branch for review. They establish neither a repository test result nor permission to merge. |
+| `forge_checks` | `["pushed","changes","merges"]` | Each named check passed for the same run and full commit ID. These three checks leave the branch for review. They establish neither a repository test result nor permission to merge. For a task with `paths`, `changes` is red when the branch changes a file outside them since it left the base; with rename detection off, a moved file counts under its old path and its new one. The run is rejected with the files in its cause, and the check runs again before any merge. |
 
 The core reads upload sizes and recorded Forge checks. A missing hook, including `tests`, leaves the run `unverified`. A failed required hook rejects the run under the [code verification rules](#run-verification-resultmd).
 

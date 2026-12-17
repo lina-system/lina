@@ -14,7 +14,8 @@ use crate::store::{StoreError, Transaction};
 
 /// Only a full commit id counts as a pushed head: anything else is no commit the checks could be kept with.
 const CODE_CHECKING: &str =
-    "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n
+    "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n,
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(t.needs->'paths', '[]')))
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
     AND NOT EXISTS (SELECT FROM goals.run_checks c WHERE c.run_id = r.run_id
@@ -76,8 +77,9 @@ pub(super) async fn required_checks(
 }
 /// A pull request is up for merging when the newest of its runs to change state has an approving verdict on the head
 /// the pull request is at, and that head is not merged yet. A later run, approved or not, takes its place.
-const MERGE_READY: &str = "SELECT p.pull_request_id, p.repo, p.branch, p.base, p.head, r.run_id, m.base_tip
-    FROM goals.pull_requests p
+const MERGE_READY: &str = "SELECT p.pull_request_id, p.repo, p.branch, p.base, p.head, r.run_id, m.base_tip,
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(t.needs->'paths', '[]')))
+    FROM goals.pull_requests p JOIN goals.tasks t USING (task_id)
     JOIN LATERAL (SELECT run_id, head, state FROM goals.runs
         WHERE pull_request = '/forge/pulls/' || p.pull_request_id::text ORDER BY state_at DESC LIMIT 1) r ON true
     LEFT JOIN goals.pull_request_merges m ON m.pull_request_id = p.pull_request_id AND m.head = p.head
@@ -118,6 +120,8 @@ pub struct CodeRun {
     pub cause: String,
     pub exit_code: Option<i32>,
     pub result: Option<String>,
+    /// The task's paths: the branch may change files only under them, any file when empty.
+    pub paths: Vec<String>,
 }
 
 pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreError> {
@@ -131,6 +135,7 @@ pub async fn code_checking(tx: &Transaction<'_>) -> Result<Vec<CodeRun>, StoreEr
         cause: r.get(5),
         exit_code: r.get(6),
         result: r.get(7),
+        paths: r.get(9),
     })
     .await
 }
@@ -271,6 +276,8 @@ pub struct MergeReady {
     pub checks: Vec<RunCheck>,
     /// The base's tip of the last refusal of this head, if it was refused.
     pub refused_on: Option<String>,
+    /// The paths of the task that owns the pull request, which the checks before the merge hold it to.
+    pub paths: Vec<String>,
 }
 
 pub async fn merge_ready(tx: &Transaction<'_>) -> Result<Vec<MergeReady>, StoreError> {
@@ -287,6 +294,7 @@ pub async fn merge_ready(tx: &Transaction<'_>) -> Result<Vec<MergeReady>, StoreE
             head,
             run: RunId(run),
             refused_on: r.get(6),
+            paths: r.get(7),
         });
     }
     Ok(ready)

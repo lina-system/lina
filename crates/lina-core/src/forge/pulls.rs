@@ -17,6 +17,8 @@ struct Work {
     dir: PathBuf,
     base: String,
     head: String,
+    /// The task's paths, which every file the branch changes must be under; any file when empty.
+    paths: Vec<String>,
 }
 
 const BASE_REF: &str = "refs/lina/base";
@@ -81,7 +83,52 @@ async fn changes(work: &Work) -> Result<Option<String>, ForgeError> {
     }
     let range = format!("{BASE_REF}..{}", work.head);
     let added = line(&work.dir, &["rev-list", "--count", &range]).await?;
-    Ok((added == "0").then(|| format!("the branch adds no commit to {}", work.base)))
+    if added == "0" {
+        return Ok(Some(format!("the branch adds no commit to {}", work.base)));
+    }
+    if work.paths.is_empty() {
+        return Ok(None);
+    }
+    // The branch's own changes are those since it left the base; a branch that shares no commit with the base
+    // changes every file that differs from it.
+    let since = match line(&work.dir, &["merge-base", BASE_REF, &work.head]).await {
+        Ok(fork) => fork,
+        Err(ForgeError::Git(_, stderr)) if stderr.is_empty() => BASE_REF.to_owned(),
+        Err(error) => return Err(error),
+    };
+    // Without rename detection a moved file is listed under its old path and its new one, so a move is held to both.
+    let diff = [
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        &since,
+        &work.head,
+    ];
+    let listed = git(&work.dir, &diff).await?;
+    let outside: Vec<String> = listed
+        .split(|&b| b == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .filter(|path| !within(path, &work.paths))
+        .collect();
+    Ok((!outside.is_empty()).then(|| {
+        format!(
+            "the branch changes files outside the task's paths: {}",
+            outside.join(", ")
+        )
+    }))
+}
+
+/// Whether `path` is one of `paths` or lies in a folder of them.
+fn within(path: &str, paths: &[String]) -> bool {
+    paths.iter().any(|allowed| {
+        let allowed = allowed.trim_end_matches('/');
+        path == allowed
+            || path
+                .strip_prefix(allowed)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// The tree of the head merged into the base, or what is red about the merge.
@@ -113,6 +160,7 @@ async fn fetched(
     branch: &str,
     base: &str,
     head: &str,
+    paths: &[String],
 ) -> Result<(ScratchDir, Work), ForgeError> {
     let scratch = ScratchDir::new(&forge.scratch).await?;
     let dir = listed.scratch_repository(&scratch.0).await?;
@@ -132,6 +180,7 @@ async fn fetched(
         dir,
         base: base.to_owned(),
         head: head.to_owned(),
+        paths: paths.to_vec(),
     };
     Ok((scratch, work))
 }
@@ -172,10 +221,18 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
         .or_else(|| listed.default.clone())
         .ok_or(Unsettled::NoBase)?;
     // The checks run whatever the run reported, so a run that waits for a verdict has them to be judged by.
-    let (_scratch, work) = fetched(forge, repo, &listed, branch, &base, &run.head).await?;
+    let (_scratch, work) =
+        fetched(forge, repo, &listed, branch, &base, &run.head, &run.paths).await?;
     let base_tip = commit_at(&work.dir, BASE_REF).await;
     let (checks, red) = hooks(&work, branch).await?;
-    let found = code::checked_branch(run, red);
+    // The cause says what is red, so the goal session and the next run read it without opening the pull request.
+    let red = red.map(
+        |name| match checks.last().and_then(|c| c.detail.as_deref()) {
+            Some(detail) => format!("{name}: {detail}"),
+            None => name.to_owned(),
+        },
+    );
+    let found = code::checked_branch(run, red.as_deref());
     let opened = Opened {
         repo,
         branch,
@@ -228,6 +285,7 @@ async fn merged(
         &ready.branch,
         &ready.base,
         &ready.head,
+        &ready.paths,
     )
     .await?;
     // The base already holds the head, as after a merge whose record was lost: nothing is merged twice.
@@ -362,6 +420,17 @@ mod tests {
             detail: None,
             at: 0,
             base_tip: base_tip.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_path_is_within_a_named_file_or_folder_and_not_beside_it() {
+        let paths = ["src/".to_owned(), "docs/guide.md".to_owned()];
+        for path in ["src/a.rs", "src/deep/b.rs", "docs/guide.md"] {
+            assert!(within(path, &paths), "{path}");
+        }
+        for path in ["srcs/a.rs", "docs/guide.md.bak", "docs", "a.txt"] {
+            assert!(!within(path, &paths), "{path}");
         }
     }
 
