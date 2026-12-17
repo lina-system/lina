@@ -9,7 +9,7 @@ use crate::quoted::{self, Quoted};
 
 use super::frame::{
     Ask, Body, Broken, Call, FromEngine, Open, Outcome, Read, ReportCard, Retry, Settled, Subagent,
-    ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
+    SubagentProgress, ToEngine, Unasked, Usage, VERSION, Verdict, When, Words,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +22,8 @@ pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
-    Subagent(Subagent), Retry(Retry), CommandDeclared { call: String }, CommandStarted { call: String, until: Option<i64> },
+    Subagent(Subagent), SubagentProgress(SubagentProgress), Retry(Retry), CommandDeclared { call: String },
+    CommandStarted { call: String, until: Option<i64> },
     /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -195,6 +196,7 @@ impl Session {
             FromEngine::Usage(usage) => emit(Event::Usage(usage)),
             FromEngine::Held => emit(Event::Held),
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
+            FromEngine::SubagentProgress(part) => emit(Event::SubagentProgress(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
             FromEngine::CommandDeclared { call } => emit(Event::CommandDeclared { call }),
             FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),

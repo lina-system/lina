@@ -158,3 +158,32 @@ describe("one time budget from the part's first start", () => {
 		expect(ended(t.frames)).toEqual(["failed code-model"]);
 	});
 });
+
+describe("a part's own progress (lina#1660)", () => {
+	test("each answer of a running part is a progress frame of its id, and a failed request is none", async () => {
+		const t = tracker(0);
+		await t.run([OVERLOADED, answered]);
+		const progress = t.frames.filter(f => f.type === "subagent_progress");
+		expect(progress).toEqual([{ type: "subagent_progress", id: "sub-0", tokens: 2 }]);
+	});
+
+	test("a part with a time budget says when it ends", async () => {
+		const t = tracker(60_000, { spend: 1_000 });
+		const before = Date.now();
+		await t.run([answered]);
+		const [frame] = t.frames.filter(f => f.type === "subagent_progress");
+		expect(frame?.type === "subagent_progress" && frame.until).toBeGreaterThanOrEqual(Math.floor((before + 59_000) / 1000));
+		expect(frame?.type === "subagent_progress" && frame.until).toBeLessThanOrEqual(Math.ceil((Date.now() + 59_000) / 1000));
+	});
+
+	test("a declared command holds the part until it ends, whatever else of the part finishes beside it", () => {
+		const t = tracker(0);
+		t.parts.plan({ agent: "code", task: "Look A." }, SPOT);
+		t.parts.started("sub-0", SPOT);
+		t.parts.declared("sub-0", "build", 3_600);
+		t.parts.progressed("sub-0", "read");
+		t.parts.progressed("sub-0", "build");
+		const held = t.frames.filter(f => f.type === "subagent_progress").map(f => f.until !== undefined);
+		expect(held).toEqual([true, true, false]);
+	});
+});

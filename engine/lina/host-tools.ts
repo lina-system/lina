@@ -36,6 +36,7 @@ import {
 	type VerdictFrame,
 } from "./frames";
 import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import type { Parts } from "./parts";
 import type { SessionFolderGuard } from "./session-guard";
 import type { SubagentGate } from "./subagents";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
@@ -595,13 +596,14 @@ export function limitedTimeout(asked: unknown, limit: number): number | undefine
 	return typeof asked === "number" && (asked === 0 || asked > limit) ? limit : undefined;
 }
 
-export function createToolLimitExtension(limit: number, workerCommands = false): ExtensionFactory {
+export function createToolLimitExtension(limit: number, workerCommands = false, parts?: Parts): ExtensionFactory {
 	return pi => {
 		if (limit === 0) return;
 		pi.on("tool_call", (event, ctx) => {
 			if (event.toolName !== "bash") return undefined;
-			if (workerCommands && ctx.agent.kind !== "sub" && event.input.timeout === 0) {
-				sendFrame({ type: "command_declared", call: event.toolCallId });
+			if (workerCommands && event.input.timeout === 0) {
+				if (ctx.agent.kind === "sub") parts?.declared(ctx.agent.id, event.toolCallId, limit);
+				else sendFrame({ type: "command_declared", call: event.toolCallId });
 			}
 			const timeout = limitedTimeout(event.input.timeout, limit);
 			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };

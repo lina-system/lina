@@ -44,3 +44,27 @@ test("a failed launch and a node without support get no start frame", async () =
 		expect(engine.framesOf("command_started")).toHaveLength(0);
 	}
 }, 30000);
+
+test("a subagent's declared command holds its own part until it ends, even when it fails", async () => {
+	const engine = await h.open(await makeLayout(), { worker_activity: true, worker_commands: true, tool_limit: 3600 });
+	h.recorder.scriptOnlyFor("You are the build helper.");
+	h.recorder.script(
+		call("task", { context: "Check the build.", tasks: [{ task: "Build.", solutionSpace: "one build", name: "Builder" }] }),
+		{ text: "Done." },
+	);
+	h.recorder.otherwise(body =>
+		body.messages.some(m => m.role === "tool") ? { text: "Built." } : call("bash", { command: "/bin/sh -c 'exit 3'", timeout: 0 }),
+	);
+	const before = Math.floor(Date.now() / 1000);
+	engine.send(say("Have a helper build."));
+	await engine.driveTurn();
+	expect(engine.framesOf("command_declared")).toEqual([]);
+	const [start] = engine.framesOf("subagent");
+	const progress = engine.framesOf("subagent_progress");
+	expect(new Set(progress.map(f => f.id))).toEqual(new Set([start?.id]));
+	// The answer that asks for the command and its declaration come in either order, then its failure and the last answer.
+	expect(progress).toHaveLength(4);
+	expect(progress.slice(1).map(f => f.until !== undefined)).toEqual([true, false, false]);
+	expect(Number(progress[1]?.until)).toBeGreaterThanOrEqual(before + 3600);
+	expect(Number(progress[1]?.until)).toBeLessThanOrEqual(Math.ceil(Date.now() / 1000) + 3600);
+}, 60_000);

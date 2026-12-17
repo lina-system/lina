@@ -348,7 +348,7 @@ export class Engine {
 					createAskExtension(hostToolNames, verdicts, gate),
 					createDepthExtension(open.subagents.depth),
 					createScratchNoteExtension(open.write),
-					createToolLimitExtension(open.tool_limit, open.worker_commands),
+					createToolLimitExtension(open.tool_limit, open.worker_commands, parts),
 					createMaskExtension(hostToolNames, masks, searched, kept, guard),
 				],
 				sessionManager,
@@ -604,7 +604,9 @@ export class Engine {
 						: `inherit:unmapped:${size}`;
 			this.#sendUsage(event.message, undefined, { subagent: true, selection, reasoning_effort: reasoningEffort });
 			this.#parts?.answered(id, event.message);
-		} else if (event.type === "tool_execution_end" && !event.isError) {
+		} else if (event.type === "tool_execution_end") {
+			this.#parts?.progressed(id, event.toolCallId);
+			if (event.isError) return;
 			const call = this.#subagentCalls.get(id);
 			if (call !== undefined) this.#emitRead(event.toolName, call, event.result);
 		}

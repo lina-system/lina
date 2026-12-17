@@ -242,6 +242,8 @@ export type EngineFrame =
 	| { type: "report_card"; call: string; previous_call?: string; title: string; line: string }
 	/** A subagent at its start and at its end. `model` is the id the engine asks, never one a reply named. `tokens` is its input and output so far. */
 	| { type: "subagent"; id: string; agent: string; state: "start" | "end" | "failed"; model: string; tokens: number }
+	/** A running part answered a request or finished a tool: its own progress. `until` ends its time budget or, without one, the long command it declared and still runs. */
+	| { type: "subagent_progress"; id: string; tokens: number; until?: number }
 	/** Sent before the first request to `to`. */
 	| { type: "retry"; id: string; from: string; to: string; reason: RetryReason }
 	| { type: "command_declared"; call: string }

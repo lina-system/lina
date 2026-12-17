@@ -547,6 +547,17 @@ pub struct Retry {
     pub reason: RetryReason,
 }
 
+/// The running part `id` answered a request or finished a tool (lina#1660): its own progress, apart from its siblings'.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SubagentProgress {
+    pub id: String,
+    /// Input and output tokens so far.
+    pub tokens: u64,
+    /// The end of the part's own time budget in Unix seconds, only when the engine gives the part one.
+    #[serde(default)]
+    pub until: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failed {
     pub message: String,
@@ -670,6 +681,7 @@ pub enum FromEngine {
     Settled(Settled),
     Held,
     Subagent(Subagent),
+    SubagentProgress(SubagentProgress),
     Retry(Retry),
     CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
@@ -689,9 +701,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 18] = [
+    const KNOWN: [&str; 19] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "command_declared", "command_started", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);

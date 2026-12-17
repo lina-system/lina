@@ -170,6 +170,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Settled(_) => "settled",
         FromEngine::Held => "held",
         FromEngine::Subagent(_) => "subagent",
+        FromEngine::SubagentProgress(_) => "subagent_progress",
         FromEngine::Retry(_) => "retry",
         FromEngine::CommandDeclared { .. } => "command_declared",
         FromEngine::CommandStarted { .. } => "command_started",

@@ -80,12 +80,17 @@ pub enum Activity {
         address: String,
         read_at: i64,
     },
+    /// A part at its start, at each step of its own progress (another `start` with its tokens so far) and at its end.
     Subagent {
         id: String,
         agent: String,
         state: SubagentState,
         model: String,
         tokens: u64,
+        /// The end of the part's own time budget or of the long command it declared and still runs, only on a `start`:
+        /// the part is not quiet before it (lina#1660).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
     },
     Retry {
         id: String,
@@ -155,7 +160,7 @@ pub(crate) enum Append {
 
 const INSERT: &str = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
     SELECT DISTINCT ON (kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END)
-        $1, seq, kind, CASE WHEN kind = 'step' AND data->>'name' = 'bash'
+        $1, seq, kind, CASE WHEN (kind = 'step' AND data->>'name' = 'bash') OR kind IN ('subagent', 'retry')
             THEN data || jsonb_build_object('claim_at_us', (SELECT (extract(epoch FROM state_at) * 1000000)::bigint
                 FROM goals.runs WHERE run_id = $1)) ELSE data - 'pull_request' END, to_timestamp(at)
     FROM jsonb_to_recordset($2) AS incoming(seq bigint, kind text, data jsonb, at bigint)
@@ -249,6 +254,13 @@ pub(crate) async fn append(
                 command_until: Some(_),
                 ..
             } => return Ok(Append::Invalid),
+            Activity::Subagent {
+                state,
+                until: Some(until),
+                ..
+            } if *state != SubagentState::Start || *until <= line.at || *until > 253402300799 => {
+                return Ok(Append::Invalid);
+            }
             _ => {}
         }
     }

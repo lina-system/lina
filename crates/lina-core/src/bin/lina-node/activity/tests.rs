@@ -946,3 +946,51 @@ fn each_version_of_the_progress_file_is_one_text_named_after_it_and_a_secret_in_
     assert!(!wire(&sent).contains(SECRET_A));
     assert_eq!(r.leaked(), Some("vault/a"));
 }
+
+/// lina#1660: each step of a running part's own progress is another `start` row of that part, on the model it asks now,
+/// so the core reads its quiet time apart from its siblings'. A part that ended or never started adds no row.
+#[test]
+fn a_part_s_own_progress_is_a_start_row_of_that_part_and_nothing_after_its_end() {
+    let mut r = reducer();
+    let mut s = engine();
+    let now = at(Instant::now(), 0);
+    let progress =
+        |id: &str, tokens: u64| json!({"type": "subagent_progress", "id": id, "tokens": tokens});
+    for event in events(
+        &mut s,
+        &[
+            part("A", "start", "first", 0),
+            progress("A", 5),
+            moved("A", "first", "second", "unavailable"),
+            progress("A", 8),
+            progress("ghost", 1),
+            part("A", "end", "second", 9),
+            progress("A", 10),
+        ],
+    ) {
+        r.event(&event, now);
+    }
+    let said: Vec<_> = rows(&r.take(now, 100))
+        .into_iter()
+        .filter(|row| row["kind"] == "subagent")
+        .map(|row| {
+            let d = &row["data"];
+            format!(
+                "{} {} {} {}",
+                d["id"].as_str().unwrap(),
+                d["state"].as_str().unwrap(),
+                d["model"].as_str().unwrap(),
+                d["tokens"]
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "A start first 0",
+            "A start first 5",
+            "A start second 8",
+            "A end second 9"
+        ]
+    );
+}

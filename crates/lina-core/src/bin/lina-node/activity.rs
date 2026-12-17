@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{CallError, Core, Given, Held, Posted};
+use lina_core::goals::activity::SubagentState;
 use lina_core::goals::activity::{Activity, Line, Number, Phase};
 use lina_core::goals::progress;
-use lina_core::wire::frame::{Body, Read, Retry, Subagent, Usage};
+use lina_core::wire::frame::{Body, Read, Retry, Subagent, SubagentProgress, Usage};
 use lina_core::wire::session::Event;
 use masker::Masker;
 use serde_json::Value;
@@ -102,6 +103,8 @@ pub struct Reducer {
     ready: VecDeque<Row>,
     texts: Vec<(String, Streaming)>,
     calls: HashMap<String, Pending>,
+    /// Each running part's agent and model by its id, so its progress is a row of its own (lina#1660).
+    parts: HashMap<String, (String, String)>,
     tokens: BTreeMap<String, (u64, bool)>,
     usage_since: Option<Instant>,
     leaked: Option<String>,
@@ -135,6 +138,7 @@ impl Reducer {
             ready: VecDeque::new(),
             texts: Vec::new(),
             calls: HashMap::new(),
+            parts: HashMap::new(),
             tokens: BTreeMap::new(),
             usage_since: None,
             leaked: None,
@@ -154,12 +158,16 @@ impl Reducer {
         for field in [&retry.id, &retry.from, &retry.to] {
             self.scan(field.as_bytes());
         }
+        let (id, to) = (self.ident(&retry.id), self.ident(&retry.to));
+        if let Some(known) = self.parts.get_mut(&id) {
+            known.1.clone_from(&to);
+        }
         self.push(
             now,
             Activity::Retry {
-                id: self.ident(&retry.id),
+                id,
                 from: self.ident(&retry.from),
-                to: self.ident(&retry.to),
+                to,
                 reason: retry.reason,
             },
         );
@@ -169,14 +177,53 @@ impl Reducer {
         for field in [&part.id, &part.agent, &part.model] {
             self.scan(field.as_bytes());
         }
+        let (id, agent, model) = (
+            self.ident(&part.id),
+            self.ident(&part.agent),
+            self.ident(&part.model),
+        );
+        if part.state == SubagentState::Start {
+            if self.parts.len() >= CALLS {
+                self.parts.clear();
+            }
+            self.parts
+                .insert(id.clone(), (agent.clone(), model.clone()));
+        } else {
+            self.parts.remove(&id);
+        }
         self.push(
             now,
             Activity::Subagent {
-                id: self.ident(&part.id),
-                agent: self.ident(&part.agent),
+                id,
+                agent,
                 state: part.state,
-                model: self.ident(&part.model),
+                model,
                 tokens: part.tokens,
+                until: None,
+            },
+        );
+    }
+
+    /// A running part's own progress is another `start` row of it with its tokens so far, so the core reads each part's
+    /// quiet time apart from its siblings'. Progress of a part this run never saw start is dropped.
+    fn subagent_progress(&mut self, part: &SubagentProgress, now: Stamp) {
+        self.scan(part.id.as_bytes());
+        let id = self.ident(&part.id);
+        let Some((agent, model)) = self.parts.get(&id).cloned() else {
+            return;
+        };
+        let until = part
+            .until
+            .filter(|at| *at > now.unix && *at <= 253402300799);
+        self.push(
+            now,
+            Activity::Subagent {
+                id,
+                agent,
+                state: SubagentState::Start,
+                model,
+                tokens: part.tokens,
+                until,
             },
         );
     }
@@ -201,6 +248,7 @@ impl Reducer {
                 .for_each(|v| self.scan_json_strings(v)),
             Event::Unasked(unasked) => self.scan_json_strings(&unasked.arguments),
             Event::Subagent(part) => self.subagent(part, now),
+            Event::SubagentProgress(part) => self.subagent_progress(part, now),
             Event::Retry(retry) => self.retry(retry, now),
             Event::CommandDeclared { call } => {
                 if self.command_wall.is_some() && self.declared.len() < CALLS {
