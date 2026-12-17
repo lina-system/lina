@@ -6,7 +6,8 @@
 # by hand. The archive holds one folder of the same name:
 #
 #   lina-core lina-node lina-telegram lina-engine   mode 755
-#   install.sh                                      mode 755
+#   install.sh install-node.sh                      mode 755
+#   lina-node.apparmor
 #   lina-server.service
 #   app/                                            the web app's build
 #   skills/                                         library/skills
@@ -37,6 +38,7 @@ for bin in lina-core lina-node lina-telegram; do
 done
 for file in "$engine" "$app/index.html" "$crate_notices" "$npm_notices" \
     "$source/services/server/install.sh" "$source/services/server/lina-server.service" \
+    "$source/services/server/install-node.sh" "$source/services/server/lina-node.apparmor" \
     "$source/services/store/compose.yaml"; do
     [[ -f "$file" ]] || missing+=("$file")
 done
@@ -57,6 +59,8 @@ out="$(cd "$out" && pwd)"
 cp "$binaries/lina-core" "$binaries/lina-node" "$binaries/lina-telegram" "$root/"
 cp "$engine" "$root/lina-engine"
 cp "$source/services/server/install.sh" "$source/services/server/lina-server.service" "$root/"
+install -m 755 "$source/services/server/install-node.sh" "$root/"
+install -m 644 "$source/services/server/lina-node.apparmor" "$root/"
 cp -R "$app" "$root/app"
 cp -R "$source/library/skills" "$root/skills"
 cp "$source/services/store/compose.yaml" "$root/store/"

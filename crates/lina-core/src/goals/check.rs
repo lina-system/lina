@@ -188,6 +188,12 @@ pub enum Reading {
         exit_code: Option<i32>,
         stdout_matches: bool,
     },
+    OfflineCommand {
+        #[serde(deserialize_with = "Option::deserialize")]
+        exit_code: Option<i32>,
+        stdout_matches: bool,
+        reason: String,
+    },
     File {
         sha256: String,
         json_matches: bool,
@@ -200,6 +206,28 @@ pub enum Reading {
     Unavailable {
         reason: String,
     },
+}
+
+impl Reading {
+    pub fn with_network_failure(self, failure: Option<String>) -> Self {
+        match (self, failure) {
+            (
+                Self::Command {
+                    exit_code,
+                    stdout_matches,
+                },
+                Some(reason),
+            ) => Self::OfflineCommand {
+                exit_code,
+                stdout_matches,
+                reason,
+            },
+            (Self::Unavailable { reason }, Some(failure)) => Self::Unavailable {
+                reason: format!("{reason}. {failure}"),
+            },
+            (reading, _) => reading,
+        }
+    }
 }
 
 pub enum Observation<'a> {
@@ -306,21 +334,29 @@ pub fn evaluate(condition: &Condition, observation: &Observation<'_>) -> Outcome
         }
         (
             Condition::Command { .. },
-            Observation::Node(Reading::Command {
-                exit_code,
-                stdout_matches,
-            }),
-        ) => {
-            match exit_code {
-                Some(0) => {}
-                Some(code) => {
-                    return Failed(format!("the checked command exited with code {code}"));
+            Observation::Node(
+                reading @ (Reading::Command {
+                    exit_code,
+                    stdout_matches,
                 }
-                None => return Failed("the checked command ended without an exit code".into()),
+                | Reading::OfflineCommand {
+                    exit_code,
+                    stdout_matches,
+                    ..
+                }),
+            ),
+        ) => {
+            let mut why = match exit_code {
+                Some(0) if *stdout_matches => return Passed,
+                Some(0) => "the command output did not match".into(),
+                Some(code) => format!("the checked command exited with code {code}"),
+                None => "the checked command ended without an exit code".into(),
+            };
+            if let Reading::OfflineCommand { reason, .. } = reading {
+                why.push_str(". ");
+                why.push_str(reason);
             }
-            if !stdout_matches {
-                return Failed("the command output did not match".into());
-            }
+            return Failed(why);
         }
         (Condition::File { path, .. }, Observation::Node(Reading::Missing)) => {
             return Failed(format!("{path} is missing"));

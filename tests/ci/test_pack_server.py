@@ -27,6 +27,8 @@ def _parts(root: Path) -> dict[str, Path]:
     source = root / "source"
     _write(source / "services/server/install.sh", "#!/usr/bin/env bash\n", 0o644)
     _write(source / "services/server/lina-server.service", "[Unit]\n")
+    _write(source / "services/server/install-node.sh", "#!/usr/bin/env bash\n")
+    _write(source / "services/server/lina-node.apparmor", "profile lina-node {}\n")
     _write(source / "services/store/compose.yaml", "services: {}\n")
     _write(source / "services/store/initdb/01-roles.sh", "echo roles\n")
     _write(source / "library/skills/recall/SKILL.md", "# recall\n")
@@ -78,13 +80,16 @@ def test_the_archive_holds_one_folder_with_the_layout_the_installer_unpacks(tmp_
     for path in ("lina-core", "lina-node", "lina-telegram", "lina-engine", "install.sh"):
         assert entry(path).mode == 0o755, path
     assert entry("lina-server.service").mode == 0o644
+    assert entry("install-node.sh").mode == 0o755
+    assert entry("lina-node.apparmor").mode == 0o644
     assert all(m.uid == 0 and m.gid == 0 for m in members.values())
     assert done.stdout.strip() == str(parts["out"] / f"{NAME}.tar.gz")
 
 
 @pytest.mark.parametrize(
     "part",
-    ["lina-core", "lina-engine", "app/index.html", "CRATE-NOTICES.txt", "NPM-NOTICES.txt", "install.sh", "initdb", "skills"],
+    ["lina-core", "lina-engine", "app/index.html", "CRATE-NOTICES.txt", "NPM-NOTICES.txt", "install.sh",
+     "install-node.sh", "lina-node.apparmor", "initdb", "skills"],
 )
 def test_a_missing_part_stops_the_pack_and_leaves_no_archive(tmp_path, part):
     parts = _parts(tmp_path)
@@ -95,6 +100,8 @@ def test_a_missing_part_stops_the_pack_and_leaves_no_archive(tmp_path, part):
         "CRATE-NOTICES.txt": parts["crate"],
         "NPM-NOTICES.txt": parts["npm"],
         "install.sh": parts["source"] / "services/server/install.sh",
+        "install-node.sh": parts["source"] / "services/server/install-node.sh",
+        "lina-node.apparmor": parts["source"] / "services/server/lina-node.apparmor",
         "initdb": parts["source"] / "services/store/initdb",
         "skills": parts["source"] / "library/skills",
     }[part]

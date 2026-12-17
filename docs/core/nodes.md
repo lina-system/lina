@@ -131,6 +131,32 @@ The core records each removal before the node deletes the copy. Expired copies g
 
 If a snapshot finishes after the core times out or the core cannot commit the initial decision, the command still needs approval. The node keeps the unregistered copy until its retention period expires. The core then records its removal under the node and snapshot IDs. Cleanup retries if the initial decision is still being written.
 
+## Linux command checks and private loopback
+
+Upgrade the core first so it accepts `offline_command` observations. On the work machine, stop
+the node and unpack the verified Linux server archive into a directory only the administrator
+can change. As administrator, run `./install-node.sh install` there to install or replace
+`/usr/local/bin/lina-node`. Run the node as its ordinary user from that exact path. The server's
+`install.sh` and user service do not install a node or change host policy.
+
+When `kernel.apparmor_restrict_unprivileged_userns` is `1`, the node installer checks and
+loads `/etc/apparmor.d/lina-node`. This [Ubuntu user namespace exception](https://ubuntu.com/blog/ubuntu-23-10-restricted-unprivileged-user-namespaces)
+allows `userns` for the installed executable. It leaves the system restriction in place and
+grants no host network capability. Copies in a home directory do not match. Reinstall after
+changing the restriction. To remove the profile and executable, stop the node and run
+`./install-node.sh uninstall` from the same release as administrator. The node folder is kept.
+
+Each command, including each `then` step, gets a fresh user and network namespace with only
+loopback. Use TCP on `127.0.0.1` or `::1` and request port zero for a kernel-assigned listener.
+Landlock ABI 4 or newer is required for this bind rule. The child maps only the node user's
+IDs, drops capabilities before exec and cannot create another user namespace. File restrictions
+stay in force. Host listeners, Unix service sockets and external networks remain unavailable.
+
+If setup fails, the command runs with socket creation denied. Its verdict retains the exit
+or output check and names the failed step and errno. For `unshare` check container policy.
+For `lo SIOCSIFFLAGS` check the running executable path and AppArmor audit log. If the node
+cannot enforce the sandbox, it does not start the command.
+
 ## Joining and polling
 
 1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.

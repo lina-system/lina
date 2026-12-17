@@ -165,7 +165,8 @@ pub(crate) async fn pending(
 
 fn valid(kind: &str, observation: &Reading) -> bool {
     match (kind, observation) {
-        (_, Reading::Unavailable { reason }) => {
+        (_, Reading::Unavailable { reason })
+        | ("command", Reading::OfflineCommand { reason, .. }) => {
             !reason.trim().is_empty() && reason.len() <= 256 && !reason.contains(char::is_control)
         }
         ("command", Reading::Command { .. }) | ("file", Reading::Missing) => true,

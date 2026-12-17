@@ -18,7 +18,9 @@ async fn check(work: &Path, spec: Value) -> Reading {
 
 async fn check_kept(work: &Path, kept: &[PathBuf], spec: Value) -> Reading {
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
-    observe(work, kept, &Runtimes::default(), &condition).await
+    observe(work, kept, &Runtimes::default(), &condition)
+        .await
+        .0
 }
 
 fn unsealed() -> bool {
@@ -324,6 +326,7 @@ async fn a_command_starts_an_installed_runtime_by_name_and_reads_nothing_beside_
             &condition,
         )
         .await
+        .0
     };
     let reading = run(&install.join("bin"), "../lib/summary", "^pass 1").await;
     if unsealed() {
@@ -347,6 +350,163 @@ async fn a_command_starts_an_installed_runtime_by_name_and_reads_nothing_beside_
         Reading::Unavailable {
             reason: "the command program is unavailable".into(),
         }
+    );
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_check_can_exchange_bytes_with_its_own_loopback_servers() {
+    let work = TempDir::new("check-loopback");
+    let probe = r#"
+import socket
+for family, address in [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')]:
+    with socket.socket(family) as server, socket.socket(family) as client:
+        server.bind((address, 0))
+        server.listen()
+        endpoint = server.getsockname()
+        assert endpoint[0] == address and endpoint[1] > 0
+        client.connect(endpoint)
+        with server.accept()[0] as peer:
+            client.sendall(b'question')
+            assert peer.recv(8, socket.MSG_WAITALL) == b'question'
+            peer.sendall(b'answer')
+            assert client.recv(6, socket.MSG_WAITALL) == b'answer'
+print('exchanged')
+"#;
+    let spec = json!({"command": {
+        "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": "^exchanged"
+    }});
+    assert_eq!(
+        check(work.path(), spec).await,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_check_cannot_reach_external_addresses_without_a_listener() {
+    let work = TempDir::new("check-offline-addresses");
+    let probe = r#"
+import errno, socket
+for family, address in [(socket.AF_INET, '192.0.2.1'), (socket.AF_INET6, '2001:db8::1')]:
+    try:
+        with socket.socket(family) as client:
+            client.connect((address, 443))
+    except OSError as error:
+        assert error.errno in (errno.EACCES, errno.EPERM, errno.ENETUNREACH)
+    else:
+        raise AssertionError(address)
+print('both denied')
+"#;
+    let spec = json!({"command": {
+        "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": "^both denied"
+    }});
+    assert_eq!(
+        check(work.path(), spec).await,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn a_check_denies_non_loopback_addresses_even_on_a_local_service_port() {
+    let work = TempDir::new("check-no-external");
+    let probe = r#"
+import errno, socket
+for family, local, outside in [(socket.AF_INET, '127.0.0.1', '192.0.2.1'),
+                               (socket.AF_INET6, '::1', '2001:db8::1')]:
+    with socket.socket(family) as server:
+        server.bind((local, 0))
+        server.listen()
+        port = server.getsockname()[1]
+        for operation in ('bind', 'connect'):
+            with socket.socket(family) as other:
+                try:
+                    getattr(other, operation)((outside, port))
+                except OSError as error:
+                    assert error.errno in (errno.EACCES, errno.EPERM, errno.ENETUNREACH)
+                else:
+                    raise AssertionError(operation)
+print('denied')
+"#;
+    let spec = json!({"command": {
+        "argv": ["python3", "-c", probe], "timeout_secs": 5, "stdout": "^denied"
+    }});
+    assert_eq!(
+        check(work.path(), spec).await,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
+    use lina_core::goals::check::{Outcome, evaluate};
+
+    let work = TempDir::new("check-denied-unshare");
+    let probe = r#"
+import errno, socket, sys
+for family in (socket.AF_INET, socket.AF_INET6, socket.AF_UNIX):
+    try:
+        socket.socket(family)
+    except OSError as error:
+        assert error.errno == errno.EACCES
+    else:
+        raise AssertionError(family)
+sys.exit(23)
+"#;
+    let spec = json!({"command": {"argv": ["python3", "-c", probe], "timeout_secs": 5}});
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    // Apply only to this test thread and its children, including on userns-capable CI.
+    let filter = [
+        libc::sock_filter {
+            code: 0x20,
+            jt: 0,
+            jf: 0,
+            k: 0,
+        },
+        libc::sock_filter {
+            code: 0x15,
+            jt: 0,
+            jf: 1,
+            k: libc::SYS_unshare as u32,
+        },
+        libc::sock_filter {
+            code: 0x06,
+            jt: 0,
+            jf: 0,
+            k: libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        },
+        libc::sock_filter {
+            code: 0x06,
+            jt: 0,
+            jf: 0,
+            k: libc::SECCOMP_RET_ALLOW,
+        },
+    ];
+    // SAFETY: no pointers, affects only the calling thread.
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
+        0
+    );
+    deny(&filter).unwrap();
+    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    let submitted = reading.with_network_failure(failure);
+    assert_eq!(
+        evaluate(&condition, &Observation::Node(&submitted)),
+        Outcome::Failed(
+            "the checked command exited with code 23. sockets denied: unshare failed (errno 1)"
+                .into()
+        )
     );
 }
 

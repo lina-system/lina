@@ -28,6 +28,9 @@ use crate::protocol::Core;
 use crate::runtimes::{self, Runtimes};
 use crate::{PAUSE, seal};
 
+#[cfg(target_os = "linux")]
+mod network;
+
 const READ_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW)
@@ -131,7 +134,7 @@ async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<R
             match time::timeout_at(until, observe(&folder.work, &kept, &installed, &condition))
                 .await
             {
-                Ok(reading) if same_head() => reading,
+                Ok((reading, failure)) if same_head() => reading.with_network_failure(failure),
                 Ok(_) => Reading::Unavailable {
                     reason: "the checkout changed during the check".into(),
                 },
@@ -150,7 +153,8 @@ async fn observe(
     kept: &[PathBuf],
     installed: &Runtimes,
     condition: &Condition,
-) -> Reading {
+) -> (Reading, Option<String>) {
+    let mut failure = None;
     let result = match condition {
         Condition::Command {
             argv,
@@ -160,12 +164,12 @@ async fn observe(
         } => {
             let limit = Duration::from_secs(timeout_secs.get().into()).min(COMMAND_LIMIT);
             timeout(limit, async {
-                let (mut code, stdout) = command(work, kept, installed, argv).await?;
+                let (mut code, stdout) = command(work, kept, installed, argv, &mut failure).await?;
                 for args in then {
                     if code != Some(0) {
                         break;
                     }
-                    code = command(work, kept, installed, args).await?.0;
+                    code = command(work, kept, installed, args, &mut failure).await?.0;
                 }
                 Ok((code, stdout))
             })
@@ -213,9 +217,10 @@ async fn observe(
             Err("the core handles this check")
         }
     };
-    result.unwrap_or_else(|reason| Reading::Unavailable {
+    let reading = result.unwrap_or_else(|reason| Reading::Unavailable {
         reason: reason.into(),
-    })
+    });
+    (reading, failure)
 }
 
 fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
@@ -244,8 +249,7 @@ impl Drop for Temp {
     }
 }
 
-/// The command reads only system folders, the files of `runtimes`, its work folder and its temp folder, and opens no
-/// socket.
+/// Set up private networking before Landlock seals off the identity maps.
 #[cfg(target_os = "linux")]
 fn sealed_command(
     binary: &Path,
@@ -253,7 +257,7 @@ fn sealed_command(
     temp: &Path,
     kept: &[PathBuf],
     runtimes: &[PathBuf],
-) -> Result<Command, &'static str> {
+) -> Result<(Command, std::io::PipeReader), &'static str> {
     fn existing(paths: &[&str]) -> Vec<PathBuf> {
         paths
             .iter()
@@ -281,22 +285,17 @@ fn sealed_command(
     let ruleset = lina_core::wire::landlock::sealed(&read, &write)
         .map_err(|_| UNSEALED)?
         .ok_or(UNSEALED)?;
-    let filter = no_sockets();
     let mut cmd = Command::new(binary);
-    // SAFETY: open, the Landlock calls, prctl and seccomp are plain syscalls with no allocation between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            ruleset.restrict_with_own_proc()?;
-            deny(&filter)
-        })
-    };
-    Ok(cmd)
+    let report = network::prepare(&mut cmd).map_err(|_| UNSEALED)?;
+    // SAFETY: the Landlock calls are allocation-free syscalls.
+    unsafe { cmd.pre_exec(move || ruleset.restrict_with_own_proc()) };
+    Ok((cmd, report))
 }
 
-/// A seccomp filter that fails `socket` and `io_uring_setup` (which can open sockets) with EACCES.
-/// `socketpair` stays: it reaches nothing outside the process tree.
+/// Permit only Internet stream sockets in a private network. Keep socketpair for
+/// local IPC. Block namespace changes, including inherited AppArmor userns permission.
 #[cfg(target_os = "linux")]
-fn no_sockets() -> Vec<libc::sock_filter> {
+fn socket_filter(loopback: bool) -> Vec<libc::sock_filter> {
     #[cfg(target_arch = "x86_64")]
     const AUDIT_ARCH: u32 = 0xc000_003e;
     #[cfg(target_arch = "aarch64")]
@@ -314,17 +313,55 @@ fn no_sockets() -> Vec<libc::sock_filter> {
         libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
         libc::BPF_RET | libc::BPF_K,
     );
-    vec![
+    let reject = op(ret, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, 0, 0);
+    let allow = op(ret, libc::SECCOMP_RET_ALLOW, 0, 0);
+    let mut filter = vec![
         op(load, 4, 0, 0), // seccomp_data.arch
         op(jeq, AUDIT_ARCH, 1, 0),
         op(ret, libc::SECCOMP_RET_KILL_PROCESS, 0, 0),
         op(load, 0, 0, 0), // seccomp_data.nr
-        op(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K, X32, 3, 0),
-        op(jeq, libc::SYS_socket as u32, 2, 0),
-        op(jeq, libc::SYS_io_uring_setup as u32, 1, 0),
-        op(ret, libc::SECCOMP_RET_ALLOW, 0, 0),
-        op(ret, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, 0, 0),
-    ]
+        op(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K, X32, 0, 1),
+        reject,
+        op(jeq, libc::SYS_io_uring_setup as u32, 0, 1),
+        reject,
+        op(jeq, libc::SYS_unshare as u32, 0, 1),
+        reject,
+        op(jeq, libc::SYS_setns as u32, 0, 1),
+        reject,
+        // Let libc retry thread creation with clone, whose flags are visible here.
+        op(jeq, libc::SYS_clone3 as u32, 0, 1),
+        op(ret, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32, 0, 0),
+        op(jeq, libc::SYS_clone as u32, 0, 4),
+        op(load, 16, 0, 0),
+        op(
+            libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K,
+            libc::CLONE_NEWUSER as u32,
+            0,
+            1,
+        ),
+        reject,
+        allow,
+        op(jeq, libc::SYS_socket as u32, 1, 0),
+        allow,
+    ];
+    if loopback {
+        filter.extend([
+            op(load, 16, 0, 0), // domain
+            op(jeq, libc::AF_INET as u32, 2, 0),
+            op(jeq, libc::AF_INET6 as u32, 1, 0),
+            reject,
+            op(load, 24, 0, 0), // type, ignoring CLOEXEC and NONBLOCK
+            op(libc::BPF_ALU | libc::BPF_AND | libc::BPF_K, 0xf, 0, 0),
+            op(jeq, libc::SOCK_STREAM as u32, 1, 0),
+            reject,
+            op(load, 32, 0, 0), // protocol
+            op(jeq, 0, 1, 0),
+            op(jeq, libc::IPPROTO_TCP as u32, 0, 1),
+            allow,
+        ]);
+    }
+    filter.push(reject);
+    filter
 }
 
 #[cfg(target_os = "linux")]
@@ -333,7 +370,7 @@ fn deny(filter: &[libc::sock_filter]) -> std::io::Result<()> {
         len: filter.len() as u16,
         filter: filter.as_ptr().cast_mut(),
     };
-    // SAFETY: program points at the filter, which outlives the call. Landlock already set no_new_privs.
+    // SAFETY: program points at the filter, which outlives the call. The caller set no_new_privs.
     let set = unsafe {
         libc::syscall(
             libc::SYS_seccomp,
@@ -396,6 +433,7 @@ async fn command(
     kept: &[PathBuf],
     installed: &Runtimes,
     argv: &[String],
+    failure: &mut Option<String>,
 ) -> Result<(Option<i32>, String), &'static str> {
     let (program, args) = argv.split_first().ok_or("the command has no program")?;
     let dir = work_dir(work)?;
@@ -444,10 +482,14 @@ async fn command(
         )
     };
     let temp = Temp::new()?;
-    let mut cmd = sealed_command(&binary, &writable, &temp.0, kept, &readable)?;
+    let sealed = sealed_command(&binary, &writable, &temp.0, kept, &readable)?;
+    #[cfg(target_os = "linux")]
+    let (mut cmd, report) = sealed;
+    #[cfg(target_os = "macos")]
+    let mut cmd = sealed;
     // SAFETY: fchdir is async-signal-safe. Use the same directory even if its name is replaced.
     unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
-    let mut child = cmd
+    let child = cmd
         .args(args)
         .env_clear()
         .env("PATH", &search)
@@ -457,8 +499,15 @@ async fn command(
         .stderr(Stdio::null())
         .process_group(0)
         .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| "the command could not start")?;
+        .spawn();
+    drop(cmd);
+    #[cfg(target_os = "linux")]
+    if let Some(reason) = network::failure(report).map_err(|_| UNSEALED)? {
+        failure.get_or_insert(reason);
+    }
+    #[cfg(target_os = "macos")]
+    let _ = failure;
+    let mut child = child.map_err(|_| "the command could not start")?;
     let group = Group::of(&child);
     let mut bytes = Vec::new();
     child

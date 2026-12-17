@@ -3,7 +3,9 @@
 //! reads and execution, for commands that must not see the rest of the machine.
 
 #[cfg(target_os = "linux")]
-pub use linux::{available, net_available, outbound_only, ruleset, ruleset_with_outbound, sealed};
+pub use linux::{
+    available, ephemeral_bind, net_available, outbound_only, ruleset, ruleset_with_outbound, sealed,
+};
 
 #[cfg(not(target_os = "linux"))]
 pub use other::{available, net_available, outbound_only, ruleset, ruleset_with_outbound, sealed};
@@ -29,6 +31,7 @@ mod linux {
     const REFER: u64 = 1 << 13;
     const TRUNCATE: u64 = 1 << 14;
     const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE;
+    const NET_BIND_TCP: u64 = 1;
     const NET_CONNECT_TCP: u64 = 1 << 1;
 
     #[repr(C)]
@@ -127,6 +130,13 @@ mod linux {
         Ok(Some(ruleset))
     }
 
+    /// Command listeners may request a kernel-assigned port, never reserve a known service port.
+    pub fn ephemeral_bind() -> io::Result<Ruleset> {
+        let ruleset = create(0, NET_BIND_TCP)?;
+        ruleset.allow_tcp_port(NET_BIND_TCP, 0)?;
+        Ok(ruleset)
+    }
+
     /// Filesystem write confinement combined with outbound TCP restriction to `ports`.
     /// Fails closed with `Unsupported` when the kernel lacks Landlock ABI v4+.
     pub fn ruleset_with_outbound(folders: &[&Path], ports: &[u16]) -> io::Result<Ruleset> {
@@ -150,7 +160,7 @@ mod linux {
             ruleset.allow(Path::new(device), handled & (WRITE_FILE | TRUNCATE))?;
         }
         for &port in ports {
-            ruleset.allow_tcp_connect(port)?;
+            ruleset.allow_tcp_port(NET_CONNECT_TCP, port)?;
         }
         Ok(ruleset)
     }
@@ -166,7 +176,7 @@ mod linux {
         }
         let ruleset = create(0, NET_CONNECT_TCP)?;
         for &port in ports {
-            ruleset.allow_tcp_connect(port)?;
+            ruleset.allow_tcp_port(NET_CONNECT_TCP, port)?;
         }
         Ok(ruleset)
     }
@@ -255,9 +265,9 @@ mod linux {
             })
         }
 
-        fn allow_tcp_connect(&self, port: u16) -> io::Result<()> {
+        fn allow_tcp_port(&self, access: u64, port: u16) -> io::Result<()> {
             let attr = NetPortAttr {
-                allowed_access: NET_CONNECT_TCP,
+                allowed_access: access,
                 port: u64::from(port),
             };
             // SAFETY: attr outlives the call; the kernel reads it whole.
