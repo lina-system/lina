@@ -309,6 +309,16 @@ for (const [name, hash, shown] of [["goal list", "#/threads", "goal-list"], ["go
   await expect(screen).toBeVisible();
 });
 
+test("at 320 px a goal thread's title has all the room its header's five buttons leave", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(`${APP}#/threads/ag-1/G1`);
+  const bar = page.locator(".navbar"), title = bar.getByRole("heading");
+  await expect(title).toBeVisible();
+  const buttons = await bar.locator("a, button:not(h1 *)").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().width));
+  expect(buttons).toEqual([44, 44, 44, 44, 44]);
+  expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(320 - 5 * 44 - 8);
+});
+
 test("reading a goal preserves the ordinary chat's message position", async ({ page }) => {
   const talk = longTalk("ag-1", Math.floor(Date.now() / 1000));
   await serveCore(page, {
