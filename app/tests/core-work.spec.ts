@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import type { GoalItem } from "../src/api/client";
-import { coreEnv, coreShot, expectCounts, expectTexts, noCodes, runSql, seedSql, sendChat, settledAnimations, withToken } from "./helpers";
+import { coreEnv, coreShot, expectCounts, expectTexts, noCodes, phoneViewport, runSql, seedSql, sendChat, settledAnimations, withToken } from "./helpers";
 
 const { token, store } = coreEnv();
 test.use({ serviceWorkers: "block" });
@@ -201,7 +201,7 @@ test.describe("goal-limit", () => {
 
     await page.goto("/app/#/talk/mock");
     await title.click();
-    const [detail, beside] = [page.getByTestId("screen-item"), info.project.name === "wide"];
+    const [detail, beside] = [page.getByTestId("screen-item"), !phoneViewport(page)];
     await expectTexts([[detail.locator(".detail-title"), `${TITLE} › ${SENTENCE}`], [detail.getByTestId("item-keeper"), "mock 챙김"]]);
     await expectCounts([[detail.getByTestId("item-chat"), beside ? 0 : 1], [page.getByTestId("decision-answer"), 0], [detail.locator(".choice"), 0], [detail.getByTestId("talk"), 0]]);
     if (!beside) await expect(detail.getByTestId("item-chat")).toHaveText("mock와 대화 ›");
@@ -402,7 +402,7 @@ test.describe("todo-detail-core", () => {
   test("each kind of to-do is opened and answered with one text box on screen", async ({ page, request }, info) => {
     test.skip(info.project.name === "wide-dark", "1280 and 390 only");
     test.setTimeout(240_000);
-    const [tag, wide, width] = [info.project.name, info.project.name === "wide", page.viewportSize()?.width] as const;
+    const [tag, wide, width] = [info.project.name, !phoneViewport(page), page.viewportSize()?.width] as const;
     const fresh = async (url: string) => { await page.goto("about:blank"); await page.goto(url); };
     const titles = { choices: `${tag} 점심 고르기`, open: `${tag} 모임 날짜 알려 주기`, ask: `${tag} 파일 이름을 무엇으로 할까요?`, own: `${tag} 우산 챙기기` };
     for (const msg of [`${tag}: 점심`, `${tag}: 모임`, `${tag}: 파일`]) { const res = await request.post("/api/lina/agents/mock/talk", { headers: { ...headers, "X-Lina-Client": "web" }, data: { parts: [{ type: "text", text: msg }] }, timeout: 60_000 }); expect(res.ok(), `talk ${msg}: ${res.status()}`).toBe(true); await res.text(); }
