@@ -240,7 +240,10 @@ jobs:
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
 
   engine_talk:
-    # Reuse only the combined check on an identical tree. Both runners build the same engine.
+    # Reuse only the combined check on an identical tree.
+    permissions: &contract_permissions
+      contents: read
+      actions: read
     name: Engine contract (talk)
     needs: detect
     if: &contract_run ${{ !cancelled() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
@@ -275,9 +278,6 @@ jobs:
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
-      - name: Build lina-engine
-        working-directory: engine
-        run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -285,6 +285,8 @@ jobs:
           shared-key: engine-contract
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
+      - name: Prepare the contract engine
+        uses: ./.github/actions/contract-engine
       - name: Run the contract test
         if: github.job == 'engine_talk'
         env:
@@ -298,6 +300,7 @@ jobs:
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
 
   engine_only:
+    permissions: *contract_permissions
     name: Engine contract (engine-only)
     needs: detect
     if: *contract_run
@@ -325,6 +328,7 @@ jobs:
             [[ "$SKIP" == true && "$TALK" == skipped && "$EXTRA" == skipped ]]
 
   engine_contract_goal:
+    permissions: *contract_permissions
     # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
     # contract, so that job's required list and its time stay as they are while these targets are
     # new on the engine. A required check. Same lane, setup and add-on cache as Engine contract.
@@ -362,9 +366,6 @@ jobs:
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
-      - name: Build lina-engine
-        working-directory: engine
-        run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -372,6 +373,8 @@ jobs:
           shared-key: engine-contract
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
+      - name: Prepare the contract engine
+        uses: ./.github/actions/contract-engine
       - name: Run the goal, voice, to-do and API contract tests
         env:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
@@ -968,6 +971,11 @@ jobs:
         with:
           target: linux-x64
           upload-addon: "true"
+      - name: Supply the contract engine
+        if: github.event_name == 'pull_request' && github.head_ref == 'ci/1745-engine-artifact'
+        uses: ./.github/actions/contract-engine
+        with:
+          producer: "true"
 
   engine-native-linux-arm64:
     name: Engine add-on and binary (linux-arm64)

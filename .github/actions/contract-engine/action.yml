@@ -1,0 +1,115 @@
+name: Share the Linux contract engine
+description: Compare local builds with a same-run artifact and an exact cache hit.
+inputs:
+  producer:
+    description: The Linux native job already built and started the engine.
+    default: "false"
+  token:
+    description: Read this run's artifact list.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - id: trial
+      shell: bash
+      run: |
+        set -euo pipefail
+        mode=local
+        if [[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_HEAD_REF == ci/1745-engine-artifact ]]; then
+          case "$GITHUB_RUN_ATTEMPT" in
+            2|6|7) mode=artifact ;;
+            3|4) mode=cache ;;
+          esac
+        fi
+        echo "mode=$mode" >> "$GITHUB_OUTPUT"
+        if [[ $mode != local ]]; then
+          tree=$(git rev-parse 'HEAD^{tree}')
+          inputs=$(sha256sum "$(command -v bun)" engine/packages/natives/native/pi_natives.linux-x64.node | cut -d' ' -f1 | sha256sum)
+          echo "key=contract-linux-x64-$tree-${inputs%% *}" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Package the verified build
+      if: inputs.producer == 'true' && steps.trial.outputs.mode == 'artifact'
+      shell: bash
+      env:
+        KEY: ${{ steps.trial.outputs.key }}
+      run: |
+        mkdir shared
+        cp -p engine/packages/coding-agent/dist/lina-engine shared/
+        digest=$(sha256sum < shared/lina-engine)
+        echo "$KEY ${digest%% *}" > shared/manifest
+        tar -C shared -cf engine.tar lina-engine manifest
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: inputs.producer == 'true' && steps.trial.outputs.mode == 'artifact'
+      continue-on-error: true
+      with:
+        name: contract-engine-${{ github.run_attempt }}
+        path: engine.tar
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+    - name: Look for the producer after Rust setup
+      id: available
+      if: inputs.producer == 'false' && steps.trial.outputs.mode == 'artifact'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        attempt=$GITHUB_RUN_ATTEMPT
+        if [[ $attempt == 7 ]]; then attempt=6; fi
+        name=contract-engine-$attempt
+        while (( SECONDS < 90 )); do
+          count=$(timeout 8 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$name" --jq .total_count) || break
+          if [[ $count == 1 ]]; then
+            echo "name=$name" >> "$GITHUB_OUTPUT"
+            break
+          fi
+          sleep 3
+        done
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      id: download
+      if: steps.available.outputs.name != ''
+      continue-on-error: true
+      with:
+        name: ${{ steps.available.outputs.name }}
+        path: transfer
+        digest-mismatch: error
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      id: restore
+      if: inputs.producer == 'false' && steps.trial.outputs.mode == 'cache'
+      continue-on-error: true
+      with:
+        key: ${{ steps.trial.outputs.key }}
+        path: shared
+    - name: Verify the engine or build locally
+      if: inputs.producer == 'false'
+      shell: bash
+      env:
+        KEY: ${{ steps.trial.outputs.key }}
+        DOWNLOAD: ${{ steps.download.outcome }}
+        EXACT: ${{ steps.restore.outcome == 'success' && steps.restore.outputs.cache-hit == 'true' }}
+        MODE: ${{ steps.trial.outputs.mode }}
+      run: |
+        set -euo pipefail
+        if [[ $DOWNLOAD == success ]] && mkdir shared && tar -xf transfer/engine.tar -C shared lina-engine manifest; then
+          EXACT=true
+        fi
+        if [[ $EXACT == true ]] && bash scripts/ci/contract_engine.sh shared "$KEY"; then
+          echo "Verified $MODE engine"
+        else
+          echo "Building local engine ($MODE)"
+          (cd engine && bun --cwd=packages/coding-agent run build)
+          if [[ $MODE == cache && $GITHUB_JOB == engine_only ]]; then
+            if [[ -e shared ]]; then mv shared "$RUNNER_TEMP/rejected"; fi
+            mkdir shared
+            cp -p engine/packages/coding-agent/dist/lina-engine shared/
+            digest=$(sha256sum < shared/lina-engine)
+            echo "$KEY ${digest%% *}" > shared/manifest
+          fi
+        fi
+        test -x engine/packages/coding-agent/dist/lina-engine
+    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: github.job == 'engine_only' && steps.trial.outputs.mode == 'cache' && steps.restore.outputs.cache-hit != 'true'
+      continue-on-error: true
+      with:
+        key: ${{ steps.trial.outputs.key }}
+        path: shared
