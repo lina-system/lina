@@ -18,7 +18,12 @@ pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
 #[cfg(feature = "test-tools")]
-pub use refine::{Refiner, consolidate::Consolidate, summary::Summary};
+pub use refine::{
+    Refiner,
+    consolidate::Consolidate,
+    extract::{Extract, Outcome as ExtractionOutcome},
+    summary::Summary,
+};
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;

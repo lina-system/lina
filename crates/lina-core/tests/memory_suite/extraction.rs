@@ -20,6 +20,62 @@ const SOURCE: &str = "INSERT INTO memory.sources(agent_id, turn_id, message_id, 
     FROM talk.messages WHERE role = 'tool' RETURNING source_id";
 
 #[tokio::test]
+async fn forgetting_the_message_while_extraction_finishes_withdraws_the_job_without_deadlock() {
+    use lina_core::memory::{Extract, ExtractionOutcome, Refiner};
+
+    let db = db_init("extraction_withdrawal", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    ex!(
+        o,
+        "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
+        VALUES(gen_random_uuid(),'a',$1,'running','test-model','medium')",
+        conv
+    );
+    batch!(
+        o,
+        "INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
+        SELECT 'sample','agent','a','tool','read','x',turn_id FROM talk.turns"
+    );
+    let id: i64 = q1!(o, SOURCE, "sample", "a withdrawn source");
+    batch!(o, "UPDATE talk.turns SET state='complete', ended_at=now()");
+    let job = Extract::Remaining;
+    let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+
+    // Pause the forget transaction just before the update triggers cancellation.
+    batch!(
+        o,
+        "BEGIN; SELECT FROM talk.messages WHERE role='tool' FOR UPDATE"
+    );
+    let forget = async {
+        wait_for(
+            &o,
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+        )
+        .await;
+        batch!(
+            o,
+            "UPDATE talk.messages SET forgotten_at=now() WHERE role='tool'; COMMIT"
+        );
+    };
+    let finish = async {
+        sc!(&s, "a", |tx| job
+            .store(tx, pending, ExtractionOutcome::Facts(Vec::new()))
+            .await);
+    };
+    tokio::join!(forget, finish);
+    let withdrawn: bool = q1!(
+        o,
+        "SELECT outcome='withdrawn' AND claim IS NULL
+        FROM memory.extraction_jobs WHERE kind='source' AND item=$1",
+        id
+    );
+    assert!(withdrawn);
+}
+
+#[tokio::test]
 async fn the_last_call_goes_to_a_verified_citation_and_a_restart_adds_the_second_passage_once() {
     let db = db_init("extraction_priority", &["a"]);
     let o = owner(&db).await;

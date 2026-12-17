@@ -357,6 +357,30 @@ impl Refiner for Extract {
         outcome: Outcome,
     ) -> Result<(), StoreError> {
         let key = batch.source.key();
+        // Withdrawal locks the carrying message or source before cancelling its job.
+        // Take those locks in the same order, then recheck the claim after any wait.
+        let live = match &batch.source {
+            Source::Original { .. } => tx
+                .query_opt(
+                    "SELECT FROM memory.sources WHERE source_id = $1 AND body = $2
+                        AND memory.source_is_live($1) FOR SHARE",
+                    &[&batch.id, &batch.text],
+                )
+                .await?
+                .is_some(),
+            Source::Kept | Source::Channel => {
+                let sql = if matches!(batch.source, Source::Kept) {
+                    NEXT
+                } else {
+                    CHANNEL_NEXT
+                };
+                tx.query_opt(sql, &[&batch.model.timezone])
+                    .await?
+                    .is_some_and(|row| {
+                        row.get::<_, i64>(0) == batch.id && row.get::<_, String>(2) == batch.text
+                    })
+            }
+        };
         if tx
             .query_opt(HOLD, &[&key, &batch.id, &batch.claim])
             .await?
@@ -364,13 +388,6 @@ impl Refiner for Extract {
         {
             return Ok(());
         }
-        let live = match &batch.source {
-            Source::Original { .. } => tx.query_opt("SELECT FROM memory.sources WHERE source_id = $1 AND body = $2 AND memory.source_is_live($1)", &[&batch.id, &batch.text]).await?.is_some(),
-            Source::Kept | Source::Channel => {
-                let sql = if matches!(batch.source, Source::Kept) { NEXT } else { CHANNEL_NEXT };
-                tx.query_opt(sql, &[&batch.model.timezone]).await?.is_some_and(|row| row.get::<_, i64>(0) == batch.id && row.get::<_, String>(2) == batch.text)
-            }
-        };
         if !live {
             if matches!(batch.source, Source::Original { .. }) {
                 tx.execute(DONE, &[&key, &batch.id, &"withdrawn"]).await?;
