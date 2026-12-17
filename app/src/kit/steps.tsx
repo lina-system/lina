@@ -96,8 +96,7 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
         <ol class="steps-list">
           {steps.map((s) => (
             <li key={s.call} class={`step is-${s.state}`}>
-              <Mark state={s.state} />
-              <StepLine step={s} name={name(s)} />
+              <div class="steps-row"><Mark state={s.state} /><StepLine step={s} name={name(s)} /></div>
               {s.found ? (
                 <ul class="step-found" data-testid="step-found">
                   {s.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}

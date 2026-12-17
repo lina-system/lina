@@ -444,6 +444,14 @@ test.describe("agent parts (lina#668)", () => {
           expect(line.tall).toBeLessThanOrEqual(19);
           expect(line.right).toBeLessThanOrEqual(line.edge);
         }
+        // A step's own line is one 22 px row however long what it was given is: that is cut, and the time stays beside it.
+        const rows = await steps.locator(".step").evaluateAll((items) => items.map((li) => {
+          const box = (part: string) => li.querySelector(part)!.getBoundingClientRect(), middle = (b: DOMRect) => (b.top + b.bottom) / 2;
+          const [mark, words, time, edge] = [box(".step-icon"), box(".step-words"), box(".steps-time"), li.getBoundingClientRect()];
+          return { tall: box(".step-found").top - edge.top, level: Math.abs(middle(mark) - middle(words)) < 1 && Math.abs(middle(words) - middle(time)) < 1, inOrder: mark.right <= words.left && words.right <= time.left, inside: time.right <= edge.right + 0.5 };
+        }));
+        expect(rows).toEqual([{ tall: 22, level: true, inOrder: true, inside: true }, { tall: 22, level: true, inOrder: true, inside: true }]);
+        expect(await steps.locator(".step-words").evaluateAll((words) => words.map((w) => w.scrollWidth > w.clientWidth))).toEqual([false, true]);
         await steps.screenshot({ path: info.outputPath(`found-${size.name}-${colorScheme}.png`) });
       });
       test(`${size.name} ${colorScheme}: steps from the history, a kind label 8 px above what it labels, code and question chips`, async ({ page, browserName }, info) => {

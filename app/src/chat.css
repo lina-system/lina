@@ -253,7 +253,7 @@
 
 /* Tool steps: plain lines at the turn's left edge, 22 px each, a summary row as wide as its content; open, one row per
    step. A step is its mark, what it was and what it was given in the text colour, then how it ended in grey. The marks
-   have no colour of their own: a failed step says so in words. */
+   have no colour of their own: a failed step says so in words. A row never wraps: what the step was given is cut. */
 .steps { align-self: flex-start; box-sizing: border-box; width: fit-content; max-width: 100%; color: var(--label-2); font-size: 12px; line-height: 1.5; }
 .steps.is-open { width: 100%; }
 .steps-row { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; min-height: 22px; text-align: left; }
@@ -265,9 +265,8 @@ button.steps-row { position: relative; min-height: 26px; }
 .step-words { min-width: 0; color: var(--label); }
 .steps-time { flex: none; color: var(--label-2); font-variant-numeric: tabular-nums; }
 .steps-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.step { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 8px; min-width: 0; min-height: 22px; }
 /* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
-.step-found { display: flex; flex: 0 0 100%; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; margin: 0 0 10px 6px; padding: 2px 12px; border-left: 2px solid var(--separator); list-style: none; color: var(--label-2); font-size: 13px; line-height: 18px; }
+.step-found { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px 6px; padding: 2px 12px; border-left: 2px solid var(--separator); list-style: none; color: var(--label-2); font-size: 13px; line-height: 18px; }
 .step-icon { flex: none; width: 14px; height: 14px; }
 .step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
 .step-chevron { color: var(--label-2); transition: transform var(--motion); }
