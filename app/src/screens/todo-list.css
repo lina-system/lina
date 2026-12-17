@@ -18,7 +18,7 @@
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }
 .todo-section .todo-agent-head { padding-block: 0; }
 .todo-agent-head > button { width: 100%; min-height: var(--touch-min); }
-.todo-agent-head > button::after { content: "\203A"; margin-left: auto; font-size: var(--text-body); }
+.todo-agent-head .icon { flex: none; width: 20px; height: 20px; margin-left: auto; color: var(--accent); }
 .todos .todo-row { border-radius: var(--r-ctl); }
 .todos .todo-row .title { font-size: 14px; }
 .todos .todo-row:has(.decision-panel) { margin-block: 6px; box-shadow: var(--shadow-open); }

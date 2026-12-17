@@ -9,7 +9,7 @@ import { dayLabel } from "../time";
 import { CHECK_TOGETHER, useActions } from "../ui/actions";
 import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
-import { LockIcon } from "../ui/icons";
+import { ChevronIcon, LockIcon } from "../ui/icons";
 import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
@@ -81,7 +81,7 @@ export function TodoListScreen() {
       {agents.length ? <h2>{W.agentWork}</h2> : null}
       {agents.map(({ agent, goals }) => (
         <section key={agent.id} class="todo-section" data-testid="todo-agent" data-agent={agent.id}>
-          <h3 class="todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span></button></h3>
+          <h3 class="todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span><ChevronIcon /></button></h3>
           <ul class="rows" aria-label={agent.name}>
             {goals.map((g: GoalLine) => { const c = cardFor(g.item); return <TodoItemRow key={g.id} testid="goal-row" id={g.id} mark={<CardMark card={c} />} title={g.title} onClick={() => openItem({ kind: "item", id: g.item.id })} trail={<span class="sub one-line goal-status">{c.status}</span>} />; })}
           </ul>
