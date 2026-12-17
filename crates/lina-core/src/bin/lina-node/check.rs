@@ -1,5 +1,6 @@
 //! Read the evidence on the node. Only the summary and fixed error messages leave it.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
@@ -11,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use lina_core::goals::check::{
     Condition, Observation, Reading, Request, Submission, fingerprint, parse_condition, summarize,
 };
+use lina_core::wire::pump::WORKER_PATH;
 use rustix::fs::{Access, AtFlags, Mode, OFlags, accessat, open, openat};
 use rustix::io::Errno;
 use rustix::process::{WaitId, WaitIdOptions, waitid};
@@ -23,9 +25,9 @@ use crate::drive::{Group, child_group};
 use crate::folder::{Folder, note};
 use crate::outbox::{self, Check, Phase};
 use crate::protocol::Core;
+use crate::runtimes::{self, Runtimes};
 use crate::{PAUSE, seal};
 
-const SAFE_PATH: &str = "/usr/bin:/bin";
 const READ_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW)
@@ -122,19 +124,13 @@ async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<R
             .is_none_or(|head| seal::sha(&folder.work.join(".git"), "HEAD").as_ref() == Some(head))
     };
     // A command check runs code from the task. It must not read the node's state (its token) or the home's keys.
-    // The node folder holds `tasks/<task>`, as `Folder::open` lays it out.
-    let kept: Vec<PathBuf> = folder
-        .root
-        .ancestors()
-        .nth(2)
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(std::env::var_os("HOME").map(PathBuf::from))
-        .filter_map(|path| fs::canonicalize(path).ok())
-        .collect();
+    let kept = runtimes::private(folder);
+    let installed = Runtimes::installed(&kept);
     let observation = match parse_condition(&request.spec) {
         Ok(Some(condition)) if fingerprint(&request.spec) == request.fingerprint && same_head() => {
-            match time::timeout_at(until, observe(&folder.work, &kept, &condition)).await {
+            match time::timeout_at(until, observe(&folder.work, &kept, &installed, &condition))
+                .await
+            {
                 Ok(reading) if same_head() => reading,
                 Ok(_) => Reading::Unavailable {
                     reason: "the checkout changed during the check".into(),
@@ -149,13 +145,18 @@ async fn collect(folder: &Folder, request: &Request, until: Instant) -> Option<R
     Some(observation)
 }
 
-async fn observe(work: &Path, kept: &[PathBuf], condition: &Condition) -> Reading {
+async fn observe(
+    work: &Path,
+    kept: &[PathBuf],
+    installed: &Runtimes,
+    condition: &Condition,
+) -> Reading {
     let result = match condition {
         Condition::Command {
             argv, timeout_secs, ..
         } => {
             let limit = Duration::from_secs(timeout_secs.get().into()).min(COMMAND_LIMIT);
-            timeout(limit, command(work, kept, argv))
+            timeout(limit, command(work, kept, installed, argv))
                 .await
                 .unwrap_or(Err("the command timed out"))
                 .map(|(exit_code, stdout)| {
@@ -231,13 +232,15 @@ impl Drop for Temp {
     }
 }
 
-/// The command reads only system folders, its work folder and its temp folder, and opens no socket.
+/// The command reads only system folders, the files of `runtimes`, its work folder and its temp folder, and opens no
+/// socket.
 #[cfg(target_os = "linux")]
 fn sealed_command(
     binary: &Path,
     work: &Path,
     temp: &Path,
     kept: &[PathBuf],
+    runtimes: &[PathBuf],
 ) -> Result<Command, &'static str> {
     fn existing(paths: &[&str]) -> Vec<PathBuf> {
         paths
@@ -254,7 +257,11 @@ fn sealed_command(
         return Err("the node folder or home is inside a folder the command could read");
     }
     let devices = existing(&DEVICES);
-    let read: Vec<&Path> = readable.iter().map(PathBuf::as_path).collect();
+    let read: Vec<&Path> = readable
+        .iter()
+        .chain(runtimes)
+        .map(PathBuf::as_path)
+        .collect();
     let write: Vec<&Path> = [work, temp]
         .into_iter()
         .chain(devices.iter().map(PathBuf::as_path))
@@ -329,14 +336,15 @@ fn deny(filter: &[libc::sock_filter]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The command writes only its work and temp folders, reads nothing else in the node folder or home, and has no
-/// network.
+/// The command writes only its work and temp folders, reads nothing else in the node folder or home but the files of
+/// `runtimes`, and has no network.
 #[cfg(target_os = "macos")]
 fn sealed_command(
     binary: &Path,
     work: &Path,
     temp: &Path,
     kept: &[PathBuf],
+    runtimes: &[PathBuf],
 ) -> Result<Command, &'static str> {
     let quoted = |p: &Path| {
         let p = p.to_str().ok_or("a folder name is not UTF-8")?;
@@ -360,6 +368,12 @@ fn sealed_command(
             quoted(folder)?
         ));
     }
+    for files in runtimes {
+        profile.push_str(&format!(
+            "(allow file-read-data (subpath {}))\n",
+            quoted(files)?
+        ));
+    }
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
     cmd.arg("-p").arg(profile).arg(binary);
     Ok(cmd)
@@ -368,10 +382,26 @@ fn sealed_command(
 async fn command(
     work: &Path,
     kept: &[PathBuf],
+    installed: &Runtimes,
     argv: &[String],
 ) -> Result<(Option<i32>, String), &'static str> {
     let (program, args) = argv.split_first().ok_or("the command has no program")?;
     let dir = work_dir(work)?;
+    let mut search = OsString::from(WORKER_PATH);
+    let mut readable = installed.readable.clone();
+    // Apart from the command's own temp folder, so the command cannot change the links.
+    let links = if installed.is_empty() {
+        None
+    } else {
+        Some(Temp::new()?)
+    };
+    if let Some(links) = &links {
+        search = installed
+            .link(&links.0)
+            .and_then(|()| runtimes::path_with(&links.0))
+            .map_err(|_| "the node could not link the installed runtimes")?;
+        readable.push(links.0.clone());
+    }
     // On macOS the sandbox launcher starts even if the requested program is missing.
     let executable = |p: &PathBuf| accessat(&dir, p, Access::EXEC_OK, AtFlags::empty()).is_ok();
     let binary = if program.contains('/') {
@@ -382,7 +412,7 @@ async fn command(
         };
         Some(path).filter(executable)
     } else {
-        std::env::split_paths(SAFE_PATH)
+        std::env::split_paths(&search)
             .map(|p| p.join(program))
             .find(executable)
     }
@@ -402,13 +432,13 @@ async fn command(
         )
     };
     let temp = Temp::new()?;
-    let mut cmd = sealed_command(&binary, &writable, &temp.0, kept)?;
+    let mut cmd = sealed_command(&binary, &writable, &temp.0, kept, &readable)?;
     // SAFETY: fchdir is async-signal-safe. Use the same directory even if its name is replaced.
     unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
     let mut child = cmd
         .args(args)
         .env_clear()
-        .env("PATH", SAFE_PATH)
+        .env("PATH", &search)
         .env("TMPDIR", &temp.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

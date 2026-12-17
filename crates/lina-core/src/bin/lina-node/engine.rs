@@ -1,4 +1,3 @@
-use std::env;
 use std::fs;
 use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt;
@@ -28,6 +27,7 @@ use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::outbound;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
+use crate::runtimes::{self, Runtimes};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
 use crate::upkeep::AssignedGpu;
 use crate::{secrets, skills};
@@ -342,6 +342,12 @@ impl Session {
             let allowed_for_grant = allowed.clone();
             let answers_for_grant = answers::dir(&dirs.temp.root);
             let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
+            let installed = Runtimes::installed(&runtimes::private(folder));
+            let bin = (!installed.is_empty()).then(|| dirs.temp.bin.clone());
+            if let Some(bin) = &bin {
+                installed.link(bin)?;
+            }
+            let bin_for_grant = bin.clone();
             let mac_slot =
                 tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
                     let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
@@ -355,6 +361,9 @@ impl Session {
                     slot.grant_read(&answers_for_grant)
                         .map_err(io::Error::other)?;
                     slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
+                    if let Some(bin) = &bin_for_grant {
+                        slot.grant_read(bin).map_err(io::Error::other)?;
+                    }
                     Ok(slot)
                 })
                 .await
@@ -366,6 +375,10 @@ impl Session {
             }
             let mut account_env =
                 mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+            if let Some(bin) = &bin {
+                let path = runtimes::path_with(bin)?;
+                account_env.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+            }
             for (k, v) in dirs.outbound.host_env() {
                 account_env.push((k.to_owned(), v));
             }
@@ -415,17 +428,16 @@ impl Session {
                 )
             })?;
             let mut variables = preview::variables(port, given.run);
-            if dirs
+            let shims = dirs
                 .temp
-                .install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?
-            {
-                let mut paths = vec![dirs.temp.bin.clone()];
-                paths.extend(env::split_paths(WORKER_PATH));
-                if let Ok(joined) = env::join_paths(paths)
-                    && let Some(path) = joined.to_str()
-                {
-                    variables.push(("PATH", path.to_owned()));
-                }
+                .install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
+            let installed = Runtimes::installed(&runtimes::private(folder));
+            if !installed.is_empty() {
+                installed.link(&dirs.temp.bin)?;
+            }
+            if shims || !installed.is_empty() {
+                let path = runtimes::path_with(&dirs.temp.bin)?;
+                variables.push(("PATH", path.to_string_lossy().into_owned()));
             }
             if let Some(tmp) = dirs.temp.tmp.to_str() {
                 variables.push(("TEMP", tmp.to_owned()));
@@ -448,6 +460,7 @@ impl Session {
                     readable: kit
                         .into_iter()
                         .chain(folder.shared().into_iter().skip(1).filter(|p| p.is_dir()))
+                        .chain(installed.readable)
                         .collect(),
                 },
             )?;
