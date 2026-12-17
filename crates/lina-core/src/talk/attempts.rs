@@ -317,8 +317,12 @@ pub(crate) async fn outcome(
         .collect();
     let (mut attempts, mut added, mut dropped, mut decided, mut uncertain) =
         (Vec::new(), Vec::new(), Vec::new(), 0, false);
+    let mut completed = Vec::new();
     for turn in &turns {
         let s = saved(tx, agent, goal, *turn).await?;
+        if s.state == "complete" {
+            completed.push(*turn);
+        }
         attempts.push(json!({"state": s.state}));
         added.extend(
             s.changes
@@ -333,7 +337,7 @@ pub(crate) async fn outcome(
     let results = goal_attempts::results(tx, goal, &turns, desk).await?;
     let (delivery, proof) = match attempts.last().and_then(|a| a["state"].as_str()) {
         Some("failed" | "interrupted") => ("stopped", None),
-        Some("complete") => goal_attempts::steering(tx, goal, message, desk).await?,
+        Some("complete") => goal_attempts::steering(tx, goal, message, &completed, desk).await?,
         Some("running") => ("delivered", None),
         _ => ("queued", None),
     };

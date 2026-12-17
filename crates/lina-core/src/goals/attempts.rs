@@ -19,20 +19,20 @@ const STEERING: &str = concat!("SELECT t.state = 'dropped' OR EXISTS (
         super::artifact::output_names!("$3"),
         ")), g.state
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
-    JOIN talk.turns u ON u.turn_id=t.added_turn AND u.state='complete'
     LEFT JOIN LATERAL (SELECT run_id,state FROM goals.runs WHERE task_id=t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     LEFT JOIN goals.run_checks c USING (run_id)
-    WHERE t.goal_id=$1 AND t.needs->>'instruction'=$2 ORDER BY t.n");
+    WHERE t.goal_id=$1 AND t.needs->>'instruction'=$2 AND t.added_turn=ANY($4) ORDER BY t.n");
 
 pub(crate) async fn steering(
     tx: &Transaction<'_>,
     goal: Uuid,
     message: i64,
+    completed: &[Uuid],
     desk: bool,
 ) -> Result<(&'static str, Option<Value>), StoreError> {
     let mut proof = None;
     for row in tx
-        .query(STEERING, &[&goal, &message.to_string(), &desk])
+        .query(STEERING, &[&goal, &message.to_string(), &desk, &completed])
         .await?
     {
         if row.get::<_, bool>(0) {
