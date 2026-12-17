@@ -276,6 +276,93 @@ async fn work_queued_on_an_outside_tool_stays_on_it_and_a_node_without_the_engin
 }
 
 #[tokio::test]
+async fn a_poll_blocked_on_the_node_gets_a_full_lease_after_unlock() {
+    let h = Harness::with_args("routing_claim_clock", &["--lease", LEASE]).await;
+    let (machine, token) = h.join("busy").await;
+    let node = h.scripted(&token);
+    let (_, _, run) = h.queue_one("Delayed poll", TaskOpts::default()).await;
+    let seconds: f64 = LEASE.parse().unwrap();
+    let (poll, before_unlock) = h
+        .shared(async move |tx| {
+            tx.query_one(
+                "SELECT FROM public.nodes WHERE node_id = $1 FOR UPDATE",
+                &[&machine.0],
+            )
+            .await?;
+            let poll = tokio::spawn(async move { node.poll(1, &[]).await });
+            let waiting = "SELECT clock_timestamp() FROM pg_locks WHERE NOT granted
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                AND clock_timestamp() - waitstart > make_interval(secs => $1) LIMIT 1";
+            let before_unlock = eventually("poll blocked for a lease", async || {
+                tx.query_opt(waiting, &[&seconds])
+                    .await
+                    .unwrap()
+                    .map(|row| row.get::<_, std::time::SystemTime>(0))
+            })
+            .await;
+            Ok((poll, before_unlock))
+        })
+        .await;
+    let body = poll.await.unwrap();
+    assert_eq!(body["prepare"]["run"], json!(run.0));
+    assert_eq!(body["run"]["run"], json!(run.0));
+    h.shared(async |tx| {
+        let row = tx
+            .query_one(
+                "SELECT state_at, lease_until FROM goals.runs WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+        let claimed: std::time::SystemTime = row.get(0);
+        let expires: std::time::SystemTime = row.get(1);
+        assert!(claimed >= before_unlock);
+        assert_eq!(expires, claimed + Duration::from_secs_f64(seconds));
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_claim_that_expires_after_prepare_cannot_start() {
+    let h = Harness::with_args("routing_late_start", &["--lease", LEASE]).await;
+    let (_, token) = h.join("late").await;
+    let node = h.scripted(&token);
+    let (_, _, run) = h.queue_one("Late start", TaskOpts::default()).await;
+    let post = async |body: Value| {
+        let response = node
+            .client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.json::<Value>().await.unwrap()
+    };
+    let pending = post(
+        json!({"build":lina_core::VERSION,"room":1,"tools":["claude"],
+        "claims":[],"facts":facts()}),
+    )
+    .await;
+    let p = &pending["prepare"];
+    assert_eq!(p["run"], json!(run.0));
+    h.shared(async |tx| {
+        let expired =
+            "SELECT FROM goals.runs WHERE run_id = $1 AND lease_until <= clock_timestamp()";
+        eventually("prepared lease expires", async || {
+            tx.query_opt(expired, &[&run.0]).await.unwrap()
+        })
+        .await;
+        Ok(())
+    })
+    .await;
+    let start = json!({"start":{"run":p["run"],"claim":p["claim"],
+        "observed":{"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"]}}});
+    assert_eq!(post(start).await["run"], Value::Null);
+}
+
+#[tokio::test]
 async fn shell_dispatch_preserves_heredoc_headings_and_strips_only_appended_suffix() {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
