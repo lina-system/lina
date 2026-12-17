@@ -135,6 +135,58 @@ async fn a_new_conversation_receives_the_replacement_until_the_person_ends_it() 
 }
 
 #[tokio::test]
+async fn explicit_scope_changes_who_receives_the_next_version() {
+    let r = rs! {
+        rcall!("call_share",rule {"action":"change","id":ID,"scope":"all"}),says("Shared."),
+        says("Draft."),
+        rcall!("call_local",rule {"action":"change","id":ID,"scope":"agent"}),says("Changed."),
+        says("Another draft.")
+    };
+    let (db, m, core) = start_agents("rule_rescope", &["alpha", "beta", "gamma"], r);
+    db_exec(&db,"INSERT INTO memory.standing_rules(rule_id,version,kind,scope,agent_id,statement,source_uid,said_at,recorded_by,status) VALUES ($1::text::uuid,1,'conduct','agent','agent:alpha','Include an appendix.','old','2026-01-01','agent:alpha','active')",&[&ID]).await;
+    say_ok(&core, ALL).await;
+    post(&core, "beta", "Draft it.").await;
+    say_ok(&core, LOCAL).await;
+    post(&core, "gamma", "Draft it.").await;
+    let sent = m.requests();
+    assert!(sys(&sent[2]).contains(ALL));
+    assert!(!sys(&sent[5]).contains(ALL) && !sys(&sent[5]).contains(LOCAL));
+    assert_eq!(
+        q1::<String>(
+            &db,
+            "SELECT agent_id FROM memory.standing_rules WHERE status='active' AND version=3",
+            &[]
+        )
+        .await,
+        "agent:alpha"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_rule_cannot_hide_a_later_shared_rule() {
+    let r = rs! {
+        rcall!("call_long",rule {"action":"add","scope":"all"}),says("Too long."),
+        rcall!("call_short",rule {"action":"add","scope":"all"}),says("Saved."),
+        says("Draft.")
+    };
+    let db = alpha_db("rule_length");
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let m = Magpie::start_with_background(r, |req| {
+        sys(req)
+            .contains("explicit atomic facts")
+            .then(|| says(r#"{"conclusions":[]}"#))
+    });
+    let core = Core::start(&db, &m);
+    say_ok(&core, &"a".repeat(3999)).await;
+    say_ok(&core, ALL).await;
+    post(&core, "beta", "Draft it.").await;
+    let sent = m.requests();
+    assert!(result_of(&sent[1].body, "call_long")["error"].is_string());
+    assert_eq!(db_cnt(&db, "memory.standing_rules").await, 1);
+    assert!(sys(&sent[4]).contains(ALL));
+}
+
+#[tokio::test]
 async fn ending_a_room_filter_preserves_the_other_match() {
     let r = rs! {
         rcall!("call_add",rule {"action":"add","text":"Skip invites from Blue.","filter":{"room":"Blue","item":"invite"}}),says("Saved."),

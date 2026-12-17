@@ -88,9 +88,17 @@ pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, Stor
     Ok(rules_with_receipts(tx, agent).await?.0)
 }
 
+fn rule_line(statement: &str, date: &str) -> String {
+    format!("- {} ({date})", one_line(statement))
+}
+
+pub(crate) fn rule_fits(statement: &str) -> bool {
+    listed(&[rule_line(statement, "YYYY-MM-DD")]).1 == 1
+}
+
 fn rule_item(row: &Row) -> (String, RuleReceipt) {
     let statement: &str = row.get(2);
-    let rendered = format!("- {} ({})", one_line(statement), row.get::<_, &str>(3));
+    let rendered = rule_line(statement, row.get(3));
     let receipt = RuleReceipt {
         rule_id: row.get(0),
         version: row.get(1),

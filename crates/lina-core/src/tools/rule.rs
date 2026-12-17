@@ -114,7 +114,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         !text.trim().is_empty() && words.contains(text),
         "Quote the person's own words from this turn."
     );
-    let mut scope = args.scope.take().unwrap_or_else(|| "agent".into());
+    let mut scope = args.scope.take();
     let mut filter = args.filter.take();
     let id = if matches!(args.action, Action::Add) {
         // The source row serializes repeated calls, including two calls in one model response.
@@ -141,7 +141,9 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             )
             .await?
             .ok_or_else(|| err("No such active rule."))?;
-        scope = prior.get(0);
+        if ending || scope.is_none() {
+            scope = Some(prior.get(0));
+        }
         if ending || filter.is_none() {
             filter = prior.get(1);
         }
@@ -154,9 +156,16 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             "Give the item type and its room, source or person."
         );
     }
+    if !ending && filter.is_none() {
+        ensure!(
+            crate::memory::briefing::rule_fits(text),
+            "The rule is too long for the briefing. Quote a shorter instruction."
+        );
+    }
     if !ending && args.card.is_some() && !args.reason.is_empty() {
         explain(tx, &args, uid).await?;
     }
+    let scope = scope.unwrap_or_else(|| "agent".into());
     let target = if scope == "all" {
         "*".to_string()
     } else {
