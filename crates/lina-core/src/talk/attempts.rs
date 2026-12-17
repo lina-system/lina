@@ -331,11 +331,22 @@ pub(crate) async fn outcome(
         uncertain |= !s.unknown.is_empty();
     }
     let results = goal_attempts::results(tx, goal, &turns, desk).await?;
-    Ok(Some(json!({
+    let (delivery, proof) = match attempts.last().and_then(|a| a["state"].as_str()) {
+        Some("failed" | "interrupted") => ("stopped", None),
+        Some("complete") => goal_attempts::steering(tx, goal, message, desk).await?,
+        Some("running") => ("delivered", None),
+        _ => ("queued", None),
+    };
+    let mut outcome = json!({
+        "delivery":delivery,
         "goal": goal,
         "attempts": attempts,
         "saved": {"added": added, "dropped": dropped, "decided": decided},
         "uncertain": uncertain,
         "results": results,
-    })))
+    });
+    if let Some(proof) = proof {
+        outcome["proof_ref"] = proof;
+    }
+    Ok(Some(outcome))
 }

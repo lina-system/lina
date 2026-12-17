@@ -396,9 +396,20 @@ export interface components {
                 /** @enum {string} */
                 state: "queued" | "running" | "complete" | "failed" | "interrupted";
             }[];
+            /**
+             * @description Applied requires a completed turn and current checked output matching the stored file. A saved decision alone counts as read.
+             * @enum {string}
+             */
+            delivery?: "queued" | "delivered" | "read" | "stopped" | "superseded" | "applied";
             /** Format: uuid */
             goal: string;
-            /** @description The tasks among those added whose newest run was proven or accepted and keeps files, with the names of those files. */
+            proof_ref?: {
+                file: string;
+                /** Format: uuid */
+                run: string;
+                sha256: string;
+            };
+            /** @description The tasks among those added still current whose newest run was proven or accepted and keeps files, with the names of those files. */
             results: {
                 files: string[];
                 n: number;

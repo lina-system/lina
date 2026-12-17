@@ -770,7 +770,7 @@ impl Runner {
             tools,
         }
     }
-    fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.client
             .request(m, format!("{}{path}", self.base))
             .bearer_auth(&self.token)

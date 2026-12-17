@@ -224,6 +224,7 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
         }
     }
     Ok(TaskNeeds {
+        instruction: None,
         replaces: None,
         own: own.clone(),
         joined,

@@ -147,6 +147,9 @@ impl Needs {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TaskNeeds {
+    /// The single owner message cited by the plan call that added this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<i64>,
     /// Earlier task number whose result this revision must replace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<i32>,
@@ -168,6 +171,7 @@ pub struct TaskNeeds {
 impl TaskNeeds {
     pub fn own(needs: Needs) -> Self {
         TaskNeeds {
+            instruction: None,
             replaces: None,
             joined: needs.clone(),
             own: needs,
@@ -180,6 +184,7 @@ impl TaskNeeds {
 
     pub fn planned(own: Needs, tool: Option<&str>) -> Result<Self, String> {
         Ok(TaskNeeds {
+            instruction: None,
             replaces: None,
             joined: own.with_tool(tool)?,
             own,
@@ -198,6 +203,7 @@ impl TaskNeeds {
 
     pub(crate) fn with_metadata_from(mut self, previous: &Self) -> Self {
         self.replaces = previous.replaces;
+        self.instruction = previous.instruction;
         self.work_kit = previous.work_kit.clone();
         self.work_size = previous.work_size.clone();
         self.no_wake = previous.no_wake;

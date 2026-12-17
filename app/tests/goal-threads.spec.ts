@@ -16,6 +16,60 @@ const backToList = async (page: Page) => {
   await expect(list(page)).toBeVisible();
 };
 
+test("a goal correction has its own receipt and checked file in ordinary chat", async ({page}) => {
+  const messages: AgentTalkHistory["messages"] = [], posts: {path: string; body: TalkRequest}[] = [];
+  const goalPath = talkPath("G1"), chatPath = agentTalkPath("ag-1");
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"]],
+    onApi: async (route,url) => {
+      if (url.pathname !== goalPath && url.pathname !== chatPath) return false;
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as TalkRequest;
+        posts.push({path:url.pathname,body});
+        if (posts.length === 1) await route.abort();
+        else {
+          if (url.pathname === goalPath) messages.push({role:"user", id:sentMessageId("ag-1",body.id!), text:talkText(body), content:talkText(body), timestamp:Math.floor(Date.now()/1000), ref:{kind:"item",id:"G1"}, to_goal:true,
+            outcome:{goal:"G1",delivery:"read",attempts:[{state:"complete"}],saved:{added:[{n:3,title:"검토"}],dropped:[1],decided:1},uncertain:false,results:[]}});
+          await route.fulfill({contentType:"text/event-stream",body:"event: done\ndata: {}\n\n"});
+        }
+      } else await route.fulfill({json:{agent:"ag-1",session_id:"app-ag-1",messages}});
+      return true;
+    },
+  });
+  await page.goto("/app/#/talk/ag-1");
+  const field = page.getByRole("textbox",{name:"메시지"}), send = page.getByRole("button",{name:"보내기",exact:true});
+  const choose = async () => {
+    await page.getByTestId("choose-goal").click();
+    await page.getByTestId("goal-options").getByText("릴리스 노트 정리",{exact:true}).click();
+  };
+  await choose();
+  await field.fill("검토 표에서 소나무를 빼 주세요");
+  await page.getByLabel("목표 지정 해제").click();
+  await expect(field).toHaveValue("검토 표에서 소나무를 빼 주세요");
+  await choose();
+  await send.click();
+  await page.getByTestId("talk-resend").click();
+  await expect(page.getByTestId("talk-target")).toHaveCount(0);
+  await expect(page.getByTestId("talk-delivery")).toHaveText("읽음");
+  expect(posts[0].body.id).toBeTruthy();
+  expect(posts[1].body.id).toBe(posts[0].body.id);
+  await field.fill("오늘 일정은?");
+  await send.click();
+  await expect.poll(() => posts.map(p => p.path)).toEqual([goalPath,goalPath,chatPath]);
+  const saved = messages[0].outcome!;
+  messages[0] = {...messages[0],outcome:{...saved,delivery:"applied", proof_ref:{run:"r1",file:"review.json",sha256:"a".repeat(64)}}};
+  await page.reload();
+  const proof = page.getByTestId("talk-delivery");
+  await expect(proof).toContainText("반영됨");
+  await expect(proof).toContainText("review.json");
+  await proof.click();
+  await expect(page).toHaveURL(/runs\/r1\/review.json$/);
+  await page.goto(APP + "&cards=demo#/talk/ag-1");
+  const question = page.locator('[data-testid="item-card"][data-item="c-ask-1"]');
+  await question.getByRole("button",{name:"친구까지",exact:true}).click();
+  await expect(question).toContainText("가족 앨범을 누구까지 볼 수 있게 할까요? · 친구까지");
+});
+
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   const field = page.locator(".agent-talk-form textarea");

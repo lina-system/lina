@@ -19,6 +19,37 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
     let mut o = owner(&db).await;
     let goal = open_goal(&s, "alpha", "Check delivery", None).await.0;
     let other = open_goal(&s, "alpha", "Check address", None).await.0;
+    let other_goal = lina_core::goals::GoalId(other);
+    let conversation: Uuid = o
+        .query_one(
+            "SELECT conversation_id FROM goals.goals WHERE goal_id=$1",
+            &[&other],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let key = format!("question:{conversation}:clarify:address");
+    let mut question = crate::new_todo(Some(other_goal), None, "Which address?");
+    question.opened_by = lina_core::goals::OpenedBy::Agent;
+    question.once_key = Some(&key);
+    crate::open_todo(&s, "alpha", question).await.unwrap();
+    let mut request = crate::new_todo(Some(other_goal), None, "Approve publication?");
+    request.opened_by = lina_core::goals::OpenedBy::Agent;
+    request.judgement = true;
+    let options = ["approve".into(), "reject".into()];
+    request.options = &options;
+    let approval = crate::open_todo(&s, "alpha", request).await.unwrap();
+    s.scoped(&lina_core::store::AgentId::new("alpha"), async |tx| {
+        lina_core::goals::todo_approval(tx, approval, &json!({"code":"publish","target":"address"}))
+            .await
+    })
+    .await
+    .unwrap();
+    let snapshot = async |client: &tokio_postgres::Client| -> serde_json::Value {
+        client.query_one("SELECT jsonb_build_array(to_jsonb(g), (SELECT jsonb_agg(t ORDER BY t.todo_id) FROM goals.todos t WHERE t.goal_id=g.goal_id)) FROM goals.goals g WHERE goal_id=$1", &[&other]).await.unwrap().get(0)
+    };
+    let before = snapshot(&o).await;
+    assert_eq!(before[1].as_array().unwrap().len(), 2);
     let dir = tmp_dir("goal_delivery");
     let script = dir.join("engine");
     fs::write(
@@ -59,6 +90,8 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
         .get(0);
     check(post(goal, id), 200, "event: done").await;
     check(post(other, id), 409, "id_in_use").await;
+    check(post(goal, id), 200, "duplicate").await;
+    assert_eq!(snapshot(&o).await, before);
     let tx = o.transaction().await.unwrap();
     tx.execute(CLOSE, &[&other]).await.unwrap();
     let pending = tokio::spawn(check(post(other, Uuid::new_v4()), 409, "goal_unavailable"));
@@ -77,7 +110,7 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
     let engine = fs::read_to_string(dir.join("record.sent")).unwrap();
     let count = engine.lines().filter(|l| l.contains("probe1491")).count();
     println!(
-        "goal-proof owner_rows={agents:?} engine={count} closed=409 locked_close=409 moved=409 wrong_target=409 duplicates=2"
+        "goal-proof owner_rows={agents:?} engine={count} closed=409 locked_close=409 moved=409 wrong_target=409 duplicates=3 other_cards=unchanged"
     );
     assert_eq!(agents, ["alpha"]);
     assert_eq!(count, 1);

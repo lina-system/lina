@@ -6,7 +6,57 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::check::{Condition, fingerprint, parse_condition};
 use crate::store::{StoreError, Transaction};
+
+// A successful observation of a private working copy alone says nothing about an upload.
+// Match it to the same file on the latest attempt, and discard superseded revisions.
+const STEERING: &str = concat!("SELECT t.state = 'dropped' OR EXISTS (
+        SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text),
+        t.done_when, r.run_id, r.state, c.fingerprint, c.observation->>'sha256',
+        ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id
+         AND encode(a.sha256,'hex') = lower(c.observation->>'sha256') AND a.name = ANY(",
+        super::artifact::output_names!("$3"),
+        ")), g.state
+    FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+    JOIN talk.turns u ON u.turn_id=t.added_turn AND u.state='complete'
+    LEFT JOIN LATERAL (SELECT run_id,state FROM goals.runs WHERE task_id=t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
+    LEFT JOIN goals.run_checks c USING (run_id)
+    WHERE t.goal_id=$1 AND t.needs->>'instruction'=$2 ORDER BY t.n");
+
+pub(crate) async fn steering(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    message: i64,
+    desk: bool,
+) -> Result<(&'static str, Option<Value>), StoreError> {
+    let mut proof = None;
+    for row in tx
+        .query(STEERING, &[&goal, &message.to_string(), &desk])
+        .await?
+    {
+        if row.get::<_, bool>(0) {
+            return Ok(("superseded", None));
+        }
+        let state = row.get::<_, Option<&str>>(3);
+        if row.get::<_, &str>(7) == "stopped" || matches!(state, Some("cancelled" | "rejected")) {
+            return Ok(("stopped", None));
+        }
+        let spec: &str = row.get(1);
+        let Ok(Some(Condition::File { path, json, sha256 })) = parse_condition(spec) else {
+            return Ok(("read", None));
+        };
+        if state != Some("proven")
+            || (json.is_none() && sha256.is_none())
+            || row.get::<_, Option<&str>>(4) != Some(fingerprint(spec).as_str())
+            || !row.get::<_, Vec<String>>(6).contains(&path)
+        {
+            return Ok(("read", None));
+        }
+        proof = Some(json!({"run":row.get::<_,Uuid>(2),"file":path,"sha256":row.get::<_,&str>(5)}));
+    }
+    Ok((if proof.is_some() { "applied" } else { "read" }, proof))
+}
 
 const ADDED: &str =
     "SELECT n, title FROM goals.tasks WHERE goal_id = $1 AND added_turn = $2 ORDER BY n";
@@ -19,6 +69,7 @@ const RESULTS: &str = concat!(
     super::artifact::output_names!("$3"),
     " FROM goals.tasks t CROSS JOIN LATERAL (SELECT run_id, state FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r
     WHERE t.goal_id = $1 AND t.added_turn = ANY($2) AND r.state IN ('proven', 'accepted')
+      AND t.state='done' AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id=t.goal_id AND newer.needs->>'replaces'=t.n::text)
     ORDER BY t.n"
 );
 
