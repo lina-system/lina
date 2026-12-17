@@ -109,7 +109,7 @@ fn put(lists: &mut Vec<(String, Items)>, lead: &mut String, n: u32, text: &str) 
         return;
     }
     match lists.last_mut() {
-        Some((_, items)) if items.last().is_some_and(|(last, _)| *last < n) => {
+        Some((_, items)) if lead.is_empty() && items.last().is_some_and(|(last, _)| *last < n) => {
             items.push((n, text.to_owned()));
         }
         _ => {
@@ -124,11 +124,19 @@ fn put(lists: &mut Vec<(String, Items)>, lead: &mut String, n: u32, text: &str) 
 
 /// The numbered lists of a message, each under the line before it, with the numbers the person sees: the app
 /// (`app/src/markdown.tsx`) shows the first number of a block and counts on from it, over indented items too, whatever
-/// numbers the agent wrote. A number that does not rise starts another list.
+/// numbers the agent wrote. A number that does not rise starts another list, and
+/// so does a line of text in between.
 fn read(message: &str) -> Vec<(String, Items)> {
     let mut lists = Vec::new();
-    let (mut lead, mut block) = (String::new(), Block::Text);
+    let (mut lead, mut block, mut quoted) = (String::new(), Block::Text, false);
     for line in message.lines() {
+        let inner = line.trim_start().strip_prefix('>');
+        if inner.is_some() != quoted && !matches!(block, Block::Code(_)) {
+            (quoted, block) = (!quoted, Block::Text);
+        }
+        let line = inner
+            .filter(|_| quoted)
+            .map_or(line, |inner| inner.strip_prefix(' ').unwrap_or(inner));
         let indented = line.starts_with(char::is_whitespace);
         match &mut block {
             Block::Code(mark) => {
@@ -186,7 +194,8 @@ fn read(message: &str) -> Vec<(String, Items)> {
     lists
 }
 
-/// The open to-do a line names: the longest title the line starts with. Two to-dos of that title leave the line unbound
+/// The open to-do a line names: the longest title the line starts with, with nothing but punctuation right after it, so
+/// "Call the plumber" does not name a to-do "Call". Two to-dos of that title leave the line unbound
 /// unless the agent keeps exactly one of them.
 fn named(line: &str, open: &[OpenTitle]) -> Option<Uuid> {
     let line = line.to_lowercase();
@@ -195,7 +204,7 @@ fn named(line: &str, open: &[OpenTitle]) -> Option<Uuid> {
         .filter_map(|title| {
             let what = plain(&title.what).to_lowercase();
             let rest = line.strip_prefix(&what).filter(|_| !what.is_empty())?;
-            (!rest.starts_with(char::is_alphanumeric)).then_some((what.len(), title))
+            (!rest.trim_start().starts_with(char::is_alphanumeric)).then_some((what.len(), title))
         })
         .collect();
     let longest = found.iter().map(|(len, _)| *len).max()?;
@@ -449,6 +458,20 @@ mod tests {
                 ],
             ),
             (
+                "Morning:\n1. Call\n\n2. Pay\n\nEvening:\n3. Water",
+                vec![
+                    list("Morning", &[(1, "Call"), (2, "Pay")]),
+                    list("Evening", &[(3, "Water")]),
+                ],
+            ),
+            (
+                "Today:\n1. Call\n> 1. Pay\n> 1. Water",
+                vec![
+                    list("Today", &[(1, "Call")]),
+                    list("Pay", &[(1, "Pay"), (2, "Water")]),
+                ],
+            ),
+            (
                 "Today:\n1. Call\n3. Pay\n4. Water",
                 vec![list("Today", &[(1, "Call"), (2, "Pay"), (3, "Water")])],
             ),
@@ -486,6 +509,7 @@ mod tests {
             Some(open[1].todo.0)
         );
         assert_eq!(named("Callers list", &open), None);
+        assert_eq!(named("Call the bank", &open), None);
         assert_eq!(named("Pay", &open), None);
     }
 }

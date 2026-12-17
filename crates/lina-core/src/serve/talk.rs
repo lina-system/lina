@@ -432,9 +432,10 @@ async fn said(
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
             }
-            // A reply on a card answers that card, never a list.
+            // A reply on a card answers that card, never a list. A new try was written when it was first taken.
             if (target.item.is_none() || target.direct_goal.is_some())
                 && request.source_quote.is_none()
+                && request.retry_of.is_none()
                 && input.is_plain_text()
             {
                 input.numbered =
