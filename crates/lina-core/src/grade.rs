@@ -693,6 +693,12 @@ async fn check_run(
             .quotes_in
             .map(|n| brought.get(n - 1).copied().flatten().map(|f| dir.join(f)));
         out.extend(source_checks(&sources, report, client).await);
+    } else if goal.quotes_in.is_some() {
+        out.push(checked(
+            QUOTES_FOUND,
+            Outcome::Missing,
+            "no source was supplied for the quoted values",
+        ));
     }
     if let Maker::Lina { judge, .. } = run.maker {
         out.push(match decided(judge, &run.decisions) {
@@ -1179,8 +1185,9 @@ async fn fetch(client: &reqwest::Client, source: &str) -> Result<String, String>
 
 /// The text a reader sees: tags dropped, the common entities read, and runs of white space made one space.
 fn plain(text: &str) -> String {
+    // A comparison such as `runs < 30` must survive a later closing tag.
     static TAG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").expect("a valid pattern"));
+        LazyLock::new(|| Regex::new(r"<(?:/?[A-Za-z]|[!?])[^>]*>").expect("a valid pattern"));
     let text = TAG.replace_all(text, " ");
     let text = [
         ("&nbsp;", " "),

@@ -1,0 +1,37 @@
+{
+  "review": {"model": "replace-with-review-model", "reasoning_effort": "medium"},
+  "goals": [
+    {
+      "id": "feature",
+      "sentence": "On the sourcechk dev branch add a summary mode with verdict counts, documentation and behavioral tests, preserving existing output and exit codes.",
+      "done_when": [
+        "The CLI accepts --summary and shows only the result and counts for every claim verdict, including zero counts.",
+        "The default output and the exit codes for existing inputs are unchanged.",
+        "The documentation describes the flag and behavioral tests exercise it."
+      ],
+      "proof": [{"kind": "test", "what": "summary behavior"}],
+      "repository": {
+        "test_paths": ["scripts/check.test.mjs"],
+        "test": ["node", "--test", "scripts/check.test.mjs"],
+        "checks": [["node", "--check", "scripts/check.mjs"], ["node", "--test", "scripts/check.test.mjs"]]
+      }
+    },
+    {
+      "id": "report",
+      "sentence": "Compare the execution limits in the first supplied document with the grading timeout and scale in the second, quoting exact phrases and dating each source.",
+      "done_when": [
+        "The report compares run, wake and request limits with the grading timeout and all four grades.",
+        "Every claim cites its source and the day it was read.",
+        "Quoted values reproduce the supplied sources."
+      ],
+      "proof": [
+        {"kind": "file", "what": "the report"},
+        {"kind": "file", "what": "the first source capture"},
+        {"kind": "file", "what": "the second source capture"},
+        {"kind": "file", "what": "the source index"},
+        {"kind": "source", "what": "the two documents"}
+      ],
+      "quotes_in": 1
+    }
+  ]
+}
