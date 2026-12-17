@@ -1,4 +1,4 @@
--- Rollback: stop milestone writes and export the three tables before removing the functions and tables.
+-- Rollback: export the three tables after stopping writes, then remove the functions and tables.
 CREATE TABLE memory.milestones (
     milestone_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     agent_id text NOT NULL DEFAULT '*',
