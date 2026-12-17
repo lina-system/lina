@@ -57,7 +57,7 @@ Every conversation and goal session keeps a fixed leading prompt for prompt-cach
 1. **Per-turn head** (`crates/lina-core/src/prompt.rs`, dynamic): calendar date, model, effort, owner name, and the Desk inbox folder when `--forge` is set.
 2. **Stored system prompt** (`talk.conversations.system_prompt`, rendered at session creation and refreshed on compaction, after 1 hour of idle in an app conversation, or when fixed rules change in a goal session):
    - Base rules (`library/base/*.md`)
-   - Active `conduct` rows in `memory.standing_rules` (`<= 4,000` chars)
+   - Active `conduct` rows in `memory.standing_rules` except `harmful` and `encoded` versions (`<= 4,000` chars)
    - Owner card (`person:owner`, compiled from marked Brain `person` file + newest lines, `<= 6,000` chars)
    - Relationship card (`person:owner@<agent>`, `<= 2,000` chars)
    - Agent identity, then one line for each other agent the core serves (name, id and domain from `world.agent_list` rows with a model, `crates/lina-core/src/world/others.rs`), then the persona, plus goal session instructions (`crates/lina-core/src/goals/session.md`) for goal sessions. With no other agent served, the list and its heading are left out. An agent added or changed later appears at the session's next render.

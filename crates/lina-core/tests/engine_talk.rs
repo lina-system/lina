@@ -118,6 +118,8 @@ mod report_stream;
 mod result_bound;
 #[path = "talk/round.rs"]
 mod round;
+#[path = "talk/rule.rs"]
+mod rule;
 #[path = "talk/safe_retry.rs"]
 mod safe_retry;
 #[path = "talk/search_hits.rs"]

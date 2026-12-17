@@ -97,6 +97,12 @@ async fn call_records_clarify_bash_and_secrets() {
         );
         let id = card_id(&core).await;
         answer_wait(&db, &core, &id, json!({"option": "reject"}), &m, 5).await;
+        assert!(on_person(&core).await.is_empty());
+        let feedback: Value = q1(&db,"SELECT c.detail FROM memory.corrections c JOIN permissions.decisions d ON c.decision_id=d.decision_id
+            WHERE c.about='card' AND c.message_uid IS NULL AND c.said IS NULL AND c.reason='' AND d.choice='reject'
+            AND d.evidence->>'card'=$1 AND NOT EXISTS (SELECT FROM permissions.call_grants WHERE answer_id=d.decision_id)",&[&id]).await;
+        assert_eq!(feedback["action"], entry[0]["code"]);
+        assert_eq!(feedback["target"], PUSH);
         say(&core, "Push the release branch.").await;
         say(&core, "No, leave the branch.").await;
         let hist = hist(&core).await;

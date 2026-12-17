@@ -7,6 +7,22 @@ use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
 
+pub(crate) async fn declined(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    decision: i64,
+    approval: Option<&Value>,
+    what: &str,
+) -> Result<(), StoreError> {
+    let card = approval.unwrap_or(&Value::Null);
+    let action = card["code"].as_str().unwrap_or("approval");
+    let target = card["target"].as_str().unwrap_or(what);
+    tx.execute("INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, decision_id, about, detail)
+        VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, 'card', $3)",
+        &[&conversation, &decision, &Json(serde_json::json!({"action":action,"target":target}))]).await?;
+    Ok(())
+}
+
 const RESORT: &str = "UPDATE memory.corrections SET detail = jsonb_set(detail, '{to}', $2::jsonb)
     WHERE about = 'sorting' AND message_uid = ANY($1)";
 

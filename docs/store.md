@@ -37,6 +37,9 @@ A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a le
 
 - Agent-scoped queries run inside `Store::scoped` (`SET LOCAL lina.agent_id`). Shared goal and dispatch queries run inside `Store::shared`, where RLS hides agent-private rows.
 - `memory.standing_rules` enforces immutability and tombstone erasure via triggers and `memory.record_standing_rule(...)`; writes require an owner conversation source turn.
+- The `rule` tool quotes the current message in `statement` and records its `source_uid`. The default target is `agent:<id>`. Only an explicit instruction for everyone gets `*`. Intake filters store an `item` type and a `source`, `person` or `room` in `filter_match`. Consumers select active versions of kind `filter`.
+- Rules and corrections start with `check` set to `prompt`. A checker calls `memory.rule_outcome(rule_id, version, outcome, evidence)` for the version it saw. The third consecutive `no_effect` result returns a one-line retirement offer. Only the person ends the rule.
+- A work correction cites `message_uid` and keeps the person's `said` text. A declined card instead cites `permissions.decisions.decision_id` and keeps `action` and `target` in `detail`. A volunteered reason cites `reason_uid` and follows `correction_id` to active rules derived from the card.
 - `permissions.decisions` is append-only: triggers refuse a delete, a `TRUNCATE` and any change except to `undo` and `spent_by`, for the owner role too. A row cites stored sources by id in `evidence.sources`, and a delete on `talk.messages`, `memory.sources`, `memory.spans`, `memory.lines` or `memory.channel_messages` appends a `withdrawn` row for each decision that cites a deleted row. Later judgments read `permissions.standing_decisions`, which leaves those decisions out ([permissions.md](core/permissions.md#sources-and-withdrawal)).
 
 ## Migrations

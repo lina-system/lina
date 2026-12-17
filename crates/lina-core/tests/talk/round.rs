@@ -16,6 +16,7 @@ const OFFERED: &[&str] = &[
     "kind",
     "open",
     "remember",
+    "rule",
     "search",
     "todo_open",
     "tool_search",

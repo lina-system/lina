@@ -24,6 +24,7 @@ const OPENING: &str = "What you know of the person, as it stood when this prompt
 
 const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
     FROM memory.standing_rules WHERE kind = 'conduct' AND status = ANY($2) AND scope IN ('all', 'agent')
+      AND ('replaced' = ANY($2) OR outcome NOT IN ('encoded', 'harmful'))
     ORDER BY (status = 'active') DESC, scope <> 'all', said_at, rule_id, version DESC";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
@@ -87,9 +88,17 @@ pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, Stor
     Ok(rules_with_receipts(tx, agent).await?.0)
 }
 
+fn rule_line(statement: &str, date: &str) -> String {
+    format!("- {} ({date})", one_line(statement))
+}
+
+pub(crate) fn rule_fits(statement: &str) -> bool {
+    listed(&[rule_line(statement, "YYYY-MM-DD")]).1 == 1
+}
+
 fn rule_item(row: &Row) -> (String, RuleReceipt) {
     let statement: &str = row.get(2);
-    let rendered = format!("- {} ({})", one_line(statement), row.get::<_, &str>(3));
+    let rendered = rule_line(statement, row.get(3));
     let receipt = RuleReceipt {
         rule_id: row.get(0),
         version: row.get(1),

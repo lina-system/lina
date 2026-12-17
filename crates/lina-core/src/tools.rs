@@ -36,6 +36,7 @@ mod remember;
 mod report;
 mod routine_outcome;
 mod routine_set;
+mod rule;
 mod run_note;
 mod search;
 pub(crate) mod secrets;
@@ -341,7 +342,7 @@ impl Tools {
             }
             (Kind::App, app) => {
                 clarify::register(&mut t);
-                reg!(t, needs; forget, goal_open, kind, remember);
+                reg!(t, needs; forget, goal_open, kind, remember, rule);
                 if needs.turn.routine {
                     routine_outcome::register(&mut t, needs);
                 }
@@ -576,7 +577,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "cache_breaks=other calculate=other clarify=asking_the_person forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "cache_breaks=other calculate=other clarify=asking_the_person forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
