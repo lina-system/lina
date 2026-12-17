@@ -201,12 +201,17 @@ for (const phone of [false, true]) {
     `${phone ? 'Phone' : 'Desktop'}: ${total} conversation buttons, up to ${maxActions} actions per row`,
   )
 }
+// The two dashes are a rule for words. A capture's compressed bytes read as one by chance, so captures are read for
+// everything else, and only names and text files for the dashes.
+const dash = /[\u2013\u2014]/
+const capture = /\.(?:png|jpe?g|pdf)$/
 const blocked =
-  /[\u2013\u2014]|\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
+  /\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
 for (const file of readdirSync(new URL('.', import.meta.url), { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue
   const path = file.parentPath + '/' + file.name
   const text = readFileSync(path, 'utf8')
-  assert(!blocked.test(file.name) && !blocked.test(text), 'Private or prohibited text in ' + file.name)
+  const dashed = dash.test(file.name) || (!capture.test(file.name) && dash.test(text))
+  assert(!blocked.test(file.name) && !blocked.test(text) && !dashed, 'Private or prohibited text in ' + file.name)
 }
 console.log(checked + ' renders checked. Shared tokens match. No prohibited text found.')

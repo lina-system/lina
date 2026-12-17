@@ -232,6 +232,19 @@ test("the related-work button shows on the chosen goal, under the pointer and wi
   await expect.poll(() => shown("G2"), "with the keyboard on its row").toBe(true);
 });
 
+test("a goal whose title is too long for its line stays as tall as the others, cut on that line, with the whole title in its tooltip", async ({ page }) => {
+  const phone = phoneViewport(page), whole = "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리";
+  // A phone's line is wide enough for this title, so the phone is the narrowest one the app supports.
+  if (phone) await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(`${APP}&todos=many${phone ? "#/threads" : "#/threads/ag-1/G1"}`);
+  await expect(list(page)).toBeVisible();
+  const long = goal(page, "G2");
+  await expect(long).toHaveAttribute("title", whole);
+  const heights = await list(page).locator("[data-goal]").evaluateAll(rows => rows.map(row => row.getBoundingClientRect().height));
+  expect(new Set(heights), `rows are ${heights.join(", ")} px`).toEqual(new Set([phone ? 48 : 35]));
+  expect(await long.locator("span").evaluate(el => ({ words: el.textContent, cut: el.scrollWidth > el.clientWidth }))).toEqual({ words: whole, cut: true });
+});
+
 test("holding a goal or Space previews links until release and restores a previous solo", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   await openList(page);

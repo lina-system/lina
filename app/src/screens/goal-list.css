@@ -93,7 +93,6 @@
 .goal-branch { margin-left: 13px; padding-left: 6px; border-left: var(--line) solid var(--flat-rule); }
 .goal-row { margin-block: 1px; border-radius: var(--r-row); transition: background-color var(--motion); }
 .goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 1; min-width: 0; gap: 5px; min-height: 35px; padding: 4px 5px 4px 12px; font-size: 13px; font-weight: 520; line-height: 1.3; letter-spacing: -0.025em; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.goal-row span { overflow-wrap: anywhere; }
 .goal-row small { color: var(--label-2); font-size: 11.8px; font-weight: 400; white-space: nowrap; }
 .goal-row .is-decision { color: var(--orange-text); font-weight: 570; }
 .goal-row > button { width: 30px; margin-right: 2px; transition: opacity var(--motion); }

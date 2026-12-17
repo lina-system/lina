@@ -79,7 +79,7 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
       onKeyDown={e => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(heldAt(id, e.currentTarget)); } }}
       onKeyUp={e => { if (e.key === " ") { e.preventDefault(); release(); } }}
       onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e); }}>
-      <span>{title}</span><small class={decision ? "is-decision" : ""}>{decision ? T.decision : goalProgress(item)}</small>
+      <span class="one-line">{title}</span><small class={decision ? "is-decision" : ""}>{decision ? T.decision : goalProgress(item)}</small>
     </a>
     <button type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
   </div>;
