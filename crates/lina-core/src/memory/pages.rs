@@ -212,7 +212,7 @@ pub async fn forget_page(
             let head = forge
                 .commit(
                     BRAIN,
-                    Change::Remove(&to_remove),
+                    Change::RemoveExact(&to_remove),
                     &Author::core(),
                     "Forget page from Brain",
                 )

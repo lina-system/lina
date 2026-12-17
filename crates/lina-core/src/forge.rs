@@ -125,6 +125,8 @@ pub enum Change<'a> {
     Write(&'a [(String, Vec<u8>)]),
     Add(&'a [(String, Vec<u8>)]),
     Remove(&'a [(String, Vec<u8>)]),
+    /// Abort the whole commit if any selected file has changed since it was read.
+    RemoveExact(&'a [(String, Vec<u8>)]),
 }
 
 enum Edit<'a> {
@@ -383,17 +385,23 @@ impl Git {
                 }
                 Edit::Apply(Change::Write(files)) => (files, false),
                 Edit::Apply(Change::Add(files)) => (files, true),
-                Edit::Apply(Change::Remove(files)) => {
+                Edit::Apply(Change::Remove(files) | Change::RemoveExact(files)) => {
+                    let exact = matches!(change, Edit::Apply(Change::RemoveExact(_)));
                     if let Some(h) = &head {
                         for (path, bytes) in files {
                             let hash = ["hash-object", "--stdin"];
                             let oid = trim_lossy(&git_in(&dir, &hash, Some(bytes), &[]).await?);
                             let at = format!("{h}:{path}");
                             let rev = ["rev-parse", "--quiet", "--verify", &at];
-                            if line(&dir, &rev).await.ok() == Some(oid) {
+                            let current = line(&dir, &rev).await.ok();
+                            if current == Some(oid) {
                                 git_idx(&dir, &idx, &["rm", "-q", "--cached", "--", path]).await?;
+                            } else if exact {
+                                return Err(ForgeError::Stale(current));
                             }
                         }
+                    } else if exact && !files.is_empty() {
+                        return Err(ForgeError::Stale(None));
                     }
                     (&[][..], false)
                 }

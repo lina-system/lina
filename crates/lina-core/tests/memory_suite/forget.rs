@@ -1381,6 +1381,45 @@ async fn forget_batch_refusal_rolls_back_earlier_deletions() {
 }
 
 #[tokio::test]
+async fn a_page_changed_after_the_read_aborts_the_entire_forget_commit() {
+    let root = tmp_dir("forget_concurrent_edit");
+    let forge = repository(&root);
+    let files = [
+        ("one.md".to_owned(), b"first".to_vec()),
+        ("two.md".to_owned(), b"old".to_vec()),
+    ];
+    let by = Author::core();
+    forge
+        .commit(BRAIN, Change::Write(&files), &by, "Seed")
+        .await
+        .unwrap();
+    let edited = [("two.md".to_owned(), b"changed".to_vec())];
+    let head = forge
+        .commit(BRAIN, Change::Write(&edited), &by, "Edit")
+        .await
+        .unwrap();
+    let removal = forge
+        .commit(BRAIN, Change::RemoveExact(&files), &by, "Forget")
+        .await;
+    assert!(matches!(
+        removal,
+        Err(lina_core::forge::ForgeError::Stale(Some(_)))
+    ));
+    assert_eq!(forge.head(BRAIN).await.unwrap(), Some(head));
+    assert_eq!(forge.read(BRAIN, None, "one.md").await.unwrap(), b"first");
+    assert_eq!(forge.read(BRAIN, None, "two.md").await.unwrap(), b"changed");
+    forge
+        .commit(BRAIN, Change::RemoveExact(&edited), &by, "Retry")
+        .await
+        .unwrap();
+    assert!(matches!(
+        forge.read(BRAIN, None, "two.md").await,
+        Err(lina_core::forge::ForgeError::Missing)
+    ));
+    assert_eq!(forge.read(BRAIN, None, "one.md").await.unwrap(), b"first");
+}
+
+#[tokio::test]
 async fn forget_repo_failure_persists_pending_purge_and_retries() {
     let db = db_init("forget_repo_retry", &["a"]);
     let c = owner(&db).await;
