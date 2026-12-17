@@ -596,6 +596,25 @@ describe("search palette: visible conversations", () => {
     expect(kinds()).toEqual(["talk"]);
   });
 
+  test("a search with no match offers one button that empties the query and refocuses the field; a failed search offers none", async () => {
+    const source = newSource();
+    vi.spyOn(source, "searchTalk").mockImplementation(async (q) => (q === "zzfail" ? { kind: "failed", offline: false, at: 0 } : found()));
+    const { view, type } = await openPalette(source);
+    const field = document.querySelector<HTMLInputElement>("[data-testid=search-palette] input")!;
+    type("zzfail");
+    await view.findByTestId("search-failed");
+    expect(view.queryByTestId("search-clear")).toBeNull();
+
+    type("zzempty");
+    await waitFor(() => expect(view.getByTestId("search-none")).toBeTruthy());
+    expect(view.getAllByRole("button", { name: W.searchClear })).toHaveLength(1);
+    fireEvent.click(view.getByTestId("search-clear"));
+    expect(field.value).toBe("");
+    expect(document.activeElement).toBe(field);
+    expect(view.queryByTestId("search-none")).toBeNull();
+    expect(view.queryByTestId("search-clear")).toBeNull();
+  });
+
   test("a failed search shows its own line, keeps local rows, hides the error and clears on the next query", async () => {
     const source = newSource(), a = source.scene.agents.agents[0];
     const offline = deferred();
