@@ -6,6 +6,10 @@ See the [library authoring guide](LIBRARY-GUIDE.md) ([한국어](LIBRARY-GUIDE.k
 
 `library/` holds LINA's four layers of certified built-in assets admitted through repository review and checks: base rules, playbooks, work kits, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
+## Certified workflows
+
+A conversation workflow and a work kit are one category, certified workflows. Anything the router may pick or a LINA Worker may load exists only as a file in this repository that was merged by the ordinary path: an issue, a pull request, the required checks and review. A new workflow or kit, or a change to one, is ordinary development. Nothing creates or edits one at runtime, and the chat has no builder. The owner's private config is data, not a workflow: it lives in core storage and needs no pull request. A kit from someone else (#545) stays uncertified until it is reviewed and installed with the owner's yes, and runs only on container-slot nodes.
+
 | Path | Contents |
 | --- | --- |
 | [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting scenario, playbook, or work kit. |
