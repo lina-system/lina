@@ -235,30 +235,8 @@ jobs:
         uses: ./.github/actions/pinned-ripgrep
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
-      - name: Load the shipped AppArmor profile for both lina-node executables
-        shell: bash
-        run: |
-          # Namespace setup runs before exec in the unit test harness and in the node
-          # started by integration tests. Use Cargo's exact paths, including the test hash.
-          cargo test --locked --workspace --no-run --message-format=json-render-diagnostics |
-            jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable)' \
-            > "$RUNNER_TEMP/node.jsonl"
-          harness=$(jq -er 'select(.profile.test) | .executable' "$RUNNER_TEMP/node.jsonl")
-          node=$(jq -er 'select(.profile.test == false) | .executable' "$RUNNER_TEMP/node.jsonl")
-          test -x "$harness"
-          test -x "$node"
-          sed "s|/usr/local/bin/lina-node|/{${harness#/},${node#/}}|" services/server/lina-node.apparmor |
-            sudo apparmor_parser -K -r
-      - name: Verify user namespace restrictions and the loaded profile
-        run: |
-          sysctl kernel.apparmor_restrict_unprivileged_userns
-          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
-          sudo grep -Fx 'lina-node (unconfined)' /sys/kernel/security/apparmor/profiles
       - name: Run Rust tests
-        # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
-        env:
-          LINA_REQUIRE_NETNS: "1"
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
+        uses: ./.github/actions/linux-rust-tests
 
   engine_talk:
     # Reuse only the combined check on an identical tree. Both runners build the same engine.
@@ -441,8 +419,7 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run Rust tests
-        # One test binary at a time on GitHub runners; four made timing-bound tests fail (#219).
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --workspace
+        uses: ./.github/actions/linux-rust-tests
 
   ci-scripts:
     # The tests of CI's own scripts and of the merge gate (tests/ci; scripts/ci is what they test),

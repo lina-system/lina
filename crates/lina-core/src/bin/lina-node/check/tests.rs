@@ -494,6 +494,37 @@ print('denied')
 
 #[tokio::test]
 #[cfg(target_os = "linux")]
+async fn make_writes_in_work_even_when_sockets_are_denied() {
+    let work = TempDir::new("check-make");
+    write(
+        &work.path().join("Makefile"),
+        "test:\n\t@echo checked >> check-count\n\t@echo ok\n",
+    );
+    let spec = json!({"command": {
+        "argv": ["sh", "-c", "id > identity; exec make test 2> errors"],
+        "timeout_secs": 12, "stdout": "ok"
+    }});
+    let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
+    let (reading, failure) = observe(work.path(), &[], &Runtimes::default(), &condition).await;
+    println!("make: {reading:?}, network: {failure:?}");
+    for name in ["identity", "errors", "check-count"] {
+        println!("{name}: {:?}", fs::read_to_string(work.path().join(name)));
+    }
+    assert_eq!(
+        reading,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(work.path().join("check-count")).unwrap(),
+        "checked\n"
+    );
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
 async fn refused_unshare_denies_all_sockets_and_explains_the_verdict() {
     use lina_core::goals::check::{Outcome, evaluate};
 
