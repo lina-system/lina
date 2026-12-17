@@ -216,6 +216,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/forge/pulls/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Record the full review and dispositions for a run and head, replace the authorized document paths for that pair and base tip (empty withdraws), or permanently cancel the run’s merge ticket. Recording evidence never queues a run. */
+        post: operations["recordForgeDecision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/forge/repos/{repo}/branches": {
         parameters: {
             query?: never;
@@ -1074,6 +1091,30 @@ export interface components {
             branches: components["schemas"]["ForgeBranch"][];
             default: string | null;
         };
+        ForgeDecision: {
+            /** Format: date-time */
+            at: string;
+            author: string;
+            automated_review: boolean | null;
+            base_tip: string | null;
+            cancelled: boolean;
+            dev_green: boolean | null;
+            findings: components["schemas"]["ForgeFinding"][] | null;
+            head: components["schemas"]["CommitId"];
+            linked_issue: boolean | null;
+            manifesto_freeze: boolean | null;
+            paths: string[] | null;
+            preview: string;
+            /** Format: uuid */
+            run: string;
+        };
+        ForgeFinding: {
+            location: string;
+            /** @enum {string} */
+            priority: "P0" | "P1" | "P2" | "P3";
+            reason: string;
+            resolved: boolean;
+        };
         GoalItem: {
             agent: string;
             /** Format: uuid */
@@ -1307,6 +1348,7 @@ export interface components {
             base: string;
             branch: string;
             checks: components["schemas"]["PullRequestCheck"][];
+            decisions: components["schemas"]["ForgeDecision"][];
             head: components["schemas"]["CommitId"];
             /** Format: uuid */
             id: string;
@@ -2291,6 +2333,56 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["UnknownPullRequest"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    recordForgeDecision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    approved: boolean;
+                    findings: components["schemas"]["ForgeFinding"][];
+                    head: components["schemas"]["CommitId"];
+                    /** Format: uuid */
+                    run: string;
+                } | {
+                    base_tip: components["schemas"]["CommitId"];
+                    head: components["schemas"]["CommitId"];
+                    paths: string[];
+                    /** Format: uuid */
+                    run: string;
+                } | {
+                    /** @enum {boolean} */
+                    cancel: true;
+                    head: components["schemas"]["CommitId"];
+                    /** Format: uuid */
+                    run: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        recorded: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["UnknownPullRequest"];
             500: components["responses"]["StoreError"];
         };
