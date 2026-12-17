@@ -25,7 +25,9 @@
 .todos .todo-row + .todo-row .lines::before { display: none; }
 .todos .row > .todo-line { padding-left: 0; }
 .todos .todo-line > .row-button { padding: 4px 8px 4px 0; gap: 8px; }
-.todos .todo-line > :is(.item-card-ring, .item-card-mark) { margin-inline: 12px; }
+/* Every mark stands in a column of the touch size, so titles start on one line. */
+.todos .todo-line > .item-card-ring { margin-inline: 12px; }
+.todos .todo-line > .item-card-mark { margin-inline: 12.5px; }
 .todos .todo-line .is-checkbox::after { content: ""; position: absolute; inset: -14px; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
 .todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: 12px; font-weight: 600; }

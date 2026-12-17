@@ -14,7 +14,7 @@
 .goal-detail-panel > .goal-plan { margin-top: 0; }
 .goal-keeping { display: grid; gap: 6px; margin: 14px 0 18px; }
 .goal-keeping:empty { display: none; }
-.goal-worker > .mark { flex: none; width: 28px; height: 28px; font-size: 13px; }
+.goal-detail-panel .goal-worker > .mark { flex: none; width: 28px; height: 28px; font-size: 13px; }
 .goal-worker > small { flex: none; white-space: nowrap; }
 .plan-proofs { margin: 0; padding: 0; list-style: none; }
 .plan-proof { padding: 10px 0; font-size: 13px; }

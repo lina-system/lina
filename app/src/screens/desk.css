@@ -23,7 +23,7 @@
 .desk-columns button[aria-pressed=true] { font-weight: 600; }
 .stack .desk-columns button, .stack .desk .desk-table .desk-row { min-height: var(--touch-min); }
 .desk-author { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.desk-author > .mark { width: 19px; height: 19px; font-size: 10px; }
+.desk .desk-author > .mark { width: 19px; height: 19px; font-size: 10px; }
 .desk-columns button, .desk-entry > * { display: flex; align-items: center; padding: 6px var(--gap); min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .desk-entry .desk-name { padding-left: calc(var(--gap) + min(var(--depth), 5) * 14px); gap: 6px; font-weight: 600; }
 .desk .desk-tree button.desk-row { padding-left: calc(var(--gap) + min(var(--depth), 5) * 14px); gap: 6px; font-weight: 600; }
