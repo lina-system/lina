@@ -2,7 +2,10 @@
 //! message it was sent in, and the to-do each number stands for. The person's numbered reply is written through that
 //! record in one transaction, or nothing is written and the agent is told to ask which list was meant.
 
+use std::sync::LazyLock;
+
 use chrono::NaiveDate;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -67,131 +70,189 @@ fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `1. text` or `1) text`, whatever its indent.
-fn marker(line: &str) -> Option<(u32, &str)> {
-    let line = line.trim_start();
-    let end = line.find(|c: char| !c.is_ascii_digit())?;
-    let text = line[end..].strip_prefix(['.', ')'])?;
-    ((1..=9).contains(&end) && text.starts_with(char::is_whitespace))
-        .then(|| Some((line[..end].parse().ok()?, text)))?
+macro_rules! rule {
+    ($name:ident, $pattern:literal) => {
+        static $name: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new($pattern).expect("a valid pattern"));
+    };
 }
-
-fn bullet(line: &str) -> bool {
-    line.trim_start()
-        .strip_prefix(['-', '*', '+'])
-        .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-}
-
-fn fence(line: &str) -> Option<&'static str> {
-    let line = line.trim_start();
-    ["```", "~~~"]
-        .into_iter()
-        .find(|mark| line.starts_with(mark))
-}
-
-enum Block {
-    /// The number the next item shows.
-    Numbers(u32),
-    Bullets,
-    Code(&'static str),
-    Text,
-}
+// The block patterns of the app's renderer, `app/src/markdown.tsx`.
+rule!(FENCE, r"^ {0,3}(`{3,}|~{3,})");
+rule!(HEADING, r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$");
+rule!(QUOTE, r"^ {0,3}>\s?(.*)$");
+rule!(
+    RULE,
+    r"^ {0,3}(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})\s*$"
+);
+rule!(BULLET, r"^\s*[-*+]\s+(.*)$");
+rule!(NUMBER, r"^\s*([0-9]{1,9})[.)]\s+(.*)$");
+rule!(TABLE_RULE, r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$");
 
 type Items = Vec<(u32, String)>;
 
-fn put(lists: &mut Vec<(String, Items)>, lead: &mut String, n: u32, text: &str) {
-    let text = plain(text);
-    let text = ["[ ] ", "[x] ", "[X] "]
-        .iter()
-        .find_map(|task| text.strip_prefix(task))
-        .unwrap_or(&text);
-    if text.is_empty() {
-        return;
+/// Reads the numbered lists of one bubble with the numbers the person sees. It walks the blocks as the app's renderer
+/// does, so a number is kept only where the app shows one: the first number of a block, counting on from it over
+/// indented items too, whatever numbers the agent wrote.
+#[derive(Default)]
+struct Reader {
+    lists: Vec<(String, Items)>,
+    /// The last line of text, which names the list under it.
+    lead: String,
+    /// No text, heading, rule, quote or table came after the last numbered item, so a higher number goes on its list.
+    open: bool,
+}
+
+impl Reader {
+    fn put(&mut self, n: u32, text: &str) {
+        let text = plain(text);
+        let text = ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .find_map(|task| text.strip_prefix(task))
+            .unwrap_or(&text);
+        if text.is_empty() {
+            return;
+        }
+        match self.lists.last_mut() {
+            Some((_, items)) if self.open && items.last().is_some_and(|(last, _)| *last < n) => {
+                items.push((n, text.to_owned()));
+            }
+            _ => {
+                let title = match std::mem::take(&mut self.lead) {
+                    title if title.is_empty() => text.chars().take(TITLE_CHARS).collect(),
+                    title => title,
+                };
+                self.lists.push((title, vec![(n, text.to_owned())]));
+            }
+        }
+        self.open = true;
     }
-    match lists.last_mut() {
-        Some((_, items)) if lead.is_empty() && items.last().is_some_and(|(last, _)| *last < n) => {
-            items.push((n, text.to_owned()));
+
+    fn text(&mut self, line: &str) {
+        // Bold numbers are plain text to the app, so each shows as it is written.
+        if line.starts_with("**")
+            && let Some((n, text)) = number(&line.replace("**", ""))
+        {
+            return self.put(n, text);
         }
-        _ => {
-            let title = match std::mem::take(lead) {
-                title if title.is_empty() => text.chars().take(TITLE_CHARS).collect(),
-                title => title,
-            };
-            lists.push((title, vec![(n, text.to_owned())]));
+        self.lead = plain(line)
+            .trim_end_matches(':')
+            .chars()
+            .take(TITLE_CHARS)
+            .collect();
+        self.open = false;
+    }
+
+    fn blocks(&mut self, mut src: Vec<String>) {
+        let mut at = 0;
+        while at < src.len() {
+            let line = src[at].clone();
+            if line.trim().is_empty() {
+                at += 1;
+            } else if let Some(mark) = FENCE.captures(&line).map(|m| m[1].to_owned()) {
+                let end = (at + 1..src.len()).find_map(|i| Some((i, closed(&src[i], &mark)?)));
+                at = match end {
+                    Some((end, after)) if after.is_empty() => end + 1,
+                    Some((end, after)) => {
+                        src[end] = after;
+                        end
+                    }
+                    None => src.len(),
+                };
+            } else if let Some(heading) = HEADING.captures(&line) {
+                self.text(&heading[1]);
+                at += 1;
+            } else if RULE.is_match(&line) {
+                self.open = false;
+                at += 1;
+            } else if QUOTE.is_match(&line) {
+                let inner: Vec<String> = src[at..]
+                    .iter()
+                    .map_while(|line| Some(QUOTE.captures(line)?[1].to_owned()))
+                    .collect();
+                at += inner.len();
+                self.open = false;
+                self.blocks(inner);
+                self.open = false;
+            } else if BULLET.is_match(&line) || NUMBER.is_match(&line) {
+                at = self.items(&src, at);
+            } else if table(&src, at) {
+                at += 2;
+                while src.get(at).is_some_and(|l| l.contains('|')) {
+                    at += 1;
+                }
+                self.open = false;
+            } else {
+                self.text(&line);
+                at += 1;
+                while at < src.len() && !src[at].trim().is_empty() && !starts_block(&src, at) {
+                    self.text(&src[at]);
+                    at += 1;
+                }
+            }
         }
+    }
+
+    /// One list block from `at`, numbered when its first line is; returns where it ends.
+    fn items(&mut self, src: &[String], mut at: usize) -> usize {
+        let mut next = number(&src[at]).map(|(n, _)| n);
+        while at < src.len() {
+            let line = &src[at];
+            let indented = line.starts_with(char::is_whitespace);
+            let (numbered, bullet) = (number(line).map(|(_, t)| t), bullet(line));
+            let own = if next.is_some() { numbered } else { bullet };
+            if let Some(text) = own.or(bullet.or(numbered).filter(|_| indented)) {
+                if let Some(n) = next.as_mut() {
+                    self.put(*n, text);
+                    *n += 1;
+                }
+            } else if line.trim().is_empty() || !indented {
+                break;
+            }
+            at += 1;
+        }
+        at
     }
 }
 
-/// The numbered lists of a message, each under the line before it, with the numbers the person sees: the app
-/// (`app/src/markdown.tsx`) shows the first number of a block and counts on from it, over indented items too, whatever
-/// numbers the agent wrote. A number that does not rise starts another list, and
-/// so does a line of text in between. `lead` is the last line before the message, in the bubble above it.
-fn read(message: &str, lead: &mut String) -> Vec<(String, Items)> {
-    let mut lists = Vec::new();
-    let (mut block, mut quoted) = (Block::Text, false);
-    for line in message.lines() {
-        let inner = line.trim_start().strip_prefix('>');
-        if inner.is_some() != quoted && !matches!(block, Block::Code(_)) {
-            (quoted, block) = (!quoted, Block::Text);
-        }
-        let line = inner
-            .filter(|_| quoted)
-            .map_or(line, |inner| inner.strip_prefix(' ').unwrap_or(inner));
-        let indented = line.starts_with(char::is_whitespace);
-        match &mut block {
-            Block::Code(mark) => {
-                if line.trim_start().starts_with(*mark) {
-                    block = Block::Text;
-                }
-                continue;
-            }
-            Block::Numbers(next) => {
-                let text = match marker(line) {
-                    Some((_, text)) => Some(text),
-                    None if indented && bullet(line) => Some(&line.trim_start()[1..]),
-                    None => None,
-                };
-                if let Some(text) = text {
-                    put(&mut lists, lead, *next, text);
-                    *next += 1;
-                    continue;
-                }
-                if indented && !line.trim().is_empty() {
-                    continue;
-                }
-            }
-            Block::Bullets => {
-                if indented && !line.trim().is_empty() {
-                    continue;
-                }
-            }
-            Block::Text => {}
-        }
-        block = Block::Text;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(mark) = fence(line) {
-            block = Block::Code(mark);
-        } else if bullet(line) {
-            block = Block::Bullets;
-        } else if let Some((n, text)) = marker(line) {
-            put(&mut lists, lead, n, text);
-            block = Block::Numbers(n + 1);
-        } else if line.starts_with("**")
-            && let Some((n, text)) = marker(&line.replace("**", ""))
-        {
-            // Bold numbers are plain text to the app, so each shows as it is written.
-            put(&mut lists, lead, n, text);
-        } else {
-            *lead = plain(line.trim_start_matches(['#', ' ']))
-                .trim_end_matches(':')
-                .chars()
-                .take(TITLE_CHARS)
-                .collect();
-        }
-    }
-    lists
+fn number(line: &str) -> Option<(u32, &str)> {
+    let m = NUMBER.captures(line)?;
+    Some((m[1].parse().ok()?, m.get(2)?.as_str()))
+}
+
+fn bullet(line: &str) -> Option<&str> {
+    Some(BULLET.captures(line)?.get(1)?.as_str())
+}
+
+/// What follows the fence that closes `mark` on this line: a run of the same character at least as long.
+fn closed(line: &str, mark: &str) -> Option<String> {
+    let found = FENCE.captures(line)?;
+    let same = found[1].starts_with(&mark[..1]) && found[1].len() >= mark.len();
+    same.then(|| line[found[0].len()..].trim().to_owned())
+}
+
+fn table(src: &[String], at: usize) -> bool {
+    src[at].contains('|')
+        && src
+            .get(at + 1)
+            .is_some_and(|rule| rule.contains('|') && TABLE_RULE.is_match(rule))
+}
+
+fn starts_block(src: &[String], at: usize) -> bool {
+    [&*FENCE, &*HEADING, &*QUOTE, &*RULE, &*BULLET, &*NUMBER]
+        .iter()
+        .any(|block| block.is_match(&src[at]))
+        || table(src, at)
+}
+
+/// The numbered lists of a bubble, each under the line before it. `lead` is the last line of the bubble above.
+fn read(bubble: &str, lead: &mut String) -> Vec<(String, Items)> {
+    let mut reader = Reader {
+        lead: std::mem::take(lead),
+        ..Reader::default()
+    };
+    reader.blocks(bubble.lines().map(str::to_owned).collect());
+    *lead = reader.lead;
+    reader.lists
 }
 
 /// The open to-do a line names: the longest title the line starts with, with nothing but punctuation right after it, so
@@ -497,6 +558,13 @@ mod tests {
                     "Today",
                     &[(1, "Call"), (2, "Pay"), (3, "by card"), (4, "Water")],
                 )],
+            ),
+            (
+                "Today:\n1. Call\n````markdown\n```\n2. Pay\n```\n````\n2. Water\n\n---\n3. Bank",
+                vec![
+                    list("Today", &[(1, "Call"), (2, "Water")]),
+                    list("Bank", &[(3, "Bank")]),
+                ],
             ),
             (
                 "Today:\n- Call\n  1. first\n**4.** Pay\n**6. Water**",
