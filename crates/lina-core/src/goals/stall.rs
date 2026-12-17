@@ -7,9 +7,12 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use tokio_postgres::Row;
+use uuid::Uuid;
 
 use super::run::{STALLED, run_stalled};
-use super::{Claim, Content, Decision, GoalId, Origin, RunId, decision_add, lock, run_result};
+use super::{
+    Claim, Content, Decision, GoalId, Origin, RunId, decision_add, lock, query_map, run_result,
+};
 use crate::store::{StoreError, Transaction};
 
 /// How long a running run may write no activity before it counts as stalled, and before it is stopped.
@@ -109,7 +112,7 @@ async fn mark(
         return Ok(());
     }
     let data = json!({
-        "kind": "progress_stalled", "run_id": run.0, "task_id": row.get::<_, uuid::Uuid>("task_id"),
+        "kind": "progress_stalled", "run_id": run.0, "task_id": row.get::<_, Uuid>("task_id"),
         "since_us": since, "quiet_seconds": quiet, "stop_seconds": stop.as_secs(),
     });
     let decision = Decision {
@@ -124,27 +127,69 @@ async fn mark(
     decision_add(tx, goal, decision).await
 }
 
-/// The latest `progress_stalled` mark of a run of the goal that is still running, recorded after `after` (the goal
-/// session's last turn began then), so each mark wakes the session at most once.
-const UNTOLD: &str = "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, (d.data->>'stop_seconds')::bigint
-    FROM goals.decisions d JOIN goals.runs r ON r.run_id = (d.data->>'run_id')::uuid JOIN goals.tasks t USING (task_id)
-    WHERE d.goal_id = $1 AND d.origin = 'default' AND d.data->>'kind' = 'progress_stalled'
-      AND d.at > coalesce($2::timestamptz, '-infinity') AND r.state = 'running'
-    ORDER BY d.at DESC LIMIT 1";
+/// Run `r` of task `t` is still quiet on its `progress_stalled` mark `d`: it wrote nothing, kept its claim and had no
+/// to-do moved since the quiet time the mark names.
+macro_rules! stalled {
+    () => {
+        "d.goal_id = t.goal_id AND d.origin = 'default' AND r.state = 'running'
+            AND d.data @> jsonb_build_object('kind', 'progress_stalled', 'run_id', r.run_id)
+            AND (d.data->>'since_us')::bigint >= (extract(epoch FROM greatest(r.activity_at, r.state_at,
+                (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id))) * 1000000)::bigint"
+    };
+}
+
+/// What holds run `r` of task `t` while it is under way, null when nothing does.
+pub(super) const MID_STATE: &str = concat!(
+    "CASE
+    WHEN r.state = 'queued' AND r.limit_until > now() THEN 'account_limit'
+    WHEN r.state = 'running' AND EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
+        AND NOT goals.went_ahead(w.todo_id)) THEN 'awaiting_input'
+    WHEN EXISTS (SELECT FROM goals.decisions d WHERE ",
+    stalled!(),
+    ") THEN 'progress_stalled' END"
+);
+
+const STANDING: &str = concat!(
+    "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, (d.data->>'stop_seconds')::bigint, d.decision_id
+    FROM goals.tasks t JOIN goals.runs r USING (task_id) JOIN goals.decisions d ON ",
+    stalled!(),
+    " WHERE t.goal_id = $1 ORDER BY t.n, d.decision_id"
+);
 const LAST: &str = "SELECT seq, kind, data::text, at FROM goals.run_activity
     WHERE run_id = $1 AND kind <> 'usage' ORDER BY seq DESC LIMIT $2";
 
-/// Why the goal session is woken for a stalled run, with the run's last activity lines quoted as the run's data.
-pub(super) async fn wake(
+/// A run of the goal that is still quiet on the `progress_stalled` decision `mark`.
+pub(super) struct Stalled {
+    run: RunId,
+    n: i32,
+    quiet: i64,
+    stop: i64,
+    pub mark: i64,
+}
+
+pub(super) async fn standing(
     tx: &Transaction<'_>,
     goal: GoalId,
-    after: Option<SystemTime>,
-) -> Result<Option<String>, StoreError> {
-    let Some(row) = tx.query_opt(UNTOLD, &[&goal.0, &after]).await? else {
-        return Ok(None);
-    };
-    let (run, n, quiet, stop): (RunId, i32, i64, i64) =
-        (RunId(row.get(0)), row.get(1), row.get(2), row.get(3));
+) -> Result<Vec<Stalled>, StoreError> {
+    query_map(tx, STANDING, &[&goal.0], |row| Stalled {
+        run: RunId(row.get(0)),
+        n: row.get(1),
+        quiet: row.get(2),
+        stop: row.get(3),
+        mark: row.get(4),
+    })
+    .await
+}
+
+/// What the goal session reads of a stalled run, with the run's last activity lines quoted as the run's data.
+pub(super) async fn told(tx: &Transaction<'_>, stalled: &Stalled) -> Result<String, StoreError> {
+    let &Stalled {
+        run,
+        n,
+        quiet,
+        stop,
+        ..
+    } = stalled;
     let lines = tx.query(LAST, &[&run.0, &LINES]).await?;
     let mut why = format!(
         "run {} of task {n} wrote no activity for {} minutes while its node kept its lease. The core stops it as \
@@ -156,7 +201,7 @@ pub(super) async fn wake(
     );
     let Some(latest) = lines.first().map(|l| l.get::<_, SystemTime>(3)) else {
         why.push_str(" It wrote no activity at all.");
-        return Ok(Some(why));
+        return Ok(why);
     };
     let text = lines
         .iter()
@@ -177,5 +222,5 @@ pub(super) async fn wake(
         .join("\n");
     why.push_str("\n\n");
     why.push_str(&run_result::quote(run, latest, "last activity", &text));
-    Ok(Some(why))
+    Ok(why)
 }

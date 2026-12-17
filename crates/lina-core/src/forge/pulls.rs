@@ -270,6 +270,66 @@ async fn is_ancestor(dir: &Path, commit: &str, of: &str) -> Result<bool, ForgeEr
     }
 }
 
+async fn publish(
+    forge: &Git,
+    ready: &MergeReady,
+    work: &Work,
+    base_tip: &str,
+    commit: &str,
+) -> Result<(), ForgeError> {
+    let base = format!("refs/heads/{}", ready.base);
+    let source = format!("refs/heads/{}", ready.branch);
+    if let Some(folder) = forge.local_folder(&ready.repo) {
+        // Transfer objects without publishing a ref. Git omits up-to-date refs from a push,
+        // so only a transaction on the Forge can lock the unchanged source with the base.
+        let dir = Path::new(&folder);
+        let scratch = std::path::absolute(&work.dir)?;
+        git(
+            dir,
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--",
+                &scratch.to_string_lossy(),
+                commit,
+            ],
+        )
+        .await?;
+        let transaction = format!(
+            "verify {source}\0{}\0update {base}\0{commit}\0{base_tip}\0",
+            ready.head
+        );
+        super::git_in(
+            dir,
+            &["update-ref", "--stdin", "-z"],
+            Some(transaction.as_bytes()),
+            &[],
+        )
+        .await?;
+    } else {
+        // A remote can reject a stale source at advertisement time, but an unchanged
+        // source is not sent to receive-pack and cannot be locked through this protocol.
+        git(
+            &work.dir,
+            &[
+                "push",
+                "--quiet",
+                "--atomic",
+                &format!("--force-with-lease={base}:{base_tip}"),
+                &format!("--force-with-lease={source}:{}", ready.head),
+                "--",
+                &forge.url(&ready.repo),
+                &format!("{commit}:{base}"),
+                &format!("{}:{source}", ready.head),
+            ],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Merges an approved head into the base as it is now, or says why not. The checks run again on the current base, so
 /// a pass for an earlier base or an earlier head never merges, and the base moves only from the tip they ran on.
 async fn merged(
@@ -361,24 +421,19 @@ async fn merged(
         ],
     )
     .await?;
-    // The Forge moves the base only while it is still at the tip the checks ran on; otherwise nothing moves and the
-    // next pass checks the new tip.
-    let lease = format!("--force-with-lease=refs/heads/{}:{base_tip}", ready.base);
-    let spec = format!("{commit}:refs/heads/{}", ready.base);
-    let url = forge.url(&ready.repo);
     if !store
         .shared(async |tx| goals::prepare_merge(tx, ready, base_tip, &protected, &commit).await)
         .await?
     {
         return Ok(None);
     }
-    // Persist the intent first, then serialize the final decision and push with goal edits.
+    // Persist the intent first, then serialize the final decision and publication with goal edits.
     store
         .shared(async |tx| {
             if !goals::still_current(tx, ready, base_tip, &protected, &commit).await? {
                 return Ok(Ok(None));
             }
-            if let Err(error) = git(&work.dir, &["push", "--quiet", &lease, &url, &spec]).await {
+            if let Err(error) = publish(forge, ready, &work, base_tip, &commit).await {
                 return Ok(Err(Unsettled::Forge(error)));
             }
             goals::merge_record(tx, ready, base_tip, &Merged::Into(commit)).await?;

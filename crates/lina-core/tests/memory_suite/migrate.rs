@@ -192,6 +192,22 @@ const EXTERNAL_MESSAGE: &str = "INSERT INTO memory.messages (uid, source, agent_
 const VECTOR: &str = "(SELECT array_agg(0.1)::vector FROM generate_series(1, 1024))";
 
 #[tokio::test]
+async fn forget_upgrade_keeps_existing_messages_and_starts_with_no_withdrawals() {
+    let next = number_of("_forget_source.sql");
+    let (store, c) = store_below(&next).await;
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, scope, role, content, content_sha256, ts)
+        VALUES ('*:prior', 'agent', '*', 'agents', 'user', 'Original message', 'x', now())");
+    store.migrate("lina");
+    let text: String = q1!(
+        c,
+        "SELECT content FROM talk.messages WHERE uid='*:prior' AND forgotten_at IS NULL"
+    );
+    assert_eq!(text, "Original message");
+    let count: i64 = q1!(c, "SELECT count(*) FROM memory.forgotten");
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
 async fn the_external_messages_migration_applied_twice_leaves_one_shared_select_policy() {
     let (_store, c) = migrated_from_below("0005", "", true).await;
     let policies: i64 = q1! { c, "SELECT count(*) FROM pg_policy WHERE polrelid = 'talk.messages'::regclass AND polname = 'lina_shared_messages' AND polcmd = 'r'" };

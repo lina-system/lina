@@ -586,6 +586,10 @@ describe("report body, images, lightbox, blocks and chat markdown", () => {
     expect(mdTable.querySelector(".md-table")?.firstElementChild?.tagName).toBe("TABLE");
     expect((mdTable.querySelector("tbody td:last-child") as HTMLElement).style.textAlign).toBe("right");
     expect(mdTable.querySelector("tbody td code")?.textContent).toBe("나");
+    // A reply's table sets a column of numbers right without being told to, and leaves a column of words alone.
+    const plainTable = draw("| 백업 | 크기 | 상태 |\n| --- | --- | --- |\n| 사진 | 412 GB | 정상 |\n| 문서 | 38 GB | 정상 |");
+    expect([...plainTable.querySelectorAll("thead th")].map((th) => th.classList.contains("is-number"))).toEqual([false, true, false]);
+    expect([...plainTable.querySelectorAll("tbody tr:first-child td")].map((td) => td.classList.contains("is-number"))).toEqual([false, true, false]);
     const checks = [...draw("- [ ] 하나\n- [x] **둘**").querySelectorAll("li > input")] as HTMLInputElement[];
     expect(checks.map((c) => [c.checked, c.disabled, c.getAttribute("aria-label")])).toEqual([[false, true, "완료 안 됨"], [true, true, "완료"]]);
     expect(plainLine("- [x] **정리한** 일")).toBe("정리한 일");

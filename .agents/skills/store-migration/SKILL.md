@@ -12,7 +12,7 @@ in [docs/store.md](../../../docs/store.md).
 ## Rules
 
 1. Never edit or delete an applied migration in `services/store/migrations/`.
-2. Name the new file `NNNN_<snake_case>.sql` strictly above the highest number on `origin/dev`.
+2. Name the new file `NNNN_<snake_case>.sql` as [the migrations README](../../../services/store/migrations/README.md) requires.
 3. Never use `CASCADE`, `DELETE`, or `TRUNCATE` in a migration. If a reviewed `DROP` is required,
    list the migration path in `REVIEWED_DROPS` in `scripts/ci/check_migration_data.py` in the same
    pull request.
@@ -42,3 +42,23 @@ cargo test --locked --package lina-core --test store_rules
 
 3. For schema or table moves, include an invariant test that seeds a store stopped before the new
    migration, runs `migrate`, and verifies existing rows survive intact.
+
+## Before the last push and before enqueueing
+
+Fetch `dev` fresh, run the numbering check against it, then list migration files of queue entries ahead of you. Your number must be above both:
+
+```sh
+git fetch origin dev
+python3 scripts/ci/check_migration_numbers.py --base origin/dev
+gh api graphql -F owner=lina-system -F name=lina -f query='
+  query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      mergeQueue(branch: "dev") { entries(first: 50) { nodes { position pullRequest { number
+        files(first: 100) { nodes { path } } } } } }
+    }
+  }' --jq '.data.repository.mergeQueue.entries.nodes[]
+    | {pr: .pullRequest.number, migrations: [.pullRequest.files.nodes[].path | select(startswith("services/store/migrations/"))]}
+    | select(.migrations | length > 0)'
+```
+
+If an entry ahead already uses your number or a higher one, renumber and push again, then repeat.

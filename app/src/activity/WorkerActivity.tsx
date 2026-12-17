@@ -3,7 +3,7 @@ import type { ActivityLine, Run, TaskItem } from "../api/client";
 import { backoffMs } from "../data/live";
 import type { Store } from "../data/store";
 import { latestRun } from "../model/items";
-import { RUN_STATE_WORD, SEP, W } from "../words";
+import { runWord, SEP, W } from "../words";
 import { ActivityDetails } from "./Details";
 import { appendActivity } from "./lines";
 import "./details.css";
@@ -73,7 +73,7 @@ function Session({ store, taskId, run }: { store: Store; taskId: string; run: Ru
   return (
     <section class="worker-activity" aria-label={W.runs}>
       <div class="act-status">
-        <span role="status">{[RUN_STATE_WORD[run.state], run.line].filter(Boolean).join(SEP)}</span>
+        <span role="status">{[runWord(run), run.line].filter(Boolean).join(SEP)}</span>
         {state === "ready" && run.state === "running" && <button type="button" class="text-button" disabled={stop === "pending"} onClick={cancel}>{W.talkStop}</button>}
       </div>
       {state === "failed" && <p role="alert">{W.readFailed()}</p>}

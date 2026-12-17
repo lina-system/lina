@@ -1471,7 +1471,7 @@ mod tests {
 
     use super::*;
     use crate::owner::prepare_run_temp;
-    use crate::slot::unix_now;
+    use crate::slot::{unix_now, write_exec};
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -1493,11 +1493,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn write_exec(path: &Path, body: &str) {
-        fs::write(path, body).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// Rootless mock macOS account backend implementing `create|exec|kill|delete|list`.

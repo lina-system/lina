@@ -231,6 +231,11 @@ mod tests {
             .remove(0)
             .files;
         stage(&root, &skill, Some(DRIVER), &BTreeMap::new()).unwrap();
+        fs::write(
+            root.join("result/report.md"),
+            "| Harbor Town Water Report | unknown | unknown | 2026-12-10 |\n",
+        )
+        .unwrap();
         build(&root);
         check()
             .run(

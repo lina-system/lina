@@ -445,11 +445,11 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     await waitFor(() => expect(b1.getAllByTestId("talk-mine")).toHaveLength(2));
     expect(sb1.top).toBe(1500);
     sb1.to(200);
-    await waitFor(() => expect(b1.getByTestId("talk-jump").getAttribute("aria-label")).toBe("맨 아래로"));
+    await waitFor(() => expect(b1.getByTestId("talk-jump").getAttribute("aria-label")).toBe("최신 글로"));
     g1.open();
     await waitFor(() => expect(b1.getAllByTestId("talk-reply")).toHaveLength(2));
     expect(sb1.top).toBe(200);
-    await waitFor(() => expect(b1.getByTestId("talk-jump").getAttribute("aria-label")).toBe("맨 아래로 1"));
+    await waitFor(() => expect(b1.getByTestId("talk-jump").getAttribute("aria-label")).toBe("최신 글로 1"));
     expect(b1.getByTestId("talk-jump").textContent).toBe("1");
     await waitFor(() => expect(b1.getAllByTestId("talk-reply")[1].getAttribute("aria-busy")).toBeNull(), { timeout: 8000 });
     const settled = reads;
@@ -484,7 +484,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     await waitFor(() => expect(b2.getAllByTestId("talk-mine")).toHaveLength(2), { timeout: 8000 });
     await waitFor(() => expect(b2.getAllByTestId("talk-reply")[1].getAttribute("aria-busy")).toBeNull(), { timeout: 8000 });
     await new Promise((r) => setTimeout(r, 150));
-    expect(b2.getByTestId("talk-jump").getAttribute("aria-label")).toBe("맨 아래로 1");
+    expect(b2.getByTestId("talk-jump").getAttribute("aria-label")).toBe("최신 글로 1");
     fireEvent.click(b2.getByTestId("talk-jump"));
     await waitFor(() => expect(b2.queryByTestId("talk-jump")).toBeNull());
     v2.unmount();
@@ -912,7 +912,9 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
     if (planned.kind === "goal") Object.assign(planned.goal, { tasks_verified: 13, tasks_planned: 42 });
     const vPlan = await openApp("#/talk/ag-1", { source: sPlan });
     const lPlan = await waitFor(() => within(vPlan.getByTestId("agent-talk")).getByTestId("doing-line"));
-    expect([...lPlan.children].map((e) => e.textContent)).toEqual(["릴리스 노트 정리", "13/42"]);
+    // The ring draws the same 13 of 42 as the count beside the title.
+    expect([...lPlan.children].map((e) => [e.getAttribute("class"), e.textContent])).toEqual([["doing-ring", ""], ["doing-title", "릴리스 노트 정리"], ["doing-status", "13/42"]]);
+    expect(lPlan.querySelector(".doing-ring circle + circle")?.getAttribute("stroke-dasharray")).toBe(`${13 / 42} 1`);
     vPlan.unmount();
 
     const session = { session_id: "app-ag-1", run_id: "run-step", seq: 1, ts: 1 };

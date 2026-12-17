@@ -34,8 +34,8 @@ pattern_kept, pattern_refined, or no_reusable_pattern>\",\"rationale\":\"<concis
 {\"title\":\"<short title>\",\"summary\":\"<reusable check or pattern>\"}}.";
 
 const INSERT_EVIDENCE: &str = "INSERT INTO learning.evidence
-        (kind, event_key, session_id, sources, subjects, summary, goal_id, page_slug)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        (kind, event_key, session_id, sources, subjects, summary, goal_id, page_slug, line_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
     ON CONFLICT (agent_id, event_key) DO NOTHING";
 
 const MAYBE_QUEUE: &str = "SELECT learning.maybe_queue_review()";
@@ -72,6 +72,10 @@ const HOLD_QUEUE: &str = "SELECT queue_id
     WHERE queue_id = $1 AND claim = $2 AND settled_at IS NULL
     FOR UPDATE";
 
+const LOCK_EVIDENCE: &str = "SELECT evidence_id FROM learning.evidence
+    WHERE evidence_id = ANY($1) AND shown_in_review_id IS NULL
+    ORDER BY evidence_id FOR UPDATE";
+
 const INSERT_REVIEW: &str = "INSERT INTO learning.reviews
         (review_id, status, reason_code, evidence, rationale, reached_model, rules_digest, finding, started_at, finished_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
@@ -98,6 +102,7 @@ pub struct EvidenceInput<'a> {
     pub summary: &'a str,
     pub goal_id: Option<Uuid>,
     pub page_slug: Option<&'a str>,
+    pub line_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +229,7 @@ pub async fn record_evidence(
             &summary,
             &input.goal_id,
             &input.page_slug,
+            &input.line_id,
         ],
     )
     .await?;
@@ -233,7 +239,7 @@ pub async fn record_evidence(
 pub(crate) async fn record_source_page_change(
     tx: &Transaction<'_>,
     source_id: i64,
-    page_slug: Option<&str>,
+    line_id: Option<i64>,
     subject: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
@@ -252,7 +258,8 @@ pub(crate) async fn record_source_page_change(
             subjects: &[subject.to_owned()],
             summary,
             goal_id: None,
-            page_slug,
+            page_slug: Some(subject),
+            line_id,
         },
     )
     .await
@@ -261,7 +268,7 @@ pub(crate) async fn record_source_page_change(
 pub(crate) async fn record_kept_page_change(
     tx: &Transaction<'_>,
     message_id: i64,
-    page_slug: Option<&str>,
+    line_id: Option<i64>,
     subject: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
@@ -280,7 +287,8 @@ pub(crate) async fn record_kept_page_change(
             subjects: &[subject.to_owned()],
             summary,
             goal_id: None,
-            page_slug,
+            page_slug: Some(subject),
+            line_id,
         },
     )
     .await
@@ -290,7 +298,7 @@ pub(crate) async fn record_channel_page_change(
     tx: &Transaction<'_>,
     channel_message_id: i64,
     reference: &str,
-    page_slug: Option<&str>,
+    line_id: Option<i64>,
     subject: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
@@ -306,7 +314,8 @@ pub(crate) async fn record_channel_page_change(
             subjects: &[subject.to_owned()],
             summary,
             goal_id: None,
-            page_slug,
+            page_slug: Some(subject),
+            line_id,
         },
     )
     .await
@@ -605,7 +614,27 @@ async fn settle_review(
     let current_rules = briefing::rules(tx, agent).await?;
     let current_digest = rules_hash(&current_rules);
 
-    let (status, reason_code, rationale, finding) = if current_digest != prepared.rules_digest {
+    // Deletion either wins here or sees the committed review when it withdraws this evidence.
+    let ids: Vec<i64> = prepared.shown.iter().map(|row| row.evidence_id).collect();
+    let live: HashSet<i64> = tx
+        .query(LOCK_EVIDENCE, &[&ids])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let shown: Vec<_> = prepared
+        .shown
+        .iter()
+        .filter(|row| live.contains(&row.evidence_id))
+        .collect();
+    let (status, reason_code, rationale, finding) = if shown.len() != prepared.shown.len() {
+        (
+            ReviewStatus::Deferred,
+            "evidence_withdrawn".to_owned(),
+            String::new(),
+            None,
+        )
+    } else if current_digest != prepared.rules_digest {
         (
             ReviewStatus::Deferred,
             "rules_changed".to_owned(),
@@ -624,9 +653,8 @@ async fn settle_review(
         }
     };
 
-    let evidence_json =
-        serde_json::to_value(&prepared.shown).unwrap_or_else(|_| Value::Array(Vec::new()));
-    let evidence_ids: Vec<i64> = prepared.shown.iter().map(|e| e.evidence_id).collect();
+    let evidence_json = serde_json::to_value(&shown).unwrap_or_else(|_| Value::Array(Vec::new()));
+    let evidence_ids: Vec<i64> = shown.iter().map(|e| e.evidence_id).collect();
 
     tx.execute(
         INSERT_REVIEW,

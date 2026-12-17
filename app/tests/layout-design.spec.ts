@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { APP, drawnContrast, expectCounts, expectVisible, findClippedText, gotoSynthetic, onPhone, onTop, settledAnimations, stripTop } from "./helpers";
+import { APP, drawnContrast, expectCounts, expectVisible, findClippedText, gotoSynthetic, onTop, phoneViewport, settledAnimations, stripTop } from "./helpers";
 
 test.describe("accent fill contrast", () => {
   test.use({ serviceWorkers: "block" });
@@ -183,8 +183,10 @@ test.describe("bottom strip and detail frame", () => {
       test.use({ colorScheme });
 
       for (const inset of [0, 300]) {
+        // The composer, whose field stands above its row of tools on a phone, ends right above the strip.
         const assertFieldGap = async (page: Page, top: number) => {
-          const box = (await field(page).boundingBox())!;
+          await expect(field(page)).toBeVisible();
+          const box = (await page.locator(".agent-talk-form").boundingBox())!;
           expect(top - (box.y + box.height) >= 6 && top - (box.y + box.height) <= 14).toBe(true);
           expect(await onTop(page, ".agent-talk-form textarea")).toBe(true);
         };
@@ -247,8 +249,8 @@ test.describe("bottom strip and detail frame", () => {
   }
 });
 
-test("on a phone the bottom bar never covers the last row of #/todos brought into view", async ({ page }, info) => {
-  test.skip(!onPhone(info), "phone layout only");
+test("on a phone the bottom bar never covers the last row of #/todos brought into view", async ({ page }) => {
+  test.skip(!phoneViewport(page), "phone layout only");
   await page.setViewportSize({ width: 390, height: 480 });
   await gotoSynthetic(page, "#/todos", "&todos=many");
   const fold = page.getByRole("button", { name: /^내 할 일/ });
@@ -262,8 +264,8 @@ test("on a phone the bottom bar never covers the last row of #/todos brought int
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
-  test(`on a phone nothing of the screen behind shows above the sheet's grab handle (${colorScheme})`, async ({ page }, info) => {
-    test.skip(!onPhone(info), "phone layout only");
+  test(`on a phone nothing of the screen behind shows above the sheet's grab handle (${colorScheme})`, async ({ page }) => {
+    test.skip(!phoneViewport(page), "phone layout only");
     await page.emulateMedia({ colorScheme });
     await gotoSynthetic(page, "#/goals/G2");
     const frame = page.getByTestId("detail-frame");

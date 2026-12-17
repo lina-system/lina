@@ -1967,12 +1967,27 @@ async fn starts_with_answer(s: &Store, task: TaskId, answer: &str) {
 }
 async fn answered_to_the_goal(s: &Store, m: &Magpie, goal: GoalId, task: TaskId) {
     let app_asked = asked(m, "app").len();
-    until("released", async || runs(s, task).await == 1).await;
+    // A run can queue while the previous turn is still running. Wait for a
+    // completed turn at or after the answer, even if the queue briefly empties.
+    until("released and settled", async || {
+        if runs(s, task).await != 1 {
+            return false;
+        }
+        let sql = "SELECT EXISTS (
+            SELECT FROM talk.turns t JOIN goals.goals g USING (conversation_id)
+            WHERE g.goal_id = $1 AND t.state = 'complete'
+            AND t.created_at >= (SELECT state_at FROM goals.todos WHERE what = $2))
+            AND NOT EXISTS (SELECT FROM talk.turns WHERE state IN ('queued', 'running'))";
+        scoped(s, async |tx| {
+            Ok(tx.query_one(sql, &[&goal.0, &WHAT]).await?.get(0))
+        })
+        .await
+    })
+    .await;
     starts_with_answer(s, task, LATER).await;
     let dq = "SELECT string_agg(sentence, '|') FROM goals.decisions WHERE goal_id = $1";
     let decided: String = one_id(s, dq, goal.0).await;
     assert!(decided.contains(&format!("{WHAT} -> {LATER}")), "{decided}");
-    tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(asked(m, "app").len() == app_asked);
     let sql = "SELECT count(DISTINCT t.turn_id), coalesce(string_agg(m.content, '' ORDER BY t.seq), '')
         FROM talk.turns t JOIN goals.goals g ON g.conversation_id = t.conversation_id
@@ -2054,6 +2069,43 @@ async fn an_agent_naming_its_goals_decision_the_same_gets_the_goals_one_card() {
     let (r1, r2) = (result_of(&m, "app", 1), result_of(&m, "app", 2));
     assert!(r1["held"] == held_msg && r2 == json!({"todo": todo}));
     resolve_decision(&s, &c, &m, goal, task, todo).await;
+}
+
+#[tokio::test]
+async fn an_answer_behind_a_goal_wake_gets_its_own_turn() {
+    let (db, s) = store("todo_answer_behind_wake").await;
+    let (goal, _, task) = twin_goal(&s, WHAT).await;
+    let date = TodoId(todo_by_what(&s, WHAT).await);
+    let budget = insert_todo(&s, new_todo(Some(goal), Some(task), "Budget fixed?", &[])).await;
+    let m = Magpie::keyed(session, vec![says("Budget fixed."), says("Date set.")]);
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+
+    // Stop the driver after it takes the events lock but before it stamps the budget turn.
+    let gate = owner(&db).await;
+    gate.batch_execute("BEGIN; LOCK TABLE talk.turns IN SHARE MODE")
+        .await
+        .unwrap();
+    answer(&c, budget.0, json!({"text": "Yes."})).await;
+    let blocked = "SELECT 1 FROM pg_locks WHERE relation = 'talk.turns'::regclass
+        AND mode = 'RowExclusiveLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1";
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while gate.query_opt(blocked, &[]).await.unwrap().is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("budget turn did not reach the gate");
+
+    // Start the date transaction first. Only the driver can pass the events lock.
+    shared(&s, async |tx| {
+        tx.query_one("SELECT now()", &[]).await?;
+        gate.batch_execute("COMMIT").await.unwrap();
+        let result = goals::todo_answer(tx, date, goals::Answer::Option(LATER)).await?;
+        assert_eq!(result, goals::Answered::Ended(vec![date]));
+        Ok(())
+    })
+    .await;
+    answered_to_the_goal(&s, &m, goal, task).await;
 }
 
 #[tokio::test]

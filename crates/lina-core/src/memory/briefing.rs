@@ -33,6 +33,13 @@ const OWN_PAGE: &str =
 const LINES: &str = "SELECT line_id, text, at::text, grade, state, contested_with
     FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
+const FRESH_LINES: &str = "SELECT count(*)::bigint
+    FROM memory.lines AS l
+    WHERE l.line_id = ANY($1)
+        AND l.agent_id IN ('*', public.lina_current_agent())
+        AND l.state IN ('current', 'contested')
+        AND (l.grade IN ('owner', 'agent') OR (l.grade = 'external' AND l.confirmed))
+        AND memory.line_readable(l.line_id)";
 const SHARED_PAGE: &str = "person:owner";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +155,15 @@ pub(crate) async fn prompt_rule_receipts(
     Ok(matched)
 }
 
+fn card_line_id(line: &str) -> Option<i64> {
+    let body = line.strip_prefix("- ")?.strip_suffix(')')?;
+    let before_contested = body
+        .split_once(", contested with line:")
+        .map_or(body, |(left, _)| left);
+    let (_, tail) = before_contested.rsplit_once(", line:")?;
+    tail.parse::<i64>().ok()
+}
+
 pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
     let mut ids = Vec::new();
     for heading in [PERSON_HEADING, RELATIONSHIP_HEADING] {
@@ -155,10 +171,7 @@ pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
             continue;
         };
         for line in section.lines() {
-            if let Some(body) = line.strip_prefix("- ").and_then(|l| l.strip_suffix(')'))
-                && let Some((_, tail)) = body.rsplit_once(", line:")
-                && let Ok(id) = tail.parse::<i64>()
-            {
+            if let Some(id) = card_line_id(line) {
                 ids.push(id);
             }
         }
@@ -166,20 +179,101 @@ pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
     ids
 }
 
-fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
-    let rest = if let Some(after) = stored.strip_prefix(&format!("{heading}\n")) {
-        after
-    } else {
-        let needle = format!("\n\n{heading}\n");
-        let start = stored.find(&needle)? + needle.len();
-        &stored[start..]
+fn stored_compiled(stored: &str, heading: &str) -> String {
+    let Some(section) = prompt_section(stored, heading) else {
+        return String::new();
     };
-    let end = ["\n\n## ", "\n\nYou are "]
-        .into_iter()
-        .filter_map(|stop| rest.find(stop))
-        .min()
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
+    let lines: Vec<&str> = section.split('\n').collect();
+    let mut end = lines.len();
+    while end > 0 && card_line_id(lines[end - 1]).is_some() {
+        end -= 1;
+    }
+    if end == lines.len() {
+        return section.to_owned();
+    }
+    if end == 0 {
+        return String::new();
+    }
+    if end == 1 && lines[0].is_empty() {
+        return String::new();
+    }
+    if lines[end - 1].is_empty() {
+        return lines[..end - 1].join("\n");
+    }
+    lines[..end].join("\n")
+}
+
+fn rule_body(line: &str) -> Option<&str> {
+    let body = line.strip_prefix("- ")?;
+    let (text, _) = body.rsplit_once(" (")?;
+    Some(text)
+}
+
+/// Checks whether a stored briefing prompt is still fresh for `agent` in this agent-scoped transaction:
+/// every card line id must still be readable and in `current | contested` state, compiled sections must
+/// match the current page rows byte for byte, and every stored fixed rule must still exist in
+/// `memory.standing_rules` (not deleted by forgetting).
+pub async fn fresh(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+) -> Result<bool, StoreError> {
+    let mut ids = prompt_line_ids(stored);
+    ids.sort_unstable();
+    ids.dedup();
+    if !ids.is_empty() {
+        let readable: i64 = tx.query_one(FRESH_LINES, &[&ids]).await?.get(0);
+        if readable != i64::try_from(ids.len()).unwrap_or(i64::MAX) {
+            return Ok(false);
+        }
+    }
+    let ((person_top, _), _) = person_compiled(tx, agent).await?;
+    if stored_compiled(stored, PERSON_HEADING) != person_top {
+        return Ok(false);
+    }
+    let rel_top = relationship_compiled(tx)
+        .await?
+        .map_or_else(String::new, |(_, (shown, _))| shown);
+    if stored_compiled(stored, RELATIONSHIP_HEADING) != rel_top {
+        return Ok(false);
+    }
+    if let Some(section) = prompt_section(stored, RULES_HEADING) {
+        let present = query_rules(tx, agent, &["active", "replaced", "ended"]).await?;
+        for line in section.lines() {
+            if let Some(body) = rule_body(line)
+                && !present
+                    .iter()
+                    .any(|(_, receipt)| one_line(&receipt.words) == body)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
+    let (_, briefing) = stored.split_once(OPENING)?;
+    let mut start = None;
+    let mut end = briefing.len();
+    for (offset, separator) in briefing.match_indices("\n\n") {
+        let body = &briefing[offset + separator.len()..];
+        let first = body.lines().next()?;
+        if first.starts_with("You are ") && first.ends_with(", a LINA agent.") {
+            end = offset;
+            break;
+        }
+        if matches!(first, RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING) {
+            if start.is_some() {
+                end = offset;
+                break;
+            }
+            if first == heading {
+                start = Some(offset + separator.len() + heading.len() + 1);
+            }
+        }
+    }
+    briefing.get(start?..end).map(str::trim_end)
 }
 
 pub fn holds_rules(stored: &str, rules: &str) -> bool {
@@ -223,7 +317,10 @@ fn left_out(count: usize) -> String {
     }
 }
 
-async fn person(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
+async fn person_compiled(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<((String, String), Vec<String>), StoreError> {
     let marked = tx.query(MARKED, &[&agent.as_str()]).await?;
     let top = match &marked[..] {
         [] => Default::default(),
@@ -244,15 +341,29 @@ async fn person(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreEr
     };
     let mut pages = vec![SHARED_PAGE.to_owned()];
     pages.extend(marked.iter().map(|f| f.get::<_, String>(0)));
+    Ok((top, pages))
+}
+
+async fn person(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
+    let (top, pages) = person_compiled(tx, agent).await?;
     card(tx, PERSON_HEADING, PERSON_CAP, top, &pages).await
 }
 
-async fn relationship(tx: &Transaction<'_>) -> Result<String, StoreError> {
+async fn relationship_compiled(
+    tx: &Transaction<'_>,
+) -> Result<Option<(String, (String, String))>, StoreError> {
     let Some(page) = tx.query_opt(OWN_PAGE, &[]).await? else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let slug: String = page.get(0);
     let top = compiled(page.get(1), &slug, RELATIONSHIP_COMPILED_CAP);
+    Ok(Some((slug, top)))
+}
+
+async fn relationship(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    let Some((slug, top)) = relationship_compiled(tx).await? else {
+        return Ok(String::new());
+    };
     card(tx, RELATIONSHIP_HEADING, RELATIONSHIP_CAP, top, &[slug]).await
 }
 

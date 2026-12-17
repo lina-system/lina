@@ -596,8 +596,9 @@ async fn a_done_goal_item_carries_its_finish_in_the_declared_shape() {
     sh! { &store, |tx| { assert!(goals::goal_done(tx, goal, Some("Both are booked"), &[], &[]).await?); Ok(()) } };
     let finish = item(&core, goal.0).await["goal"]["finish"].clone();
     seq! { eq! {
-        finish["proven"] => json!([{"task": tasks[0].0, "n": 1, "title": "Book the train", "done_when": "Book the train is done"}]);
+        finish["proven"] => json!([{"task": tasks[0].0, "n": 1, "title": "Book the train", "done_when": "Book the train is done", "pull_request": null}]);
         finish["not_proven"] => json!([]);
+        finish["delegated"] => json!([]);
         finish["result"] => "Both are booked";
         finish["decisions"][0]["data"] => json!({"kind": "vault_write", "action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"]});
     } }

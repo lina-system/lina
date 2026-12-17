@@ -1,4 +1,4 @@
-import type { ToolStep, WorkState } from "./api/client";
+import type { Run, ToolStep, WorkState } from "./api/client";
 
 export const STATE_WORD: Record<WorkState, string> = { planned: "예정", in_progress: "진행 중", waiting: "대기", stopped: "중단됨", done: "완료" };
 
@@ -9,7 +9,8 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   no_response: "응답 없음", unresponsive: "응답 없음", failed: "실패", rejected: "실패", result_missing: "결과 누락",
 };
 
-export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", unchecked: "검증 안 됨", ceiling: "결정 대기" } as const;
+export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", unchecked: "검증 안 됨", ceiling: "결정 대기",
+  awaiting_input: "결정 필요", progress_stalled: "응답 없음", account_limit: "한도 도달" } as const;
 const wordIn = (map: Readonly<Record<string, string>>, key: string | null | undefined): string | null =>
   key && Object.hasOwn(map, key) ? map[key] : null;
 export const reasonWord = (reason: string | null | undefined) => wordIn(REASON_WORD, reason);
@@ -39,7 +40,7 @@ export const W = {
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
-  activity: "활동", search: "검색", searchNone: "결과 없음", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
+  activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
@@ -73,7 +74,9 @@ export const W = {
   restorable: "복원 가능",
   environment: "내 환경", chooseGoal: "목표 지정", waitingFor: (count: number) => `기다리는 것 ${count}`,
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",
-  toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
+  // What the empty field shows: who the message goes to, an agent or a goal.
+  talkFieldTo: (name: string) => `${name}에게 메시지`, talkFieldGoal: (title: string) => `${title}에 메시지`,
+  toLatest: (unseen: number) => (unseen ? `최신 글로 ${unseen}` : "최신 글로"),
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),
   talkBusy: "에이전트가 바쁨", talkDown: "에이전트 연결 안 됨", talkNoAgent: "맡은 에이전트 없음",
   assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함", talkUnsent: "보내지 못함", talkUnsentTurn: "보내지 못한 메시지", talkResend: "다시 보내기",
@@ -183,6 +186,7 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued, running: STATE_WORD.in_progress, checking: READING_WORD.verifying,
   unverified: READING_WORD.unchecked, proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
+export const runWord = (run: Pick<Run, "state" | "mid_state">) => (run.mid_state ? READING_WORD[run.mid_state] : RUN_STATE_WORD[run.state]);
 // The parts of `goal.finish`: what the core checked by itself reads apart from what the goal's agent judged (lina#109).
 export const FINISH_WORD = { result: "실제 결과", proven: "자동 검증", not_proven: "에이전트 판단" } as const;
 
@@ -230,7 +234,7 @@ export const SOURCE_WORD: Readonly<Record<string, string>> = {
 
 export const BANNED_WORDS = ["세션", "일꾼", "회차", "판정", "장부", "준 기다림", "멈춤", "막힘", "끝남", "끝난", "샌 것", "심박", "분째", "시간째", "일째", "작업 마침", "소식이 끊김", "오래됨", "OCX"];
 export const STOP_WAIT: Readonly<Record<string, string>> = { decision: "결정 필요", feedback: "승인 필요" };
-export const CODE_WORD = { copy: "복사", copied: "복사됨" } as const;
+export const CODE_WORD = { copy: "복사", copyCode: "코드 복사", copied: "복사됨" } as const;
 // How long a tool step took (src/kit/steps.tsx): `0.9초`.
 export const stepTook = (ms: number) => `${(ms / 1000).toFixed(1)}초`;
 // A step once it is over, named by what it was (src/kit/steps.tsx); STEP_WORD says the same while it runs.

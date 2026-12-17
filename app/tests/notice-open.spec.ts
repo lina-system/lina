@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic, onPhone } from "./helpers";
+import { gotoSynthetic, phoneViewport } from "./helpers";
 
 // lina#33: a notice's address opens the app at what it is about, read from the address itself when the page loads, so
 // opening does not wait on the worker's `notificationclick`. The core sends `#/talk/<agent>?card=<id>`; a notice of
@@ -8,7 +8,7 @@ import { gotoSynthetic, onPhone } from "./helpers";
 const CARD = "G7", AGENT = "ag-1";
 
 for (const [form, hash] of [["the core's address", `#/talk/${AGENT}?card=${CARD}`], ["the card alone", `#/talk?card=${CARD}`]] as const) {
-  test(`${form} opens the agent's chat at the card with the write field ready`, async ({ page }, info) => {
+  test(`${form} opens the agent's chat at the card with the write field ready`, async ({ page }) => {
     await gotoSynthetic(page, hash, "&cards=demo");
     await expect(page).toHaveURL(new RegExp(`#/talk/${AGENT}\\?card=${CARD}$`));
     const card = page.locator(`.agent-talk [data-testid=item-card][data-item="${CARD}"]`);
@@ -17,7 +17,7 @@ for (const [form, hash] of [["the core's address", `#/talk/${AGENT}?card=${CARD}
     const field = page.locator(".agent-talk-form textarea");
     await expect(field).toBeEditable();
     // A phone takes no focus for the field: its keyboard would cover the card it opened at.
-    if (!onPhone(info)) await expect(field).toBeFocused();
+    if (!phoneViewport(page)) await expect(field).toBeFocused();
   });
 }
 

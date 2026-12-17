@@ -13,7 +13,8 @@ pub(super) const NEXT: &str = "SELECT s.source_id, 'source:' || s.source_id, s.b
     (SELECT old.source_id FROM memory.sources old JOIN memory.extraction_jobs done
         ON done.kind = 'source' AND done.item = old.source_id
         WHERE old.source_id <> s.source_id AND old.kind = s.kind AND old.origin = s.origin
-        AND old.sha256 = s.sha256 AND done.outcome = 'done' AND memory.source_is_live(old.source_id) ORDER BY old.source_id LIMIT 1)
+        AND old.sha256 = s.sha256 AND done.outcome = 'done' AND memory.source_is_live(old.source_id) ORDER BY old.source_id LIMIT 1),
+    memory.masked_extraction(s.source_id, s.body)
     FROM memory.extraction_jobs j JOIN memory.sources s ON s.source_id = j.item
     WHERE j.kind = 'source' AND j.outcome IS NULL AND j.due_at <= now()
         AND (cardinality(j.cited) > 0) = $2 AND memory.source_is_live(s.source_id)
@@ -107,11 +108,15 @@ pub(super) async fn store(
     for line in lines {
         let row = tx
             .query_opt(
-                "WITH page AS MATERIALIZED (SELECT memory.page_for($1, $2, '{}', false, true) AS slug)
-            SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[memory.add_span($5, $6, $7)],
+                "WITH span AS MATERIALIZED (SELECT memory.add_span($5, $6, $7) AS span_id),
+            page AS MATERIALIZED (
+                SELECT memory.extraction_page($1, $2, 'source', $5) AS slug
+                FROM span WHERE span_id IS NOT NULL
+            )
+            SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[span.span_id],
                 CASE WHEN EXISTS (SELECT FROM memory.spans WHERE source_id = $5 AND span_id = ANY($8)
                     AND start_char < $7 AND end_char > $6) THEN 'used' ELSE 'read' END, $9)
-            FROM page WHERE slug IS NOT NULL",
+            FROM span, page WHERE page.slug IS NOT NULL",
                 &[
                     &line.kind,
                     &line.name,
@@ -128,7 +133,7 @@ pub(super) async fn store(
         if let Some(row) = row {
             let slug: String = row.get(0);
             let summary = format!("{} ({}): {}", line.name, line.date, line.text);
-            learn::record_source_page_change(tx, source, Some(&slug), &slug, &summary).await?;
+            learn::record_source_page_change(tx, source, row.get(1), &slug, &summary).await?;
         }
     }
     Ok(())

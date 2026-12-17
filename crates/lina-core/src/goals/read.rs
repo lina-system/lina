@@ -11,7 +11,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{GoalId, TodoId, branch, query_col, query_map, query_opt_col};
-use crate::goals::run_result::RunResult;
+use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -93,22 +93,32 @@ macro_rules! item_select {
                             'reserved', trim_scale(reserved / 1000000)::text,
                             'left', trim_scale((budget - used - reserved) / 1000000)::text,
                             'results', results) FROM goals.goal_spend WHERE goal_id = g.goal_id),
-                        -- What the core proved and what the goal's agent accepted are kept apart (lina#109): a done
-                        -- task is in the list of the one run that finished it; a task its sub-goal ended has no such run.
+                        -- What the core proved, what the goal's agent accepted and what a linked goal finished are kept
+                        -- apart (lina#109, lina#55): a done task is in the list of the one run that finished it, or, with
+                        -- no such run, in `delegated` with the linked goal that ended it. A run's pull request is the one
+                        -- it submitted; a merge after the end is never read here, so it leaves the finish as it was.
                         -- The person's own end writes no line, so the line it keeps is a working one, not a result.
                         'finish', CASE WHEN g.state = 'done' THEN json_build_object(
                             'proven', coalesce((SELECT json_agg(json_build_object(
-                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
-                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
-                                AND EXISTS (
-                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')), '[]'),
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when,
+                                        'pull_request', r.pull_request) ORDER BY t.n)
+                                FROM goals.tasks t CROSS JOIN LATERAL (SELECT r.pull_request FROM goals.runs r
+                                    WHERE r.task_id = t.task_id AND r.state = 'proven' ORDER BY r.state_at DESC LIMIT 1) r
+                                WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)), '[]'),
                             'not_proven', coalesce((SELECT json_agg(json_build_object(
-                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
-                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done'
-                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)
-                                AND EXISTS (
-                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'accepted')), '[]'),
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when,
+                                        'pull_request', r.pull_request) ORDER BY t.n)
+                                FROM goals.tasks t CROSS JOIN LATERAL (SELECT r.pull_request FROM goals.runs r
+                                    WHERE r.task_id = t.task_id AND r.state = 'accepted' ORDER BY r.state_at DESC LIMIT 1) r
+                                WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)), '[]'),
+                            'delegated', coalesce((SELECT json_agg(json_build_object(
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when,
+                                        'goal', l.goal_id) ORDER BY t.n)
+                                FROM goals.tasks t JOIN goals.goals l ON l.task_id = t.task_id AND l.state = 'done'
+                                WHERE t.goal_id = g.goal_id AND t.state = 'done'
+                                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id AND newer.needs->>'replaces' = t.n::text)), '[]'),
                             'expected', g.expected,
                             'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
                             'decisions', coalesce((SELECT json_agg(json_build_object(
@@ -132,7 +142,7 @@ macro_rules! item_select {
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', RUN_LINE,
+                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
@@ -264,6 +274,7 @@ fn goal_progress() -> String {
 fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
         .replace("RUN_LINE", super::activity::RUN_LINE)
+        .replace("MID_STATE", super::stall::MID_STATE)
         .replace("GOAL_PROGRESS", &goal_progress())
 }
 
@@ -417,11 +428,21 @@ impl Item {
             .into_iter()
             .flatten()
         {
-            let result = run.as_object_mut().and_then(|run| run.remove("result"));
-            run["line"] = RunResult::line(
-                run["line"].as_str(),
-                result.as_ref().and_then(Value::as_str),
-            )
+            let mut take = |key| run.as_object_mut().and_then(|run| run.remove(key));
+            let (result, cause) = (take("result"), take("cause"));
+            let result = result.as_ref().and_then(Value::as_str);
+            // A worker's words can claim a success nothing checked; a report that says it is blocked claims none.
+            let blocked = result
+                .and_then(RunResult::parse)
+                .is_some_and(|r| r.result == Outcome::Blocked);
+            run["line"] = if run["state"] == "unverified" && !blocked {
+                cause
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .and_then(super::handoff::proof_line)
+            } else {
+                RunResult::line(run["line"].as_str(), result)
+            }
             .into();
         }
         // An approval to-do carries its words, so every client shows the same line (lina#323).
