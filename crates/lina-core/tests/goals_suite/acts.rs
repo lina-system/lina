@@ -17,7 +17,7 @@ const LEASE: Duration = Duration::from_secs(600);
 const HOLD: Duration = Duration::from_secs(1800);
 const SUMMARY: &str = "Mail the three vendors the price question";
 const FREE: Standing = Standing::Go { floor: false };
-const APPROVED: Standing = Standing::Go { floor: true };
+pub(crate) const APPROVED: Standing = Standing::Go { floor: true };
 const END: End<'static> = End {
     cause: "exit",
     exit_code: Some(0),
@@ -25,32 +25,32 @@ const END: End<'static> = End {
     head: None,
 };
 
-fn mail() -> Value {
+pub(crate) fn mail() -> Value {
     json!({"to": "vendors@example.com", "body": {"subject": "Prices", "text": "What does one chair cost?"}})
 }
 
-struct Ledger {
-    _db: Database,
-    s: Store,
+pub(crate) struct Ledger {
+    pub(crate) db: Database,
+    pub(crate) s: Store,
     node: MachineId,
-    asked: AtomicUsize,
+    pub(crate) asked: AtomicUsize,
 }
 
 impl Ledger {
-    async fn new(name: &str) -> Self {
+    pub(crate) async fn new(name: &str) -> Self {
         let db = db_init(name, &["alpha"]);
         let s = store(&db, 4).await;
         let agent = AgentId::new("alpha");
         let node = sh! { &s, |tx| Ok(nodes::machine_invite(tx, "box", &agent, "box", LEASE).await?.unwrap()) };
         Self {
-            _db: db,
+            db,
             s,
             node,
             asked: AtomicUsize::new(0),
         }
     }
 
-    async fn task(&self, title: &str) -> (GoalId, TaskId) {
+    pub(crate) async fn task(&self, title: &str) -> (GoalId, TaskId) {
         let goal = open_goal(&self.s, "alpha", title, None).await;
         let task = lina_core::goals::NewTask {
             tool: Some(format!("tool of {title}")),
@@ -59,7 +59,7 @@ impl Ledger {
         (goal, plan(&self.s, goal, &[task]).await[0])
     }
 
-    async fn run(&self, task: TaskId) -> Claimed {
+    pub(crate) async fn run(&self, task: TaskId) -> Claimed {
         self.run_with_brief(task, "go").await
     }
 
@@ -75,7 +75,7 @@ impl Ledger {
         run
     }
 
-    async fn begin(
+    pub(crate) async fn begin(
         &self,
         run: &Claimed,
         kind: &str,
@@ -93,7 +93,13 @@ impl Ledger {
         }).await }
     }
 
-    async fn go(&self, run: &Claimed, kind: &str, content: &Value, standing: Standing) -> String {
+    pub(crate) async fn go(
+        &self,
+        run: &Claimed,
+        kind: &str,
+        content: &Value,
+        standing: Standing,
+    ) -> String {
         let (key, begun) = self
             .begin(run, kind, content, standing)
             .await
@@ -106,7 +112,7 @@ impl Ledger {
         sh! { &self.s, |tx| goals::act_end(tx, run.run, run.claim, key, outcome, result).await }
     }
 
-    async fn lose(&self, run: &Claimed) {
+    pub(crate) async fn lose(&self, run: &Claimed) {
         self.age(run).await;
         ok! { sh! { &self.s, |tx| goals::run_lost(tx, run.run).await } };
     }
@@ -115,27 +121,27 @@ impl Ledger {
         ex! { &self.s, "UPDATE goals.runs SET lease_until = now() - interval '2 hours', state_at = now() - interval '3 hours' WHERE run_id = $1", run.run.0 };
     }
 
-    async fn finish(&self, run: &Claimed) {
+    pub(crate) async fn finish(&self, run: &Claimed) {
         ok! { sh! { &self.s, |tx| goals::run_end(tx, run.run, run.claim, END).await } };
         ok! { sh! { &self.s, |tx| goals::run_check(tx, run.run, Check::Rejected("blocked")).await } };
     }
 
-    async fn row(&self, task: TaskId, key: &str) -> (String, Option<String>) {
+    pub(crate) async fn row(&self, task: TaskId, key: &str) -> (String, Option<String>) {
         sh! { &self.s, |tx| {
             let row = tx.query_one("SELECT state, result FROM goals.acts WHERE task_id = $1 AND key = $2", &[&task.0, &key]).await?;
             Ok((row.get(0), row.get(1)))
         } }
     }
 
-    async fn state(&self, task: TaskId, key: &str) -> String {
+    pub(crate) async fn state(&self, task: TaskId, key: &str) -> String {
         self.row(task, key).await.0
     }
 
-    async fn act_id(&self, task: TaskId, key: &str) -> Uuid {
+    pub(crate) async fn act_id(&self, task: TaskId, key: &str) -> Uuid {
         q1! { &self.s, "SELECT act_id FROM goals.acts WHERE task_id = $1 AND key = $2", task.0, key }
     }
 
-    async fn count(&self, sql: &str) -> i64 {
+    pub(crate) async fn count(&self, sql: &str) -> i64 {
         q1! { &self.s, sql }
     }
 
@@ -144,7 +150,7 @@ impl Ledger {
             .await
     }
 
-    async fn act_todos(&self, act: Uuid) -> Vec<(TodoId, String)> {
+    pub(crate) async fn act_todos(&self, act: Uuid) -> Vec<(TodoId, String)> {
         let key = format!("act:{act}:");
         sh! { &self.s, |tx| Ok(tx
         .query("SELECT todo_id, state FROM goals.todos WHERE starts_with(once_key, $1) ORDER BY created_at, todo_id", &[&key])
@@ -158,11 +164,11 @@ impl Ledger {
         goals::acts_settle(&self.s, read).await;
     }
 
-    async fn settle_unread(&self) {
+    pub(crate) async fn settle_unread(&self) {
         self.settle(async |_| Seen::Unavailable).await;
     }
 
-    async fn answer(&self, todo: TodoId, option: &str) {
+    pub(crate) async fn answer(&self, todo: TodoId, option: &str) {
         let answered =
             sh! { &self.s, |tx| goals::todo_answer(tx, todo, Answer::Option(option)).await };
         eq! { answered, Answered::Ended(vec![todo]) };

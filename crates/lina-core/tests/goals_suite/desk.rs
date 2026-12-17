@@ -25,7 +25,7 @@ const CORE: (&str, &str) = ("LINA", "lina@localhost");
 struct Desk {
     _db: Database,
     s: Store,
-    _m: Magpie,
+    m: Magpie,
     core: Core,
     forge: PathBuf,
     goal: GoalId,
@@ -71,7 +71,7 @@ impl Desk {
         Self {
             _db: db,
             s,
-            _m: m,
+            m,
             core,
             forge,
             goal,
