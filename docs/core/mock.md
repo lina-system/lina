@@ -16,7 +16,7 @@ Embeddings (`/embeddings`) return `404` on CLI; engine tests set `LINA_MOCK_MAGP
 
 ## `scripts/mock-core.sh`
 
-Starts a throwaway PostgreSQL (`pgvector`) instance, runs migrations, and launches `lina-mock-magpie` plus `lina-core serve --engine <lina-engine>` (passing `LINA_CORE_URL` and `LINA_APP_TOKEN` to an optional wrapped command and cleaning up on exit):
+Starts a throwaway PostgreSQL (`pgvector`) instance, runs migrations, and launches `lina-mock-magpie` plus `lina-core serve --engine <lina-engine>` (passing `LINA_CORE_URL`, `LINA_APP_TOKEN` and `LINA_STORE`, the store's socket folder, to an optional wrapped command and cleaning up on exit). The store uses the C locale, so the script starts under any `LANG`. CI runs it for `app/tests/core-talk.spec.ts` ([CI](../development/ci.md)):
 
 ```sh
 scripts/mock-core.sh -- npm --prefix app run dev

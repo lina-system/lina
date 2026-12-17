@@ -1,5 +1,6 @@
 ---
 sources: [blast-radius, principle-make-operations-idempotent]
+goal: [1, 2, 3, 4]
 ---
 # Target: operations
 

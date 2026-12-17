@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library", "browser")
+LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -46,7 +46,7 @@ def _only(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # ci.yml and composite actions fan out to every lane. macos is main()'s to decide.
-GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library", "browser")
+GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library", "browser", "talk")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
@@ -55,7 +55,10 @@ CASES = {
     "embedded core doc → core + contract": (["crates/lina-core/src/goals/session.md"], _lanes()),
     "rust core → nothing": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes()),
     "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
-    "mock model → engine": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("engine")),
+    "mock model → engine + talk": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("engine", "talk")),
+    # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
+    "talk routes → talk": (["crates/lina-core/src/serve/talk.rs", "crates/lina-core/src/talk/history.rs", "scripts/mock-core.sh"],
+                           _lanes("talk")),
     "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
     "LINA Helper source → helper": (["helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
     "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
@@ -70,8 +73,8 @@ CASES = {
     "other .github data → ci_scripts alone": ([".github/blob-size-allowlist.txt"], _only("ci_scripts")),
     # The app is its own: no core lane, whatever a path under it is called.
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
-                        _lanes("app") | {"core": False, "contract": False}),
-    "API schema → app too": (["docs/api/goals.yaml"], _lanes("app")),
+                        _lanes("app", "talk") | {"core": False, "contract": False}),
+    "API schema → app too": (["docs/api/goals.yaml"], _lanes("app", "talk")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
     "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
                                     "engine/Cargo.lock"], _lanes("engine") | {"core": False}),

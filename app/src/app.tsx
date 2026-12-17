@@ -405,7 +405,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     if (sought) {
       const agent = chatOf(store, sought), read = store.status("item", sought);
       if (agent) navigate({ name: "talk", id: agent, card: sought }, { replace: true });
-      else if (store.status("agents") === "ok" && (read === "ok" || read === "missing" || read === "failed")) navigate({ name: "talks" }, { replace: true });
+      else if (store.status("agents") === "ok" && (read === "ok" || read === "missing" || read === "failed")) { actions.note(W.noticeGone); navigate({ name: "talks" }, { replace: true }); }
       return;
     }
     if (wide && first && !settingsPending) navigate({ name: "talk", id: first }, { replace: true });

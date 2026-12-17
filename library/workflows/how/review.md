@@ -1,5 +1,6 @@
 ---
 sources: [why, whychk, hate, crossthink, blast-radius, scopechk]
+goal: [1, 3, 5, 6]
 ---
 # Method: review
 

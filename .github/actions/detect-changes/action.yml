@@ -41,6 +41,9 @@ outputs:
   browser:
     description: Run the browser task suite (tests/browser/ changes).
     value: ${{ steps.classify.outputs.browser }}
+  talk:
+    description: Run the app's browser test against a real core (app lane, or the core's talk routes).
+    value: ${{ steps.classify.outputs.talk }}
 
 runs:
   using: composite
