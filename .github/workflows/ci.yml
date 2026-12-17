@@ -754,8 +754,9 @@ jobs:
           echo "${PGVECTOR_SHA256}  $RUNNER_TEMP/pgvector.tar.gz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/pgvector"
           tar -xzf "$RUNNER_TEMP/pgvector.tar.gz" -C "$RUNNER_TEMP/pgvector" --strip-components=1
-          make -C "$RUNNER_TEMP/pgvector"
-          sudo make -C "$RUNNER_TEMP/pgvector" install
+          # No LLVM bitcode (the runner has no matching clang), and no -march=native.
+          make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
+          sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
