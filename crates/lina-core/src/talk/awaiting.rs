@@ -36,13 +36,16 @@ pub(crate) async fn cancel(
     agent: &AgentId,
     message: Option<&str>,
 ) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id)
+    let cancelled = tx.execute(
+        "UPDATE talk.messages SET native = native || jsonb_build_object('carried', turn_id, 'reset_stopped', true)
          WHERE agent_id = $1 AND ($2::text IS NULL OR uid = $2)
            AND native ? 'await_reset' AND NOT native ? 'carried' AND NOT native ? 'reset_turn'",
         &[&agent.as_str(), &message],
     )
     .await?;
+    if cancelled > 0 {
+        crate::events::append(tx, agent).await?;
+    }
     Ok(())
 }
 

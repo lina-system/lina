@@ -44,6 +44,27 @@ const flush = async (ms = 6_000) => {
 const bubbleTexts = (root: ParentNode) => [...root.querySelectorAll("[data-testid=talk-mine] .talk-bubble, [data-testid=talk-reply] .talk-bubble, [data-testid=talk-answered]")].map((n) => n.textContent ?? "");
 
 describe("stop, steer and after-this queue", () => {
+  test("a restored reset wait can be stopped before generation", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
+    const source = new SyntheticSource(), stop = vi.spyOn(source, "stopAgentTalk");
+    const history = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      const result = await history(agent);
+      if (result.kind === "data") {
+        result.data.awaiting_reset = "waiting";
+        result.data.messages = [
+          { id: "waiting", role: "user", content: "다음 일정은?", timestamp: 1, state: "failed", cause: "limit", resets_at: Date.now() / 1000 + 3600 },
+        ];
+      }
+      return result;
+    });
+    const { b } = await openTalk(source);
+    expect(b.queryByTestId("talk-live")).toBeNull();
+    expect(b.getByTestId("write-error").textContent).toContain("사용 한도");
+    fireEvent.click(b.getByTestId("talk-stop"));
+    expect(stop).toHaveBeenCalledWith("ag-1", "waiting");
+  });
+
   test("the sending window can stop a reset reply on the failed opener", async () => {
     vi.useFakeTimers(FAKE_TIMERS);
     const source = new SyntheticSource(), stop = vi.spyOn(source, "stopAgentTalk");
@@ -57,15 +78,26 @@ describe("stop, steer and after-this queue", () => {
     await tickZero();
     expect(b.getByTestId("write-error").textContent).toContain("사용 한도");
     expect(b.queryByTestId("talk-stop")).toBeNull();
-    await flush(1000);
     const history = source.agentTalkHistory.bind(source);
+    let waiting = true;
     vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
       const result = await history(agent);
+      if (result.kind === "data" && waiting) {
+        result.data.awaiting_reset = "opening";
+        result.data.messages = [{ id: "opening", role: "user", content: "다음 일정은?", timestamp: 1, state: "failed", cause: "limit", resets_at: Date.now() / 1000 + 1 }];
+        return result;
+      }
       if (result.kind === "data") result.data.messages = [
         { id: "opening", role: "user", content: "다음 일정은?", timestamp: 1, state: "running" },
       ];
       return result;
     });
+    await act(async () => { v.store.talkChanged(["ag-1"]); });
+    await tickZero();
+    expect(b.getByTestId("talk-stop")).toBeTruthy();
+    expect(b.queryByTestId("talk-live")).toBeNull();
+    await flush(1000);
+    waiting = false;
     await act(async () => { v.store.talkChanged(["ag-1"]); });
     await tickZero();
     fireEvent.click(b.getByTestId("talk-stop"));

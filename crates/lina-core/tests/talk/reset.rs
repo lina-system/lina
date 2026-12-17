@@ -36,9 +36,22 @@ async fn stop_during_limit_survives_restart_and_cancels_carry() {
         "Which train?",
     )
     .await;
-    assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    let before = hist(&core).await;
+    let id = vs(&before["messages"][0], "id");
+    assert_eq!(before["awaiting_reset"], id);
+    let response = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .query(&[("message_id", id)])
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 204);
     drop(core);
     let core = Core::start(&db, &m);
+    let after = hist(&core).await;
+    assert!(after.get("awaiting_reset").is_none());
+    assert_eq!(after["messages"][0]["state"], "interrupted");
     assert!(
         tick(&store(&db).await, deadline(&db).await.into())
             .await
