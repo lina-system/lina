@@ -87,7 +87,8 @@ pub enum Activity {
         state: SubagentState,
         model: String,
         tokens: u64,
-        /// The end of the part's own time budget, only on a `start`: the part is not quiet before it (lina#1660).
+        /// The end of the part's own time budget or of the long command it declared and still runs, only on a `start`:
+        /// the part is not quiet before it (lina#1660).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<i64>,
     },

@@ -66,7 +66,7 @@ const TOLD: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $
 /// Parts (subagents) of running runs that have not ended and wrote nothing of their own past `$2` seconds, with the time
 /// they went quiet (lina#1660). Only rows of the current claim count, so a replaced claim's rows neither start nor clear
 /// a part's quiet time. A part is quiet from the latest of its own rows, its `retry` rows included, and the end of its
-/// own time budget (`until` on its latest `start`). A part the engine queued has sent no `start` and is not read. The
+/// own time budget or declared command (`until` on its latest `start`). A part the engine queued has sent no `start` and is not read. The
 /// run must wait on nothing the run-level rule reads as a wait: an open to-do on its task holds every part.
 const PARTS: &str = "SELECT r.run_id, t.goal_id, r.task_id, p.id, p.agent, p.seq,
         floor(extract(epoch FROM $1::timestamptz - p.since))::bigint AS quiet,

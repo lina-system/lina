@@ -796,7 +796,7 @@ export interface components {
             tokens: components["schemas"]["ActivityCount"];
             /**
              * Format: int64
-             * @description Only on a start: the end of the part's own time budget in Unix seconds. The part is not quiet before it.
+             * @description Only on a start: the end of the part's own time budget, or of the long command it declared and still runs, in Unix seconds. The part is not quiet before it.
              */
             until?: number;
         };

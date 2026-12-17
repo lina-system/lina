@@ -33,6 +33,8 @@ interface Run {
 	/** When the part first started, on the tracker's clock: every try and the fallback share one budget from here. */
 	startedAt: number;
 	tokens: number;
+	/** The declared long commands that still run, by call, each with its deadline on the tracker's clock. */
+	commands: Map<string, number>;
 	answers: number;
 	/** How the subagent's first request failed, while it had produced nothing. */
 	failure?: Failure;
@@ -110,7 +112,7 @@ export class Parts implements HostedParts {
 
 	plan(item: { agent?: string; task: string; again?: string; size?: TaskSize }, spot: PartSpot): PartPlan | undefined {
 		const key = `${spot.call}:${spot.index}`;
-		const fresh = { startedOver: false, tries: 0, tokens: 0, answers: 0, startedAt: this.#now() };
+		const fresh = { startedOver: false, tries: 0, tokens: 0, commands: new Map<string, number>(), answers: 0, startedAt: this.#now() };
 		if (item.again === undefined) {
 			const agent = item.agent ?? "";
 			const route = this.#routes.get(agent);
@@ -152,6 +154,7 @@ export class Parts implements HostedParts {
 		if (run === undefined) return;
 		this.#runsBySubagent.set(id, run);
 		run.answers = 0;
+		run.commands.clear();
 		run.failure = undefined;
 		run.closed = undefined;
 		if (run.frameId !== undefined) return;
@@ -186,19 +189,27 @@ export class Parts implements HostedParts {
 	}
 
 	/**
-	 * The part's own progress (lina#1660): an answer or a finished tool. The core reads each part's quiet time from these,
-	 * apart from its siblings', and `until` tells it the part's budget runs that long.
+	 * The part's own progress (lina#1660): an answer, or the tool `call` finished. The core reads each part's quiet time
+	 * from these, apart from its siblings', and `until` tells it how long the part may stay quiet: to the end of its budget,
+	 * or without one to the last deadline of the commands it declared that still run.
 	 */
-	progressed(id: string): void {
+	progressed(id: string, call?: string): void {
 		const run = this.#runsBySubagent.get(id);
 		if (run?.frameId === undefined) return;
-		const left = this.#left(run);
+		if (call !== undefined) run.commands.delete(call);
+		const left = this.#budget > 0 ? this.#left(run) : Math.max(0, ...run.commands.values()) - this.#now();
 		this.#send?.({
 			type: "subagent_progress",
 			id: run.frameId,
 			tokens: run.tokens,
-			...(Number.isFinite(left) && left > 0 && { until: Math.ceil((Date.now() + left) / 1000) }),
+			...(left > 0 && { until: Math.ceil((Date.now() + left) / 1000) }),
 		});
+	}
+
+	/** The part declared the shell command `call` a long one, which the tool limit ends after `seconds`. */
+	declared(id: string, call: string, seconds: number): void {
+		this.#runsBySubagent.get(id)?.commands.set(call, this.#now() + seconds * 1000);
+		this.progressed(id);
 	}
 
 	async settled(result: SingleResult | undefined, spot: PartSpot, signal?: AbortSignal): Promise<PartPlan | undefined> {
