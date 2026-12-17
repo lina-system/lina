@@ -162,6 +162,24 @@ printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\
         json!({"run":right.0,"file":"review.json","sha256":sha256_hex(NEW)})
     );
     assert_eq!(runs(&s, prices.task).await[0].state, "proven");
+
+    // The same revision may have been saved by a later wake citing the original
+    // message. Change only its saving turn, leaving the instruction and proof intact.
+    talk_item(&core, goal.0, "What is the status?").await;
+    let later: Uuid = sq1(
+        &s,
+        "alpha",
+        "SELECT turn_id FROM talk.messages WHERE speaker='owner' ORDER BY message_id DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    exec(
+        &s,
+        "UPDATE goals.tasks SET added_turn=$1 WHERE task_id=$2",
+        &[&later, &wrong.task.0],
+    )
+    .await;
+    assert_eq!(outcome().await["proof_ref"], applied["proof_ref"]);
 }
 
 #[tokio::test]
