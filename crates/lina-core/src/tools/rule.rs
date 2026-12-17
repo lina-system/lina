@@ -50,11 +50,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
+// A steer shares the original turn. As in talk::kinds, cite the person's newest message.
 const SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
     FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
     WHERE part->>'type'='text') FROM talk.messages
     WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
-      AND NOT native ? 'answers' FOR UPDATE";
+      AND NOT native ? 'answers' ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
 
 async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), ToolErr> {
     ensure!(

@@ -64,6 +64,30 @@ async fn work_correction_is_one_owner_message_even_on_a_second_call() {
 }
 
 #[tokio::test]
+async fn a_steered_correction_cites_the_new_message_in_the_same_turn() {
+    let (release, gate) = std::sync::mpsc::channel();
+    let r = rs! {
+        Reply::Gated(vec!["The total ".into(), "is 42.".into()], gate),
+        rcall!("call_fix",rule {"action":"correct"}), says("Understood.")
+    };
+    let (db, _, core) = start_alpha("rule_steer", r);
+    let mut first = send(&core, "alpha", "Add the amounts.").await;
+    let mut body = String::new();
+    read(&mut first, &mut body, Some("event: assistant.delta")).await;
+    let words = "You included the cancelled rows.";
+    let second = frames(&whole(send(&core, "alpha", words).await).await);
+    assert_eq!(second[0].data["delivery"], "steered");
+    release.send(()).unwrap();
+    read(&mut first, &mut body, None).await;
+    done(&frames(&body));
+    let sql = "SELECT c.said,m.uid FROM memory.corrections c JOIN talk.messages m ON m.uid=c.message_uid WHERE c.about='work'";
+    assert_eq!(
+        q2::<String, String>(&db, sql, &[]).await,
+        [(words.into(), vs(&second[0].data, "message_id").to_owned())]
+    );
+}
+
+#[tokio::test]
 async fn volunteered_reason_reaches_the_decline_and_its_rule() {
     let r = rs! {
         rcall!("call_derive",rule {"action":"add","text":LOCAL,"card":ID,"reason":"wrong name"}), says("Saved."),
