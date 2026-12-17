@@ -275,6 +275,7 @@ const SAID: &str = "the person said something about this goal";
 const HELD_WAKE: &str = "a task waits before it runs: no words of the person on this goal name a vault item it uses, \
     their latest words that name it say not to use it, or the item was archived or deleted since, and its decision says which. Ask the person; once they name the item, record \
     it with plan decided by person, and the task starts by itself";
+const STALLED_WAKE: &str = "a run of this goal, or a part of one, stopped writing activity";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 const ANSWERED_OPEN: &str = "a to-do of this goal was answered";
 
@@ -758,10 +759,10 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         if !no_wake_shell
             && goal.state == "open"
-            && let Some(why) = goals::stall::wake(tx, goal.id, last_turn).await?
+            && !session::untold_stalls(tx, goal).await?.is_empty()
         {
             return Ok(Driven::Turn(
-                session::admit_wake(tx, goal, &row, &why).await?,
+                session::admit_wake(tx, goal, &row, STALLED_WAKE).await?,
             ));
         }
     }

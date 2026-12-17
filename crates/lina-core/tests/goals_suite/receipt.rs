@@ -54,7 +54,7 @@ async fn reads_count_each_call_once_and_name_the_unpriced_and_absent_runs() {
         ('alpha','turn',$4,NULL,'test','{\"total_tokens\":999,\"cost\":99}',now(),1,false),
         ('beta','turn',$1,NULL,'test','{\"total_tokens\":999,\"cost\":99}',now(),1,false)",
         &[&ids[0], &ids[1], &turn, &unrelated]).await.unwrap();
-    let expected = json!({"tokens":33, "cost":0.35, "at_least":true, "missing_price":[ids[1]],
+    let expected = json!({"tokens":33, "tokens_at_least":true, "cost":0.35, "at_least":true, "missing_price":[ids[1]],
         "missing_sessions":[ids[2]], "missing_tokens":[], "failed_calls":0});
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&db, &magpie);
@@ -83,7 +83,7 @@ async fn no_measurement_and_a_failed_call_differ_from_a_reported_zero() {
     let empty = receipt(&db, goal);
     assert_eq!(
         empty,
-        json!({"tokens":null, "cost":null, "at_least":false, "missing_price":[],
+        json!({"tokens":null, "tokens_at_least":false, "cost":null, "at_least":false, "missing_price":[],
         "missing_sessions":[], "missing_tokens":[], "failed_calls":0})
     );
     let id = runs(&s, goal, &["count"]).await[0];
@@ -168,7 +168,7 @@ async fn a_partial_total_and_a_price_only_call_keep_their_known_amounts() {
     expected.sort_unstable();
     assert_eq!(
         receipt(&db, goal),
-        json!({"tokens":17, "cost":3, "at_least":false, "missing_price":[],
+        json!({"tokens":17, "tokens_at_least":true, "cost":3, "at_least":false, "missing_price":[],
         "missing_sessions":[], "missing_tokens":expected, "failed_calls":0})
     );
 
@@ -217,6 +217,11 @@ async fn a_partial_total_and_a_price_only_call_keep_their_known_amounts() {
         o.execute(insert, &[&run, &usage]).await.unwrap();
         let result = receipt(&db, goal);
         assert_eq!(result["tokens"], json!(tokens), "{name}");
+        assert_eq!(
+            result["tokens_at_least"],
+            json!(tokens.is_some() && !complete),
+            "{name}"
+        );
         assert_eq!(
             result["missing_tokens"],
             if complete { json!([]) } else { json!([run]) }

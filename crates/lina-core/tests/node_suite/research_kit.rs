@@ -25,7 +25,8 @@ async fn researched(name: &str, figure: &str) -> (String, String, Option<String>
         "claims": [{"id": "c1", "evidence": [{"source": "s1", "quote": quote, "value": figure}]}]
     });
     let command = format!(
-        "printf '%s\\n' '{quote} (Harbor Town Water Report, date unknown, read 2026-12-10).' > report.md; \
+        "printf '%s\\n' '{quote} (Harbor Town Water Report, date unknown, read 2026-12-10).' '' \
+         '| Harbor Town Water Report | unknown | unknown | 2026-12-10 |' > report.md; \
          printf '%s\\n' '{sources}' > sources.json; \
          printf '%s\\n' '{PAGE}' > page.html; \
          printf '%s\\n' 'result: done' 'title: Harbor Town rainfall' 'stands: The report is written.' \

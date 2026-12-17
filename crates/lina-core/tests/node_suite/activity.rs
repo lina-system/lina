@@ -655,3 +655,71 @@ async fn an_expired_claim_cannot_add_activity_before_reassignment() {
         .unwrap();
     assert_eq!(rows, json!([]));
 }
+
+#[tokio::test]
+async fn a_late_end_stays_in_its_own_run() {
+    use super::goals;
+    let h = Harness::new("activity_late_end").await;
+    let node = h.scripted(&h.join("builder").await.1);
+    let (_, _, first) = h.queue_one("First", Default::default()).await;
+    let given = node.poll(1, &[]).await;
+    let claim = given["run"]["claim"].as_str().unwrap();
+    let other = h.scripted(&h.join("reader").await.1);
+    let (_, _, second) = h.queue_one("Second", Default::default()).await;
+    let next = other.poll(1, &[]).await;
+    let next_claim = next["run"]["claim"].as_str().unwrap();
+    let read = async |run: Uuid, after: i64| {
+        node.client
+            .get(format!(
+                "{}/api/lina/runs/{run}/activity?after={after}",
+                lina_node::base(&h.core)
+            ))
+            .header("x-lina-token", server::TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let checked = |seq: i64| json!({"seq":seq,"at":1800000000 + seq,"kind":"test","data":{"passed":seq,"failed":0}});
+    let before: Vec<Value> = (1..=94).map(checked).collect();
+    assert_eq!(
+        append(&node, first.0, claim, &json!(before)).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(read(first.0, 0).await, json!(before));
+
+    let started = json!([checked(1)]);
+    assert_eq!(
+        append(&other, second.0, next_claim, &started)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let end = json!([{"seq":95,"at":1800000095,"kind":"end","data":{
+        "pull_request":null,"branch":null,"files":["report.md"],"pictures":[],"numbers":[]
+    }}]);
+    assert_eq!(
+        append(&node, first.0, claim, &end).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    h.shared(async |tx| {
+        let report = goals::End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: None,
+            head: None,
+        };
+        let held = goals::Claim(claim.parse().unwrap());
+        assert!(goals::run_end(tx, first, held, report).await?);
+        assert!(goals::run_check(tx, first, goals::Check::Proven).await?);
+        Ok(())
+    })
+    .await;
+    assert_eq!(read(first.0, 94).await, end);
+    assert_eq!(read(first.0, 0).await.as_array().unwrap().len(), 95);
+    assert_eq!(read(second.0, 0).await, started);
+    assert_eq!(h.run_state(first).await, "proven");
+    assert_eq!(h.run_state(second).await, "running");
+}

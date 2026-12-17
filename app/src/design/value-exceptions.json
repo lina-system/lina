@@ -5,8 +5,6 @@
   { "file": "src/app.css", "value": "rgba(255, 255, 255, 0.35)", "count": 1, "reason": "The report image viewer's disabled control on its near-black cover." },
   { "file": "src/app.css", "value": "rgba(255, 255, 255, 0.8)", "count": 1, "reason": "The report image viewer's caption on its near-black cover." },
   { "file": "src/app.css", "value": "#000", "count": 1, "reason": "Letterbox behind a Desk video, which a player shows black in both schemes." },
-  { "file": "src/chat.css", "value": "rgb(0 0 0 / 0.6)", "count": 1, "reason": "The remove button drawn over an attachment thumbnail: a dark disc that reads on any picture." },
-  { "file": "src/chat.css", "value": "#fff", "count": 1, "reason": "The cross on the thumbnail's dark remove disc." },
   { "file": "src/chat.css", "value": "#000", "count": 4, "reason": "Mask layers of the glass rim (lina#669): an opaque mask colour, never painted." },
   { "file": "src/data/synthetic-source.ts", "value": "#1a2b3c", "count": 1, "reason": "An example value inside the synthetic core's error message for a malformed agent colour, never painted." },
   { "file": "src/report/mermaid.tsx", "value": "#000", "count": 1, "reason": "Fallback when no computed style exists (a test document); in the app the diagram reads --label." },

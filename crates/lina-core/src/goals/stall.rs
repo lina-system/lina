@@ -1,15 +1,19 @@
 //! Runs that stopped making progress while their node keeps the lease (lina#1194, part of lina#71). Time alone decides:
 //! a run quiet past [`Stall::wake`] is `progress_stalled`, and its goal session is woken once with its last activity
 //! lines; a run quiet past [`Stall::stop`] is stopped and rejected with cause `stalled`, so the goal driver's follow-up
-//! takes it up as any run the core rejected.
+//! takes it up as any run the core rejected. A part of a run that goes on is told the same way and never stopped (lina#1660).
 
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use tokio_postgres::Row;
+use uuid::Uuid;
 
 use super::run::{STALLED, run_stalled};
-use super::{Claim, Content, Decision, GoalId, Origin, RunId, decision_add, lock, run_result};
+use super::{
+    Claim, Content, Decision, GoalId, Kind, Origin, RunId, decision_add, event, lock, query_map,
+    run_result,
+};
 use crate::store::{StoreError, Transaction};
 
 /// How long a running run may write no activity before it counts as stalled, and before it is stopped.
@@ -65,9 +69,9 @@ const TOLD: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $
 
 /// Parts (subagents) of running runs that have not ended and wrote nothing of their own past `$2` seconds, with the time
 /// they went quiet (lina#1660). Only rows of the current claim count, so a replaced claim's rows neither start nor clear
-/// a part's quiet time. A part is quiet from the latest of its own rows, its `retry` rows included, and the end of its
-/// own time budget or declared command (`until` on its latest `start`). A part the engine queued has sent no `start` and is not read. The
-/// run must wait on nothing the run-level rule reads as a wait: an open to-do on its task holds every part.
+/// a part's quiet time. A part is quiet from the latest of its own rows, its `retry` rows included, the end of its own
+/// time budget or declared command (`until` on its latest `start`) and the last change of a to-do on its task. A part
+/// the engine queued has sent no `start` and is not read. An open to-do on the task holds every part, as it holds the run.
 const PARTS: &str = "SELECT r.run_id, t.goal_id, r.task_id, p.id, p.agent, p.seq,
         floor(extract(epoch FROM $1::timestamptz - p.since))::bigint AS quiet,
         (extract(epoch FROM p.since) * 1000000)::bigint AS since,
@@ -75,7 +79,8 @@ const PARTS: &str = "SELECT r.run_id, t.goal_id, r.task_id, p.id, p.agent, p.seq
     FROM goals.runs r JOIN goals.tasks t USING (task_id),
     LATERAL (SELECT a.data->>'id' AS id, max(a.seq) AS seq,
             greatest(max(a.at), to_timestamp((array_agg((a.data->>'until')::bigint ORDER BY a.seq DESC)
-                FILTER (WHERE a.kind = 'subagent'))[1])) AS since,
+                FILTER (WHERE a.kind = 'subagent'))[1]),
+                (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id)) AS since,
             (array_agg(a.data->>'state' ORDER BY a.seq DESC) FILTER (WHERE a.kind = 'subagent'))[1] AS state,
             (array_agg(a.data->>'agent' ORDER BY a.seq DESC) FILTER (WHERE a.kind = 'subagent'))[1] AS agent
         FROM goals.run_activity a WHERE a.run_id = r.run_id AND a.kind IN ('subagent', 'retry')
@@ -87,8 +92,9 @@ const PARTS: &str = "SELECT r.run_id, t.goal_id, r.task_id, p.id, p.agent, p.seq
           AND NOT goals.went_ahead(w.todo_id))
       AND p.since <= $1::timestamptz - make_interval(secs => $2)
     ORDER BY r.run_id, p.id";
+/// A pause of a part is named by the part's last row, so a to-do that moves during it starts no second one.
 const PART_TOLD: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1
-    AND data @> jsonb_build_object('kind', 'part_stalled', 'run_id', $2::uuid, 'part', $3::text, 'since_us', $4::bigint))";
+    AND data @> jsonb_build_object('kind', 'part_stalled', 'run_id', $2::uuid, 'seq', $3::bigint))";
 
 /// Marks each run quiet past `stall.wake` as `progress_stalled` once per quiet spell, and stops each run quiet past
 /// `stall.stop`. `now` is the clock the thresholds are read on.
@@ -101,7 +107,7 @@ pub async fn runs_stall(
     let wake = stall.wake.as_secs_f64();
     let mut quiet_runs = Vec::new();
     for row in tx.query(QUIET, &[&now, &wake]).await? {
-        quiet_runs.push(row.get::<_, uuid::Uuid>("run_id"));
+        quiet_runs.push(row.get::<_, Uuid>("run_id"));
         let quiet: i64 = row.get("quiet");
         if quiet >= i64::try_from(stall.stop.as_secs()).unwrap_or(i64::MAX) {
             let cause = format!("{STALLED}: no activity for {} minutes", quiet / 60);
@@ -128,23 +134,22 @@ pub async fn runs_stall(
 /// Records one `part_stalled` decision for each quiet spell of a part. It stops nothing, starts nothing again and fails
 /// nothing: the goal session decides, and the run's own clock and recovery stay as they are.
 async fn mark_part(tx: &Transaction<'_>, row: &Row) -> Result<(), StoreError> {
-    let (goal, run, part, since) = (
+    let (goal, run, seq) = (
         GoalId(row.get("goal_id")),
         RunId(row.get("run_id")),
-        row.get::<_, &str>("id"),
-        row.get::<_, i64>("since"),
+        row.get::<_, i64>("seq"),
     );
     if tx
-        .query_one(PART_TOLD, &[&goal.0, &run.0, &part, &since])
+        .query_one(PART_TOLD, &[&goal.0, &run.0, &seq])
         .await?
         .get::<_, bool>(0)
     {
         return Ok(());
     }
     let data = json!({
-        "kind": "part_stalled", "run_id": run.0, "task_id": row.get::<_, uuid::Uuid>("task_id"),
-        "part": part, "agent": row.get::<_, Option<&str>>("agent"), "seq": row.get::<_, i64>("seq"),
-        "claim_at_us": row.get::<_, i64>("claim_us"), "since_us": since, "quiet_seconds": row.get::<_, i64>("quiet"),
+        "kind": "part_stalled", "run_id": run.0, "task_id": row.get::<_, Uuid>("task_id"),
+        "part": row.get::<_, &str>("id"), "agent": row.get::<_, Option<&str>>("agent"), "seq": seq,
+        "claim_at_us": row.get::<_, i64>("claim_us"), "since_us": row.get::<_, i64>("since"), "quiet_seconds": row.get::<_, i64>("quiet"),
     });
     let decision = Decision {
         content: Content::Data(&data),
@@ -177,7 +182,7 @@ async fn mark(
         return Ok(());
     }
     let data = json!({
-        "kind": "progress_stalled", "run_id": run.0, "task_id": row.get::<_, uuid::Uuid>("task_id"),
+        "kind": "progress_stalled", "run_id": run.0, "task_id": row.get::<_, Uuid>("task_id"),
         "since_us": since, "quiet_seconds": quiet, "stop_seconds": stop.as_secs(),
     });
     let decision = Decision {
@@ -189,30 +194,127 @@ async fn mark(
         why: Some("The run wrote no activity while its node kept the lease."),
         turn: None,
     };
-    decision_add(tx, goal, decision).await
+    decision_add(tx, goal, decision).await?;
+    event(tx, Kind::Run, run.0).await
 }
 
-/// The latest `progress_stalled` mark of a run of the goal that is still running, recorded after `after` (the goal
-/// session's last turn began then), so each mark wakes the session at most once.
-const UNTOLD: &str = "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, (d.data->>'stop_seconds')::bigint
-    FROM goals.decisions d JOIN goals.runs r ON r.run_id = (d.data->>'run_id')::uuid JOIN goals.tasks t USING (task_id)
-    WHERE d.goal_id = $1 AND d.origin = 'default' AND d.data->>'kind' = 'progress_stalled'
-      AND d.at > coalesce($2::timestamptz, '-infinity') AND r.state = 'running'
-    ORDER BY d.at DESC LIMIT 1";
+/// Run `r` of task `t` is still quiet on its `progress_stalled` mark `d`: it wrote nothing, kept its claim and had no
+/// to-do moved since the quiet time the mark names.
+macro_rules! stalled {
+    () => {
+        "d.goal_id = t.goal_id AND d.origin = 'default' AND r.state = 'running'
+            AND d.data @> jsonb_build_object('kind', 'progress_stalled', 'run_id', r.run_id)
+            AND (d.data->>'since_us')::bigint >= (extract(epoch FROM greatest(r.activity_at, r.state_at,
+                (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id))) * 1000000)::bigint"
+    };
+}
+pub(super) use stalled;
+
+/// What holds run `r` of task `t` while it is under way, null when nothing does.
+pub(super) const MID_STATE: &str = concat!(
+    "CASE
+    WHEN r.state = 'queued' AND r.limit_until > now() THEN 'account_limit'
+    WHEN r.state = 'running' AND EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
+        AND NOT goals.went_ahead(w.todo_id)) THEN 'awaiting_input'
+    WHEN EXISTS (SELECT FROM goals.decisions d WHERE ",
+    stalled!(),
+    ") THEN 'progress_stalled' END"
+);
+
+const STANDING: &str = concat!(
+    "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, (d.data->>'stop_seconds')::bigint, d.decision_id
+    FROM goals.tasks t JOIN goals.runs r USING (task_id) JOIN goals.decisions d ON ",
+    stalled!(),
+    " WHERE t.goal_id = $1 ORDER BY t.n, d.decision_id"
+);
 const LAST: &str = "SELECT seq, kind, data::text, at FROM goals.run_activity
     WHERE run_id = $1 AND kind <> 'usage' ORDER BY seq DESC LIMIT $2";
 
-/// Why the goal session is woken for a stalled run, with the run's last activity lines quoted as the run's data.
-pub(super) async fn wake(
+/// Each `part_stalled` mark whose part is still quiet: its run is running under the claim the mark was made in, and that
+/// claim has no newer row of the part. A row of another claim does not end the pause.
+const PARTS_STANDING: &str =
+    "SELECT r.run_id, t.n, (d.data->>'quiet_seconds')::bigint, d.decision_id, d.data->>'part',
+        a.seq, a.kind, a.data::text, a.at
+    FROM goals.tasks t JOIN goals.runs r USING (task_id)
+    JOIN goals.decisions d ON d.goal_id = t.goal_id AND d.origin = 'default'
+        AND d.data @> jsonb_build_object('kind', 'part_stalled', 'run_id', r.run_id)
+    JOIN goals.run_activity a ON a.run_id = r.run_id AND a.seq = (d.data->>'seq')::bigint
+    WHERE t.goal_id = $1 AND r.state = 'running'
+      AND (d.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
+      AND NOT EXISTS (SELECT FROM goals.run_activity n WHERE n.run_id = r.run_id AND n.seq > a.seq
+          AND n.kind IN ('subagent', 'retry') AND n.data->>'id' = d.data->>'part'
+          AND n.data->>'claim_at_us' = d.data->>'claim_at_us')
+    ORDER BY t.n, d.decision_id";
+
+/// A run of the goal, or one part of it, that is still quiet on the decision `mark`.
+pub(super) struct Stalled {
+    run: RunId,
+    n: i32,
+    quiet: i64,
+    what: What,
+    pub mark: i64,
+}
+
+enum What {
+    /// The whole run, which the core stops after `stop` quiet seconds.
+    Run { stop: i64 },
+    /// One part, with its last confirmed row.
+    Part {
+        id: String,
+        line: String,
+        at: SystemTime,
+    },
+}
+
+pub(super) async fn standing(
     tx: &Transaction<'_>,
     goal: GoalId,
-    after: Option<SystemTime>,
-) -> Result<Option<String>, StoreError> {
-    let Some(row) = tx.query_opt(UNTOLD, &[&goal.0, &after]).await? else {
-        return part_wake(tx, goal, after).await;
+) -> Result<Vec<Stalled>, StoreError> {
+    let mut stalls = query_map(tx, STANDING, &[&goal.0], |row| Stalled {
+        run: RunId(row.get(0)),
+        n: row.get(1),
+        quiet: row.get(2),
+        what: What::Run { stop: row.get(3) },
+        mark: row.get(4),
+    })
+    .await?;
+    let parts = query_map(tx, PARTS_STANDING, &[&goal.0], |row| Stalled {
+        run: RunId(row.get(0)),
+        n: row.get(1),
+        quiet: row.get(2),
+        what: What::Part {
+            id: row.get(4),
+            line: format!(
+                "#{} {} {}",
+                row.get::<_, i64>(5),
+                row.get::<_, &str>(6),
+                row.get::<_, &str>(7)
+            ),
+            at: row.get(8),
+        },
+        mark: row.get(3),
+    })
+    .await?;
+    stalls.extend(parts);
+    Ok(stalls)
+}
+
+/// What the goal session reads of a stall, with the last activity of the run or of its part quoted as the run's data.
+pub(super) async fn told(tx: &Transaction<'_>, stalled: &Stalled) -> Result<String, StoreError> {
+    let &Stalled { run, n, quiet, .. } = stalled;
+    let stop = match &stalled.what {
+        What::Run { stop } => *stop,
+        What::Part { id, line, at } => {
+            return Ok(format!(
+                "part {id} of run {} of task {n} wrote nothing of its own for {} minutes while the run went on. The \
+                 core does not stop the part or the run for it. If its last activity shows it stuck, send the run a \
+                 note with run_note or change the plan.\n\n{}",
+                run.0,
+                quiet / 60,
+                run_result::quote(run, *at, "last activity of the part", line)
+            ));
+        }
     };
-    let (run, n, quiet, stop): (RunId, i32, i64, i64) =
-        (RunId(row.get(0)), row.get(1), row.get(2), row.get(3));
     let lines = tx.query(LAST, &[&run.0, &LINES]).await?;
     let mut why = format!(
         "run {} of task {n} wrote no activity for {} minutes while its node kept its lease. The core stops it as \
@@ -224,7 +326,7 @@ pub(super) async fn wake(
     );
     let Some(latest) = lines.first().map(|l| l.get::<_, SystemTime>(3)) else {
         why.push_str(" It wrote no activity at all.");
-        return Ok(Some(why));
+        return Ok(why);
     };
     let text = lines
         .iter()
@@ -245,54 +347,5 @@ pub(super) async fn wake(
         .join("\n");
     why.push_str("\n\n");
     why.push_str(&run_result::quote(run, latest, "last activity", &text));
-    Ok(Some(why))
-}
-
-/// Every `part_stalled` mark recorded after `after` whose part is still quiet: its run is running under the claim the
-/// mark was made in, and that claim has no newer row of the part. A part's own progress clears its mark; a row of
-/// another claim does not.
-const PARTS_UNTOLD: &str = "SELECT r.run_id, t.n, d.data->>'part', (d.data->>'quiet_seconds')::bigint,
-        a.seq, a.kind, a.data::text, a.at
-    FROM goals.decisions d JOIN goals.runs r ON r.run_id = (d.data->>'run_id')::uuid JOIN goals.tasks t USING (task_id)
-    JOIN goals.run_activity a ON a.run_id = r.run_id AND a.seq = (d.data->>'seq')::bigint
-    WHERE d.goal_id = $1 AND d.origin = 'default' AND d.data->>'kind' = 'part_stalled'
-      AND d.at > coalesce($2::timestamptz, '-infinity') AND r.state = 'running'
-      AND (d.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
-      AND NOT EXISTS (SELECT FROM goals.run_activity n WHERE n.run_id = r.run_id AND n.seq > a.seq
-          AND n.kind IN ('subagent', 'retry') AND n.data->>'id' = d.data->>'part'
-          AND n.data->>'claim_at_us' = d.data->>'claim_at_us')
-    ORDER BY d.at, d.data->>'part'";
-
-/// Why the goal session is woken for parts that stopped making progress while their run goes on: one reason for each,
-/// with the part's last confirmed row quoted as the run's data.
-async fn part_wake(
-    tx: &Transaction<'_>,
-    goal: GoalId,
-    after: Option<SystemTime>,
-) -> Result<Option<String>, StoreError> {
-    let rows = tx.query(PARTS_UNTOLD, &[&goal.0, &after]).await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let reasons = rows
-        .iter()
-        .map(|row| {
-            let (run, n, part, quiet) = (
-                RunId(row.get(0)),
-                row.get::<_, i32>(1),
-                row.get::<_, &str>(2),
-                row.get::<_, i64>(3),
-            );
-            let line = format!("#{} {} {}", row.get::<_, i64>(4), row.get::<_, &str>(5), row.get::<_, &str>(6));
-            format!(
-                "part {part} of run {} of task {n} wrote nothing of its own for {} minutes while the run went on. The \
-                 core does not stop the part or the run for it. If its last activity shows it stuck, send the run a note \
-                 with run_note or change the plan.\n\n{}",
-                run.0,
-                quiet / 60,
-                run_result::quote(run, row.get(7), "last activity of the part", &line)
-            )
-        })
-        .collect::<Vec<_>>();
-    Ok(Some(reasons.join("\n\n")))
+    Ok(why)
 }

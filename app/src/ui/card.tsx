@@ -46,7 +46,9 @@ export interface CardQuote { readonly quoted: boolean; readonly toggle: () => vo
 
 export function ItemCard({ id, docked = false, selected = false, quote }: { id: string; docked?: boolean; selected?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const { model, store, now } = useApp(), actions = useActions(), openItem = useOpen();
+  const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen();
+  // The docked card is glass only on a phone, where the thread scrolls under it; on a wide window it is a flat panel.
+  const glass = docked && !wide;
   const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
   useEffect(() => {
     if (read && !listed) store.ensure([["item", id]]);
@@ -61,10 +63,10 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
   const busy = actions.cardBusy(id);
   const deadline = item.kind === "todo" && card.approval ? item.todo.approval?.data?.valid_until : undefined;
   const left = deadline === undefined ? null : typeof deadline === "number" ? Math.ceil(deadline - now) : 0;
-  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked glass"].filter(Boolean).join(" ");
+  const look = [card.folded && "is-folded", card.struck && "is-struck", card.mark.kind === "question" && "is-question", card.approval && "is-approval", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
-      {docked ? <Glass radius={20} /> : null}
+      {glass ? <Glass radius={20} /> : null}
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">

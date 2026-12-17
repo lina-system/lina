@@ -28,5 +28,12 @@ Before you start an issue, open a pull request, or merge one in this repository.
 5. Wait for all required checks on the head commit:
    `gh pr checks <pr> --required --watch`
 6. On any P0 or P1 review finding, fix it on the branch and push; the new head gets its own review.
-7. Merge only when required checks and `dev` CI are green:
-   `gh pr merge <pr> --merge` (into the merge queue, never `--admin`).
+7. If the pull request adds a store migration, run the
+   [migration number check](../store-migration/SKILL.md#before-the-last-push-and-before-enqueueing)
+   before the last push and again before enqueueing.
+8. Enqueue only when required checks and `dev` CI are green on the head, with the
+   [enqueue command](../../../docs/development/delivery.md#enqueue) (never `gh pr merge`, never
+   `--admin`), then confirm the pull request reads `MERGED`.
+
+Merge `dev` into the branch only in the cases of
+[Keeping a branch current](../../../docs/development/delivery.md#keeping-a-branch-current-trial).

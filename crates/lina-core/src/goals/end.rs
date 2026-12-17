@@ -1,6 +1,7 @@
 //! Goal completion (lina#1758): opens one turn in the keeper's app conversation when a goal ends
 //! so the keeper reports it in its own words without exposing the hidden goal conversation.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -142,13 +143,15 @@ async fn tell(
     Ok(Some(turn))
 }
 
-/// What the core proved apart from what the goal's agent accepted on its own judgement, as the finish keeps them (lina#109).
-const CHECKED: [(&str, &str); 2] = [
+/// What the core proved apart from what the goal's agent accepted on its own judgement and what a linked goal finished,
+/// as the finish keeps them (lina#109, lina#55).
+const CHECKED: [(&str, &str); 3] = [
     ("Proven by the core's check of the done-when:", "proven"),
     (
         "Accepted by the goal's agent, not proven by the core:",
         "not_proven",
     ),
+    ("Done by a linked goal:", "delegated"),
 ];
 
 async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<String, StoreError> {
@@ -178,12 +181,19 @@ async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<Str
             .flatten()
             .map(|task| {
                 let (title, when) = (task["title"].as_str(), task["done_when"].as_str());
-                format!(
+                let mut line = format!(
                     "{}. {} (done when: {})",
                     task["n"],
                     title.unwrap_or(""),
                     when.unwrap_or("")
-                )
+                );
+                if let Some(pr) = task["pull_request"].as_str() {
+                    let _ = write!(line, "; pull request submitted: {pr}");
+                }
+                if let Some(goal) = task["goal"].as_str() {
+                    let _ = write!(line, "; goal {goal}");
+                }
+                line
             })
             .collect();
         section_bullets(&mut lines, heading, &tasks);

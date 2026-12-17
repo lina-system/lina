@@ -1,5 +1,5 @@
 import type { GoalItem, Item, TaskItem, TodoItem } from "../api/client";
-import { RUN_STATE_WORD, SECRET_WRITE, SEP, STATE_WORD, W } from "../words";
+import { runWord, SECRET_WRITE, SEP, STATE_WORD, W } from "../words";
 import { answerLabel, goalAsk, heldQuestion, todoTitle } from "./todos";
 
 export interface StoryLine {
@@ -49,7 +49,7 @@ export function story(item: Item, items: readonly Item[]): Story {
 
   const history: StoryLine[] = [];
   for (const run of item.kind === "task" ? item.task.runs : []) {
-    history.push({ at: run.at, kind: "run", text: line(RUN_STATE_WORD[run.state], run.line) });
+    history.push({ at: run.at, kind: "run", text: line(runWord(run), run.line) });
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
     if (heldQuestion(todo)) continue;

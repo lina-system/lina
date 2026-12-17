@@ -117,13 +117,24 @@
 /* A row held in the lower half would sit under the sheet, so the sheet goes to the top. */
 .stack .goal-solo[data-preview][data-top] { inset: max(10px, var(--safe-top)) 10px auto; }
 
-.thread-head { min-width: 0; flex: 1; gap: 10px; }
-.thread-head > div { flex: 1; min-width: 0; }
-.thread-head small { display: block; font-size: var(--text-small); color: var(--label-2); }
-.thread-head a { flex: none; gap: 6px; font-size: var(--text-small); color: var(--accent); min-height: var(--touch-min); }
-.thread-context { max-width: var(--chat-col); margin: 0 auto 16px; display: grid; gap: 8px; color: var(--label-2); font-size: 14px; overflow-wrap: anywhere; }
+/* A goal thread's header: the title, which a press renames, with the goal's state beside it; then the way to its progress
+   and results and the way to its agent's ordinary chat, the agent's face and name. */
+.thread-head { min-width: 0; flex: 1; gap: 8px; }
+.thread-title { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.thread-title > h1 { flex: 0 1 auto; }
+.thread-title .detail-title-edit { max-width: 100%; cursor: pointer; }
+@media (hover: hover) { .thread-title .detail-title-edit:hover { text-decoration: underline; text-decoration-color: var(--label-2); text-underline-offset: 4px; } }
+.thread-head small { flex: none; font-size: var(--text-small); color: var(--label-2); }
+.thread-head a { flex: none; justify-content: center; }
+.thread-head .tool { width: 36px; height: 36px; color: var(--label); }
+.thread-keeper { gap: 8px; min-height: 36px; padding: 4px 10px 4px 6px; border-radius: var(--r-ctl); color: var(--label); font-size: 14px; font-weight: 550; }
+.thread-keeper .mark { width: 23px; height: 23px; }
+@media (hover: hover) { .thread-keeper:hover { background: var(--hover); } }
+@media (max-width: 1120px) { .split .thread-keeper { padding-inline: 6px; } .split .thread-label { display: none; } }
+/* What the goal is doing, what waits on the owner and its reports, after the latest answer. */
+.thread-context { max-width: var(--chat-col); margin: 16px auto 0; display: grid; gap: 8px; color: var(--label-2); font-size: 14px; overflow-wrap: anywhere; }
+.thread-context:empty { display: none; }
 .thread-context p { margin: 0; }
-.thread-detail { font-weight: 600; }
 
 /* The phone reaches the goal list by an icon in a pushed screen's header and by a pill in the root menu. */
 .stack .goal-menu { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); }
@@ -156,8 +167,15 @@
 .stack .goal-row { margin-block: 2px; border-radius: var(--r-ctl); }
 .stack .goal-row a { gap: 6px; min-height: 48px; padding: 6px 2px 6px 9px; font-size: 14px; letter-spacing: inherit; }
 .stack .goal-row > button { width: var(--touch-min); margin: 0; }
-.stack .thread-head { margin-inline: 6px; }
-.stack .thread-head a { min-width: var(--touch-min); justify-content: center; }
-.stack .thread-head a .thread-label { display: none; }
-.stack .thread-head a .mark { width: 32px; height: 32px; font-size: 15px; }
+/* On a phone the state stands under the title, and the title's touch area reaches down over it. */
+.stack .thread-head { gap: 0; margin-inline: 6px; }
+.stack .thread-title { flex-direction: column; align-items: flex-start; gap: 0; }
+.stack .thread-title > h1 { max-width: 100%; }
+.stack .thread-title .detail-title-edit { position: relative; }
+.stack .thread-title .detail-title-edit::after { content: ""; position: absolute; inset: -4px 0 -18px; }
+.stack .thread-head a { min-width: var(--touch-min); min-height: var(--touch-min); }
+.stack .thread-head .tool { color: var(--accent); }
+.stack .thread-keeper { padding: 0 8px; }
+.stack .thread-label { display: none; }
+.stack .thread-keeper .mark { width: 28px; height: 28px; font-size: 13px; }
 .stack .thread-context a { display: flex; align-items: center; min-height: var(--touch-min); }

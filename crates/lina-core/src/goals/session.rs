@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::goals::drive::LIMITS;
 use crate::goals::run_result::{self, RunResult};
+use crate::goals::stall::{self, Stalled};
 use crate::goals::{self, GoalId, RunId, TaskId, fit};
 use crate::memory::briefing;
 use crate::playbook::Pair;
@@ -268,13 +269,14 @@ pub(crate) fn render_prompt(
     )
 }
 
-/// Re-renders stored system prompt only when fixed rules changed; card-only changes render nothing.
+/// Re-renders stored system prompt when fixed rules changed or any briefing line/compiled text is no longer fresh.
 pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let row = tx.query_one(STORED, &[&turn.conversation]).await?;
     let stored: String = row.get(0);
     let stored_rules: Value = row.get(1);
     let rules = briefing::rules(tx, &turn.agent).await?;
-    if !briefing::holds_rules(&stored, &rules) {
+    if !briefing::holds_rules(&stored, &rules) || !briefing::fresh(tx, &turn.agent, &stored).await?
+    {
         if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
             let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
             let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
@@ -288,6 +290,25 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Rechecks `stored` against live memory policy right before dispatch; on stale briefing, re-renders and
+/// stores the new system prompt in the same transaction.
+pub(crate) async fn refresh_prompt_if_stale(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    stored: &str,
+) -> Result<Option<(String, Vec<briefing::RuleReceipt>)>, StoreError> {
+    let rules = briefing::rules(tx, &turn.agent).await?;
+    if briefing::holds_rules(stored, &rules) && briefing::fresh(tx, &turn.agent, stored).await? {
+        return Ok(None);
+    }
+    let agent_row = talk::required_agent(tx, &turn.agent).await?;
+    let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
+    let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
+    tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
+        .await?;
+    Ok(Some((sys, receipts)))
 }
 
 pub(crate) async fn final_record(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
@@ -462,6 +483,21 @@ async fn digest(
     ))
 }
 
+/// The stalled runs no turn of the goal's session quoted yet. The turn that quotes one names its mark in its message, so
+/// neither the time of the mark nor what else woke the session can lose or repeat it.
+pub(super) async fn untold_stalls(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+) -> Result<Vec<Stalled>, StoreError> {
+    let mut stalls = stall::standing(tx, goal.id).await?;
+    if !stalls.is_empty() {
+        let marks: Vec<i64> = stalls.iter().map(|s| s.mark).collect();
+        let quoted = talk::stalls_quoted(tx, goal.conversation, &marks).await?;
+        stalls.retain(|s| !quoted.contains(&s.mark));
+    }
+    Ok(stalls)
+}
+
 async fn wake_turn(
     tx: &Transaction<'_>,
     goal: &Goal,
@@ -477,6 +513,13 @@ async fn wake_turn(
     let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
     let system: String = tx.query_one(STORED, &[&goal.conversation]).await?.get(0);
     let timezone: &str = row.get("timezone");
+    // Every turn quotes the stalls, whatever it was opened for: none would be told after it otherwise.
+    let (mut marks, mut why) = (Vec::new(), why.to_owned());
+    for stalled in untold_stalls(tx, goal).await? {
+        marks.push(stalled.mark);
+        why.push_str("\n\n");
+        why.push_str(&stall::told(tx, &stalled).await?);
+    }
     let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
     let budget =
         window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
@@ -495,7 +538,7 @@ async fn wake_turn(
         uid,
         timezone,
         Said::Relayed(Opener::Goal, &body, &carried.images),
-        Some(json!({"note": {}, "digest": sizes})),
+        Some(json!({"note": {}, "digest": sizes, "stalls": marks})),
     )
     .await?;
     talk::insert_carried(tx, &turn, &carried).await?;
@@ -662,7 +705,11 @@ async fn changed(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Va
         } else {
             todos.iter().map(|(_, l)| format!("- {l}")).collect()
         };
-        section(&mut words, "Your open to-dos:", open);
+        section(
+            &mut words,
+            "Your open to-dos (when you number them for the person, start each line with the title as it is here):",
+            open,
+        );
     }
     section_bullets(&mut words, "The person answered:", &texts(&answered));
     Ok(Some((

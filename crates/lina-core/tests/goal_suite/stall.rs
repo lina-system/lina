@@ -630,6 +630,167 @@ async fn only_a_declared_bash_start_of_the_current_claim_holds_the_clock() {
     }
 }
 
+/// Two runs that stall in one sweep are both quoted, each once, also when the turn that follows was owed to an answer.
+#[tokio::test]
+async fn runs_that_stall_together_are_each_quoted_once_whatever_wakes_the_session() {
+    for (name, answered) in [("stall_pair", false), ("stall_pair_answer", true)] {
+        let (db, s) = store(name).await;
+        let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+        let specs = [new_task("Fix A", other()), new_task("Fix B", other())];
+        let (goal, conv, tasks) = open_goal(&s, "alpha", "Fix the build", "Fix it.", &specs).await;
+        let todo = open_todo(&s, "alpha", new_todo(Some(goal), "Which branch?")).await;
+        let m = keyed(
+            (0..20)
+                .map(|_| ("goal", text("I keep watching the runs.")))
+                .collect(),
+        );
+        let _core = driver(&db, &m);
+        for task in &tasks {
+            wait_runs(&s, *task, 1).await;
+        }
+        let mut runs = Vec::new();
+        for _ in &tasks {
+            let claimed = shared(&s, async |tx| {
+                claim_started(tx, machine, &["claude".into()], LEASE).await
+            })
+            .await
+            .expect("the driver's run is claimed");
+            let mut rows: Vec<Value> = (1..=6)
+                .map(|n| {
+                    json!({"seq": n, "kind": "command", "data": {"command": format!("step-{n}-{}", claimed.run.0),
+                        "exit_code": 0, "tail": []}})
+                })
+                .collect();
+            rows.push(
+                json!({"seq": 7, "kind": "usage", "data": {"model": "usage-model", "tokens": 5}}),
+            );
+            let sql = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
+                SELECT $1, seq, kind, data, now() FROM jsonb_to_recordset($2) AS r(seq bigint, kind text, data jsonb)";
+            exec(&s, sql, &[&claimed.run.0, &Value::from(rows)]).await;
+            runs.push(claimed.run.0);
+        }
+        let at: SystemTime = q1(&s, "SELECT now()", &[]).await;
+        exec(
+            &s,
+            "UPDATE goals.runs SET activity_at = $1 WHERE run_id = ANY($2)",
+            &[&at, &runs],
+        )
+        .await;
+        wait_settled(&s, conv).await;
+        let before = asked(&m, "goal").len();
+
+        shared(&s, async |tx| {
+            goals::runs_stall(tx, at + MIN * 21, STALL).await?;
+            if answered {
+                assert!(goals::todo_close(tx, todo, Some("main"), EndedBy::Person, None).await?);
+            }
+            Ok(())
+        })
+        .await;
+        let quoted = |words: &str| {
+            asked(&m, "goal")[before..]
+                .iter()
+                .filter(|r| opened_with(r).contains(words))
+                .count()
+        };
+        until("both stalled runs were not quoted", async || {
+            runs.iter().all(|run| quoted(&format!("step-6-{run}")) > 0)
+        })
+        .await;
+        wait_settled(&s, conv).await;
+        for run in &runs {
+            for n in 2..=6 {
+                assert_eq!(quoted(&format!("step-{n}-{run}")), 1, "{name} line {n}");
+            }
+            assert_eq!(
+                quoted(&format!("step-1-{run}")),
+                0,
+                "only the last five lines"
+            );
+        }
+        assert_eq!(quoted("usage-model"), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_run_names_what_holds_it_while_it_is_under_way() {
+    let mut q = Quiet::new("stall_mid_state").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let task = q.task.0;
+    let mid = async || item(&core, task).await["task"]["runs"][0]["mid_state"].clone();
+    assert_eq!(mid().await, Value::Null);
+    q.sweep(21).await;
+    assert_eq!(mid().await, "progress_stalled");
+    q.wrote().await;
+    assert_eq!(mid().await, Value::Null, "new activity ends the stall");
+    let card = NewTodo {
+        task: Some(q.task),
+        ..new_todo(Some(q.goal), "Send the vendor the order?")
+    };
+    open_todo(&q.s, "alpha", card).await;
+    assert_eq!(mid().await, "awaiting_input");
+    let until = SystemTime::now() + MIN * 60;
+    assert!(
+        shared(&q.s, async |tx| {
+            goals::run_waits(tx, q.run, q.claim, until, Wait::Limit).await
+        })
+        .await
+    );
+    assert_eq!(mid().await, "account_limit");
+}
+
+#[tokio::test]
+async fn the_run_line_says_stalled_only_while_the_core_marks_the_run() {
+    let mut q = Quiet::new("stall_line").await;
+    let (s, task, run) = (q.s.clone(), q.task.0, q.run.0);
+    let line = async || {
+        let read = shared(&s, async |tx| goals::item(tx, task, Duration::ZERO).await).await;
+        serde_json::to_value(read).unwrap()["task"]["runs"][0]["line"].take()
+    };
+    let quiet_for = async |minutes: i32| -> SystemTime {
+        let sql = "UPDATE goals.runs SET activity_at = now() - make_interval(mins => $2)
+            WHERE run_id = $1 RETURNING activity_at";
+        q1(&s, sql, &[&run, &minutes]).await
+    };
+    let claimed = "UPDATE goals.runs SET state_at = now() - interval '1 hour' WHERE run_id = $1";
+    exec(&s, claimed, &[&run]).await;
+
+    q.at = quiet_for(21).await;
+    assert_eq!(line().await, "Working, last activity 21 minutes ago.");
+    let before = s.last_event().await.unwrap();
+    q.sweep(21).await;
+    q.sweep(22).await;
+    let told = s.events_after(before).await.unwrap();
+    let told = told
+        .iter()
+        .filter(|e| e.kind == "run" && e.id == run.to_string());
+    assert_eq!(
+        told.count(),
+        1,
+        "one run event tells an open task of its stall"
+    );
+    assert_eq!(line().await, "Stalled, last activity 21 minutes ago.");
+    q.wrote().await;
+    assert_eq!(line().await, "Working.");
+
+    let declared = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
+        SELECT run_id, 1, 'step', jsonb_build_object('id', 'build', 'name', 'bash', 'phase', 'start',
+            'intent', NULL, 'failed', NULL,
+            'command_until', floor(extract(epoch FROM now() + interval '10 minutes'))::bigint,
+            'claim_at_us', (extract(epoch FROM state_at) * 1000000)::bigint), now() - interval '30 minutes'
+        FROM goals.runs WHERE run_id = $1";
+    exec(&s, declared, &[&run]).await;
+    for minutes in [6, 21] {
+        q.at = quiet_for(minutes).await;
+        q.sweep(minutes.unsigned_abs()).await;
+        assert_eq!(
+            line().await,
+            format!("Waiting for a long command to finish, last activity {minutes} minutes ago.")
+        );
+    }
+}
+
 /// A `subagent` row of part `id` as the node sends it: a `start` is also each step of the part's own progress.
 fn part(seq: i64, id: &str, state: &str, at: i64, tokens: u64, until: Option<i64>) -> Value {
     let mut row = json!({"seq": seq, "at": at, "kind": "subagent",
@@ -808,13 +969,35 @@ async fn queued_waiting_budgeted_and_ended_parts_are_not_paused_and_silence_stop
     .await;
     assert!(closed);
 
+    // The answer starts the parts' clocks again, as it does the run's, and a to-do that moves during a pause starts none.
+    let moved = "UPDATE goals.todos SET state_at = to_timestamp($2::float8) WHERE todo_id = $1";
+    exec(&q.s, moved, &[&todo.0, &((t + 20000) as f64)]).await;
+    q.goes_on(t + 20100).await;
+    q.sweep_at(at_unix(t + 20100)).await;
+    assert_eq!(q.paused().await.len(), 2, "the wait was no silence");
+    q.goes_on(t + 21300).await;
+    q.sweep_at(at_unix(t + 21300)).await;
+    assert_eq!(
+        q.paused().await[2..],
+        [since("A", t + 20000), since("D", t + 20000)]
+    );
+    exec(&q.s, moved, &[&todo.0, &((t + 22000) as f64)]).await;
+    q.goes_on(t + 23300).await;
+    q.sweep_at(at_unix(t + 23300)).await;
+    assert_eq!(q.paused().await.len(), 4, "still the same pause");
+
     // The whole run goes quiet: the run-level rule wakes and stops it as before, and no part adds a report.
-    q.at = at_unix(t + 20000);
-    q.goes_on(t + 20000).await;
+    let post = json!([
+        part(7, "A", "start", t + 23400, 3, None),
+        part(8, "D", "start", t + 23400, 3, None)
+    ]);
+    assert_eq!(q.post(&core, post).await, StatusCode::NO_CONTENT);
+    q.at = at_unix(t + 23400);
+    q.goes_on(t + 23400).await;
     q.sweep(21).await;
     assert_eq!(
         (q.marks().await, q.paused().await.len()),
-        (1, 2),
+        (1, 4),
         "one notice for a quiet run"
     );
     q.sweep(41).await;
@@ -834,12 +1017,13 @@ async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activi
         &[new_task("Compare", other())],
     )
     .await;
+    let todo = open_todo(&s, "alpha", new_todo(Some(goal), "Which format?")).await;
     let m = keyed(
         (0..20)
             .map(|_| ("goal", text("I keep watching the run.")))
             .collect(),
     );
-    let _core = driver(&db, &m);
+    let core = driver(&db, &m);
     wait_runs(&s, tasks[0], 1).await;
     let claimed = shared(&s, async |tx| {
         claim_started(tx, machine, &["claude".into()], LEASE).await
@@ -892,10 +1076,21 @@ async fn a_quiet_part_wakes_the_goal_session_once_with_its_last_confirmed_activi
     );
     assert!(!reason.contains("part A"), "{reason}");
     wait_settled(&s, conv).await;
+    drop(core);
+    let before = asked(&m, "goal").len();
+    let _core = driver(&db, &m);
     shared(&s, async |tx| {
-        goals::runs_stall(tx, at_unix(t + 120), STALL).await
+        goals::runs_stall(tx, at_unix(t + 120), STALL).await?;
+        assert!(goals::todo_close(tx, todo, Some("table"), EndedBy::Person, None).await?);
+        Ok(())
     })
     .await;
+    until("the answer did not wake the session", async || {
+        asked(&m, "goal").len() > before
+    })
+    .await;
+    wait_settled(&s, conv).await;
+    assert_eq!(woken().len(), 1, "no later turn quotes the same pause");
     let marks: (i64, i64) = (
         q1(&s, "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND data->>'kind' = 'part_stalled'", &[&goal.0]).await,
         q1(&s, "SELECT count(*) FROM goals.decisions WHERE goal_id = $1 AND data->>'kind' = 'progress_stalled'", &[&goal.0]).await,

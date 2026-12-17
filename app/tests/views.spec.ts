@@ -2,18 +2,17 @@
 // Chromium and WebKit, used by keyboard on the Mac and by touch on the phone. Captures go to captures/view-*.png.
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { gotoSynthetic, settledAnimations } from "./helpers";
+import { gotoSynthetic, phoneViewport, settledAnimations } from "./helpers";
 
 const QUEUE = "#/views/view_7c2e91a04b6d", COMPARE = "#/views/view_3f9a1c20b7de";
-const phone = (info: TestInfo) => info.project.name.startsWith("phone");
-const tag = (info: TestInfo, dark = false) => `${phone(info) ? "390" : "1280"}${dark || info.project.name.includes("dark") ? "-dark" : ""}${info.project.name.includes("webkit") ? "-webkit" : ""}`;
+const tag = (page: Page, info: TestInfo, dark = false) => `${phoneViewport(page) ? "390" : "1280"}${dark || info.project.name.includes("dark") ? "-dark" : ""}${info.project.name.includes("webkit") ? "-webkit" : ""}`;
 const part = (page: Page, id: string) => page.locator(`[data-part="${id}"]`);
 const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
 
 async function shot(page: Page, name: string, info: TestInfo, dark = false) {
   await settledAnimations(page);
   expect(await fits(page)).toBe(true);
-  await page.screenshot({ path: `captures/view-${name}-${tag(info, dark)}.png`, fullPage: true, animations: "disabled" });
+  await page.screenshot({ path: `captures/view-${name}-${tag(page, info, dark)}.png`, fullPage: true, animations: "disabled" });
 }
 
 test.beforeAll(() => { mkdirSync("captures", { recursive: true }); });
@@ -42,7 +41,7 @@ test("the Desk lists views by name, and both views draw from the shared examples
 });
 
 test("by keyboard: add to the queue with Enter, move the pick with Enter, and write a memo", async ({ page }, info) => {
-  test.skip(phone(info), "the phone is used by touch");
+  test.skip(phoneViewport(page), "the phone is used by touch");
   await gotoSynthetic(page, QUEUE);
   const what = part(page, "new_item").getByLabel("What to review");
   await what.focus();
@@ -66,7 +65,7 @@ test("by keyboard: add to the queue with Enter, move the pick with Enter, and wr
 });
 
 test("by touch on the phone: every control is a full touch target, and a tap moves the pick", async ({ page }, info) => {
-  test.skip(!phone(info), "touch targets are a phone rule");
+  test.skip(!phoneViewport(page), "touch targets are a phone rule");
   await gotoSynthetic(page, COMPARE);
   const chips = part(page, "pick").getByRole("button");
   await expect(chips).toHaveCount(3);

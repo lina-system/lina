@@ -427,6 +427,18 @@ async fn one_line_goal_runs_on_the_real_engine_and_ends_as_a_merged_pull_request
         .unwrap();
     assert_eq!(&served[..], PROOF.as_bytes());
 
+    let rows = live.get(&format!("/runs/{}/activity", run.run)).await;
+    let end = rows.as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&end["kind"], &end["data"]["files"]),
+        (&json!("end"), &json!(["proof.txt"]))
+    );
+    assert_eq!(
+        end["data"]["numbers"],
+        json!([]),
+        "a proof's place in the list is no number"
+    );
+
     let link = run.pull_request.clone().unwrap();
     let pull = live.get(&link).await;
     let branch = pull["branch"].as_str().unwrap().to_owned();

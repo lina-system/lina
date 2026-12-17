@@ -90,7 +90,10 @@ const PREPARE: &str = "UPDATE goals.todos
     SET prepared = jsonb_build_object('line', $3::text, 'file', $4::jsonb, 'needs', $5::text, 'by', $2::text,
                                       'at', floor(extract(epoch FROM now()))::bigint)
     WHERE todo_id = $1 AND assigned_agent = $2 AND state = 'open'";
-const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
+// A person's answer can start waiting for the events lock before the turn that misses it
+// gets its timestamp. Stamp the answer under the lock so the driver sees it as newer.
+const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5,
+        state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at";
@@ -809,6 +812,79 @@ pub async fn went_ahead(
         turn: None,
     };
     decision_add(tx, goal, decision).await
+}
+
+/// An open to-do the person sees, and whether the asking agent keeps it.
+pub(crate) struct OpenTitle {
+    pub todo: TodoId,
+    pub what: String,
+    pub own: bool,
+}
+
+pub(crate) async fn todos_titled(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<OpenTitle>, StoreError> {
+    let sql = "SELECT todo_id, what, keeper = $1 FROM goals.todos
+        WHERE state = 'open' AND shown_at IS NOT NULL AND approval IS NULL";
+    query_map(tx, sql, &[&agent.as_str()], |row| OpenTitle {
+        todo: TodoId(row.get(0)),
+        what: row.get(1),
+        own: row.get(2),
+    })
+    .await
+}
+
+/// The person ends an open to-do they may check off, with `words` as its answer. A question or a card is not one, nor is
+/// a question that went ahead, which [`todo_answer`] would open again to correct.
+pub(crate) async fn todo_check_off(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    words: &str,
+) -> Result<Answered, StoreError> {
+    lock(tx).await?;
+    let state = query_opt_col::<String>(tx, ROW, &[&todo.0]).await?;
+    if state.as_deref() != Some("open") {
+        return Ok(Answered::NotOpen);
+    }
+    if !super::read::todo_endable(tx, todo).await? {
+        return Ok(Answered::NotEndable);
+    }
+    todo_answer(tx, todo, Answer::Text(words)).await
+}
+
+/// The day after today where the person is.
+pub(crate) async fn tomorrow(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+) -> Result<NaiveDate, StoreError> {
+    let zone = super::drive::zone_in_tx(tx, keeper).await?;
+    let today = outgoing::now_utc().with_timezone(&outgoing::dispatch::parse_zone(&zone));
+    Ok(today.date_naive() + chrono::Days::new(1))
+}
+
+/// Moves an open to-do's due day, and its notification with it.
+pub(crate) async fn todo_defer(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    due: NaiveDate,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let sql = "SELECT what, why, recommend, material, options FROM goals.todos
+        WHERE todo_id = $1 AND state = 'open' AND approval IS NULL";
+    let Some(row) = tx.query_opt(sql, &[&todo.0]).await? else {
+        return Ok(false);
+    };
+    exec(tx, DUE, &[&todo.0, &Some(due.to_string())]).await?;
+    let options: Vec<String> = row.get(4);
+    let same = Revision {
+        what: row.get(0),
+        why: row.get(1),
+        recommend: row.get(2),
+        material: row.get(3),
+        options: &options,
+    };
+    todo_revise(tx, todo, same).await
 }
 
 fn due_end_of_day(due: Option<NaiveDate>, zone: &str) -> Option<DateTime<Utc>> {

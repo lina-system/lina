@@ -207,10 +207,23 @@ const dash = /[\u2013\u2014]/
 const capture = /\.(?:png|jpe?g|pdf)$/
 const blocked =
   /\/(?:Users|home)\/|[A-Z]:\\Users\\|Mac[B]ook|[a-z0-9-]+\.(?:local|lan|internal|ts\.net)\b|(?:clau[d]e|gp[t]-|gemi[n]i|son[n]et|op[u]s|gro[k]-)|[\w.]+@[\w.]+\.[a-z]+|010[- ]?\d{4}[- ]?\d{4}|\d{4}-\d{2}-\d{2}_[\w-]{16,}|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/i
+// A PNG's pixel data is compressed bytes too, and reads as a short pattern such as an address by chance. A PNG is read
+// without its IDAT chunks: its name and its other chunks, where a tool writes text, are still read.
+function readable(path) {
+  const bytes = readFileSync(path)
+  if (!path.endsWith('.png')) return bytes.toString('utf8')
+  const kept = []
+  for (let at = 8; at + 12 <= bytes.length; ) {
+    const end = at + 12 + bytes.readUInt32BE(at)
+    if (bytes.toString('latin1', at + 4, at + 8) !== 'IDAT') kept.push(bytes.subarray(at, end))
+    at = end
+  }
+  return Buffer.concat(kept).toString('utf8')
+}
 for (const file of readdirSync(new URL('.', import.meta.url), { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue
   const path = file.parentPath + '/' + file.name
-  const text = readFileSync(path, 'utf8')
+  const text = readable(path)
   const dashed = dash.test(file.name) || (!capture.test(file.name) && dash.test(text))
   assert(!blocked.test(file.name) && !blocked.test(text) && !dashed, 'Private or prohibited text in ' + file.name)
 }

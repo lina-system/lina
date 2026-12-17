@@ -1,5 +1,6 @@
 //! A done goal's item carries its finish as data (lina#109): what the core proved apart from what the goal's agent
-//! accepted, the expected line beside the result, and the decisions the agent made rather than the person.
+//! accepted, the expected line beside the result, and the decisions the agent made rather than the person. A task a
+//! linked goal finished is listed apart, and a run's pull request is the one it submitted (lina#55).
 
 use std::time::Duration;
 
@@ -75,7 +76,15 @@ async fn finish(s: &Store, goal: GoalId) -> Value {
 }
 
 fn task(id: TaskId, n: i32, title: &str) -> Value {
-    json!({"task": id.0, "n": n, "title": title, "done_when": format!("{title} is done")})
+    json!({"task": id.0, "n": n, "title": title, "done_when": format!("{title} is done"), "pull_request": null})
+}
+
+/// The goal `agent` opens for `parent`, linked as the plan tool links a handed task, and ended done.
+async fn done_by_linked_goal(s: &Store, agent: &str, parent: TaskId) -> GoalId {
+    let sub = open_goal(s, agent, "Book the van", None).await;
+    sh! { s, |tx| { tx.execute("UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1", &[&sub.0, &parent.0]).await?; Ok(()) } };
+    ok! { sh! { s, |tx| goals::goal_done(tx, sub, Some("The van is booked"), &[], &[]).await } };
+    sub
 }
 
 #[tokio::test]
@@ -150,6 +159,7 @@ async fn a_done_goal_s_finish_separates_what_the_core_proved_from_what_its_agent
         json!({
             "proven": [task(quotes, 1, "collect quotes")],
             "not_proven": [task(note, 2, "draft the note")],
+            "delegated": [],
             "expected": EXPECTED,
             "result": RESULT,
             "decisions": [
@@ -174,15 +184,16 @@ async fn a_goal_the_person_ends_has_no_result_and_a_goal_with_no_expected_line_s
 
     eq! {
         finish(&s, goal).await,
-        json!({"proven": [], "not_proven": [], "expected": null, "result": null, "decisions": []}),
+        json!({"proven": [], "not_proven": [], "delegated": [], "expected": null, "result": null, "decisions": []}),
         "the line the agent kept while working is not a finish line"
     };
 }
 
 #[tokio::test]
-async fn a_task_its_sub_goal_ended_is_in_neither_list() {
+async fn a_proven_an_accepted_and_a_delegated_task_each_appear_once() {
     let db = db_init("goal_finish_handed", &["alpha", "beta"]);
     let s = store(&db, 2).await;
+    let m = machine(&s).await;
     let goal = open_goal(&s, "alpha", "Chairs for the hall", None).await;
     let handed = NewTask {
         kind: TaskKind::Other {
@@ -190,14 +201,110 @@ async fn a_task_its_sub_goal_ended_is_in_neither_list() {
         },
         ..new_task("book the van", &[])
     };
-    let parent = plan(&s, goal, &[handed]).await[0];
-    let sub = open_goal(&s, "beta", "Book the van", None).await;
-    // What the plan tool does when it hands a task to another agent's goal.
-    sh! { &s, |tx| { tx.execute("UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1", &[&sub.0, &parent.0]).await?; Ok(()) } };
-    ok! { sh! { &s, |tx| goals::goal_done(tx, sub, Some("The van is booked"), &[], &[]).await } };
+    let ts = plan(
+        &s,
+        goal,
+        &[
+            new_task("collect quotes", &[]),
+            new_task("draft the note", &[]),
+            handed,
+        ],
+    )
+    .await;
+    let (quotes, note, van) = (ts[0], ts[1], ts[2]);
+    let run = ended(&s, m, quotes, "collect three quotes").await;
+    check(&s, run, Check::Proven).await;
+    let run = ended(&s, m, note, "draft the note").await;
+    accept(&s, run).await;
+    let sub = done_by_linked_goal(&s, "beta", van).await;
 
     ok! { sh! { &s, |tx| goals::goal_done(tx, goal, Some(RESULT), &[], &[]).await } };
 
     let f = finish(&s, goal).await;
-    eq! { (&f["proven"], &f["not_proven"]), (&json!([]), &json!([])), "no run of the goal finished it" };
+    eq! { f["proven"], json!([task(quotes, 1, "collect quotes")]) };
+    eq! { f["not_proven"], json!([task(note, 2, "draft the note")]), "the linked goal adds nothing here" };
+    eq! {
+        f["delegated"],
+        json!([{"task": van.0, "n": 3, "title": "book the van", "done_when": "book the van is done", "goal": sub.0}])
+    };
+}
+
+/// Runs `task` to its end on `m`, keeping `bytes` as its file `name` while the run holds its claim, and proves it.
+async fn proven_with_file(
+    s: &Store,
+    m: MachineId,
+    task: TaskId,
+    name: &str,
+    bytes: &[u8],
+) -> RunId {
+    let run = queue_with_brief(s, task, None, name)
+        .await
+        .expect("a planned task takes a run");
+    let claimed = sh! { s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], LEASE).await }
+        .expect("a queued run");
+    let sha = lina_core::artifacts::sha256(bytes);
+    let size = i64::try_from(bytes.len()).unwrap();
+    ok! { sh! { s, |tx| goals::artifact_add(tx, run, Some(claimed.claim), name, &sha, size, false).await } };
+    ok! { sh! { s, |tx| goals::run_end(tx, run, claimed.claim, END).await } };
+    check(s, run, Check::Proven).await;
+    run
+}
+
+#[tokio::test]
+async fn a_file_replaced_at_the_same_path_leaves_the_checked_bytes_of_the_first_run() {
+    let db = db_init("goal_finish_replaced_file", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = machine(&s).await;
+    let goal = open_goal(&s, "alpha", "Find vendors", None).await;
+    let ts = plan(
+        &s,
+        goal,
+        &[
+            new_task("list vendors", &[]),
+            new_task("list vendors again", &[]),
+        ],
+    )
+    .await;
+    let first = proven_with_file(&s, m, ts[0], "vendors.md", b"Five vendors.").await;
+    proven_with_file(&s, m, ts[1], "vendors.md", b"Six vendors.").await;
+
+    let kept = sh! { &s, |tx| goals::artifact(tx, first, "vendors.md").await }
+        .expect("the first run's file");
+    eq! { kept.sha256, lina_core::artifacts::sha256(b"Five vendors.").to_vec() };
+    let late = lina_core::artifacts::sha256(b"Seven vendors.");
+    ok! { !sh! { &s, |tx| goals::artifact_add(tx, first, None, "vendors.md", &late, 14, false).await }, "a checked run takes no file" };
+    let kept = sh! { &s, |tx| goals::artifact(tx, first, "vendors.md").await }
+        .expect("the first run's file");
+    eq! { kept.sha256, lina_core::artifacts::sha256(b"Five vendors.").to_vec() };
+}
+
+#[tokio::test]
+async fn the_finish_names_the_submitted_pull_request_and_a_later_merge_leaves_it_as_it_was() {
+    let db = db_init("goal_finish_pull_request", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = machine(&s).await;
+    let goal = open_goal(&s, "alpha", "Fix the login", None).await;
+    let fix = plan(&s, goal, &[new_task("fix the login", &[])]).await[0];
+    let run = ended(&s, m, fix, "fix the login").await;
+    let pr = uuid::Uuid::new_v4();
+    let link = format!("/forge/pulls/{pr}");
+    // What `goals::pull_request_record` keeps when the run opens its pull request.
+    sh! { &s, |tx| {
+        tx.execute("INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head) VALUES ($1, $2, 'app', 'fix/login', 'dev', 'a1')", &[&pr, &fix.0]).await?;
+        tx.execute("UPDATE goals.runs SET pull_request = $2 WHERE run_id = $1", &[&run.0, &link]).await?;
+        Ok(())
+    } };
+    check(&s, run, Check::Proven).await;
+    ok! { sh! { &s, |tx| goals::goal_done(tx, goal, Some("The pull request is open"), &[], &[]).await } };
+
+    let submitted = finish(&s, goal).await;
+    let mut listed = task(fix, 1, "fix the login");
+    listed["pull_request"] = json!(link);
+    eq! { submitted["proven"], json!([listed]) };
+
+    sh! { &s, |tx| {
+        tx.execute("INSERT INTO goals.pull_request_merges (pull_request_id, head, run_id, base_tip, merged) VALUES ($1, 'a1', $2, 'b0', 'c2')", &[&pr, &run.0]).await?;
+        Ok(())
+    } };
+    eq! { finish(&s, goal).await, submitted, "a merge after the end does not change what the goal delivered" };
 }

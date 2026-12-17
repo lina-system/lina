@@ -1,6 +1,7 @@
 """Run the Rust tests with several test binaries at a time.
 
 Usage: cargo_test_parallel.py --jobs N <cargo test selection, such as --workspace or --package NAME>
+       cargo_test_parallel.py --jobs 1 --engine-only
 """
 
 from __future__ import annotations
@@ -19,9 +20,10 @@ from pathlib import Path
 # Runs alone after the parallel batch so concurrent binaries do not skew timing (lina#232).
 ALONE = (("lina-core forge", "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree"),)
 Run = tuple[str, str, str, list[str]]
+Binary = tuple[str, str, str]
 _IGNORED = re.compile(rb"^test result: .*; (\d+) ignored;", re.MULTILINE)
 
-def binaries(messages: Iterable[str]) -> list[tuple[str, str, str]]:
+def binaries(messages: Iterable[str]) -> list[Binary]:
     out = []
     for line in messages:
         msg = json.loads(line)
@@ -30,7 +32,7 @@ def binaries(messages: Iterable[str]) -> list[tuple[str, str, str]]:
             out.append((f"{folder.name} {msg['target']['name']}", msg["executable"], str(folder)))
     return out
 
-def schedule(built: list[tuple[str, str, str]]) -> tuple[list[Run], list[Run]]:
+def schedule(built: list[Binary]) -> tuple[list[Run], list[Run]]:
     names_for: dict[str, list[str]] = {}
     for label, name in ALONE:
         names_for.setdefault(label, []).append(name)
@@ -50,6 +52,12 @@ def _run(binary: Run) -> tuple[str, int, float, bytes]:
     return label, finished(done.returncode, done.stdout, extra), time.monotonic() - start, done.stdout
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
+    if code == 0 and extra[:1] == ["--exact"]:
+        passed = {match[1].decode() for match in re.finditer(rb"^test (.+?) \.\.\. ok$", output, re.MULTILINE)}
+        expected = set(extra[1:])
+        if not expected or passed != expected:
+            print(f"::error::Exact test selection mismatch: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
+            return 1
     return 1 if code == 0 and ((extra and extra[0] != "--skip" and b"ok. 0 passed" in output) or ignored(output)) else code
 
 def ignored(output: bytes) -> int:
@@ -70,22 +78,64 @@ def _report(results: Iterable[tuple[str, int, float, bytes]]) -> list[str]:
             print("::endgroup::", flush=True)
     return failed
 
+def build(selection: list[str]) -> list[Binary]:
+    built = subprocess.run(
+        ["cargo", "test", "--locked", *selection, "--no-run", "--message-format=json-render-diagnostics"],
+        check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    return binaries(built.stdout.splitlines())
+
+def listed(binary: Binary) -> set[str]:
+    _, executable, folder = binary
+    result = subprocess.run([executable, "--list"], cwd=folder, check=True, stdout=subprocess.PIPE, text=True)
+    return {line.removesuffix(": test") for line in result.stdout.splitlines() if line.endswith(": test")}
+
+def engine_targets(core: Path) -> list[str]:
+    import tomllib
+
+    manifest = tomllib.loads((core / "Cargo.toml").read_text())
+    full = {t["name"] for t in manifest["test"] if "engine" in t.get("required-features", [])}
+    tests = core / "tests"
+    # A gate can be in tests/name.rs or in a module under tests/name/.
+    gated = {
+        path.relative_to(tests).parts[0].removesuffix(".rs")
+        for path in tests.rglob("*.rs")
+        if path != tests / "server/mod.rs"  # Shared fixture switches engines for the same tests.
+        and re.search(r'feature\s*=\s*"engine"', path.read_text())
+    }
+    return sorted(gated - full)
+
+def engine_only() -> list[Run]:
+    targets = engine_targets(Path(__file__).resolve().parents[2] / "crates/lina-core")
+    if not targets:
+        sys.exit("::error::No engine-only targets")
+    # List before rebuilding: the feature build can replace the package's executables.
+    selection = ["--package", "lina-core", *(arg for target in targets for arg in ("--test", target))]
+    default = {binary[0]: listed(binary) for binary in build(selection)}
+    engine = {binary[0]: binary for binary in build([*selection, "--features", "engine"])}
+    runs: list[Run] = []
+    for target in targets:
+        label = f"lina-core {target}"
+        binary = engine[label]
+        names = sorted(listed(binary) - default[label])
+        if not names:
+            sys.exit(f"::error::{label} has no engine-only tests")
+        runs.append((*binary, ["--exact", *names]))
+    return runs
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, required=True)
     args, selection = parser.parse_known_args()
-    if "--test" not in selection:
+    engine_batch = selection == ["--engine-only"]
+    if not engine_batch and "--test" not in selection:
         docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(docs.stdout)
         sys.stdout.buffer.flush()
         if count := ignored(docs.stdout):
             print(f"::error::the doc tests ignored {count} tests: none may be skipped (lina#117)")
             return 1
-    built = subprocess.run(
-        ["cargo", "test", "--locked", *selection, "--no-run", "--message-format=json-render-diagnostics"],
-        check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8",
-    )
-    parallel, after = schedule(binaries(built.stdout.splitlines()))
+    parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         failed = _report(pool.map(_run, parallel))
     failed.extend(_report(map(_run, after)))

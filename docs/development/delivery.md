@@ -8,9 +8,38 @@ How a change reaches `dev` under GitHub required checks:
 4. **Pull request.** One PR per issue into `dev` from `<type>/<issue>-<slug>`, body with `Closes #<n>`, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** See [CI](ci.md#required-checks-on-dev-and-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `app/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
-7. **Merge.** Only merge when every required check and `dev` CI are green (`gh pr merge --merge` into the merge queue, never `--admin`). Never merge over red `dev` except via `dev-red-fix` (passing a check red on `dev` without adding reds) or explicit owner `dev-red-approved` label. Never push past intended red checks.
+7. **Merge.** Only enqueue when every required check and `dev` CI are green on the current head, with the [enqueue command](#enqueue); never `--admin`. A branch that adds a migration first passes the [migration number check](../../.agents/skills/store-migration/SKILL.md#before-the-last-push-and-before-enqueueing). Never merge over red `dev` except via `dev-red-fix` (passing a check red on `dev` without adding reds) or explicit owner `dev-red-approved` label. Never push past intended red checks.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `dev` turns red, fix or revert immediately.
 9. **Release.** Milestones close only when the owner approves the `alpha.N` tag that closes them (`alpha.5` closes M2, M3, M4 and M5; [versioning](versioning.md)).
+
+## Enqueue
+
+`gh pr merge` is refused in this repository ("Auto merge is not allowed for this repository"). A pull request lands through the merge queue with the GraphQL mutation `enqueuePullRequest`, pinned to the head whose required checks you verified. If the head moved since, `expectedHeadOid` makes GitHub refuse the request.
+
+```sh
+pr=<number>
+read -r id head < <(gh pr view "$pr" --json id,headRefOid --jq '[.id, .headRefOid] | @tsv')
+gh pr checks "$pr" --required        # every required check passes on $head
+gh api graphql -f id="$id" -f oid="$head" -f query='
+  mutation($id: ID!, $oid: GitObjectID!) {
+    enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) {
+      mergeQueueEntry { state position }
+    }
+  }'
+```
+
+Entering the queue is not merging. Confirm the result later with `gh pr view "$pr" --json state,mergedAt,mergeCommit`: `state` is `MERGED` once the queue landed it. `OPEN` after the entry disappeared means the queue removed it; read the failed merge-group run before enqueueing again.
+
+## Keeping a branch current (trial)
+
+From 2026-12-17 the owner trials this rule: do not merge `dev` into a branch just to be current. Merge `dev` into it only when:
+
+1. it conflicts with `dev`;
+2. a migration number must move above `dev`'s ([Store migrations](../../services/store/migrations/README.md));
+3. `dev` carries a fix or change the branch needs;
+4. the branch depends on a change that just merged.
+
+The merge queue still tests the merged tree, so a branch that is behind `dev` is not unchecked. The owner ends the trial and restores "merge `dev` into the branch before merging" if queue removals caused by merged-tree clashes rise above the 6 of 54 removals measured before the trial.
 
 ## Verification
 
