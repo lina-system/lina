@@ -623,6 +623,9 @@ marker=
     let dir = h.task_dir("slot", task);
     let parent = pid_from(&dir.join("parent")).await;
     let child = pid_from(&dir.join("child")).await;
+    // Force the first atomic rename to fail while the network is also unavailable.
+    let blocked = h.dir("slot").join("worker-exits.json");
+    fs::create_dir(&blocked).unwrap();
     assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
     assert_eq!(pid_from(&dir.join("stopping")).await, parent);
     let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
@@ -650,8 +653,12 @@ marker=
     assert!(test_kill_process(parent).is_err());
     assert!(test_kill_process(child).is_err());
     assert_eq!(free["exited"][0]["run"], json!(run.0));
+    fs::remove_dir(&blocked).unwrap();
+    let (mut polls, offline) = gate.lose_poll(lina_node::PollLoss::Request, None);
+    withheld.send(()).unwrap();
+    assert_eq!(next(&mut polls).await["exited"], free["exited"]);
     drop(runner);
-    drop(withheld);
+    drop(offline);
     assert_eq!(exit_record(&h, task).await, false);
     let _restarted = start();
     let replay = next(&mut polls).await;

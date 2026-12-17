@@ -16,7 +16,8 @@ use uuid::Uuid;
 /// Only the poll loop writes these receipts. A lost response replays the same batch.
 pub struct Exits {
     path: PathBuf,
-    pub pending: Vec<Exited>,
+    pending: Vec<Exited>,
+    unsaved: bool,
 }
 
 impl Exits {
@@ -27,21 +28,45 @@ impl Exits {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        Ok(Self { path, pending })
+        Ok(Self {
+            path,
+            pending,
+            unsaved: false,
+        })
     }
 
-    pub fn record(&mut self, held: Held) -> io::Result<()> {
+    pub fn record(&mut self, held: Held) {
         self.pending.push(Exited {
             run: held.run,
             claim_hash: lina_core::goals::resume::hash(held.claim.as_bytes()),
         });
-        owner::write_synced_atomic(&self.path, &serde_json::to_vec(&self.pending)?)
+        self.unsaved = true;
+        self.persist();
+    }
+
+    fn persist(&mut self) {
+        if self.unsaved {
+            match serde_json::to_vec(&self.pending)
+                .map_err(io::Error::from)
+                .and_then(|bytes| owner::write_synced_atomic(&self.path, &bytes))
+            {
+                Ok(()) => self.unsaved = false,
+                Err(e) => eprintln!("lina-node: could not persist worker exit: {e}"),
+            }
+        }
+    }
+
+    pub fn pending(&mut self) -> &[Exited] {
+        // Retry a failed save on each outbound attempt, without blocking delivery.
+        self.persist();
+        &self.pending
     }
 
     pub fn acknowledged(&mut self) -> io::Result<()> {
         if !self.pending.is_empty() {
             clear(Some(&self.path))?;
             self.pending.clear();
+            self.unsaved = false;
         }
         Ok(())
     }

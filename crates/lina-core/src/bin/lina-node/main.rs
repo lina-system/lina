@@ -580,9 +580,7 @@ impl Runner {
                     Some(done) = reported.recv() => {
                         eprintln!("lina-node: finished run {}", done.run);
                         // A stale end response can precede the stop on the next poll.
-                        if let Err(e) = self.exits.record(done) {
-                            eprintln!("lina-node: could not persist worker exit: {e}");
-                        }
+                        self.exits.record(done);
                         // A stopped run can come back under a new claim before its old drive ends.
                         if self.held.get(&done.run).is_none_or(|h| h.claim != done.claim) {
                             continue;
@@ -660,7 +658,7 @@ impl PollDriver for Runner {
                 &gpus,
                 (&names, &failing),
                 &claims,
-                &self.exits.pending,
+                self.exits.pending(),
             )
             .await
         {
