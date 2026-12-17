@@ -69,7 +69,7 @@ export const W = {
   errNoText: "글 없음", errTextLength: "글은 2000자까지", errTooMany: "쓰기가 너무 많음", errSignInRunning: "로그인 진행 중",
   branch: "브랜치", branchHead: (commit: string) => `마지막 커밋 ${commit}`, branchNoHead: "올린 커밋 없음", branchCopy: "열기 명령 복사",
   branchYours: "내가 맡는 중 · 실행 없음", branchStartCopy: "시작 명령 복사", takeOver: "내가 넘겨받기", handBack: "돌려주기", errBranchNotHeld: "지금은 넘기거나 돌려줄 수 없음",
-  branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit} · origin에 있으면 시작 명령이 거기서 시작`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
+  branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit}`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
   restorable: "복원 가능",
   environment: "내 환경", chooseGoal: "목표 지정", waitingFor: (count: number) => `기다리는 것 ${count}`,
