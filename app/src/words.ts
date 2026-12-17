@@ -99,7 +99,7 @@ export const W = {
   } as Readonly<Record<string, string>>,
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
-  tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", close: "닫기",
+  tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
   todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
   prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,

@@ -176,7 +176,7 @@ button:disabled { cursor: default; }
 .bell > .tool > svg { grid-area: 1 / 1; justify-self: start; margin-left: calc((32px - 18px) / 2); }
 .popover { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; width: min(340px, calc(100vw - 24px)); max-height: 60vh; overflow-y: auto; padding: 6px 0; border-radius: var(--r-bubble); background: var(--raised); border: var(--line) solid var(--separator); box-shadow: var(--shadow-float); animation: pop var(--motion); }
 .bell-dot { grid-area: 1 / 1; justify-self: start; align-self: center; width: 8px; height: 8px; margin-left: calc((32px - 18px) / 2 + 12px); transform: translateY(-5px); border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--bg); }
-.is-dim > a, .is-dim > .row-body, .notice-row > .row-body { min-height: var(--row-dense); }
+.is-dim > a, .is-dim > .row-body, .notice-row > :is(a, .row-body) { min-height: var(--row-dense); }
 .popover-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px calc(var(--inset) - 8px) 4px; border-bottom: var(--line) solid var(--separator); }
 .popover-title { padding-left: 8px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
 .popover-tools { display: flex; gap: 2px; }
