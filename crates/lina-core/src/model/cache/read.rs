@@ -10,7 +10,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{Call, Event, EventKind, Ledger, Report, day_bounds, ledger};
-use crate::store::{StoreError, Transaction};
+use crate::goals::drive::person_zone;
+use crate::store::{Store, StoreError, Transaction};
 use crate::talk;
 use crate::wire::frame::CacheReport;
 
@@ -37,6 +38,11 @@ const DAY: &str = "WITH touched AS (
         (extract(epoch FROM started_at) * 1000)::bigint, failed, model, usage, cache_evidence
     FROM (SELECT * FROM turns UNION ALL SELECT * FROM before) AS calls
     ORDER BY started_at, call_id";
+
+/// The person's zone, whose days the breaks are told in: UTC when they set none or one that is not a zone.
+pub async fn zone(store: &Store) -> Result<Tz, StoreError> {
+    Ok(person_zone(store).await?.parse().unwrap_or(Tz::UTC))
+}
 
 /// This process of the core: every request it records names it, so a request after a restart names another.
 static INSTANCE: LazyLock<Uuid> = LazyLock::new(Uuid::new_v4);
