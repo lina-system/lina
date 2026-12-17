@@ -269,6 +269,8 @@ export interface components {
         AgentTalkEvent: components["schemas"]["AgentTalkStartedEvent"] | components["schemas"]["RunStartedEvent"] | components["schemas"]["MessageStartedEvent"] | components["schemas"]["AssistantDeltaEvent"] | components["schemas"]["AssistantCompletedEvent"] | components["schemas"]["RunEndedEvent"] | components["schemas"]["ToolEvent"] | components["schemas"]["ReportCardEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["DoneEvent"];
         AgentTalkHistory: {
             agent: string;
+            /** @description Opening message ID to stop while waiting for one answer after a model limit resets. Absent when no wait can be cancelled. */
+            awaiting_reset?: string;
             messages: {
                 answers?: string;
                 /** @enum {string} */

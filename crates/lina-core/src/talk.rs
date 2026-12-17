@@ -172,6 +172,8 @@ pub struct Turn {
     pub conversation: Uuid,
     pub id: Uuid,
     pub message: String,
+    /// The visible owner message when a quiet reset reply opens with a hidden note.
+    pub(crate) reset_for: Option<String>,
     pub content: String,
     pub(crate) routine: bool,
 }
@@ -440,6 +442,7 @@ pub(crate) async fn queue_turn_with_model(
         conversation,
         id,
         message: opening(agent, id),
+        reset_for: None,
         content: String::new(),
         routine: false,
     })
@@ -835,6 +838,7 @@ pub(crate) async fn pending_routines(
             id: row.get(0),
             conversation: row.get(1),
             message: row.get(2),
+            reset_for: None,
             content: row.get(3),
             routine: true,
         })
@@ -898,7 +902,7 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
-pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
+pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_up: bool) {
     let res = turn
         .scoped(store, async |tx| {
             tx.execute(UNKNOWN, &[&turn.id]).await?;
@@ -915,6 +919,9 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure) {
                 .await?
                 == 1
             {
+                if follow_up && !turn.routine {
+                    awaiting::defer(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
             }
             Ok(())

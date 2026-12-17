@@ -517,14 +517,16 @@ export function useTurnWord(agent: string): string | null {
   return boxGoing(box) ? doingWord(box.turns) : null;
 }
 
-interface HistoryFlight { readonly streaming: boolean; readonly opening?: string; readonly queued: boolean; }
+interface HistoryFlight { readonly streaming: boolean; readonly opening?: string; readonly queued: boolean; readonly waiting?: string; readonly failure?: string; }
 const NO_FLIGHT: HistoryFlight = { streaming: false, queued: false };
 // A message nobody answered holds no turn of this page: what the core runs for it shows from the history.
 const outboxOwns = (turns: readonly { state: string; bubbles: readonly unknown[] }[]) => turns.some((t) => (t.state !== "done" && t.state !== "unsent") || t.bubbles.length > 0);
 function historyFlight(history: AgentTalkHistory): HistoryFlight {
   // Later user messages in this turn are steers and share its running state.
   const first = history.messages.find((m) => m.role === "user" && m.state === "running");
-  return { streaming: !!first, opening: first?.id, queued: history.messages.some((m) => m.role === "user" && m.state === "queued") };
+  const last = history.messages.at(-1);
+  const failure = last?.role === "user" && last.state === "failed" && last.cause ? failedLine({ cause: last.cause, resets_at: last.resets_at }) : undefined;
+  return { streaming: !!first, opening: first?.id, waiting: history.awaiting_reset, failure, queued: history.messages.some((m) => m.role === "user" && m.state === "queued") };
 }
 
 export function keptLines(history: AgentTalkHistory): ThreadLine[] {
@@ -1016,7 +1018,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const live = box.turns.find((t) => t.state === "streaming");
   const streaming = !!live || (!owns && flight.streaming), queued = box.turns.some((t) => t.state === "queued") || (!owns && flight.queued);
   const opener = live && (box.turns.find((t) => liveOwner.get(t) === live) ?? live);
-  const stopId = opener ? opener.id ?? (opener.request?.id && sentMessageId(agent, opener.request.id)) : !owns ? flight.opening : undefined;
+  const waiting = !posting && !streaming && !queued ? flight.waiting : undefined;
+  const stopId = opener ? opener.id ?? (opener.request?.id && sentMessageId(agent, opener.request.id)) : waiting ?? (!owns ? flight.opening : undefined);
   const missing = store.status("items") === "ok" && !model.agents.some((each) => each.id === agent);
   const stillPacing = (turn: Sent) => sentLines(turn).some((l) => l.pace !== undefined && (l.text || l.ref) && !pacing.current?.paced.shown.has(l.pace.key));
   const showComplete = () => { if (pacing.current) pacing.current = { ...pacing.current, paced: flush(pacing.current.queue, pacing.current.paced, Date.now()) }; };
@@ -1041,6 +1044,12 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       readApplied.current = token; setChecked(message); setHistoryError(false); setLoaded(true);
       const nextFlight = historyFlight(result.data), ids = new Set(kept.flatMap((l) => (l.id === undefined ? [] : [l.id])));
       const drop = (list: readonly Sent[]) => { for (const t of list) boxNow.turns.splice(boxNow.turns.indexOf(t), 1); };
+      // A reset reply has no local stream. Its running opener now belongs to history.
+      const resumed = boxNow.turns.find((t) => t.state === "failed" && (t.id === nextFlight.waiting || t.id === nextFlight.opening || kept.some((l) => l.id === t.id && l.state === "stopped")));
+      if (resumed) {
+        drop([resumed]);
+        setError((line) => line === (resumed.error ?? W.talkFailed) ? null : line);
+      }
       const dropped = nextFlight.streaming || nextFlight.queued ? [] : boxNow.turns.filter((t) => t.restored && t.id !== null && !ids.has(t.id));
       drop(dropped);
       // A message nobody answered that the history holds did reach the core: the history's entry is the message, with the reply it has.
@@ -1195,7 +1204,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const composer = (
     <TalkField agent={agent} goal={destination === "open" ? target?.id : undefined} reading={box.readingPictures}
       onReading={change => { box.readingPictures += change; box.window?.redraw(); }}
-      className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown"} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
+      className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown"} streaming={streaming} open={posting || streaming || queued || !!waiting} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
       {needsTarget ? <>
         <span class="sub" role="status">{W.chooseDestination}</span>
         <button type="button" class="text-button" onClick={() => {
@@ -1204,7 +1213,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         }}>{W.chooseOrdinaryChat}</button>
       </> : target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
       {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
-      <ErrorLine line={error ?? undefined} />
+      <ErrorLine line={error ?? (!owns && !streaming && !queued ? flight.failure : undefined)} />
       <Glass radius={20} />
     </TalkField>
   );

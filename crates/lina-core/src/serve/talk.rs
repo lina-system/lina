@@ -539,7 +539,8 @@ impl Replies {
         let mut replies = self.0.lock().unwrap();
         let reply = replies.get_mut(&turn.conversation).unwrap();
         if stops.conversation.is_empty() {
-            reply.opening = Some((turn.agent.clone(), turn.message.clone()));
+            let visible = turn.reset_for.as_ref().unwrap_or(&turn.message);
+            reply.opening = Some((turn.agent.clone(), visible.clone()));
         }
     }
 
@@ -565,10 +566,23 @@ impl Replies {
 }
 
 async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> StatusCode {
-    if let Some(message) = query(&uri, "message_id") {
-        app.replies.stop(&agent, &message);
+    let message = query(&uri, "message_id");
+    let agent = AgentId::new(agent);
+    if let Some(id) = &message {
+        app.replies.stop(agent.as_str(), id);
     } else {
-        let _ = app.stops.send(AgentId::new(agent));
+        let _ = app.stops.send(agent.clone());
+    }
+    if let Err(error) = app
+        .services
+        .store
+        .scoped(&agent, async |tx| {
+            talk::awaiting::cancel(tx, &agent, message.as_deref()).await
+        })
+        .await
+    {
+        crate::store::report(&error);
+        return StatusCode::INTERNAL_SERVER_ERROR;
     }
     StatusCode::NO_CONTENT
 }

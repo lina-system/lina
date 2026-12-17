@@ -363,6 +363,7 @@ impl Tools {
             conversation: Uuid::nil(),
             id: Uuid::nil(),
             message: String::new(),
+            reset_for: None,
             content: String::new(),
             routine: true,
         };
@@ -554,7 +555,7 @@ mod tests {
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
         };
         let (agent, conv, id) = (AgentId::new("alpha"), Uuid::new_v4(), Uuid::new_v4());
-        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), content: String::new(), routine: true };
+        let turn = Turn { agent: agent.clone(), conversation: conv, id, message: String::new(), reset_for: None, content: String::new(), routine: true };
         let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
         let mut found = BTreeMap::new();
         for kind in [Kind::App, Kind::Goal] {
