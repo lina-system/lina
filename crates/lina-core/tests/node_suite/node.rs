@@ -594,6 +594,190 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
 }
 
 #[tokio::test]
+async fn cancelled_worker_exit_holds_room_until_the_group_ends() {
+    let h = Harness::with_args("exit_room", &["--lease", LEASE]).await;
+    let script = lina_node::STAND_IN.replace(
+        "marker=\n",
+        r#"case "$brief" in *hold-group*)
+exec perl -e '
+  sub mark { open my $f, ">", "../$_[0]" or die; print $f "$$\n" }
+  $SIG{TERM} = "IGNORE";
+  alarm 20;
+  if (!fork) { mark("child"); sleep; exit }
+  $SIG{TERM} = sub { mark("stopping") };
+  $SIG{USR1} = sub { exit };
+  mark("parent");
+  while (1) { sleep }
+' ;;
+esac
+marker=
+"#,
+    );
+    h.install("claude", &script);
+    let (_, task, run) = queued_task(&h, other(), "hold-group").await;
+    let (_, token) = h.join("only").await;
+    let gate = h.gate().await;
+    let (mut polls, withheld) = gate.lose_poll(lina_node::PollLoss::Request, None);
+    let start = || Runner::start_at(&h.dir("slot"), &gate.base, &token, 1, &h.bin, &[]);
+    let runner = start();
+    let dir = h.task_dir("slot", task);
+    let parent = pid_from(&dir.join("parent")).await;
+    let child = pid_from(&dir.join("child")).await;
+    // Force the first atomic rename to fail while the network is also unavailable.
+    let blocked = h.dir("slot").join("worker-exits.json");
+    fs::create_dir(&blocked).unwrap();
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    assert_eq!(pid_from(&dir.join("stopping")).await, parent);
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    while polls.try_recv().is_ok() {}
+    let stopping = next(&mut polls).await;
+    test_kill_process(child).unwrap();
+    rustix::process::kill_process(parent, Signal::USR1).unwrap();
+    assert_eq!(stopping["room"], 0);
+    assert_eq!(stopping["claims"], json!([]));
+    let free = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let poll = next(&mut polls).await;
+            if poll["room"] == 1 {
+                break poll;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(test_kill_process(parent).is_err());
+    assert!(test_kill_process(child).is_err());
+    assert_eq!(free["exited"][0]["run"], json!(run.0));
+    fs::remove_dir(&blocked).unwrap();
+    let (mut polls, offline) = gate.lose_poll(lina_node::PollLoss::Request, None);
+    withheld.send(()).unwrap();
+    assert_eq!(next(&mut polls).await["exited"], free["exited"]);
+    drop(runner);
+    drop(offline);
+    assert_eq!(exit_record(&h, task).await, false);
+    let _restarted = start();
+    let replay = next(&mut polls).await;
+    assert_eq!(replay["exited"], free["exited"]);
+    assert_eq!(replay["room"], 1);
+    eventually("missing exit", async || {
+        (exit_record(&h, task).await == json!(true)).then_some(())
+    })
+    .await;
+}
+
+async fn exit_record(h: &Harness, task: TaskId) -> Value {
+    let item = h
+        .shared(async |tx| goals::item(tx, task.0, Duration::ZERO).await)
+        .await
+        .unwrap();
+    serde_json::to_value(item).unwrap()["task"]["runs"][0]["exit_confirmed"].take()
+}
+
+#[tokio::test]
+async fn cancelled_worker_exit_survives_a_stale_end_before_stop() {
+    let h = Harness::new("exit_before_stop").await;
+    let (_, task, run) = queued_task(&h, other(), "expired").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let mut poll =
+        json!({"room":1,"claims":[],"facts":super::facts(),"tools":["claude"],"exited":[]});
+    let given = node.poll_and_start(poll.clone()).await;
+    let claim: Uuid = text(&given["run"]["claim"]).parse().unwrap();
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET lease_until=now()-interval '1 second' WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let stale = node
+        .client
+        .post(format!("{}/runs/{}/end-report", node.base, run.0))
+        .bearer_auth(&token)
+        .header("x-lina-claim", claim.to_string())
+        .json(&json!({"claim":claim,"cause":"exit","exit_code":0}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    poll["exited"] = json!([{"run":run.0,"claim_hash":goals::resume::hash(claim.as_bytes())}]);
+    node.poll_and_start(poll).await;
+    assert_eq!(h.run_state(run).await, "running");
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    assert_eq!(exit_record(&h, task).await, true);
+    let next = h.queue_run(task, "next", None).await;
+    assert_eq!(node.poll(1, &[]).await["run"]["run"], json!(next.0));
+}
+
+#[tokio::test]
+async fn cancelled_worker_exit_needs_the_original_assignment_even_after_restart() {
+    let mut h = Harness::new("exit_replay").await;
+    let (_, task, run) = queued_task(&h, other(), "first").await;
+    let (_, token) = h.join("only").await;
+    let node = h.scripted(&token);
+    let given = node
+        .poll_and_start(json!({
+            "room":1,"claims":[],"facts":super::facts(),"tools":["claude"],"exited":[]
+        }))
+        .await;
+    let id = text(&given["run"]["run"]);
+    let claim = text(&given["run"]["claim"]);
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    assert_eq!(node.end(id, claim, "late").await, StatusCode::CONFLICT);
+    node.poll(0, &[]).await;
+    assert_eq!(node.poll(0, &[(id, claim)]).await["stop"], json!([run.0]));
+    assert_eq!(exit_record(&h, task).await, false);
+    let receipt = |claim: Uuid| {
+        json!({"room":0,"claims":[],"facts":super::facts(),"tools":[],
+        "exited":[{"run":run.0,"claim_hash":goals::resume::hash(claim.as_bytes())}]})
+    };
+    let valid = receipt(claim.parse().unwrap());
+    node.poll_and_start(receipt(Uuid::new_v4())).await;
+    let (_, other_token) = h.join("other").await;
+    h.scripted(&other_token).poll_and_start(valid.clone()).await;
+    assert_eq!(exit_record(&h, task).await, false);
+    assert_eq!(second_attempt(&h.store, task).await, None);
+    let newer = h.queue_run(task, "next", None).await;
+    assert!(node.poll(1, &[]).await["run"].is_null());
+    node.poll_and_start(valid.clone()).await;
+    assert_eq!(exit_record(&h, task).await, true);
+    h.core = {
+        drop(h.core);
+        Core::start(&h.db, &h.magpie)
+    };
+    let node = h.scripted(&token);
+    assert_eq!(node.poll(1, &[]).await["run"]["run"], json!(newer.0));
+    let cursor = h.store.last_event().await.unwrap();
+    node.poll_and_start(valid).await;
+    assert_eq!(h.store.last_event().await.unwrap(), cursor);
+    assert_eq!(h.run_state(newer).await, "running");
+    assert_eq!(h.run_state(run).await, "cancelled");
+    assert_eq!(exit_record(&h, task).await, true);
+    let (goal, queued, _) = queued_task(&h, other(), "never started").await;
+    assert!(
+        h.shared(async |tx| goals::goal_stop(tx, goal, "stop").await)
+            .await
+    );
+    assert!(exit_record(&h, queued).await.is_null());
+    let (_, legacy_task, legacy) = queued_task(&h, other(), "legacy").await;
+    let old = h.scripted(&other_token);
+    assert_eq!(old.poll(1, &[]).await["run"]["run"], json!(legacy.0));
+    assert!(
+        h.shared(async |tx| goals::run_cancel(tx, legacy).await)
+            .await
+    );
+    old.poll(1, &[]).await;
+    assert_eq!(exit_record(&h, legacy_task).await, false);
+}
+
+#[tokio::test]
 async fn a_run_past_its_wall_time_times_out_and_a_stopped_run_ends_its_tool() {
     let h = Harness::with_args("runner_stop", &["--lease", LEASE]).await;
     let (_, timed_token) = h.join("timed").await;
@@ -2130,7 +2314,7 @@ async fn recover_preparation(name: &str, loss: lina_node::PollLoss) {
     fs::write(&blocked, b"blocked").unwrap();
     let gate = h.gate().await;
     let request_lost = matches!(loss, lina_node::PollLoss::Request);
-    let (mut polls, answer) = gate.lose_release(loss, blocked);
+    let (mut polls, answer) = gate.lose_poll(loss, Some(blocked));
     let mut runner = Runner::start_at(&h.dir("slot"), &gate.base, &token, 1, &h.bin, &[]);
     let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
         tokio::time::timeout(Duration::from_secs(15), rx.recv())

@@ -622,13 +622,18 @@ impl SlotContainer {
         let _ = remove_container(&self.runtime, &self.name);
     }
 
-    pub async fn remove_async(&self) {
-        if self.removed.swap(true, Ordering::AcqRel) {
-            return;
+    pub async fn remove_async(&self) -> bool {
+        if self.removed.load(Ordering::Acquire) {
+            return true;
         }
         let runtime = self.runtime.clone();
         let name = self.name.clone();
-        let _ = tokio::task::spawn_blocking(move || remove_container(&runtime, &name)).await;
+        let result = tokio::task::spawn_blocking(move || remove_container(&runtime, &name)).await;
+        if matches!(result, Ok(Ok(()))) {
+            self.removed.store(true, Ordering::Release);
+            return true;
+        }
+        false
     }
 }
 

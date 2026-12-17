@@ -145,6 +145,7 @@ macro_rules! item_select {
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'mid_state', MID_STATE, 'cause', r.cause, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name, 'started_runtime', r.started_runtime,
+                                'exit_confirmed', r.exit_confirmed,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,

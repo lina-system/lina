@@ -484,12 +484,7 @@ impl Session {
     }
 
     pub async fn remove_slot(&self) {
-        if let Some(slot) = &self.slot {
-            slot.remove_async().await;
-        }
-        if let Some(mac_slot) = &self.mac_slot {
-            mac_slot.remove_async().await;
-        }
+        super::remove_slot(self.slot.as_ref(), self.mac_slot.as_ref()).await;
     }
 
     /// What the engine sends while it stops still counts: a request it breaks off reports its usage, which goes to

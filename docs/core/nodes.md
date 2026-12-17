@@ -61,6 +61,12 @@ While disconnected, finish only the work already held and keep the result locall
 
 An explicit stop cancels the queued work or revokes the active claim immediately, without a retry. On the next successful poll the node stops the worker and its child processes, discards pending output and releases the allocation after exit. A disconnected node can keep computing until it hears the stop, but its result cannot count.
 
+For a cancelled worker, `exit_confirmed` in the task's run record stays false until the assigned node reports that the worker and its process group have exited. Lease expiry, a missing claim and a poll from an older node leave it false. A queued run that never started has a null value.
+
+The node advertises support by including `exited` on every regular poll, even when empty. For these assignments the core holds the occupied slots and GPU across disconnects. Older nodes continue to report their own free capacity.
+
+The node stops renewing the claim while it keeps the allocation reserved. After exit it saves the run ID and claim digest in `worker-exits.json` and sends them in `exited` on the next regular poll. It retries across disconnects and restarts until a poll succeeds. The core matches the node, run and revoked claim digest before freeing capacity. Duplicate receipts leave the run cancelled and cannot release another assignment.
+
 ### End report receipts
 
 When the assignment advertises `supports_end_report`, the node retains the final serialized end report in an encrypted file before cleanup. It sends those exact bytes to `/end-report` under the claim. A 202 response means the core has committed the encrypted bytes and pending record together. The node then sends the same bytes to `/end`. A 422 or a lost acknowledgement keeps delivery pending. The node retries the same registration without rerunning the tool. Older cores keep the original end protocol.

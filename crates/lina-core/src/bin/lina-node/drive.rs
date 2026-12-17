@@ -435,12 +435,7 @@ struct Process {
 
 impl Process {
     async fn stop(&mut self) {
-        if let Some(slot) = &self.slot {
-            slot.remove_async().await;
-        }
-        if let Some(mac_slot) = &self.mac_slot {
-            mac_slot.remove_async().await;
-        }
+        remove_slot(self.slot.as_ref(), self.mac_slot.as_ref()).await;
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
@@ -451,6 +446,23 @@ impl Process {
         }
         if let Some(cache) = self.build_cache.take() {
             cache.cleanup();
+        }
+    }
+}
+
+// The host process group can be just a launcher. Its exit cannot vouch for the
+// processes inside a container or under a separate account.
+async fn remove_slot(container: Option<&SlotContainer>, account: Option<&MacAccountSlot>) {
+    if let Some(slot) = container {
+        while !slot.remove_async().await {
+            eprintln!("lina-node: container exit unconfirmed, retrying removal");
+            time::sleep(PAUSE).await;
+        }
+    }
+    if let Some(slot) = account {
+        while !slot.remove_async().await {
+            eprintln!("lina-node: account exit unconfirmed, retrying removal");
+            time::sleep(PAUSE).await;
         }
     }
 }
@@ -939,7 +951,7 @@ async fn observed(
     let (engine, protocol) = if tool.name == ENGINE {
         let hello = observe_engine(program, temp, probe.as_ref()).await;
         if let Some(slot) = probe {
-            slot.remove_async().await;
+            remove_slot(Some(&slot), None).await;
         }
         let (build, protocol) = hello?;
         (Some(build), Some(protocol))
@@ -1548,6 +1560,7 @@ async fn watch(
 }
 
 pub struct Ties<'a> {
+    pub accepted: &'a OnceLock<()>,
     pub led: &'a OnceLock<Pid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
     pub gpu: Option<AssignedGpu>,
@@ -1686,6 +1699,8 @@ pub async fn drive(
             }
         }
     };
+    // Publish before spawn, so a stop racing process-group registration keeps the slot.
+    ties.accepted.get_or_init(|| ());
     given = delivery;
     let durable = given.supports_end_report;
     let prepare = async |stop: &mut oneshot::Receiver<()>, checks, report: Report| {
