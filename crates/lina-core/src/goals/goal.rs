@@ -236,8 +236,10 @@ pub(crate) async fn goal_playbook(
 ) -> Result<Vec<i32>, StoreError> {
     let what = pair.what.map(|what| what.key.as_str());
     let params: [&(dyn ToSql + Sync); 3] = [&goal.0, &pair.how.key, &what];
-    if lock_exec_event(tx, PLAYBOOK, &params, Kind::Goal, goal.0).await? {
-        exec(tx, RECHECK, &[&goal.0]).await?;
+    lock(tx).await?;
+    // A goal that just opened has no task to mark, and its opening already sent its event.
+    if exec_hit(tx, PLAYBOOK, &params).await? && exec_hit(tx, RECHECK, &[&goal.0]).await? {
+        event(tx, Kind::Goal, goal.0).await?;
     }
     exec(tx, KEEP, &[&goal.0, &keep]).await?;
     let rows = tx.query(TO_RECHECK, &[&goal.0]).await?;

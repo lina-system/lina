@@ -391,6 +391,10 @@ async fn digest(
     if let Some(expected) = record.get::<_, Option<&str>>("expected") {
         lines.push(format!("Expected: {expected}"));
     }
+    super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
+    lines.push(format!("Stand: {reading}"));
+    let col = |i| record.get::<_, Vec<String>>(i);
+    lines.extend(bullets(&col(2)));
     if let Some(pair) = record
         .get::<_, Option<&str>>("how")
         .and_then(|how| Pair::of(how, record.get("what")))
@@ -405,10 +409,6 @@ async fn digest(
         );
         section_bullets(&mut lines, &heading, &criteria);
     }
-    super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
-    lines.push(format!("Stand: {reading}"));
-    let col = |i| record.get::<_, Vec<String>>(i);
-    lines.extend(bullets(&col(2)));
     let decisions = record
         .get::<_, Vec<Json<(i64, String)>>>(3)
         .into_iter()
