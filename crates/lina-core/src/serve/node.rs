@@ -949,6 +949,29 @@ async fn poll(
                     "Expected live or room.",
                 ));
             }
+            None if poll.room.is_some_and(|room| room > 0)
+                && poll
+                    .tools
+                    .iter()
+                    .any(|tool| tool == goals::node_tools::SHELL) =>
+            {
+                // Keep cold compilation off the async worker and outside the reports
+                // lock and lease. Dispatch still checks the actual script at handoff.
+                static READY: std::sync::Once = std::sync::Once::new();
+                if !READY.is_completed() {
+                    tokio::task::spawn_blocking(|| {
+                        READY.call_once(permissions::policy::command::prepare_shell_rules);
+                    })
+                    .await
+                    .map_err(|_| {
+                        Refusal::new(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "shell_policy_failed",
+                            "could not prepare shell command rules",
+                        )
+                    })?;
+                }
+            }
             None => (),
         }
     }

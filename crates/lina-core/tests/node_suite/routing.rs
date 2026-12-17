@@ -420,6 +420,7 @@ async fn shell_dispatch_preserves_heredoc_headings_and_strips_only_appended_suff
     let clean_body = node
         .poll_and_start(json!({"room":1,"tools":[node_tools::SHELL],"claims":[],"facts":facts()}))
         .await;
+    assert_eq!(clean_body["prepare"]["run"], json!(clean_run.0));
     assert_eq!(clean_body["run"]["run"], clean_run.0.to_string());
     let clean_brief = clean_body["run"]["brief"].as_str().unwrap();
     assert_eq!(clean_brief, SCRIPT);
@@ -457,6 +458,7 @@ async fn shell_dispatch_preserves_heredoc_headings_and_strips_only_appended_suff
     let legacy_body = node
         .poll_and_start(json!({"room":1,"tools":[node_tools::SHELL],"claims":[],"facts":facts()}))
         .await;
+    assert_eq!(legacy_body["prepare"]["run"], json!(legacy_run.0));
     assert_eq!(legacy_body["run"]["run"], legacy_run.0.to_string());
     let dispatched = legacy_body["run"]["brief"].as_str().unwrap();
     assert_eq!(dispatched, SCRIPT);
