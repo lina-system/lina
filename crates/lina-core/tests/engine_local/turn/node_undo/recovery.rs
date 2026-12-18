@@ -196,6 +196,8 @@ async fn lost_undo(case: &str, drop_reply: bool) {
         panic!("finish")
     };
     let handle = json!({"ssh_node":machine.0,"snapshot":id,"after":after});
+    let mut stale = Inventory::read(&folder);
+    stale.expired.push(id);
     let row: i64 = c.scalar("INSERT INTO permissions.decisions(agent_id,kind,what,choice,undo) VALUES('alpha','kept','note','kept',$1) RETURNING decision_id", &[&handle]).await;
     if !drop_reply {
         c.owner.batch_execute("CREATE FUNCTION reject_undo() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
@@ -237,6 +239,24 @@ async fn lost_undo(case: &str, drop_reply: bool) {
     }
     let home = c.core.home.join(keep::FOLDER);
     decision::sweep(&store, &home, i64::MAX / 2).await;
+    let (status, response) = exchange(
+        client()
+            .post(format!("{}/node/snapshots/retention", api(&c.core)))
+            .bearer_auth(NODE_TOKEN)
+            .json(&stale),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        response["recheck"]
+            .as_array()
+            .is_some_and(|ids| ids.len() == 1)
+    );
+    assert!(matches!(
+        (Operation::Undo { id }).run(&folder),
+        Outcome::Restored
+    ));
+    assert_eq!(fs::read(&file).unwrap(), b"later");
     let mut process = reconnect(&mut c, &node).await;
     report(&c, &folder).await;
     report(&c, &folder).await;

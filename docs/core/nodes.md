@@ -127,6 +127,10 @@ For a plain SSH command, the joined node waits on `POST /api/lina/node/snapshots
 
 If the core missed the command-end fingerprints, undo requests them from the same node with `read_finish`. The node returns only the fingerprints it saved at command completion. If those are missing, undo stops without changing the files.
 
+Before sending an undo request, the core marks the decision as pending so offline expiry cannot record a removal while the outcome is unknown. After restoring the files, the node keeps a receipt and reports its snapshot ID in `restored` on the next retention check. The core links the original decision to one `undone` row even if the reply or commit failed. A `fit` response lets the node discard the reported receipts. Replaying a receipt never touches the restored files.
+
+If a removal depends on a copy with a pending undo, the core returns `recheck` with the pending attempt IDs. The node reads the store again and echoes those IDs in `rechecked`. This prevents an inventory sent before the undo from authorizing a removal afterward.
+
 The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
 
 The core records each removal before the node deletes the copy. Expired copies go first. If the store is still over its limit, the node removes the oldest completed copy and measures again. Files shared with a remaining copy stay available. Undo stops at expiry even if cleanup is pending. While the node is offline, the core can record expiry but the files remain on the node. On reconnect the node can retrieve the same removal decision even if a previous reply was lost.
