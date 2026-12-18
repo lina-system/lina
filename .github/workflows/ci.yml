@@ -808,7 +808,7 @@ jobs:
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
           }
-          # reload-steer.mock.json ("a reload while a turn runs") fails on dev against the real engine: lina#1712.
+          talk reload-steer.mock.json "a reload while a turn runs"
           talk reload-stream.mock.json "a reload mid-reply"
           talk attach-reply.mock.json "a picture and a file"
           talk safe-retry.mock.json "lost its answer"
