@@ -56,6 +56,7 @@ export interface SubagentLimits {
 	at_once: number;
 	answers: number;
 	turn_requests: number;
+	turn_requests_used?: number;
 	models?: Partial<Record<"S" | "M" | "L", { model: string; reasoning_effort: Effort }>>;
 }
 export interface AgentRoute {
@@ -337,6 +338,12 @@ function parseSubagents(open: JsonObject, models: ModelSpec[]): SubagentLimits {
 		answers: count("answers"),
 		turn_requests: count("turn_requests"),
 	};
+	if (limits.turn_requests_used !== undefined) {
+		const used = limits.turn_requests_used;
+		if (!isNumber(used) || !Number.isSafeInteger(used) || used < 0)
+			throw malformed("open", `in "subagents", "turn_requests_used" must be a non-negative integer`);
+		result.turn_requests_used = used;
+	}
 	if (limits.models === undefined) return result;
 	if (!isObject(limits.models)) throw malformed("open", "subagents.models must be an object");
 	result.models = {};

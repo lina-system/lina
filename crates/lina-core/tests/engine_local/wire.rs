@@ -96,6 +96,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     at_once: 4,
                     answers: 30,
                     turn_requests: 120,
+                    turn_requests_used: None,
                 },
                 agents: vec![Agent {
                     name: "checker".into(),

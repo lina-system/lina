@@ -269,6 +269,7 @@ struct Setup {
     // A goal starts fresh on every wake. Only this turn can reopen these lines.
     goal_lines: Vec<String>,
     rounds: u32,
+    subagent_requests: u32,
     final_record: bool,
     said: Words,
     model: String,
@@ -1064,6 +1065,7 @@ async fn launch(
         write: None,
         subagents: frame::Subagents {
             models: setup.subagent_models.clone(),
+            turn_requests_used: Some(setup.subagent_requests),
             ..subagent::LIMITS
         },
         agents: Vec::new(),
@@ -1259,6 +1261,7 @@ async fn setup(
         kind,
         goal_lines: Vec::new(),
         rounds: 0,
+        subagent_requests: 0,
         final_record,
         said: Words {
             text: texts.join("\n\n"),
@@ -1457,6 +1460,7 @@ impl<'a> Conversing<'a, '_> {
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
                     // not its retry state, its stored usage, or how long it has grown.
                     Some(Report::Event(Event::Usage(usage))) if usage.subagent => {
+                        self.setup.subagent_requests = self.setup.subagent_requests.saturating_add(1);
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {

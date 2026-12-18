@@ -233,6 +233,9 @@ pub struct Subagents {
     pub answers: u32,
     /// How many model requests all subagents of one turn may make together.
     pub turn_requests: u32,
+    /// Present when the core owns the turn boundary. Includes requests before this engine opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_requests_used: Option<u32>,
 }
 
 /// An agent `task` offers by name; its prompt is the role text of the subagent's block.
