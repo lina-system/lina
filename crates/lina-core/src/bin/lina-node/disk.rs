@@ -21,6 +21,18 @@ const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[error("disk space unavailable: check the work volume and the {0} GiB disk limit")]
 pub struct Full(pub u64);
 
+// A concurrent fork can keep a duplicate descriptor alive past the end of a sweep.
+#[derive(Debug)]
+pub(super) struct UnlockOnDrop(pub(super) File);
+
+impl Drop for UnlockOnDrop {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            eprintln!("lina-node: could not release disk lock: {error}");
+        }
+    }
+}
+
 /// Lock order: downloads, gate, log.txt. Never hold gate across a download.
 pub fn gate(folder: &Path) -> io::Result<File> {
     let tasks = folder.join("tasks");
@@ -110,7 +122,7 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
 }
 
 pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Result<bool> {
-    let used = sweep_usage(folder, limit, extra, partials)?;
+    let used = sweep_usage(folder, limit, extra, partials, &[])?;
     Ok(used.saturating_add(extra) <= limit
         && has_space(&folder.join("tasks"), folder, 0)
         && has_space(&folder.join("files"), folder, extra))
@@ -121,11 +133,12 @@ pub(super) fn sweep_usage(
     limit: u64,
     extra: u64,
     partials: bool,
+    reserved: &[PathBuf],
 ) -> io::Result<u64> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
-        if running(&task) {
+        if reserved.contains(&task) || running(&task) {
             linked(&task.join("work/large"), &mut kept)?;
         } else if fs::symlink_metadata(&task).is_ok_and(|m| m.is_dir()) {
             idle.push(task);

@@ -27,7 +27,7 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 use crate::State;
-use crate::disk::{self, Full};
+use crate::disk::{self, Full, UnlockOnDrop};
 use crate::protocol::{CallError, Core, LargeError, unreachable};
 use crate::slot::{FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, SlotMount};
 
@@ -400,14 +400,6 @@ fn link_only(kept: &Path, dest: &Path) -> io::Result<()> {
 fn link(kept: &Path, dest: &Path) -> io::Result<()> {
     touch(kept)?;
     link_only(kept, dest)
-}
-
-struct UnlockOnDrop(fs::File);
-
-impl Drop for UnlockOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
 }
 
 struct PartialFile(Option<PathBuf>);

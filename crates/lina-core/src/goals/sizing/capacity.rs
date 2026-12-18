@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const WORKSPACE_MIB: u64 = 16 * 1024;
+pub const WORKSPACE_MIB: u64 = 16 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct Offer {

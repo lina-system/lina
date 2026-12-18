@@ -9,9 +9,9 @@ impl Host for Reading {
     fn available(&self) -> Option<u64> {
         self.0
     }
-    fn disk(&self, _: &[Charge]) -> io::Result<(File, u64)> {
+    fn disk(&self, _: &[Charge]) -> io::Result<(disk::UnlockOnDrop, u64)> {
         Ok((
-            File::open("/dev/null")?,
+            disk::UnlockOnDrop(File::open("/dev/null")?),
             self.1.ok_or(io::ErrorKind::NotFound)?,
         ))
     }
@@ -70,6 +70,38 @@ fn host_reserves_only_reduce_the_budget_and_missing_readings_close_admission() {
         assert_eq!((closed.avail_memory_mib, closed.avail_cpus), (0, 0.0));
         assert!(closed.free_gpus.is_empty());
     }
+}
+
+#[test]
+fn idle_workspaces_make_room_for_the_next_claim_and_pending_growth() {
+    let dir = TempDir::new("idle-budget");
+    let volume = WorkVolume {
+        folder: dir.path(),
+        limit: disk::bytes(50),
+        floor: 0,
+    };
+    let make_task = |id: Uuid, gib| {
+        let path = dir.path().join("tasks").join(id.to_string());
+        fs::create_dir_all(&path).unwrap();
+        File::create(path.join("output"))
+            .unwrap()
+            .set_len(disk::bytes(gib))
+            .unwrap();
+        path
+    };
+    let idle = make_task(Uuid::new_v4(), 40);
+    assert!(volume.disk(&[]).unwrap().1 >= 16 * 1024);
+    assert!(!idle.exists());
+
+    let mut running = charge();
+    running.size.disk_mib = 4 * 1024;
+    let active = make_task(running.task, 1);
+    let cache = make_task(Uuid::new_v4(), 33);
+    // Exactly 16 GiB remains before accounting for the outstanding 3 GiB.
+    let held = [running];
+    assert!(volume.disk(&held).unwrap().1 >= 16 * 1024);
+    assert!(!cache.exists());
+    assert!(active.join("output").exists());
 }
 
 #[test]

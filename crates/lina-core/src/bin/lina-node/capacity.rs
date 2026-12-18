@@ -1,5 +1,5 @@
 use super::{Facts, disk, try_lock};
-use lina_core::goals::sizing::capacity::{Live, Pressure, Reservation, host_share};
+use lina_core::goals::sizing::capacity::{Live, Pressure, Reservation, WORKSPACE_MIB, host_share};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io;
@@ -43,7 +43,7 @@ pub struct Charge {
 
 pub trait Host {
     fn available(&self) -> Option<u64>;
-    fn disk(&self, charges: &[Charge]) -> io::Result<(File, u64)>;
+    fn disk(&self, charges: &[Charge]) -> io::Result<(disk::UnlockOnDrop, u64)>;
 }
 
 pub struct WorkVolume<'a> {
@@ -90,31 +90,48 @@ impl Host for WorkVolume<'_> {
         )
     }
 
-    fn disk(&self, charges: &[Charge]) -> io::Result<(File, u64)> {
+    fn disk(&self, charges: &[Charge]) -> io::Result<(disk::UnlockOnDrop, u64)> {
         let gate = disk::gate(self.folder)?;
         if !try_lock(&gate)? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        let gate = disk::UnlockOnDrop(gate);
         let downloads = disk::downloads(self.folder)?;
-        let used = disk::sweep_usage(self.folder, self.limit, 0, try_lock(&downloads)?)?;
+        let downloads = try_lock(&downloads)?.then(|| disk::UnlockOnDrop(downloads));
         let tasks = self.folder.join("tasks");
-        let volume = rustix::fs::statvfs(&tasks)?;
-        let physical = volume
-            .f_bavail
-            .saturating_mul(volume.f_frsize)
-            .saturating_sub(self.floor.saturating_mul(MIB));
-        let mut free = physical.min(self.limit.saturating_sub(used));
+        let mut reserved = Vec::with_capacity(charges.len());
+        let mut pending = 0u64;
         for charge in charges {
-            let current = disk::size(&tasks.join(charge.task.to_string()))?;
-            let growth = current.saturating_sub(charge.baseline);
-            free = free.saturating_sub(
+            let path = tasks.join(charge.task.to_string());
+            let growth = disk::size(&path)?.saturating_sub(charge.baseline);
+            pending = pending.saturating_add(
                 charge
                     .size
                     .disk_mib
                     .saturating_mul(MIB)
                     .saturating_sub(growth),
             );
+            reserved.push(path);
         }
+        // Sweep before advertising space. Don't evict caches for an offer
+        // that could never fit, even with an empty managed folder.
+        let target = pending.saturating_add(WORKSPACE_MIB * MIB);
+        let extra = if target <= self.limit { target } else { 0 };
+        let used = disk::sweep_usage(
+            self.folder,
+            self.limit,
+            extra,
+            downloads.is_some(),
+            &reserved,
+        )?;
+        let volume = rustix::fs::statvfs(&tasks)?;
+        let physical = volume
+            .f_bavail
+            .saturating_mul(volume.f_frsize)
+            .saturating_sub(self.floor.saturating_mul(MIB));
+        let free = physical
+            .min(self.limit.saturating_sub(used))
+            .saturating_sub(pending);
         Ok((gate, free / MIB))
     }
 }
