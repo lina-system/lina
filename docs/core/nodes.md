@@ -260,6 +260,8 @@ Mask sensitive values before sending rows. Omit raw frames. Send `null` for the 
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
+A tool row with a `pin` (`crates/lina-core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
+
 ## Worker package
 
 For a `lina-engine` run, the poll reply includes `worker`. The core selects one version of the kit by task kind. The brief gives the purpose, completion conditions, evidence, permitted outward steps, repository and base. The worker chooses its method. The prompt asks it to name every check it skipped.
