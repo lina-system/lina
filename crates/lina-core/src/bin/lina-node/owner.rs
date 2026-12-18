@@ -1098,7 +1098,10 @@ fn verify_image_volumes(
             "image",
             "inspect",
             "--format",
-            r#"{{.Id}}{{"\n"}}{{range $k, $_ := .Config.Volumes}}{{$k}}{{"\n"}}{{end}}"#,
+            // The volumes are read from the JSON of Config, not by a template path: Docker 29 leaves out the Volumes
+            // key of an image that declares none, which fails `.Config.Volumes`, and Podman's Config is a struct,
+            // which fails `index` (lina#2083).
+            r#"{{.Id}}{{"\n"}}{{json .Config}}"#,
             image,
         ])
         .stdin(Stdio::null());
@@ -1121,12 +1124,21 @@ fn verify_image_volumes(
             reason: format!("image inspect returned no immutable ID for {image:?}"),
         });
     }
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed == "<no value>" {
-            continue;
-        }
-        let target = normalize_mount_target(trimmed);
+    let config = lines.next().map(str::trim).unwrap_or_default();
+    let config: serde_json::Value = if config.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(config).map_err(|e| OwnerError::Unlabelled {
+            reason: format!("image inspect returned an unreadable config for {image:?}: {e}"),
+        })?
+    };
+    let declared = config
+        .get("Volumes")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|volumes| volumes.keys());
+    for volume in declared {
+        let target = normalize_mount_target(volume);
         if !covered_targets.contains(&target) {
             return Err(OwnerError::Unlabelled {
                 reason: format!(
@@ -2474,7 +2486,7 @@ if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
   last=""
   for a in "$@"; do last="$a"; done
   case "$last" in
-    vol-img) printf 'sha256:vol-img-id\n/data\n'; exit 0 ;;
+    vol-img) printf 'sha256:vol-img-id\n{{"Volumes":{{"/data":{{}}}}}}\n'; exit 0 ;;
     missing-img) echo "No such image: $last" >&2; exit 1 ;;
     *) printf 'sha256:test-image\n'; exit 0 ;;
   esac
@@ -2572,7 +2584,10 @@ printf '%s\n' "$*" >> "{log}"
             .await
             .unwrap()
             .expect_err("uncovered image VOLUME /data must be refused");
-        assert!(matches!(err, OwnerError::Unlabelled { .. }), "{err:?}");
+        assert!(
+            matches!(&err, OwnerError::Unlabelled { reason } if reason.contains(r#"declares VOLUME "/data""#)),
+            "{err:?}"
+        );
 
         let rc = run_wrap(&[
             "run",
@@ -2775,7 +2790,7 @@ if [ "${{1:-}}" = "pull" ]; then
   img="${{2:-}}"
   printf 'pull %s\n' "$img" >> "{log}"
   case "$img" in
-    upgraded-vol:latest) printf 'sha256:pulled-with-vol\n/data\n' > "{state}/$img"; exit 0 ;;
+    upgraded-vol:latest) printf 'sha256:pulled-with-vol\n{{"Volumes":{{"/data":{{}}}}}}\n' > "{state}/$img"; exit 0 ;;
     example:latest) printf 'sha256:pulled-clean\n' > "{state}/$img"; exit 0 ;;
     *) exit 1 ;;
   esac
