@@ -9,7 +9,7 @@ on:
     branches: [dev, main]
     paths: ["app/native/**", ".github/workflows/app-native.yml"]
   push:
-    branches: [dev]
+    branches: [dev, main]
     paths: ["app/native/**", ".github/workflows/app-native.yml"]
   workflow_dispatch:
 
