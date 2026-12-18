@@ -35,6 +35,9 @@ class Repo:
     def before_create(self, body):
         pass
 
+    def before_comment(self, issue):
+        pass
+
     def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group"):
         self.runs[run_id] = {"id": run_id, "run_attempt": len(jobs_per_attempt), "conclusion": conclusion,
                              "event": event, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
@@ -47,11 +50,13 @@ class Repo:
     def __call__(self, path, method="GET", body=None):
         route, _, query = path.partition("?")
         parts = route.split("/")
-        page = int(dict(p.split("=", 1) for p in query.split("&") if "=" in p).get("page", 1))
+        params = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+        page = int(params.get("page", 1))
         if method == "POST" and route.endswith("/issues"):
             self.before_create(body)
             return self.open_issue(body)
         if method == "POST":
+            self.before_comment(int(parts[-2]))
             self.comments.setdefault(int(parts[-2]), []).append(body)
             return body
         if method == "PATCH":
@@ -64,7 +69,7 @@ class Repo:
         if route.endswith("/milestones"):
             return [{"title": "Upkeep (rolling)", "number": 9}]
         if route.endswith("/issues"):
-            return sorted((i for i in self.issues if i["state"] == "open" and "milestone" not in i),
+            return sorted((i for i in self.issues if params.get("state") == "all" or i["state"] == "open"),
                           key=lambda i: i["number"])
         if route.endswith("/jobs"):
             return {"jobs": self.jobs[(int(parts[-4]), int(parts[-2]))]}
@@ -151,3 +156,20 @@ def test_a_ledger_past_a_thousand_comments_still_records_each_job_once():
     [ledger] = repo.issues
     repo.comments[ledger["number"]][:0] = [{"body": "a reply"}] * 1000
     assert _record(repo, 1) == []
+
+
+def test_two_recorders_that_write_the_same_test_at_once_open_its_upkeep_issue():
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    repo.open_issue({"title": LEDGER_TITLE, "body": ""})
+
+    # Tree b's recorder runs whole between tree a's read of the ledger and its comment.
+    def rival(_issue):
+        repo.before_comment = lambda _issue: None
+        _record(repo, 4)
+
+    repo.before_comment = rival
+    _record(repo, 1)
+    assert [i["title"] for i in repo.issues[1:]] == ["ci: flaky Rust tests (Linux): desk::work_search_finds_related_work"]

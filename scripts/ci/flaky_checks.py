@@ -75,14 +75,13 @@ def subjects(entry: dict) -> list[str]:
 
 
 def repeat_offenders(entries: list[dict], now: datetime) -> dict[str, list[dict]]:
-    """Subjects recorded REPEAT or more times within LOOKBACK of ``now`` and not yet given an issue."""
+    """Subjects recorded REPEAT or more times within LOOKBACK of ``now``."""
     recent: dict[str, list[dict]] = {}
     for entry in entries:
         if now - datetime.fromisoformat(entry["at"]) <= LOOKBACK:
             for subject in subjects(entry):
                 recent.setdefault(subject, []).append(entry)
-    filed = {subject for entry in entries for subject in entry.get("filed") or []}
-    return {subject: found for subject, found in recent.items() if len(found) >= REPEAT and subject not in filed}
+    return {subject: found for subject, found in recent.items() if len(found) >= REPEAT}
 
 
 def _quote(text: str) -> str:
@@ -119,24 +118,29 @@ def _paged(api: Api, path: str, key: str | None = None, limit: int | None = None
     return items
 
 
-def _ledgers(api: Api, repo: str) -> list[dict]:
-    return [issue for issue in _paged(api, f"repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D"
+def _issues(api: Api, repo: str, title: str, state: str) -> list[dict]:
+    return [issue for issue in _paged(api, f"repos/{repo}/issues?state={state}&creator=github-actions%5Bbot%5D"
                                            "&sort=created&direction=asc")
-            if issue["title"] == LEDGER_TITLE and "pull_request" not in issue]
+            if issue["title"] == title and "pull_request" not in issue]
+
+
+def _open_once(api: Api, repo: str, body: dict, state: str) -> tuple[dict, bool]:
+    """The oldest bot issue titled ``body["title"]`` in ``state``, opened when there is none, and whether this call
+    opened it. Recorders of two trees can both find none and both open one; each then keeps the oldest and closes its
+    own, so one issue remains."""
+    if found := _issues(api, repo, body["title"], state):
+        return found[0], False
+    mine = api(f"repos/{repo}/issues", method="POST", body=body)
+    oldest = _issues(api, repo, body["title"], state)[0]
+    if oldest["number"] != mine["number"]:
+        api(f"repos/{repo}/issues/{mine['number']}", method="PATCH", body={"state": "closed", "state_reason": "not_planned"})
+    return oldest, oldest["number"] == mine["number"]
 
 
 def ledger(api: Api, repo: str) -> dict:
-    if found := _ledgers(api, repo):
-        return found[0]
     body = ("Checks that failed and then passed on the same tree, one comment each, written by the Flaky checks "
             f"workflow (lina#2005). A test recorded {REPEAT} times within {LOOKBACK.days} days gets an Upkeep issue.")
-    mine = api(f"repos/{repo}/issues", method="POST", body={"title": LEDGER_TITLE, "body": body})
-    # Recorders of two trees can both find no ledger and both open one; each then keeps the oldest and closes its own,
-    # before writing anything, so every record lands in one issue.
-    oldest = _ledgers(api, repo)[0]
-    if oldest["number"] != mine["number"]:
-        api(f"repos/{repo}/issues/{mine['number']}", method="PATCH", body={"state": "closed", "state_reason": "not_planned"})
-    return oldest
+    return _open_once(api, repo, {"title": LEDGER_TITLE, "body": body}, "open")[0]
 
 
 def failed_counterparts(api: Api, repo: str, run: dict) -> list[tuple[dict, list[dict]]]:
@@ -169,10 +173,8 @@ def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: dat
     if not pairs:
         return []
     issue = ledger(api, repo)
-    comments = _paged(api, f"repos/{repo}/issues/{issue['number']}/comments")
-    entries = records(comments)
-    seen = {entry["job"] for entry in entries}
-    wrote = []
+    seen = {entry["job"] for entry in records(_paged(api, f"repos/{repo}/issues/{issue['number']}/comments"))}
+    wrote, mine = [], set()
     for failed_run, job in pairs:
         if job["id"] in seen:
             continue
@@ -180,23 +182,24 @@ def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: dat
                  "attempt": failed_run["run_attempt"], "tree": run["head_commit"]["tree_id"],
                  "at": job.get("completed_at") or now.isoformat(), "tests": failed_tests(log(job["id"]))}
         entry["at"] = datetime.fromisoformat(entry["at"].replace("Z", "+00:00")).isoformat()
-        entries.append(entry)
         seen.add(job["id"])
-        filed = []
-        for subject, found in repeat_offenders(entries, now).items():
-            if not any(subject in subjects(e) for e in found if e is entry):
-                continue
-            body = {"title": f"ci: flaky {subject}"[:250], "body": issue_body(subject, found, issue["html_url"]),
-                    "labels": ["maintenance", "ci", "size/S"]}
-            if (number := milestone_number(api, repo)) is not None:
-                body["milestone"] = number
-            opened = api(f"repos/{repo}/issues", method="POST", body=body)
-            filed.append(subject)
-            wrote.append(f"issue #{opened['number']} for {subject}")
-        entry["filed"] = filed
+        mine.update(subjects(entry))
         api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST",
             body={"body": record_body(entry, failed_run["html_url"], run["html_url"])})
         wrote.append(f"ledger: {job['name']} (job {job['id']}, tests {entry['tests']})")
+    # Counted only after this run's records are in the ledger: of two recorders that write the same test at once, the
+    # one that reads last sees both records.
+    entries = records(_paged(api, f"repos/{repo}/issues/{issue['number']}/comments"))
+    for subject, found in repeat_offenders(entries, now).items():
+        if subject not in mine:
+            continue
+        body = {"title": f"ci: flaky {subject}"[:250], "body": issue_body(subject, found, issue["html_url"]),
+                "labels": ["maintenance", "ci", "size/S"]}
+        if (number := milestone_number(api, repo)) is not None:
+            body["milestone"] = number
+        upkeep, opened = _open_once(api, repo, body, "all")
+        if opened:
+            wrote.append(f"issue #{upkeep['number']} for {subject}")
     return wrote
 
 
