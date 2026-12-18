@@ -204,3 +204,13 @@ def test_the_test_names_of_node_tests_spec_report():
            "2026-12-18T08:20:01.2Z test at library/skills/a/scripts/x.test.mjs:4:38\n"
            "2026-12-18T08:20:01.2Z \u2716 inner fails (0.03ms)\n")
     assert failed_tests(log) == ["ledger keeps order", "inner fails"]
+
+
+def test_every_attempt_of_a_failed_run_of_the_same_tree_is_compared():
+    repo = Repo()
+    # Run 2 failed Rust tests in attempt 1 and Lint in attempt 2; run 4 passed both on the same tree.
+    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")],
+                                      [(22, "Rust tests (Linux)", "success"), (12, "Lint", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
+    wrote = _record(repo, 4)
+    assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Rust tests (Linux)"]

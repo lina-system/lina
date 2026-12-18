@@ -161,7 +161,10 @@ def failed_counterparts(api: Api, repo: str, run: dict) -> list[tuple[dict, list
     for other in _paged(api, f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status=failure&created=%3E%3D{since}",
                         "workflow_runs", limit=500):
         if other["id"] != run["id"] and other["head_commit"]["tree_id"] == run["head_commit"]["tree_id"]:
-            found.append((other, _paged(api, f"repos/{repo}/actions/runs/{other['id']}/attempts/{other['run_attempt']}/jobs", "jobs")))
+            # A failed run is never recorded itself, so each of its attempts is read here.
+            for attempt in range(1, int(other["run_attempt"]) + 1):
+                jobs = _paged(api, f"repos/{repo}/actions/runs/{other['id']}/attempts/{attempt}/jobs", "jobs")
+                found.append(({**other, "run_attempt": attempt}, jobs))
     return found
 
 
