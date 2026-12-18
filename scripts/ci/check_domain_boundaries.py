@@ -36,8 +36,13 @@ Migration coverage (static SQL, in filename and statement order):
 - Outside scope: nested CREATE SCHEMA elements, whole-schema rename/drop, extensions, rules, aggregates,
   dependency cascades (including DROP OWNED), psql includes and catalog changes outside these files.
   Signature matching uses written input types and common aliases, without catalog type or %TYPE resolution.
-  Relation matching covers ordinary query and DML positions, not full SQL scope, nested CTE shadowing,
-  historical object bindings after table moves, or names encoded in strings such as regclass values.
+- Migration queries track FROM and USING lists, joined tables, LATERAL, subqueries, set operations and
+  nested WITH scopes. Unqualified CTEs shadow read sources, never qualified names or DML targets.
+  INSERT, UPDATE, DELETE and MERGE targets count as writes. Function calls are allowed. Table row types
+  in signatures and PL/pgSQL %ROWTYPE declarations count as reads. Embedded static queries are scanned
+  without executing PL/pgSQL. Rust SQL literals retain their separate qualified-object and call checks.
+- The query scanner does not resolve procedural variables, dynamic EXECUTE in routines, general type
+  casts, regclass strings, historical bindings after table moves, or PostgreSQL's full utility grammar.
 
 Where tables end up once every migration has run is held by a test on a migrated store, not here: only Postgres knows
 which statements of a migration ran.

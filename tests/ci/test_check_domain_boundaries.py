@@ -373,6 +373,98 @@ def test_atomic_body_stops_before_replacement_and_ignores_quoted_ddl(tmp_path: P
     assert run(repo)[0] == 0
 
 
+@pytest.mark.parametrize("schema", ["", "talk."])
+@pytest.mark.parametrize(("query", "rule"), [
+    ("SELECT a.id FROM local_rows a JOIN local_rows b ON a.id=b.id, {s}messages c", "read"),
+    ("SELECT * FROM local_rows a JOIN local_rows b ON CASE WHEN a.id=b.id THEN true END, {s}messages", "read"),
+    ("SELECT * FROM local_rows a JOIN local_rows b USING (id), {s}messages c", "read"),
+    ("SELECT * FROM local_rows a NATURAL JOIN local_rows b, {s}messages c", "read"),
+    ("SELECT * FROM local_rows a, local_rows b CROSS JOIN {s}messages c", "read"),
+    ("SELECT * FROM (local_rows a JOIN ({s}messages b JOIN local_rows c USING (id)) ON a.id=b.id)", "read"),
+    ("SELECT * FROM local_rows a, LATERAL (SELECT * FROM {s}messages b WHERE b.id=a.id) q", "read"),
+    ("SELECT * FROM (SELECT * FROM (SELECT * FROM {s}messages) t) u", "read"),
+    ("SELECT * FROM local_rows WHERE EXISTS (SELECT 1 FROM {s}messages)", "read"),
+    ("SELECT (SELECT max(id) FROM {s}messages), id FROM local_rows", "read"),
+    ("WITH messages AS (SELECT * FROM {s}messages) SELECT * FROM messages", "read"),
+    ("WITH x AS (TABLE {s}messages), y AS (TABLE x) TABLE y", "read"),
+    ("WITH RECURSIVE x AS (TABLE {s}messages UNION SELECT id FROM x) TABLE x", "read"),
+    ("SELECT * FROM (WITH messages AS (SELECT 1) TABLE messages) q, {s}messages m", "read"),
+    ("SELECT id FROM local_rows UNION ALL SELECT id FROM {s}messages", "read"),
+    ("SELECT id FROM local_rows INTERSECT TABLE {s}messages", "read"),
+    ("SELECT id FROM local_rows EXCEPT (SELECT id FROM {s}messages)", "read"),
+    ("SELECT * FROM ((SELECT 1) UNION SELECT id FROM {s}messages) u", "read"),
+    ("UPDATE local_rows SET id=b.id FROM {s}messages b", "read"),
+    ("UPDATE {s}messages SET id=b.id FROM local_rows b", "write"),
+    ("DELETE FROM local_rows a USING {s}messages b WHERE a.id=b.id", "read"),
+    ("DELETE FROM {s}messages a USING local_rows b WHERE a.id=b.id", "write"),
+    ("INSERT INTO local_rows SELECT id FROM {s}messages ON CONFLICT DO NOTHING", "read"),
+    ("INSERT INTO {s}messages(id) SELECT id FROM local_rows ON CONFLICT (id) DO UPDATE SET id=excluded.id", "write"),
+    ("INSERT INTO local_rows VALUES(1) ON CONFLICT (id) DO UPDATE SET id=(SELECT max(id) FROM {s}messages)", "read"),
+    ("MERGE INTO local_rows a USING {s}messages b ON a.id=b.id WHEN MATCHED THEN DELETE", "read"),
+    ("MERGE INTO {s}messages a USING local_rows b ON a.id=b.id WHEN MATCHED THEN UPDATE SET id=b.id", "write"),
+    ("DELETE FROM local_rows RETURNING (SELECT max(id) FROM {s}messages)", "read"),
+    ("TABLE {s}messages", "read"),
+    ("COPY {s}messages TO STDOUT", "read"),
+    ("COPY {s}messages(id) FROM STDIN", "write"),
+    ("TRUNCATE TABLE local_rows, ONLY {s}messages", "write"),
+    ("SELECT {s}f() FROM {s}f()", ""),
+    ("SELECT * FROM {s}messages()", ""),
+])
+def test_relation_grammar(tmp_path: Path, schema: str, query: str, rule: str) -> None:
+    sql = MIGRATION + f"""
+        CREATE TABLE memory.local_rows (id int);
+        CREATE FUNCTION talk.f() RETURNS int LANGUAGE sql RETURN 1;
+        CREATE FUNCTION talk.messages() RETURNS int LANGUAGE sql RETURN 1;
+        SET search_path TO memory, talk;
+        CREATE PROCEDURE memory.p() LANGUAGE sql AS $$ {query.format(s=schema)} $$;
+    """
+    code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
+    expected = [f"services/store/migrations/0001_a.sql:memory.p {rule} talk.messages"] if rule else []
+    assert code == int(bool(expected)) and crossings(out) == expected, out
+
+
+def test_relation_aliases_and_expression_commas_are_not_table_sources(tmp_path: Path) -> None:
+    sql = MIGRATION + """
+        SET search_path TO memory, talk;
+        CREATE VIEW memory.v AS SELECT talk.messages FROM (VALUES (1,2)) AS talk(id, messages)
+            JOIN (VALUES (2)) AS b(id) ON true WHERE talk.id IN (1,2) ORDER BY talk.id, messages;
+    """
+    assert run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))[0] == 0
+
+
+@pytest.mark.parametrize("recursive", ["", "RECURSIVE"])
+@pytest.mark.parametrize("schema", ["", "talk."])
+def test_relation_cte_shadows_only_unqualified_names(tmp_path: Path, recursive: str, schema: str) -> None:
+    sql = MIGRATION + f"""
+        SET search_path TO memory, talk;
+        CREATE VIEW memory.v AS WITH {recursive} messages(id) AS (SELECT 1),
+            second AS (SELECT * FROM messages) SELECT * FROM {schema}messages;
+    """
+    code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
+    expected = ["services/store/migrations/0001_a.sql:memory.v read talk.messages"] if schema else []
+    assert code == int(bool(schema)) and crossings(out) == expected, out
+
+
+@pytest.mark.parametrize("schema", ["", "talk."])
+@pytest.mark.parametrize("definition", [
+    "FUNCTION f(x {s}messages) RETURNS int LANGUAGE sql RETURN x.id",
+    "FUNCTION f({s}messages) RETURNS int LANGUAGE sql RETURN $1.id",
+    "FUNCTION f(OUT result {s}messages) LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$",
+    "FUNCTION f() RETURNS TABLE (result {s}messages) LANGUAGE plpgsql AS $$ BEGIN RETURN; END $$",
+    "FUNCTION f() RETURNS SETOF {s}messages LANGUAGE sql AS $$ SELECT 1 $$",
+    "FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ DECLARE r {s}messages%ROWTYPE; BEGIN NULL; END $$",
+    "FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN PERFORM id FROM {s}messages; END $$",
+    "FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ DECLARE n int; BEGIN SELECT id INTO n FROM {s}messages; END $$",
+    """FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ DECLARE r record;
+       BEGIN FOR r IN SELECT * FROM {s}messages LOOP NULL; END LOOP; END $$""",
+    "FUNCTION f() RETURNS SETOF int LANGUAGE plpgsql AS $$ BEGIN RETURN QUERY SELECT id FROM {s}messages; END $$",
+])
+def test_relation_types_and_plpgsql(tmp_path: Path, schema: str, definition: str) -> None:
+    sql = MIGRATION + "SET search_path TO memory, talk; CREATE " + definition.format(s=schema) + ";"
+    code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
+    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.messages"], out
+
+
 def test_search_path_tracks_unqualified_definitions_in_statement_order(tmp_path: Path) -> None:
     repo = tree(tmp_path, {}, migrations={
         "0001_a.sql": MIGRATION + """

@@ -6,7 +6,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from domain_sql_catalog import Catalog, SearchPath, Tokens
+from domain_sql_catalog import Catalog
+from domain_sql_relations import Relations
 
 DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels")
 MIGRATIONS = "services/store/migrations"
@@ -86,54 +87,13 @@ def inventory(repo: Path) -> Catalog:
     return catalog
 
 
-def qualify_relations(body: Tokens, search: SearchPath, relations: set[tuple[str, str]]) -> Tokens:
-    """Qualify table positions only. A column, alias or set-returning function isn't a table."""
-    words = [word for _, word in body]
-    qualified: Tokens = []
-    ctes: set[str] = set()
-    from_depths: set[int] = set()
-    depth = 0
-    for i, (kind, word) in enumerate(body):
-        if word == ";":
-            ctes.clear()
-            from_depths.clear()
-        elif word == "(":
-            depth += 1
-        elif word == ")":
-            from_depths.discard(depth)
-            depth -= 1
-        if kind == "name" and i:
-            prev = words[i - 1]
-            if prev in {"with", "recursive", ","}:
-                j = i + 1
-                if words[j:j + 1] == ["("] and ")" in words[j:]:
-                    j = words.index(")", j) + 1
-                if words[j:j + 1] == ["as"]:
-                    ctes.add(word)
-            if word == "from":
-                from_depths.add(depth)
-            elif word in {"where", "group", "order", "limit", "returning", "union", "on", "having"}:
-                from_depths.discard(depth)
-            if i > 1 and (prev in {"only", "lateral"} or words[i - 2:i] == ["truncate", "table"]):
-                prev = words[i - 2]
-            source = prev in {"from", "join", "using", "table"} or (prev == "," and depth in from_depths)
-            target = prev in {"update", "truncate", "copy"} or (prev == "into" and words[i - 2] in {"insert", "merge"})
-            if (target or (source and word not in ctes and words[i + 1:i + 2] != ["("])) and words[i + 1:i + 2] != ["."]:
-                schema = next((s for s in search if (s, word) in relations), None)
-                if schema:
-                    qualified.extend([("name", schema), ("other", ".")])
-        qualified.append((kind, word))
-    return qualified
-
-
 def migration_findings(catalog: Catalog) -> Counter:
-    relations = {(owner, name) for kind, owner, name, _ in catalog.definitions if kind in {"view", "table"}}
+    tables = {(owner, name) for kind, owner, name, _ in catalog.definitions if kind in {"view", "table"}}
     found: Counter = Counter()
-    for (_, owner, name, _), definition in catalog.definitions.items():
-        if owner not in DOMAINS or not definition.body:
+    for (kind, owner, name, _), definition in catalog.definitions.items():
+        if owner not in DOMAINS or kind == "table":
             continue
-        body = qualify_relations(definition.body, definition.search, relations)
-        for rule, target in sql_references(body, owner, catalog.names):
-            if rule != "call":
-                found[(f"{definition.path}:{owner}.{name}", rule, target)] += 1
+        for rule, schema, table in Relations(tables, definition).found:
+            if schema in DOMAINS and schema != owner:
+                found[(f"{definition.path}:{owner}.{name}", rule, f"{schema}.{table}")] += 1
     return found

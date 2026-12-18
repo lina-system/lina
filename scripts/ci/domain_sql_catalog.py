@@ -18,6 +18,7 @@ class Definition(NamedTuple):
     body: Tokens
     declared: SearchPath
     override: SearchPath | None
+    row_types: tuple[str, ...]
 
     @property
     def search(self) -> SearchPath:
@@ -107,27 +108,42 @@ def input_type(argument: list[str]) -> str:
     return normalized + ("[]" if argument[-1] in {"]", "array"} else "")
 
 
-def signature(words: list[str], start: int) -> tuple[tuple[str, ...], int]:
-    """Return the input types and the position after the closing parenthesis."""
-    types = []
+def signature(words: list[str], start: int) -> tuple[tuple[str, ...], tuple[str, ...], int]:
+    """OUT types are dependencies, but only input types identify an overload."""
+    inputs, outputs = [], []
     argument: list[str] = []
     depth = 0
     for i in range(start + 1, len(words)):
         word = words[i]
         if not depth and word in {",", ")"}:
-            if argument and argument[0] != "out":
+            if argument:
+                types = outputs if argument[0] == "out" else inputs
+                if argument[0] == "out":
+                    argument = argument[1:]
                 for marker in ("default", "="):
                     if marker in argument:
                         argument = argument[:argument.index(marker)]
                 types.append(input_type(argument))
             if word == ")":
-                return tuple(types), i + 1
+                return tuple(inputs), tuple(outputs), i + 1
             argument = []
         else:
             depth += word in {"(", "["}
             depth -= word in {")", "]"}
             argument.append(word)
-    return tuple(types), len(words)
+    return tuple(inputs), tuple(outputs), len(words)
+
+
+def result_types(words: list[str], i: int) -> tuple[str, ...]:
+    if words[i:i + 1] != ["returns"]:
+        return ()
+    i += 1
+    if words[i:i + 1] == ["setof"]:
+        i += 1
+    if words[i:i + 2] == ["table", "("]:
+        return signature(words, i + 1)[0]
+    end = i + 3 if words[i + 1:i + 2] == ["."] else i + 1
+    return (" ".join(words[i:end]),)
 
 
 def definition_body(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -196,10 +212,12 @@ class Catalog:
                     i += 2
                 name = words[i]
                 i += 1
+                types: tuple[str, ...] = ()
                 args: tuple[str, ...] | None = ()
                 if kind in {"function", "procedure", "routine"}:
                     if words[i:i + 1] == ["("]:
-                        args, i = signature(words, i)
+                        args, outputs, i = signature(words, i)
+                        types = args + outputs + result_types(words, i)
                     else:
                         args = None
                 if action == "create":
@@ -213,7 +231,7 @@ class Catalog:
                     self.names.add((owner, name))
                     body = [] if kind == "table" else definition_body(tokens[i:])
                     override = routine_path(tokens[i:], search) if kind in {"function", "procedure"} else None
-                    self.definitions[key] = Definition(path, body, search, override)
+                    self.definitions[key] = Definition(path, body, search, override, types)
                     break
                 lookup_kind = "relation" if action == "alter" and kind == "table" else kind
                 key = self.lookup(lookup_kind, homes, name, args)
