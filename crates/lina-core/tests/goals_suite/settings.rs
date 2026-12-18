@@ -340,6 +340,12 @@ async fn patch_and_rollback_require_newest_etag_and_reject_invalid_patches() {
     let msg = bad.body["error"]["message"].as_str().unwrap();
     ok! { msg.starts_with("worker.runners.codex.env: ") && msg.ends_with(" (+1 more)"), "{msg}" };
     app.state(3, &before, &[]).await;
+    // lina#1826: an external agent is never the default; only a goal names it, on a task.
+    let as_default = json!({"worker": {"default_runner": "omo"}});
+    let bad = app.patch(read.etag.as_deref(), &as_default).await;
+    refused(&bad, 422, "invalid_settings");
+    let msg = bad.body["error"]["message"].as_str().unwrap();
+    ok! { msg.starts_with("worker.default_runner: omo is an external agent"), "{msg}" };
 }
 
 #[tokio::test]
