@@ -803,7 +803,8 @@ jobs:
         run: |
           set -euo pipefail
           talk() {
-            local script=$1 title=$2 json="$RUNNER_TEMP/talk-$(basename "$1").json"
+            local script=$1 title=$2 json
+            json="$RUNNER_TEMP/talk-$(basename "$1").json"
             PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "app/tests/$script" -- \
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
