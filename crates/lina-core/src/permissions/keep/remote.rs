@@ -22,6 +22,9 @@ pub enum Operation {
     Finish {
         id: Uuid,
     },
+    ReadFinish {
+        id: Uuid,
+    },
     Undo {
         id: Uuid,
     },
@@ -168,6 +171,10 @@ impl Operation {
                     after: handle.after?,
                 })
             }
+            // Replaying Finish here could capture a later edit as the command's result.
+            Self::ReadFinish { id } => Some(Outcome::Finished {
+                after: load(kept, id)?.after?,
+            }),
             Self::Undo { id } => {
                 if expired(kept, id)? {
                     return None;

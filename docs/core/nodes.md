@@ -38,7 +38,9 @@ The proposal holds fixed limits only, never a slot count or a slot size.
 | Host reserve | 2 CPUs and 4 GiB |
 | Extra reserve (`extra_reserve_mib`) | 0 |
 | Cap on concurrent runs | None |
-| GPUs offered | Every detected GPU, each reserving its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) |
+| GPUs offered | Every detected GPU. Each reserves up to 4 CPUs. A discrete GPU also reserves 8 GiB of host memory or the GPU's memory, whichever is larger. |
+
+The host and GPU reserves together leave at least one CPU for runs that need no GPU whenever the node has a CPU. Running work can use that last CPU. On Apple Silicon, the integrated GPU remains available for GPU runs as device `0`. It shares host memory, so the node reserves no separate memory for it.
 
 After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode and limits. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks, GPU selection and the limits in both modes, and the load and exclusivity rules for a whole device. Disable **Confirm** if the reserves leave no room for one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. A changed limit applies from the next poll. Runs already going keep their slots.
 
@@ -124,6 +126,8 @@ After losing its local store, the same authenticated node can call `GET /api/lin
 ### SSH undo
 
 For a plain SSH command, the joined node waits on `POST /api/lina/node/snapshots/next` with its node token (lina#720). The core sends literal paths for a simple `rm`, `cp`, `mv` or redirected `echo` or `printf`. The node resolves relative paths from its home directory and keeps the files under `kept` in its own node folder. It reports the snapshot ID before the command runs and fingerprints when the command ends. Only that node receives a request to undo the snapshot. This exchange carries neither file contents nor shell commands.
+
+If the core missed the command-end fingerprints, undo requests them from the same node with `read_finish`. The node returns only the fingerprints it saved at command completion. If those are missing, undo stops without changing the files.
 
 The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
 
@@ -351,6 +355,16 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 - **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing; see [Runs at a usage limit](goals.md#runs-at-a-usage-limit)).
 - **Run measurements.** An end report can include `resources` with a command class (`class_key`), peak anonymous memory in MiB (`peak_anon_mib`), CPU seconds (`cpu_secs`) and elapsed seconds (`wall_secs`). The core stores them in `goals.run_usage` when the current claim moves from running to checking, even if verification later rejects the result. A retry cannot add or replace measurements. Omit the field when the node has no sample.
 - **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}`. With the built-in store the signed address is a path on the core, and `lina-node` sends the bytes to the core it polls ([storage.md](storage.md#built-in-transfers)). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
+
+## Prebuilt repository caches
+
+On a Linux Docker node, give `lina-node join` or `lina-node run` an empty, dedicated absolute directory with `--warm-root <path>` and optionally `--warm-cap <GiB>` (default 60). Join saves `warm.root` and `warm.cap` in `state.json`. `LINA_NODE_WARM` supplies a default path. Use a local filesystem that supports overlay upper and work directories. The slot image needs `/bin/sh` and `/bin/rm`.
+
+Commit `.lina/warm.json` on the base branch. For example, `{"version":1,"commands":[["cargo","build","--locked","--tests"]]}` runs one argument vector. A fresh checkout queues the remote base tip. When idle, the node clones locally and runs the commands in order in network-isolated slots with a read-only outbound gate, an empty home and no task secrets. A failed attempt waits at least an hour. A successful build publishes the cache by rename. The key includes the repository, base, commit, recipe digest, image ID and architecture.
+
+The live report lists the current generations. Matching runs keep their ordinary checkout and use `/lina-work` as their container working directory. Each gets a private overlay at `/lina-cache`. Cargo home and target, the Bun install cache and the npm cache point to `cargo`, `target`, `bun` and `npm` there. Without a match, enough space or a working overlay, the run starts cold.
+
+The node budgets 16 GiB of growth per build or layer and keeps 20 GiB free, respecting higher workspace floors on the same filesystem. The cap covers generations and private layers, separately from `--disk`. Actual writes can exceed estimates. The node evicts unused superseded generations first, then the least recently used unpinned generations. A layer pins its generation until the sweep removes the volume and cleans the layer through Docker, including kernel-owned overlay scratch files.
 
 ## Container images for runs
 

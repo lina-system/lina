@@ -12,6 +12,9 @@ name: CI
 # image to dev's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
+# The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
+# before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
+#
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
 on:
@@ -260,7 +263,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -347,7 +350,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -464,7 +467,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -484,7 +487,7 @@ jobs:
 
       - name: Restore pinned TLC and Lean for statechart
         id: statechart-tools
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/statechart-tools
           key: statechart-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('library/skills/statechart/scripts/run.ts', 'library/skills/statechart/scripts/lean/toolchain.ts') }}
@@ -546,7 +549,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -571,7 +574,7 @@ jobs:
     # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -617,7 +620,7 @@ jobs:
     # otherwise.
     name: LINA Helper (macOS)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -650,7 +653,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -742,7 +745,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -781,7 +784,7 @@ jobs:
           # No LLVM bitcode (the runner has no matching clang), and no -march=native.
           make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
           sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -804,7 +807,7 @@ jobs:
           set -euo pipefail
           talk() {
             local script=$1 title=$2 json
-            json="$RUNNER_TEMP/talk-$(basename "$1").json"
+            json="$RUNNER_TEMP/talk-${script##*/}-$title.json"
             PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "app/tests/$script" -- \
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
@@ -813,6 +816,7 @@ jobs:
           talk reload-stream.mock.json "a reload mid-reply"
           talk attach-reply.mock.json "a picture and a file"
           talk safe-retry.mock.json "lost its answer"
+          talk safe-retry.mock.json "goal gateway timeout"
 
       # What a failed Playwright test left: its screenshot and its attachments.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -837,7 +841,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -983,7 +987,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:

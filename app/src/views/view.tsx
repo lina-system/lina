@@ -1,6 +1,6 @@
 // lina#25: one renderer for every view an agent makes. It knows the six kinds of part and nothing about any one kind of
 // work. A write shows only after the core confirms it; a refused write keeps what the person typed and shows the latest.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskFile } from "../data/source";
 import { previewOf } from "../model/desk";
 import { Contents } from "../screens/desk-file";
@@ -29,7 +29,12 @@ const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsuppo
 
 /** The core's view calls, and the Desk's file read for previews. */
 /** `access` and `agents` come with an app that can let agents use a view's files (#26 v0.7). */
-export interface ViewHost extends ViewIO { file(ref: DeskRef): Promise<DeskFile>; readonly access?: AccessIO; readonly agents?: readonly Agent[] }
+export interface ViewHost extends ViewIO {
+  file(ref: DeskRef): Promise<DeskFile>;
+  watch?(listener: (urgent: boolean) => void): () => void;
+  readonly access?: AccessIO;
+  readonly agents?: readonly Agent[];
+}
 type Filter = { readonly key: string; readonly value: string } | null;
 
 export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
@@ -39,46 +44,75 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
   const [notices, setNotices] = useState<Readonly<Record<string, Notice | null>>>({});
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [, redraw] = useState(0);
+  const sequence = useRef(0), reading = useRef(false);
+  // A background refresh must not silently rebase a form the person is still editing.
+  const bases = useRef(new Map<string, string>());
+  async function refresh(initial = false): Promise<ViewRead | null> {
+    const ticket = ++sequence.current;
+    reading.current = true;
+    const result = await io.open(id).catch(() => null);
+    if (ticket !== sequence.current) return null;
+    reading.current = false;
+    if (!result?.ok) {
+      if (initial || (result && result.code !== "failed")) setGone(result?.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
+      return null;
+    }
+    setGone(null);
+    setView(result.view);
+    return result.view;
+  }
   useEffect(() => {
-    let live = true;
-    void io.open(id).then((r) => { if (!live) return; if (r.ok) setView(r.view); else setGone(r.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone); }, () => live && setGone(VIEW_WORD.gone));
-    return () => { live = false; };
+    void refresh(true);
+    let next = 0;
+    const stop = io.watch?.(urgent => {
+      if (!urgent && (reading.current || Date.now() < next)) return;
+      next = Date.now() + 3000;
+      void refresh();
+    });
+    return () => { sequence.current++; stop?.(); };
   }, [id, io]);
   if (gone) return <p class="empty" data-testid="view-gone">{gone}</p>;
   if (!view) return <p class="empty">{W.loading}</p>;
   const def = view.definition, hidden = hiddenSources(def);
   const setData = (name: string, data: SourceData) => setView((v) => (v ? { ...v, sources: { ...v.sources, [name]: data } } : v));
   const draft = (slot: string) => DRAFTS.get(`${id}/${slot}`);
-  const setDraft = (slot: string, values: Readonly<Record<string, string>> | null) => { if (values) DRAFTS.set(`${id}/${slot}`, values); else DRAFTS.delete(`${id}/${slot}`); redraw((n) => n + 1); };
-
-  /** The view as the core has it now: its sources and what this caller may still do with them. */
-  async function reread(source: string): Promise<SourceData | null> {
-    const r = await io.open(id).catch(() => null);
-    if (!r?.ok) { if (r) setGone(r.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone); return null; }
-    setView(r.view);
-    return r.view.sources[source] ?? null;
-  }
+  const setDraft = (slot: string, values: Readonly<Record<string, string>> | null, version?: string) => {
+    const key = `${id}/${slot}`;
+    if (values) DRAFTS.set(key, values);
+    else DRAFTS.delete(key);
+    if (!values || !Object.values(values).some(v => v.trim())) bases.current.delete(slot);
+    else if (version !== undefined && !bases.current.has(slot)) bases.current.set(slot, version);
+    redraw((n) => n + 1);
+  };
 
   async function edit(part: LayoutPart, slot: string, source: string, change: ViewChange, base: SourceData | undefined): Promise<SourceData | null> {
     const pending = `${id}/${slot}`, lost = PENDING.get(pending);
     const again = lost !== undefined && lost.source === source && JSON.stringify(lost.change) === JSON.stringify(change);
-    const request: ViewEdit = again ? lost : { id, source, base: base?.state === "ok" ? base.version ?? "" : "", request_id: newRequest(), change };
+    const version = bases.current.get(slot) ?? (base?.state === "ok" ? base.version ?? "" : "");
+    const request: ViewEdit = again ? lost : { id, source, base: version, request_id: newRequest(), change };
     PENDING.set(pending, request);
     setBusy((b) => new Set(b).add(slot));
+    const before = sequence.current, startedDuringRead = reading.current;
     const r = await io.edit(request).catch(() => ({ ok: false as const, code: "failed" as const }));
+    const overlapped = startedDuringRead || before !== sequence.current;
+    if (r.ok || r.code === "conflict") {
+      sequence.current++;
+      bases.current.delete(slot);
+    }
     setBusy((b) => { const n = new Set(b); n.delete(slot); return n; });
     if (r.ok) {
       PENDING.delete(pending);
       setNotices((n) => ({ ...n, [part.id]: null }));
       // A request sent again is answered with the source as it is now, which may hold others' writes since: read it.
-      if (again) return (await reread(source)) ?? { state: "ok", version: r.version, records: [] };
+      if (again || overlapped) return (await refresh())?.sources[source] ?? { state: "ok", version: r.version, records: [] };
       const next = confirmed(base, change, r); setData(source, next); return next;
     }
     if (r.code !== "failed") PENDING.delete(pending);
-    if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: [...r.current.records] });
+    if (r.code === "conflict" && overlapped) void refresh();
+    else if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: [...r.current.records] });
     if (r.code === "source_missing") setData(source, { state: "missing" });
     // Access taken back, a source gone: what the screen may still do comes from the core again, the typed values stay.
-    if (r.code === "not_allowed" || r.code === "source_missing" || r.code === "unknown_view") void reread(source);
+    if (r.code === "not_allowed" || r.code === "source_missing" || r.code === "unknown_view") void refresh();
     setNotices((n) => ({ ...n, [part.id]: r.code }));
     return null;
   }
@@ -105,7 +139,7 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
 type Ctx = {
   io: ViewHost; view: ViewRead; def: ViewDefinition; hidden: ReadonlySet<string>;
   filters: Readonly<Record<string, Filter>>; current: Readonly<Record<string, string>>; busy: ReadonlySet<string>;
-  draft: (slot: string) => Readonly<Record<string, string>> | undefined; setDraft: (slot: string, values: Readonly<Record<string, string>> | null) => void;
+  draft: (slot: string) => Readonly<Record<string, string>> | undefined; setDraft: (slot: string, values: Readonly<Record<string, string>> | null, version?: string) => void;
   edit: (part: LayoutPart, slot: string, source: string, change: ViewChange, base: SourceData | undefined) => Promise<SourceData | null>;
   setFilters: (f: (was: Readonly<Record<string, Filter>>) => Readonly<Record<string, Filter>>) => void;
   setCurrent: (f: (was: Readonly<Record<string, string>>) => Readonly<Record<string, string>>) => void;
@@ -203,7 +237,7 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
   return (
     <form class="view-input" onSubmit={(e) => void submit(e)}>
       {fields.map(({ key, label: name }) => {
-        const f = fieldOf(ctx.def, source, key), set = (v: string) => ctx.setDraft(slot, { ...values, [key]: v }), value = values[key] ?? "";
+        const f = fieldOf(ctx.def, source, key), set = (v: string) => ctx.setDraft(slot, { ...values, [key]: v }, ctx.view.sources[source]?.version), value = values[key] ?? "";
         return (
           <label key={key} class="view-field"><span>{name}</span>
             {f?.type === "choice" ? <select name={key} value={value} disabled={readOnly} onChange={(e) => set(e.currentTarget.value)}><option value="" />{f.options?.map(optionOf).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>

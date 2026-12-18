@@ -384,7 +384,10 @@ components:
             - type: object
               required: [action, id]
               properties:
-                action: {type: string, enum: [finish, undo]}
+                action:
+                  type: string
+                  enum: [finish, read_finish, undo]
+                  description: Only finish may record command-end fingerprints. read_finish returns the stored result or unavailable.
                 id: {type: string, format: uuid}
     SnapshotReply:
       type: object
@@ -533,6 +536,16 @@ components:
         disk_mib: {type: integer, minimum: 0, description: Unreserved space above the work volume floor and within the managed budget. Zero on probe failure.}
         cap: {type: integer, minimum: 0, description: Optional owner limit on concurrent runs.}
         idle_memory_mib: {type: integer, minimum: 0, description: Build budget before current runs.}
+        warm:
+          type: array
+          description: Published build generations for this node's current slot image. HEAD denotes the repository default branch.
+          items:
+            type: object
+            required: [repo, base, commit]
+            properties:
+              repo: {type: string}
+              base: {type: string}
+              commit: {type: string}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]

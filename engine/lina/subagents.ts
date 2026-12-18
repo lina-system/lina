@@ -11,7 +11,7 @@ export class SubagentGate {
 	readonly limits: SubagentLimits;
 	/** Set by a hold of the turn: each subagent ends at its next request, so the `task` call settles and the session reaches its own gate. */
 	paused = false;
-	#requests = 0;
+	#requests: number;
 	readonly #countWaitMs: number;
 	#told = 0;
 	// Calls no gate saw, told to the core and not yet counted by it, by the id their `unasked` frame carries. Each wait
@@ -21,10 +21,21 @@ export class SubagentGate {
 	// Subagents the gate stopped: the stop is an answer with no request behind it, so it is no usage.
 	readonly #stopped = new Set<string>();
 
-	constructor(limits: SubagentLimits, countWaitMs = COUNT_WAIT_MS) { this.limits = limits; this.#countWaitMs = countWaitMs; }
+	constructor(limits: SubagentLimits, countWaitMs = COUNT_WAIT_MS) {
+		this.limits = limits;
+		this.#requests = limits.turn_requests_used ?? 0;
+		this.#countWaitMs = countWaitMs;
+	}
 
 	// A stop before a subagent's first request sends no answer, so its id would stay in #stopped past the turn.
-	newTurn(): void { this.#release(); this.paused = false; this.#requests = 0; this.#answers.clear(); this.#stopped.clear(); }
+	newTurn(): void {
+		this.#release();
+		this.paused = false;
+		// A core turn owns its engine even if a steer arrives between runs.
+		if (this.limits.turn_requests_used === undefined) this.#requests = 0;
+		this.#answers.clear();
+		this.#stopped.clear();
+	}
 
 	/** A hold or a stop of the turn: each subagent ends at its next request, so none of them waits for a count. */
 	pause(): void { this.paused = true; this.#release(); }

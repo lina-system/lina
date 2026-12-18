@@ -88,6 +88,25 @@ git checkout-index -a
 exec timeout -k 2 90 sh -c "$3" 2>&1
 "#;
 
+/// Test totals follow the output of the suite. Keep bounded memory even when
+/// the command writes much more than the job receipt can hold.
+async fn log_tail(mut output: impl tokio::io::AsyncRead + Unpin) -> io::Result<String> {
+    const LIMIT: usize = 16384;
+    let mut tail = Vec::with_capacity(2 * LIMIT);
+    let mut buf = [0; 8192];
+    loop {
+        let n = output.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        tail.extend_from_slice(&buf[..n]);
+        if tail.len() > LIMIT {
+            tail.drain(..tail.len() - LIMIT);
+        }
+    }
+    Ok(String::from_utf8_lossy(&tail).replace('\0', "\u{fffd}"))
+}
+
 async fn execute(
     config: &ContainerConfig,
     job: &Job,
@@ -138,7 +157,7 @@ async fn execute(
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("missing check input"))?;
-    let mut output = child
+    let output = child
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("missing check output"))?;
@@ -146,14 +165,9 @@ async fn execute(
         input.write_all(&pack).await?;
         input.shutdown().await?;
         drop(input);
-        let mut log = Vec::new();
-        (&mut output).take(16384).read_to_end(&mut log).await?;
-        tokio::io::copy(&mut output, &mut tokio::io::sink()).await?;
+        let log = log_tail(output).await?;
         let status = child.wait().await?;
-        Ok::<_, io::Error>((
-            Some(status.success()),
-            String::from_utf8_lossy(&log).replace('\0', ""),
-        ))
+        Ok::<_, io::Error>((Some(status.success()), log))
     };
     let result = tokio::select! {
         result = run => result,
@@ -178,6 +192,14 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn test_totals_survive_verbose_output() {
+        let output = format!("{}\nLINA_TEST_COUNTS 35 2\n", "x".repeat(65536));
+        let log = log_tail(output.as_bytes()).await.unwrap();
+        assert_eq!(log.len(), 16384);
+        assert!(log.ends_with("\nLINA_TEST_COUNTS 35 2\n"));
+    }
 
     #[tokio::test]
     async fn check_slot_keeps_only_its_log() {
@@ -260,6 +282,26 @@ exit 7
                     .join(claim.to_string())
                     .exists()
             );
+            let suite = Job {
+                claim: Uuid::new_v4(),
+                command: r#"python3 - <<'PY'
+import pathlib, unittest
+class Checkout(unittest.TestCase):
+    def test_input(self):
+        self.assertEqual(pathlib.Path("input").read_text(), "from the tree")
+print("x" * 32768)
+result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(Checkout))
+failed = len(result.failures) + len(result.errors)
+print("LINA_TEST_COUNTS", result.testsRun - failed, failed)
+raise SystemExit(not result.wasSuccessful())
+PY"#
+                .into(),
+                ..job
+            };
+            let (_stop, rx) = oneshot::channel();
+            let (passed, log) = execute(&config, &suite, rx).await.unwrap();
+            assert_eq!(passed, Some(true), "{log}");
+            assert_eq!(log.lines().last(), Some("LINA_TEST_COUNTS 1 0"));
         }
         fs::remove_dir_all(root).unwrap();
     }

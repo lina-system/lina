@@ -5,6 +5,9 @@ use lina_core::goals::sizing::capacity::{Live, Pressure};
 use std::io::Write;
 use std::process::Stdio;
 
+#[path = "checks/repository.rs"]
+mod repository;
+
 const POLICY: &str =
     r#"{"checks":[{"name":"compile","platform":"linux-x64","command":"rustc main.rs"}]}"#;
 
@@ -375,6 +378,7 @@ impl Ctx {
             memory: 4096,
             cpus: 2.0,
             live: Live {
+                warm: Vec::new(),
                 pressure: Pressure::Ok,
                 avail_memory_mib: 8192,
                 avail_cpus: 4.0,
