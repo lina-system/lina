@@ -10,9 +10,10 @@ use uuid::Uuid;
 static MATCH: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT FROM goals.runs q JOIN goals.tasks t USING (task_id), {} f
-         WHERE {} LIMIT 1",
+         WHERE {} AND (q.started_runtime->>'node' = $3 OR (q.started_runtime IS NULL AND $7))
+         LIMIT 1",
         crate::nodes::ACTIVE_OFFERS,
-        queued_match("$3::boolean")
+        queued_match()
     )
 });
 
@@ -47,6 +48,7 @@ impl Offer {
     ) -> Result<Check, StoreError> {
         let live = availability.fleet.is_some();
         let skills = availability.skills;
+        let build = availability.build;
         let (rows, mut placement) = candidates(tx, self.machine, None, availability).await?;
         let free = indexes(&self.free_gpus);
         let tool = node_tools::default_of(&self.tools);
@@ -57,20 +59,29 @@ impl Offer {
                 continue;
             }
             let selected;
-            let cards = if let Some(queue) = &mut placement {
-                let Some((_, gpu)) = queue.choose(tx, &row, tool).await? else {
+            let (reservation, cards) = if let Some(queue) = &mut placement {
+                let Some((size, gpu)) = queue.choose(tx, &row, tool).await? else {
                     continue;
                 };
                 selected = gpu.map(i64::from);
-                selected.as_slice()
+                (Some(tokio_postgres::types::Json(size)), selected.as_slice())
             } else {
-                free.as_slice()
+                (None, free.as_slice())
             };
             let run: Uuid = row.get(0);
             if tx
                 .query_opt(
                     &*MATCH,
-                    &[&self.machine.0, &self.tools, &live, &run, &skills, &cards],
+                    &[
+                        &self.machine.0,
+                        &self.tools,
+                        &build,
+                        &run,
+                        &skills,
+                        &cards,
+                        &(build == crate::VERSION),
+                        &reservation,
+                    ],
                 )
                 .await?
                 .is_some()

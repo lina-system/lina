@@ -66,12 +66,12 @@ const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, st
       AND (SELECT count(*) FROM goals.runs r JOIN goals.tasks part USING (task_id)
            WHERE part.goal_id = g.goal_id AND r.state_at >= g.state_at) < $8
     ON CONFLICT (task_id) WHERE state IN ('queued','running','checking','unverified') DO NOTHING
-    RETURNING (SELECT goal_id FROM goals.tasks WHERE task_id = $2), pg_notify('lina_run_queued', '')";
+    RETURNING (SELECT goal_id FROM goals.tasks WHERE task_id = $2)";
 
 // A running claim with no offer predates 0301. Mark new claims even before reserve fills the offer.
 fn claim_sql() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let where_queued = queued_match("$8::jsonb IS NOT NULL");
+        let where_queued = queued_match();
         let gpu_for = gpu_for_sql("m", "task.needs->'joined'", "$6", "r");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
@@ -113,7 +113,7 @@ fn claim_candidates_sql() -> &'static str {
         ORDER BY CASE WHEN $5 THEN (q.started_by='person' OR coalesce(q.tool='shell',false)) END DESC, q.state_at"
 }
 
-fn queued_match(live: &str) -> String {
+fn queued_match() -> String {
     let fit = machine_can_take(
         &tools_object("$2"),
         "f.facts",
@@ -126,7 +126,7 @@ fn queued_match(live: &str) -> String {
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND ({live} OR NOT EXISTS (
+          AND ($8::jsonb IS NOT NULL OR NOT EXISTS (
               SELECT FROM goals.runs occupied WHERE occupied.node_id = f.node_id
                 AND (occupied.state = 'running' OR occupied.exit_claim_hash IS NOT NULL)
               HAVING bool_or(occupied.exit_claim_hash IS NOT NULL)
@@ -382,7 +382,7 @@ const WAITS: &str =
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND t.task_id = r.task_id
       AND (NOT $5 OR r.limit_waited + greatest($3::timestamptz - now(), make_interval(secs => $6))
                      <= make_interval(secs => $7))
-    RETURNING t.goal_id, pg_notify('lina_run_queued', '')";
+    RETURNING t.goal_id";
 const LIMIT_SPENT: &str = "UPDATE goals.runs SET limit_until = $3, limit_spent = true,
         limit_waited = limit_waited + greatest($3::timestamptz - now(), make_interval(secs => $4))
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
