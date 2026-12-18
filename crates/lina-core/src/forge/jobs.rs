@@ -7,6 +7,30 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const ELIGIBLE: &str = "r.head=j.head AND
+    ((NOT j.candidate AND r.state='checking') OR
+     (j.candidate AND r.state IN ('accepted','proven')
+      AND EXISTS (SELECT FROM goals.pull_requests p WHERE r.pull_request='/forge/pulls/'||p.pull_request_id::text
+          AND p.head=j.head AND NOT EXISTS (SELECT FROM goals.pull_request_merges m
+              WHERE m.pull_request_id=p.pull_request_id AND m.head=j.head
+              AND (m.merged IS NOT NULL OR m.base_tip=j.tip)))
+      AND NOT EXISTS (SELECT FROM goals.runs newer WHERE newer.task_id=r.task_id AND newer.attempt>r.attempt)
+      AND NOT EXISTS (SELECT FROM goals.forge_decisions d WHERE d.run_id=j.run_id AND d.cancelled)))";
+
+pub(super) async fn discard_abandoned(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(
+        &format!(
+            "UPDATE goals.forge_jobs j SET status='obsolete',pack=NULL,
+        claim=NULL,deadline=NULL,node_id=NULL,finished_at=now()
+        FROM goals.runs r WHERE r.run_id=j.run_id AND j.status IN ('waiting','running')
+        AND ({ELIGIBLE}) IS NOT TRUE"
+        ),
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Match capabilities before considering free memory. The check itself can
 /// be the reason the regular claim did not fit on this poll.
 pub(crate) async fn reclaim(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
@@ -86,19 +110,20 @@ pub async fn exchange(
                 return Ok(None);
             }
             let claim = Uuid::new_v4();
-            let row = tx.query_opt(
-                "UPDATE goals.forge_jobs SET node_id=$1,claim=$2,status='running',
+            let row = tx
+                .query_opt(
+                    &format!(
+                        "UPDATE goals.forge_jobs SET node_id=$1,claim=$2,status='running',
                  deadline=now()+interval '125 seconds' WHERE ctid=(
                    SELECT j.ctid FROM goals.forge_jobs j JOIN goals.runs r USING(run_id)
-                   WHERE platform=$3 AND pack IS NOT NULL AND r.head=j.head
+                   WHERE platform=$3 AND pack IS NOT NULL AND {ELIGIBLE}
                      AND (j.status='waiting' OR (j.status='running' AND deadline<now()))
-                     AND ((NOT candidate AND r.state='checking') OR (candidate AND
-                       r.state IN ('accepted','proven') AND NOT EXISTS
-                       (SELECT FROM goals.forge_decisions d WHERE d.run_id=j.run_id AND d.cancelled)))
                    ORDER BY candidate DESC,queued_at,name LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
-                 RETURNING tree,pack,command",
-                &[&machine.0,&claim,platform],
-            ).await?;
+                 RETURNING tree,pack,command"
+                    ),
+                    &[&machine.0, &claim, platform],
+                )
+                .await?;
             Ok(row.map(|r| Job {
                 claim,
                 tree: r.get(0),

@@ -9,6 +9,74 @@ const POLICY: &str =
     r#"{"checks":[{"name":"compile","platform":"linux-x64","command":"rustc main.rs"}]}"#;
 
 #[tokio::test]
+async fn pending_push_is_visible_and_takeover_discards_its_pack() {
+    let mut c = Ctx::setup("pending_push").await;
+    let tip = c.push_branch(
+        "origin/main",
+        "main",
+        "forge-checks.json",
+        r#"{"checks":[{"name":"quick","platform":"linux-x64","command":"true","fast":true}]}"#,
+    );
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    let link = c.seen(run).await.pull_request.unwrap();
+    let pr = c.pull_request(&link).await;
+    assert!(
+        pr.checks
+            .iter()
+            .any(|check| check.name == "quick" && !check.passed)
+    );
+    assert!(pr.reviews.is_empty());
+    assert_eq!(c.seen(run).await.state, "checking");
+    let job = c.slot(c.machine).await.unwrap();
+    c.finish(job.claim, Some(false), "failure log").await;
+    assert!(c.pull_request(&link).await.checks.iter().any(|check| {
+        check
+            .detail
+            .as_deref()
+            .is_some_and(|s| s.contains("failure log"))
+    }));
+    c.shared(async |tx| {
+        let task = TaskId(
+            tx.query_one("SELECT task_id FROM goals.runs WHERE run_id=$1", &[&run.0])
+                .await?
+                .get(0),
+        );
+        assert_eq!(
+            goals::branch_take_over(tx, task).await?,
+            goals::Moved::Moved
+        );
+        Ok(())
+    })
+    .await;
+    c.drive().await;
+    c.assert_released(run).await;
+}
+
+#[tokio::test]
+async fn cancelled_ticket_releases_the_candidate_pack_and_claim() {
+    let mut c = Ctx::setup("cancel_pack").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, head) = c.worker_push(&tip, "change", "new").await;
+    let link = c.seen(run).await.pull_request.unwrap();
+    c.accept(run).await;
+    c.drive().await;
+    let job = c.slot(c.machine).await.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    decision(
+        &core,
+        &link,
+        serde_json::json!({"run":run.0,"head":head,"cancel":true}),
+    )
+    .await;
+    c.restart_merger().await;
+    c.assert_released(run).await;
+    c.finish(job.claim, Some(true), "late").await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), tip);
+}
+
+#[tokio::test]
 async fn fast_check_queue_time_does_not_expire_verification() {
     let mut c = Ctx::setup("queue_wait").await;
     let tip = c.push_branch(
@@ -222,6 +290,15 @@ async fn only_the_exact_external_tree_releases_the_missing_platform() {
 }
 
 impl Ctx {
+    async fn assert_released(&self, run: RunId) {
+        self.shared(async |tx|{
+            let row = tx.query_one("SELECT status,pack IS NULL AND claim IS NULL FROM goals.forge_jobs WHERE run_id=$1",&[&run.0]).await?;
+            assert_eq!(row.get::<_,&str>(0),"obsolete");
+            assert!(row.get::<_,bool>(1));
+            Ok(())
+        }).await;
+    }
+
     pub(super) async fn worker_push(
         &mut self,
         start: &str,

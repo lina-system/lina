@@ -265,6 +265,12 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
     let (_scratch, work) =
         fetched(forge, repo, &listed, branch, &base, &run.head, &run.paths).await?;
     let base_tip = commit_at(&work.dir, BASE_REF).await;
+    let opened = Opened {
+        repo,
+        branch,
+        base: &base,
+        base_tip: base_tip.as_deref(),
+    };
     let (mut checks, red) = hooks(&work, branch).await?;
     // The cause says what is red, so the goal session and the next run read it without opening the pull request.
     let red = red.map(
@@ -286,7 +292,12 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
             repo,
         };
         match target.check(store, forge, &work).await? {
-            required::ResultSet::Pending => return Ok(()),
+            required::ResultSet::Pending => {
+                store
+                    .shared(async |tx| goals::pending_pull(tx, run, opened).await)
+                    .await?;
+                return Ok(());
+            }
             required::ResultSet::Failed(reason) => {
                 checks.push(Checked {
                     name: "push checks".into(),
@@ -299,12 +310,6 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
         }
     }
     let found = code::checked_branch(run, red.as_deref());
-    let opened = Opened {
-        repo,
-        branch,
-        base: &base,
-        base_tip: base_tip.as_deref(),
-    };
     store
         .shared(async |tx| {
             goals::pull_request_record(tx, run.run, &run.head, opened, &checks, found.as_check())
@@ -432,6 +437,14 @@ async fn merged(
     }
     if is_ancestor(&work.dir, &ready.head, BASE_REF).await? {
         return Ok(Some(Merged::Into(base_tip.to_owned())));
+    }
+    // A prepared ticket stays visible for reconciliation even after cancellation.
+    // Once the receipt path has been checked, never recreate jobs for a stale ticket.
+    let (_, linked, _) = store
+        .shared(async |tx| goals::merge_gate(tx, ready, base_tip, &[]).await)
+        .await?;
+    if !linked {
+        return Ok(None);
     }
     let (checks, red) = hooks(&work, &ready.branch).await?;
     if let Some(name) = red {
@@ -579,6 +592,7 @@ fn report(
 /// and `failed` keeps what each run's last pass said so a message is told once.
 pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, String>) {
     let (runs, ready, areas) = shared_or(store, async |tx| {
+        super::jobs::discard_abandoned(tx).await?;
         // The last node for a platform may never poll again. Release its
         // expired claim before deciding whether the mirror can supply a pass.
         tx.execute(

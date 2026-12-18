@@ -24,7 +24,7 @@ const CODE_CHECKING: &str =
     ORDER BY r.state_at";
 /// The run must still be waiting for this verdict on this head: a verdict worked out before the run was stopped, taken
 /// over or ended again never lands.
-const STILL_CHECKING: &str = "SELECT task_id,
+const STILL_CHECKING: &str = "SELECT task_id, pull_request,
         (SELECT done_when FROM goals.tasks t WHERE t.task_id = r.task_id) AS done_when,
         floor(extract(epoch FROM statement_timestamp() - state_at))::bigint AS waited FROM goals.runs r
     WHERE run_id = $1 AND state = 'checking' AND head = $2 FOR UPDATE";
@@ -198,7 +198,7 @@ const CURRENT: &str = "SELECT
           AND NOT EXISTS (SELECT FROM goals.runs newer WHERE newer.task_id=t.task_id AND newer.attempt>r.attempt)
           AND NOT EXISTS (SELECT FROM goals.forge_decisions stop WHERE stop.run_id=$1 AND stop.cancelled)) AS linked";
 
-async fn gate(
+pub(crate) async fn gate(
     tx: &Transaction<'_>,
     ready: &MergeReady,
     tip: &str,
@@ -340,6 +340,52 @@ pub struct Checked {
     pub detail: Option<String>,
 }
 
+async fn associate(
+    tx: &Transaction<'_>,
+    run: RunId,
+    task: Uuid,
+    head: &str,
+    pr: Opened<'_>,
+) -> Result<Uuid, StoreError> {
+    let opened = tx
+        .query_one(
+            OPEN,
+            &[
+                &Uuid::new_v4(),
+                &task,
+                &pr.repo,
+                &pr.branch,
+                &pr.base,
+                &head,
+            ],
+        )
+        .await?;
+    let id = opened.get(0);
+    tx.execute(LINKED, &[&run.0, &pull_request_link(id)])
+        .await?;
+    Ok(id)
+}
+
+/// Expose the card without recording an approval or ending verification.
+pub(crate) async fn pending_pull(
+    tx: &Transaction<'_>,
+    run: &CodeRun,
+    pr: Opened<'_>,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    if let Some(row) = tx
+        .query_opt(STILL_CHECKING, &[&run.run.0, &run.head])
+        .await?
+        && row.get::<_, Option<String>>("pull_request").is_none()
+        && code::verification_timeout(tx, run.run, row.get("waited"))
+            .await?
+            .is_none()
+    {
+        associate(tx, run.run, run.task.0, &run.head, pr).await?;
+    }
+    Ok(())
+}
+
 /// Opens the pull request of the run's branch, or moves its head, keeps the run's checks, links the run to it and
 /// ends the run's check with `check`. Returns false, writing nothing, when the run no longer waits for a verdict on
 /// `head`.
@@ -365,20 +411,7 @@ pub async fn pull_request_record(
         return Ok(false);
     }
     let task: Uuid = row.get(0);
-    let opened = tx
-        .query_one(
-            OPEN,
-            &[
-                &Uuid::new_v4(),
-                &task,
-                &pr.repo,
-                &pr.branch,
-                &pr.base,
-                &head,
-            ],
-        )
-        .await?;
-    let id: Uuid = opened.get(0);
+    let id = associate(tx, run, task, head, pr).await?;
     for c in checks {
         tx.execute(
             CHECKED,
@@ -394,8 +427,6 @@ pub async fn pull_request_record(
         )
         .await?;
     }
-    tx.execute(LINKED, &[&run.0, &pull_request_link(id)])
-        .await?;
     tx.execute("INSERT INTO goals.forge_decisions (run_id,head,author,criteria)
         SELECT $1,$2,'core',jsonb_build_array(repo,base,done_when,needs,proof) FROM goals.tasks WHERE task_id=$3",
         &[&run.0,&head,&task]).await?;

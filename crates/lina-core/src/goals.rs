@@ -38,7 +38,10 @@ mod outward;
 mod plan;
 pub mod progress;
 mod pull_request;
-pub(crate) use pull_request::{Decision as ForgeDecision, decide, prepare_merge, still_current};
+pub(crate) use pull_request::{
+    Decision as ForgeDecision, decide, gate as merge_gate, pending_pull, prepare_merge,
+    still_current,
+};
 mod read;
 pub mod recovery;
 pub(crate) mod requests;
