@@ -63,7 +63,7 @@ impl Target<'_> {
         let accepted = store
             .shared(async |tx| {
                 tx.execute(
-                    "UPDATE goals.forge_jobs SET status='passed', logs=ARRAY[$7::text],pack=NULL
+                    "UPDATE goals.forge_jobs SET status='passed',finished_at=now(), logs=ARRAY[$7::text],pack=NULL
                 WHERE run_id=$1 AND tip=$2 AND head=$3 AND tree=$4 AND candidate=$5 AND name=$6
                 AND status='waiting' AND cardinality(logs)=0",
                     &[
@@ -185,13 +185,13 @@ impl Target<'_> {
                 );
             }
             store.shared(async |tx| {
-                tx.execute("UPDATE goals.forge_jobs SET status='obsolete',pack=NULL,claim=NULL
+                tx.execute("UPDATE goals.forge_jobs SET status='obsolete',finished_at=now(),pack=NULL,claim=NULL
                     WHERE run_id=$1 AND candidate=$2 AND tip<>$3 AND status IN ('waiting','running')",
                     &[&self.run.0,&self.candidate,&self.tip]).await?;
                 tx.execute("INSERT INTO goals.forge_jobs(run_id,tip,head,tree,candidate,name,platform,command,pack)
                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
                     ON CONFLICT (run_id,tip,head,tree,candidate,name)
-                    DO UPDATE SET status='waiting',pack=excluded.pack WHERE forge_jobs.status='obsolete'",
+                    DO UPDATE SET status='waiting',finished_at=NULL,pack=excluded.pack WHERE forge_jobs.status='obsolete'",
                     &[&self.run.0,&self.tip,&work.head,&self.tree,&self.candidate,&c.name,&c.platform,&c.command,&pack]).await?;
                 Ok(())
             }).await?;

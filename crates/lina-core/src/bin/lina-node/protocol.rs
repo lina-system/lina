@@ -50,6 +50,8 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    #[serde(default)]
+    pub reclaim_check: bool,
     pub prepare: Option<Given>,
     #[serde(default)]
     pub protected: lina_core::goals::runtime::ProtectedVersions,

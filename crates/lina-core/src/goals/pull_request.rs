@@ -347,7 +347,7 @@ pub async fn pull_request_record(
     let Some(row) = tx.query_opt(STILL_CHECKING, &[&run.0, &head]).await? else {
         return Ok(false);
     };
-    if let Some(timeout) = code::expired(row.get("waited")) {
+    if let Some(timeout) = code::verification_timeout(tx, run, row.get("waited")).await? {
         run_check(tx, run, timeout.as_check()).await?;
         return Ok(false);
     }

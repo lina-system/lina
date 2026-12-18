@@ -7,6 +7,27 @@ pub(crate) const INCOMPLETE_CHECKOUT: &str =
     "could not verify a clean task folder at the pushed commit";
 const CHECK_TIMEOUT_SECS: i64 = 5 * 60;
 
+/// Parallel fast checks suspend the same clock, so subtract their wall time once.
+/// A job queued after the deadline cannot revive an expired run.
+pub(in crate::goals) async fn verification_timeout(
+    tx: &crate::store::Transaction<'_>,
+    run: crate::goals::RunId,
+    waited: i64,
+) -> Result<Option<Found>, crate::store::StoreError> {
+    if waited < CHECK_TIMEOUT_SECS {
+        return Ok(None);
+    }
+    let row = tx
+        .query_one(
+            "SELECT coalesce(floor(extract(epoch FROM
+            max(coalesce(finished_at,statement_timestamp())) - min(queued_at))),0)::bigint
+         FROM goals.forge_jobs WHERE run_id=$1 AND NOT candidate",
+            &[&run.0],
+        )
+        .await?;
+    Ok(expired(waited.saturating_sub(row.get(0))))
+}
+
 pub(in crate::goals) fn expired(waited: i64) -> Option<Found> {
     (waited >= CHECK_TIMEOUT_SECS)
         .then(|| Found::Rejected(format!("verification timed out after {waited} seconds")))

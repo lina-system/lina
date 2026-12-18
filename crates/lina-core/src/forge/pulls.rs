@@ -579,6 +579,14 @@ fn report(
 /// and `failed` keeps what each run's last pass said so a message is told once.
 pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, String>) {
     let (runs, ready, areas) = shared_or(store, async |tx| {
+        // The last node for a platform may never poll again. Release its
+        // expired claim before deciding whether the mirror can supply a pass.
+        tx.execute(
+            "UPDATE goals.forge_jobs SET status='waiting',node_id=NULL,claim=NULL,deadline=NULL
+            WHERE status='running' AND deadline<now()",
+            &[],
+        )
+        .await?;
         Ok((
             goals::code_checking(tx).await?,
             goals::merge_ready(tx).await?,

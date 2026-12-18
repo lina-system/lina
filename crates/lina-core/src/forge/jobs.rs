@@ -7,6 +7,30 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Match capabilities before considering free memory. The check itself can
+/// be the reason the regular claim did not fit on this poll.
+pub(crate) async fn reclaim(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
+    static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let fit = crate::goals::machine_can_take(
+            "f.tools",
+            "f.facts",
+            "f.os_only",
+            "q.tool",
+            "t.needs->'joined'",
+        );
+        let pin = crate::goals::pin_allows_claim("q", "t", "f.node_id");
+        let nodes = crate::nodes::ACTIVE_OFFERS;
+        format!(
+            "SELECT FROM goals.forge_jobs j WHERE j.node_id=$1 AND j.status='running'
+            AND EXISTS (SELECT FROM goals.runs q JOIN goals.tasks t USING(task_id)
+                JOIN goals.goals g USING(goal_id), {nodes} f
+                WHERE f.node_id=$1 AND q.state='queued' AND q.not_before<=now()
+                AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin}) LIMIT 1"
+        )
+    });
+    Ok(tx.query_opt(&*QUERY, &[&machine.0]).await?.is_some())
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Job {
     pub claim: Uuid,
@@ -90,6 +114,7 @@ pub async fn exchange(
                       WHEN cardinality(logs)>0 THEN CASE WHEN $3 THEN 'flaky' ELSE 'failed' END
                       WHEN $3 THEN 'passed' ELSE 'waiting' END,
                     logs=CASE WHEN $3 IS NULL THEN logs ELSE array_append(logs,left($4,16384)) END,
+                    finished_at=CASE WHEN $3 IS NOT NULL AND ($3 OR cardinality(logs)>0) THEN now() END,
                     pack=CASE WHEN $3 IS NOT NULL AND ($3 OR cardinality(logs)>0) THEN NULL ELSE pack END,
                     claim=NULL, deadline=NULL
                   WHERE node_id=$1 AND claim=$2 AND status='running' AND deadline>=now()

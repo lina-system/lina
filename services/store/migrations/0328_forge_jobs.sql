@@ -18,6 +18,7 @@ CREATE TABLE goals.forge_jobs (
     command text NOT NULL,
     pack bytea,
     queued_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
     node_id uuid,
     claim uuid UNIQUE,
     deadline timestamptz,

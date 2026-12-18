@@ -129,6 +129,8 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reclaim_check: Option<bool>,
     prepare: Option<serde_json::Value>,
     protected: goals::runtime::ProtectedVersions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1100,6 +1102,7 @@ async fn poll(
     }
     let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
     let mut selection = None;
+    let mut reclaim_check = None;
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
     let offer = match &request {
@@ -1317,6 +1320,12 @@ async fn poll(
                 active.retain(|id| *id != selected.id);
             }
             let active_sign_ins = poll.accepts_sign_in.then_some(active);
+            if prepare.is_none()
+                && poll.live.is_some()
+                && crate::forge::jobs::reclaim(tx, machine).await?
+            {
+                reclaim_check = Some(true);
+            }
             Ok(Some((
                 stop,
                 notes,
@@ -1428,6 +1437,7 @@ async fn poll(
         None => sign_in,
     };
     Ok(Json(Answer {
+        reclaim_check,
         prepare,
         protected,
         run,

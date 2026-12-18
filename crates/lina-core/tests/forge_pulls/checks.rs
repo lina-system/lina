@@ -9,6 +9,111 @@ const POLICY: &str =
     r#"{"checks":[{"name":"compile","platform":"linux-x64","command":"rustc main.rs"}]}"#;
 
 #[tokio::test]
+async fn fast_check_queue_time_does_not_expire_verification() {
+    let mut c = Ctx::setup("queue_wait").await;
+    let tip = c.push_branch(
+        "origin/main",
+        "main",
+        "forge-checks.json",
+        r#"{"checks":[{"name":"quick","platform":"linux-x64","command":"true","fast":true}]}"#,
+    );
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET state_at=now()-interval '7 minutes' WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.forge_jobs SET queued_at=now()-interval '6 minutes' WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    verify::one(&c.store, &c.home, run, Some(&c.forge))
+        .await
+        .unwrap();
+    assert_eq!(c.seen(run).await.state, "checking");
+    let job = c.slot(c.machine).await.unwrap();
+    c.finish(job.claim, Some(true), "ok").await;
+    c.drive().await;
+    assert_eq!(c.seen(run).await.state, "unverified");
+}
+
+#[tokio::test]
+async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
+    let mut c = Ctx::setup("reclaim").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    let job = c.slot(c.machine).await.unwrap();
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    c.shared(async |tx| {
+        goals::run_queue(
+            tx,
+            task,
+            NewRun {
+                brief: "agent",
+                started_by: StartedBy::Plan,
+                tool: Some("claude"),
+            },
+        )
+        .await?
+        .unwrap();
+        Ok(())
+    })
+    .await;
+    let magpie = Magpie::start(Vec::new());
+    let core = c.reviewer(&magpie);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let response = reqwest::Client::new().post(format!("{base}/node/poll"))
+        .bearer_auth("synthetic-token-box")
+        .json(&serde_json::json!({
+            "build":lina_core::VERSION,"room":0,"claims":[],"tools":["claude"],
+            "live":{"avail_memory_mib":0,"avail_cpus":2,"pressure":"ok","free_gpus":[],
+                "disk_mib":32768,"build_runs":0,"unrealized_memory_mib":0},
+            "facts":{"os":"linux","arch":"x86_64","cpus":4,"memory":16384,"slots":1,"steady":true,"fast_link":true}
+        })).send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    assert!(response["prepare"].is_null());
+    assert_eq!(response["reclaim_check"], true, "{response}");
+    c.finish(job.claim, None, "").await;
+    assert_eq!(c.main_tip(), tip);
+}
+
+#[tokio::test]
+async fn vanished_platform_returns_to_waiting_without_another_offer() {
+    let mut c = Ctx::setup("vanished").await;
+    let tip = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+    let (run, _) = c.worker_push(&tip, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    let job = c.slot(c.machine).await.unwrap();
+    c.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.forge_jobs SET deadline=now()-interval '1 second' WHERE claim=$1",
+            &[&job.claim],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    c.drive().await;
+    let pr = c
+        .pull_request(&c.seen(run).await.pull_request.unwrap())
+        .await;
+    assert!(pr.checks.iter().any(|check| {
+        check
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("linux-x64 waiting"))
+    }));
+    assert_eq!(c.main_tip(), tip);
+}
+
+#[tokio::test]
 async fn outside_head_cannot_take_a_slot_even_with_a_local_check_name() {
     let mut c = Ctx::setup("outside").await;
     c.forge = Git::new(&forge_url(&c.forge_dir), &c.forge_dir).with_checks(

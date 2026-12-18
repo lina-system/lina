@@ -896,13 +896,15 @@ impl PollDriver for Runner {
             {
                 self.check = None;
             }
-            if self
-                .live
-                .as_ref()
-                .is_some_and(|l| l.pressure != Pressure::Ok)
+            if (answer.reclaim_check
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| l.pressure != Pressure::Ok))
                 && let Some(check) = self.check.take()
             {
                 check.preempt().await;
+                return PollStep::Idle(Duration::ZERO);
             }
             if avail > 0
                 && self.held.is_empty()
