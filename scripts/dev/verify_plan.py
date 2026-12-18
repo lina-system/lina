@@ -3,7 +3,7 @@
 
 Reuses scripts/ci/classify_changes.py as the single source of truth for lane classification.
 
-    python3 scripts/dev/verify_plan.py [--base origin/dev] [--files a b ...] [--run]
+    python3 scripts/dev/verify_plan.py [--base origin/HEAD] [--files a b ...] [--run]
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_REPO_ROOT / "scripts"))
+from trunk import default_ref
 
 
 def _load_classify_changes():
@@ -196,7 +198,7 @@ def collect_git_changed_files(base: str, repo_root: Path = _REPO_ROOT) -> tuple[
     return _normalize_paths([*diff_files, *status_files])
 
 
-def build_plan(files: list[str], *, base: str = "origin/dev") -> VerifyPlan:
+def build_plan(files: list[str], *, base: str = "origin/HEAD") -> VerifyPlan:
     normalized = _normalize_paths(files)
     file_list = list(normalized)
     lanes = classify(file_list)
@@ -254,8 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--base",
-        default="origin/dev",
-        help="Git base ref for diffing when --files is omitted (default: origin/dev).",
+        help="Git base ref for diffing when --files is omitted (default: origin/HEAD).",
     )
     parser.add_argument(
         "--files",
@@ -272,14 +273,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.files is not None:
         changed_files = args.files
+        base = args.base or "origin/HEAD"
     else:
+        base = args.base or default_ref(_REPO_ROOT)
         try:
-            changed_files = list(collect_git_changed_files(args.base))
+            changed_files = list(collect_git_changed_files(base))
         except RuntimeError as exc:
             print(f"verify_plan: {exc}", file=sys.stderr)
             return 2
 
-    plan = build_plan(changed_files, base=args.base)
+    plan = build_plan(changed_files, base=base)
     if args.run:
         return run_plan(plan)
 

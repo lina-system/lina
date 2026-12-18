@@ -121,6 +121,21 @@ def _git(repo: Path, *args: str) -> None:
     )
 
 
+@pytest.mark.parametrize("branch", ["dev", "main"])
+def test_default_comparison_follows_checkout_then_event(tmp_path, monkeypatch, branch):
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "base")
+    _git(tmp_path, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"repository": {"default_branch": branch}}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    assert verify_plan.default_ref(tmp_path) == f"origin/{branch}"
+
+    _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}")
+    event.write_text(json.dumps({"repository": {"default_branch": "other"}}))
+    assert verify_plan.default_ref(tmp_path) == "origin/HEAD"
+
+
 @pytest.mark.parametrize("committed", [False, True], ids=["staged", "committed"])
 def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Path, committed: bool):
     repo = tmp_path / "repo"
@@ -148,7 +163,7 @@ def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Pat
 
 def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, capsys):
     ok_plan = verify_plan.VerifyPlan(
-        base="origin/dev",
+        base="origin/HEAD",
         changed_files=("docs/development/ci.md",),
         affected_surfaces=(),
         runnable_commands=(
@@ -156,14 +171,14 @@ def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, c
             verify_plan.CheckSpec("ok-2", "lint", (sys.executable, "-c", "pass"), cwd=".").to_dict(),
         ),
     )
-    monkeypatch.setattr(verify_plan, "build_plan", lambda files, base="origin/dev": ok_plan)
+    monkeypatch.setattr(verify_plan, "build_plan", lambda files, base="origin/HEAD": ok_plan)
     assert verify_plan.main(["--files", "docs/development/ci.md", "--run"]) == 0
     out = capsys.readouterr().out
     assert "[PASS] ok-1" in out
     assert "Summary: 2/2 checks passed" in out
 
     fail_plan = verify_plan.VerifyPlan(
-        base="origin/dev",
+        base="origin/HEAD",
         changed_files=("docs/development/ci.md",),
         affected_surfaces=(),
         runnable_commands=(
@@ -171,7 +186,7 @@ def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, c
             verify_plan.CheckSpec("fail-step", "lint", (sys.executable, "-c", "raise SystemExit(3)"), cwd=".").to_dict(),
         ),
     )
-    monkeypatch.setattr(verify_plan, "build_plan", lambda files, base="origin/dev": fail_plan)
+    monkeypatch.setattr(verify_plan, "build_plan", lambda files, base="origin/HEAD": fail_plan)
     rc = verify_plan.main(["--files", "docs/development/ci.md", "--run"])
     captured = capsys.readouterr()
     assert rc == 3
