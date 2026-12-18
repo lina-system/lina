@@ -1,1 +1,1 @@
-See [Versioning](development/versioning.md) for the release rules and version numbers.
+See [Versioning and releases](development/versioning.md) for the version numbers, branches, tags, the release steps and the upgrade promise.

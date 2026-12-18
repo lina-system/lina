@@ -26,15 +26,48 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// The version this build reports (docs/development/versioning.md): the release version on its own tag's commit, else the last
-/// release tag with `+dev.<commits since it>.<commit>`, so an untagged build never claims a release or sorts above the
-/// next one. Without Git (an unpacked source archive) it is the release version with `+dev`.
+/// `LINA_PRERELEASE` of a candidate (`rc.K`, K >= 1) or a nightly (`nightly.YYYYMMDD`).
+fn is_prerelease(word: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    match word.split_once('.') {
+        Some(("rc", number)) => digits(number) && !number.starts_with('0'),
+        Some(("nightly", date)) => digits(date) && date.len() == 8,
+        _ => false,
+    }
+}
+
+/// `<release>` and `word` joined so that the build sorts where docs/development/versioning.md puts it: after an alpha
+/// release (`0.1.0-alpha.3.dev.…`, above `0.1.0-alpha.3` and below `0.1.0-alpha.4`), before any other
+/// (`0.2.0-dev.…`, below `0.2.0`).
+fn build_of(release: &str, word: &str) -> String {
+    let joint = if release.contains('-') { '.' } else { '-' };
+    format!("{release}{joint}{word}")
+}
+
+/// The version this build reports (docs/development/versioning.md), by the rule of app/scripts/version.ts: the
+/// candidate or nightly `LINA_PRERELEASE` names, the release on its own tag's commit, else `dev.<commit count>+<commit>`
+/// after the release. A shallow clone leaves the count out; without Git (an unpacked source archive) it is `dev`.
 fn build_version() -> String {
     let release = env::var("CARGO_PKG_VERSION").unwrap();
+    println!("cargo:rerun-if-env-changed=LINA_PRERELEASE");
+    if let Some(word) = env::var("LINA_PRERELEASE")
+        .ok()
+        .filter(|word| !word.is_empty())
+    {
+        assert!(
+            is_prerelease(&word),
+            "LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got {word}"
+        );
+        assert!(
+            !(release.contains('-') && word.starts_with("rc.")),
+            "an alpha has no candidates: {release} cannot build {word}"
+        );
+        return build_of(&release, &word);
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     // An unpacked source archive can sit inside an unrelated Git checkout.
     if !manifest.join("../../.git").exists() {
-        return format!("{release}+dev");
+        return build_of(&release, "dev");
     }
     for name in ["HEAD", "packed-refs", "refs/tags"]
         .into_iter()
@@ -56,21 +89,16 @@ fn build_version() -> String {
         }
     }
     let Some(commit) = git(&["rev-parse", "--short=10", "HEAD"]) else {
-        return format!("{release}+dev");
+        return build_of(&release, "dev");
     };
-    // `v0.0.1-alpha.1-3-g<commit>`: the newest release tag reachable from HEAD and the commits since it.
-    let described = git(&["describe", "--tags", "--long", "--match", "v[0-9]*"]);
-    let Some((tag, since)) = described.as_deref().and_then(|line| {
-        let (rest, _) = line.rsplit_once("-g")?;
-        let (tag, since) = rest.rsplit_once('-')?;
-        Some((tag.strip_prefix('v')?.to_owned(), since.to_owned()))
-    }) else {
-        return format!("{release}+dev.{commit}");
-    };
-    if since == "0" && tag == release {
-        release
-    } else {
-        format!("{tag}+dev.{since}.{commit}")
+    let tag = format!("v{release}");
+    if git(&["tag", "--points-at", "HEAD", "--list", &tag]).is_some() {
+        return release;
+    }
+    let shallow = git(&["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true");
+    match git(&["rev-list", "--count", "HEAD"]).filter(|_| !shallow) {
+        Some(count) => build_of(&release, &format!("dev.{count}+{commit}")),
+        None => build_of(&release, &format!("dev+{commit}")),
     }
 }
 

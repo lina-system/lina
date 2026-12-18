@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,150 +12,123 @@ sys.path.insert(0, str(SCRIPT.parent))
 
 from milestone_closed import problem
 
+ON_TRUNK = {"dev"}
+TAGS = {"v0.0.1-alpha.1", "v0.0.1-alpha.1.1"}
+
 
 def milestone(title: str, open_issues: int = 0, state: str = "closed") -> dict:
     return {"title": title, "open_issues": open_issues, "state": state}
 
 
-def notes(*rows: str) -> str:
+def issue(number: int, state: str = "closed", milestone_title: str | None = "0.1.0") -> dict:
+    return {"number": number, "state": state, "milestone": milestone_title and {"title": milestone_title}}
+
+
+def notes(heading: str, *rows: str) -> str:
     table = "\n".join(f"| {row} |" for row in rows)
-    return f"# LINA\n\n## Exit criteria\n\n| Criterion | State |\n| --- | --- |\n{table}\n\n## Install\n\n| M9 | Done: x |\n"
+    return f"# LINA\n\n## {heading}\n\n| What | State |\n| --- | --- |\n{table}\n\n## Install\n\n| #9 | Done: x |\n"
 
 
-DONE = notes("M2 Conversation exit check | Done: run 1", "M3 Work that finishes exit check | Done: run 2",
-             "M4 Memory exit check | Done: run 3", "M5 Always on exit check | Done: run 4",
-             "CI green on the tagged commit | Open: checked on the tag")
-TAGS = {"v0.0.1-alpha.1", "v0.0.1-alpha.1.1"}
-TITLES = {2: "M2 Conversation", 3: "M3 Work that finishes", 4: "M4 Memory", 5: "M5 Always on (alpha.5)"}
+ALPHA_1 = notes("Epics", "#2070 Owed before Memory | Done: exit check run 1")
+ALPHA_2 = notes("Epics", "#2071 Domain boundaries | Done: run 2")
+EPICS = [issue(2070), issue(2071), issue(2072, "open")]
 
 
-def alpha5(changed: dict[int, dict] | None = None) -> list[dict]:
-    found = {number: milestone(title) for number, title in TITLES.items()}
-    found.update(changed or {})
-    return [milestone("M1 One engine (alpha.1)"), *found.values(), milestone("M6 Life & World (alpha.6)", 8, "open")]
+def test_an_alpha_follows_a_newly_closed_epic_of_0_1_0() -> None:
+    assert problem("0.1.0-alpha.1", [], ALPHA_1, ON_TRUNK, TAGS, EPICS) is None
+    assert problem("0.1.0-alpha.2", [], ALPHA_2, {"main"}, TAGS | {"v0.1.0-alpha.1"}, EPICS, [ALPHA_1]) is None
 
 
-def test_alpha_5_passes_when_m2_to_m5_are_closed_empty_and_have_their_evidence() -> None:
-    assert problem("0.0.1-alpha.5", alpha5(), TAGS, DONE) is None
+def test_an_alpha_is_refused_without_a_new_closed_epic_with_its_evidence() -> None:
+    after = TAGS | {"v0.1.0-alpha.1"}
+    assert "names no epic" in problem("0.1.0-alpha.1", [], None, ON_TRUNK, TAGS, EPICS)
+    assert "names no epic" in problem("0.1.0-alpha.1", [], notes("Milestones", "0.1.0 | Done: x"), ON_TRUNK, TAGS, EPICS)
+    open_epic = notes("Epics", "#2072 Memory | Done: run 3")
+    assert "#2072, which is not closed" in problem("0.1.0-alpha.2", [], open_epic, ON_TRUNK, after, EPICS, [ALPHA_1])
+    assert "an earlier alpha already shipped" in problem("0.1.0-alpha.2", [], ALPHA_1, ON_TRUNK, after, EPICS, [ALPHA_1])
+    running = notes("Epics", "#2071 Domain boundaries | Open: running")
+    assert "is not 'Done: <evidence>'" in problem("0.1.0-alpha.2", [], running, ON_TRUNK, after, EPICS, [ALPHA_1])
+    elsewhere = [issue(2071, milestone_title="0.2.0")]
+    assert "not an epic of milestone 0.1.0" in problem("0.1.0-alpha.2", [], ALPHA_2, ON_TRUNK, after, elsewhere, [ALPHA_1])
+    assert "#2071, which is not an issue" in problem("0.1.0-alpha.2", [], ALPHA_2, ON_TRUNK, after, [], [ALPHA_1])
 
 
-def test_alpha_5_fails_while_any_of_m2_to_m5_is_not_done() -> None:
-    for number, title in TITLES.items():
-        assert "1 open issues" in problem("0.0.1-alpha.5", alpha5({number: milestone(title, 1)}), TAGS, DONE)
-        assert "not closed" in problem("0.0.1-alpha.5", alpha5({number: milestone(title, 0, "open")}), TAGS, DONE)
-        missing = [m for m in alpha5() if not m["title"].startswith(f"M{number} ")]
-        assert "0 milestones" in problem("0.0.1-alpha.5", missing, TAGS, DONE)
+def test_an_alpha_follows_the_one_before_on_the_trunk() -> None:
+    assert "follows v0.1.0-alpha.1, which is not tagged" in problem("0.1.0-alpha.2", [], ALPHA_2, ON_TRUNK, TAGS, EPICS)
+    for branches in (set(), {"release/0.1"}, {"maint"}):
+        assert "not on main" in problem("0.1.0-alpha.1", [], ALPHA_1, branches, TAGS, EPICS)
 
 
-def test_alpha_5_fails_without_done_evidence_for_each_milestone_even_with_no_open_issue() -> None:
-    assert "no row for M2" in problem("0.0.1-alpha.5", alpha5(), TAGS, None)
-    assert "no row for M2" in problem("0.0.1-alpha.5", alpha5(), TAGS, "# LINA 0.0.1-alpha.5\n")
-    open_m3 = DONE.replace("| Done: run 2", "| Open: running")
-    assert "no row for M3" in problem("0.0.1-alpha.5", alpha5(), TAGS, open_m3)
-    bare_m4 = DONE.replace("| Done: run 3", "| Done:")
-    assert "no row for M4" in problem("0.0.1-alpha.5", alpha5(), TAGS, bare_m4)
-    without_m5 = DONE.replace("M5 Always on exit check | Done: run 4", "Always on exit check | Done: run 4")
-    assert "no row for M5" in problem("0.0.1-alpha.5", alpha5(), TAGS, without_m5)
-    # A row outside the Exit criteria table is no evidence.
-    elsewhere = DONE.replace("M5 Always on exit check", "Something else") + "\n| M5 | Done: elsewhere |\n"
-    assert "no row for M5" in problem("0.0.1-alpha.5", alpha5(), TAGS, elsewhere)
+def test_a_release_closes_the_milestone_titled_exactly_with_its_version() -> None:
+    zero = notes("Milestones", "0.1.0 | Done: run 9")
+    done = [milestone("0.1.0"), milestone("0.2.0", 25, "open"), milestone("Native mobile app (later)", 5, "open")]
+    assert problem("0.1.0", done, zero, ON_TRUNK, TAGS) is None
+    assert "'0.1.0', which still has 3 open issues" in problem("0.1.0", [milestone("0.1.0", 3, "open")], zero, ON_TRUNK, TAGS)
+    assert "'0.1.0', which is not closed" in problem("0.1.0", [milestone("0.1.0", 0, "open")], zero, ON_TRUNK, TAGS)
+    assert "no row for 0.1.0 whose" in problem("0.1.0", done, None, ON_TRUNK, TAGS)
+    assert "no row for 0.1.0 whose" in problem("0.1.0", done, notes("Milestones", "0.1.0 | Open: x"), ON_TRUNK, TAGS)
+    for other in (["0.1.0 Memory"], ["0.1.01", "0.10.0"], ["M5 Always on"]):
+        assert "0 milestones are titled '0.1.0'" in problem("0.1.0", [milestone(t) for t in other], zero, ON_TRUNK, TAGS)
+    two = notes("Milestones", "0.2.0 | Done: run 11", "0.1.0 | Done: earlier")
+    assert "'0.1.0', which still has 1 open issues" in problem(
+        "0.2.0", [milestone("0.2.0"), milestone("0.1.0", 1, "open")], two, ON_TRUNK, TAGS)
+    assert "not on main" in problem("0.2.0", [milestone("0.2.0")], two, {"release/0.1"}, TAGS)
 
 
-def test_titles_match_with_and_without_the_alpha_suffix_and_not_by_a_longer_number() -> None:
-    suffixed = alpha5({2: milestone("M2 Conversation (alpha.2)"), 4: milestone("M4 Memory (alpha.4)")})
-    assert problem("0.0.1-alpha.5", suffixed, TAGS, DONE) is None
-    assert "0 milestones" in problem("0.0.1-alpha.12", alpha5(), TAGS, DONE)
-    only_m12 = [milestone("M12 Later"), *(milestone(t) for n, t in TITLES.items() if n != 2)]
-    assert "0 milestones" in problem("0.0.1-alpha.5", only_m12, TAGS, DONE)
+def test_a_fix_release_follows_the_one_before_on_its_release_branch() -> None:
+    fix = notes("Milestones", "0.1.1 | Done: run 13")
+    after = TAGS | {"v0.1.0"}
+    assert problem("0.1.1", [milestone("0.1.0"), milestone("0.1.1")], fix, {"release/0.1"}, after) is None
+    assert "0 milestones are titled '0.1.1'" in problem("0.1.1", [milestone("0.1.0")], fix, {"release/0.1"}, after)
+    assert "v0.1.0, which is not tagged" in problem("0.1.1", [milestone("0.1.1")], fix, {"release/0.1"}, TAGS)
+    for branches in ({"main"}, {"dev"}, {"release/0.2"}, set()):
+        assert "not on release/0.1" in problem("0.1.1", [milestone("0.1.1")], fix, branches, after)
 
 
-def test_a_stage_is_found_by_its_title_never_by_the_milestone_number_github_gave_it() -> None:
-    # GitHub numbers milestones in the order they were made: M6 Life & World is number 8 and M8 is number 7.
-    found = [
-        {"number": 7, "title": "M8 Desktop app and Hands (alpha.8)", "open_issues": 0, "state": "closed"},
-        {"number": 8, "title": "M6 Life & World (alpha.6)", "open_issues": 3, "state": "open"},
-        {"number": 15, "title": "Desktop app (combined into M8)", "open_issues": 0, "state": "closed"},
-    ]
-    assert problem("0.0.1-alpha.8", found, TAGS, None) is None
-    assert "3 open issues" in problem("0.0.1-alpha.6", found, TAGS, None)
-    assert "0 milestones" in problem("0.0.1-alpha.7", found, TAGS, None)
+def test_builds_old_alpha_forms_and_1_0_are_never_tagged() -> None:
+    for version in ("0.1.0-alpha.0", "0.1.0-alpha.3.dev.4310+abc", "0.1.0-alpha.3.dev", "0.1.0-alpha.3.nightly.20261220",
+                    "0.1.0-alpha.01", "0.1.0-alpha.1.1", "0.2.0-alpha.1", "0.2.0-rc.1", "0.2.0-nightly.20261220",
+                    "0.2.0-dev.5+abc", "0.0.1-alpha.5", "0.0.1-alpha.1.2", "0.0.3", "0.0.4", "1.0.0", "v0.1.0", "0.01.0"):
+        assert "is not a release" in problem(version, [], ALPHA_1, ON_TRUNK, TAGS, EPICS), version
 
 
-def test_alpha_2_3_and_4_are_never_released_in_any_form() -> None:
-    every_tag = TAGS | {"v0.0.1-alpha.2", "v0.0.1-alpha.3", "v0.0.1-alpha.4"}
-    for version in ("0.0.1-alpha.2", "0.0.1-alpha.3", "0.0.1-alpha.4", "0.0.1-alpha.2.1", "0.0.1-alpha.3.2",
-                    "0.0.1-alpha.4.1"):
-        assert "0.0.1-alpha.5 closes M2, M3, M4 and M5" in problem(version, alpha5(), every_tag, DONE)
+def test_a_bad_read_fails() -> None:
+    for bad in ({"message": "Not Found"}, [{"title": "0.2.0"}], "x"):
+        assert "not a list of milestones" in problem("0.2.0", bad, None, ON_TRUNK, TAGS)
+        assert "not a list of issues" in problem("0.1.0-alpha.1", [], ALPHA_1, ON_TRUNK, TAGS, bad)
 
 
-def test_alpha_4_fails_even_when_m2_m3_and_m4_are_done_with_their_evidence() -> None:
-    m5_open = alpha5({5: milestone(TITLES[5], 12, "open")})
-    assert "no 0.0.1-alpha.4 release" in problem("0.0.1-alpha.4", m5_open, TAGS, DONE)
+def run(tmp_path: Path, *args: str, branches: str = "dev\n") -> subprocess.CompletedProcess:
+    releases = tmp_path / "releases"
+    if not releases.exists():
+        releases.mkdir()
+        (releases / "0.1.0-alpha.1.md").write_text(ALPHA_1)
+        (releases / "0.1.0-alpha.2.md").write_text(ALPHA_2)
+    (tmp_path / "branches.txt").write_text(branches)
+    (tmp_path / "tags.txt").write_text("\n".join(sorted(TAGS | {"v0.1.0-alpha.1"})) + "\n")
+    (tmp_path / "issues.json").write_text(json.dumps(EPICS))
+    return subprocess.run([sys.executable, str(SCRIPT), *args], input="[]", capture_output=True, text=True, check=False)
 
 
-def test_alpha_5_k_needs_the_alpha_5_tag_so_it_cannot_come_first() -> None:
-    assert "v0.0.1-alpha.5, which is not tagged" in problem("0.0.1-alpha.5.1", alpha5(), TAGS, DONE)
-    assert problem("0.0.1-alpha.5.1", [], TAGS | {"v0.0.1-alpha.5"}, None) is None
-    m2_open = alpha5({2: milestone("M2 Conversation", 5, "open")})
-    assert problem("0.0.1-alpha.5.1", m2_open, TAGS | {"v0.0.1-alpha.5"}, None) is None
+def check(tmp_path: Path, version: str, **kwargs: str) -> subprocess.CompletedProcess:
+    return run(tmp_path, version, "--notes", str(tmp_path / "releases" / f"{version}.md"), "--branches",
+               str(tmp_path / "branches.txt"), "--tags", str(tmp_path / "tags.txt"), "--issues",
+               str(tmp_path / "issues.json"), **kwargs)
 
 
-def old_rule(version: str, milestones: list[dict]) -> str | None:
-    """The check before one release closed several milestones: alpha.N needs MN to exist once with no open issue."""
-    found = re.match(r"^0\.0\.1-alpha\.([1-9][0-9]*)$", version)
-    if not found:
-        return None
-    named = [m for m in milestones if m["title"].startswith(f"M{found.group(1)} ")]
-    return None if len(named) == 1 and not named[0]["open_issues"] else "fails"
+def test_the_command_reads_the_earlier_alphas_and_lists_the_epics(tmp_path: Path) -> None:
+    assert check(tmp_path, "0.1.0-alpha.2").returncode == 0
+    assert check(tmp_path, "0.1.0-alpha.2", branches="feat/1-x\n").returncode == 1
+    (tmp_path / "releases" / "0.1.0-alpha.2.md").write_text(ALPHA_1)
+    shipped = check(tmp_path, "0.1.0-alpha.2")
+    assert shipped.returncode == 1 and shipped.stdout.startswith("::error::") and "already shipped" in shipped.stdout
+    listed = run(tmp_path, "--epics-of", str(tmp_path / "releases" / "0.1.0-alpha.1.md"))
+    assert listed.returncode == 0 and listed.stdout.split() == ["2070"]
+    assert run(tmp_path, "--epics-of", str(tmp_path / "missing.md")).stdout.split() == []
 
 
-def test_every_release_outside_alpha_2_to_5_is_judged_as_before() -> None:
-    sets = [
-        [],
-        [milestone("M1 One engine (alpha.1)")],
-        [milestone("M1 One engine", 2, "open"), milestone("M12 Later")],
-        [milestone("M6 Life & World", 0, "open"), milestone("M8 Desktop app and Hands", 3, "open")],
-        [milestone("M6 Life & World (alpha.6)", 1, "open"), milestone("M6 duplicate")],
-        [milestone("M10 Glasses", 0, "closed"), milestone("M1 One engine", 0, "open")],
-        [milestone("M9 Mobile app (alpha.9)", 0, "open"), milestone("M7 Records", 2, "open")],
-    ]
-    versions = ["0.0.1-alpha.1", "0.0.1-alpha.6", "0.0.1-alpha.7", "0.0.1-alpha.8", "0.0.1-alpha.9"]
-    versions += ["0.0.1-alpha.10", "0.0.1-alpha.11", "0.0.1-alpha.12"]
-    versions += ["0.0.1-alpha.1.1", "0.0.1-alpha.1.2", "0.0.1-alpha.6.1", "0.0.1-alpha.10.3"]
-    versions += ["0.0.1-alpha.1+dev.3.abc", "0.0.1-alpha.5+dev", "0.0.1-alpha.1.1+dev.2.abc"]
-    for version in versions:
-        for found in sets:
-            # No tags and no notes: neither matters outside alpha.5.
-            assert (problem(version, found, set(), None) is None) == (old_rule(version, found) is None), (version, found)
-
-
-def test_a_bad_milestone_read_fails() -> None:
-    for version in ("0.0.1-alpha.5", "0.0.1-alpha.6", "0.0.1-alpha.1", "0.0.1-alpha.1.2", "0.0.1-alpha.5.1"):
-        for bad in ({"message": "Not Found"}, [{"title": "M5 Always on"}], "x"):
-            assert "not a list of milestones" in problem(version, bad, TAGS | {"v0.0.1-alpha.5"}, DONE)
-    # alpha.5 also needs each milestone's state, as it checks that each is closed.
-    stateless = [{"title": t, "open_issues": 0} for t in TITLES.values()]
-    assert "not a list of milestones" in problem("0.0.1-alpha.5", stateless, TAGS, DONE)
-
-
-def test_builds_that_are_not_releases_pass() -> None:
-    for version in ("0.0.1-alpha.1.1+dev.3.abc", "0.0.1-alpha.4+dev", "0.0.1-alpha.5+dev", "0.0.1-alpha.2+dev.1.abc"):
-        assert problem(version, None, set(), None) is None
-
-
-def run(tmp_path: Path, version: str, stdin: str, tags: str = "v0.0.1-alpha.1\n") -> subprocess.CompletedProcess:
-    (tmp_path / "tags.txt").write_text(tags)
-    (tmp_path / "notes.md").write_text(DONE)
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), version, "--tags", str(tmp_path / "tags.txt"), "--notes", str(tmp_path / "notes.md")],
-        input=stdin, capture_output=True, text=True, check=False,
-    )
-
-
-def test_the_command_fails_on_an_empty_or_broken_read_and_passes_a_good_one(tmp_path: Path) -> None:
-    assert run(tmp_path, "0.0.1-alpha.5", "").returncode == 1
-    assert run(tmp_path, "0.0.1-alpha.6", "").returncode == 1
-    assert "could not read" in run(tmp_path, "0.0.1-alpha.5", "{not json").stdout
-    assert run(tmp_path, "0.0.1-alpha.5", json.dumps(alpha5())).returncode == 0
-    failed = run(tmp_path, "0.0.1-alpha.4", json.dumps(alpha5()))
-    assert failed.returncode == 1 and failed.stdout.startswith("::error::")
+def test_a_milestone_or_epic_named_twice_has_no_done_state() -> None:
+    twice = notes("Milestones", "0.2.0 | Open: running", "0.2.0 | Done: run 11")
+    assert "no row for 0.2.0 whose" in problem("0.2.0", [milestone("0.2.0")], twice, ON_TRUNK, TAGS)
+    epic_twice = notes("Epics", "#2070 Owed | Open: running", "#2070 Owed before Memory | Done: run 1")
+    assert "is not 'Done: <evidence>'" in problem("0.1.0-alpha.1", [], epic_twice, ON_TRUNK, TAGS, EPICS)
