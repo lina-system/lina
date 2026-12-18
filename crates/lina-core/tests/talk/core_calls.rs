@@ -120,7 +120,7 @@ async fn a_slow_background_summary_holds_no_turn_and_each_request_leaves_one_row
     assert!(rows.iter().all(|(failed, _)| !failed), "{rows:?}");
     let ranges: Vec<(i64, i64)> = db_rows(
         &db,
-        "SELECT from_turn, to_turn FROM talk.summaries WHERE depth = 0 ORDER BY from_turn",
+        "SELECT from_turn, to_turn FROM memory.summaries WHERE depth = 0 ORDER BY from_turn",
     )
     .await
     .iter()

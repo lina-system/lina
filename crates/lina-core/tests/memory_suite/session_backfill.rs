@@ -10,7 +10,7 @@ async fn rows(owner: &Client) -> Vec<String> {
         ("talk.messages", "message_id"),
         ("talk.turns", "turn_id"),
         ("talk.conversations", "conversation_id"),
-        ("talk.summaries", "summary_id"),
+        ("memory.summaries", "summary_id"),
     ] {
         all.extend(rows! { owner, &format!("SELECT row_to_json(t)::text FROM {t} AS t ORDER BY {k}") => |r| r.get::<_, String>(0) });
     }

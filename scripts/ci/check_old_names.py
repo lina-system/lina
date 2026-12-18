@@ -116,6 +116,13 @@ ALLOWED = {
     # An applied migration names the node table where it was, and 0220 moves the platform tables to public.
     "services/store/migrations/0213_todo_default.sql": {"store"},
     "services/store/migrations/0220_platform_tables.sql": {"store"},
+    # These migrations and the upgrade fixture use the summary tree before its move to memory.
+    "services/store/migrations/0248_search_forgotten_lines.sql": {"store"},
+    "services/store/migrations/0311_embeddings_2048.sql": {"store"},
+    "services/store/migrations/0312_search_width_cast.sql": {"store"},
+    "services/store/migrations/0321_forget_source.sql": {"store"},
+    "services/store/migrations/0336_summary_tree.sql": {"store"},
+    "crates/lina-core/tests/memory_suite/summaries.rs": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/operations/upgrade-domain-names.md": {
         "program", "settings key", "header", "route", "agent folder", "events source", "tool field", "placeholder", "home",

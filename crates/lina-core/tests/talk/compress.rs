@@ -152,7 +152,7 @@ async fn compress_trigger_clipped_round_and_refusal() {
     {
         let db = database("talk_compress_trigger");
         let (ts, _, req) = crossed(&db, says(SUMMARY)).await;
-        let sid: i64 = db_one(&db, "SELECT summary_id FROM talk.summaries").await;
+        let sid: i64 = db_one(&db, "SELECT summary_id FROM memory.summaries").await;
         let reference = format!("sum:{sid}");
         let txt = text_of(&msgs(&req)[0]);
         let blk = &txt[txt.find(BLOCK).unwrap()..];
@@ -382,6 +382,6 @@ async fn compress_order_old_prompt_and_kill_recovery() {
             "SELECT seq FROM talk.turns ORDER BY seq OFFSET 1 LIMIT 1",
         )
         .await;
-        assert!(after_turn == Some(second) && !stale && db_cnt(&db, "talk.summaries").await == 1);
+        assert!(after_turn == Some(second) && !stale && db_cnt(&db, "memory.summaries").await == 1);
     }
 }

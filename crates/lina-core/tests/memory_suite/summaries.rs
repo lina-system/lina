@@ -33,14 +33,36 @@ async fn turns(o: &Client, conv: Uuid, n: usize) -> Vec<i64> {
     seqs
 }
 
+#[tokio::test]
+async fn migrate_keeps_summary_ids_and_withdraws_the_tree_by_source_turn() {
+    let next = crate::migrate::number_of("_summary_tree.sql");
+    let (db, o) = crate::migrate::store_below(&next).await;
+    batch! { o, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model')" };
+    let c = open_conv(&o, "a", "app").await;
+    let seq = turns(&o, c, 2).await;
+    let ids: Vec<Uuid> = rows! { o, "SELECT turn_id FROM talk.turns ORDER BY seq" };
+    let before: Vec<i64> = rows! { o, "INSERT INTO talk.summaries
+        (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        SELECT 'a', $1, d, $2, $3, 'kept' FROM generate_series(0, 1) d RETURNING summary_id",
+    c, seq[0], seq[1] };
+
+    db.migrate("lina");
+    let after: Vec<i64> = rows! { o, "SELECT summary_id FROM memory.summaries
+    WHERE turn_ids = $1 AND text = 'kept' ORDER BY summary_id", ids };
+    assert_eq!(after, before);
+    ex! { o, "UPDATE talk.messages SET forgotten_at = now() WHERE turn_id = $1", ids[0] };
+    let remaining: i64 = q1! { o, "SELECT count(*) FROM memory.summaries" };
+    assert_eq!(remaining, 0);
+}
+
 async fn summarise(s: &Store, conv: Uuid, d: i32, from: i64, to: i64) -> Result<i64, StoreError> {
     s.scoped(&AgentId::new("a"), async |tx| {
-        Ok(tx.query_one("INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES (public.lina_current_agent(), $1, $2, $3, $4, 'summary') RETURNING summary_id", &[&conv, &d, &from, &to]).await?.get(0))
+        Ok(tx.query_one("INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES (public.lina_current_agent(), $1, $2, $3, $4, 'summary') RETURNING summary_id", &[&conv, &d, &from, &to]).await?.get(0))
     }).await
 }
 
 async fn sums(s: &Store) -> Vec<(i64, String)> {
-    sc! { s, "a", |tx| Ok(tx.query("SELECT summary_id, grade FROM talk.summaries ORDER BY summary_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect()) }
+    sc! { s, "a", |tx| Ok(tx.query("SELECT summary_id, grade FROM memory.summaries ORDER BY summary_id", &[]).await?.iter().map(|r| (r.get(0), r.get(1))).collect()) }
 }
 
 #[tokio::test]
@@ -99,7 +121,7 @@ async fn a_deleted_leaf_with_remaining_messages_breaks_node_runs_at_the_gap() {
     let _core = Core::start(&db, &magpie);
     let deadline = Instant::now() + Duration::from_secs(30);
     let higher = loop {
-        let rows: Vec<(i32, i64, i64)> = rows! { o, "SELECT depth, from_turn, to_turn FROM talk.summaries WHERE depth > 0 ORDER BY summary_id" => |r| (r.get(0), r.get(1), r.get(2)) };
+        let rows: Vec<(i32, i64, i64)> = rows! { o, "SELECT depth, from_turn, to_turn FROM memory.summaries WHERE depth > 0 ORDER BY summary_id" => |r| (r.get(0), r.get(1), r.get(2)) };
         if !rows.is_empty() {
             break rows;
         }
