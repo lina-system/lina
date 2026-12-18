@@ -581,6 +581,7 @@ async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_sch
     eq! {
         schema_rights,
         [
+            ("channels".to_owned(), true),
             ("goals".to_owned(), true),
             ("learning".to_owned(), true),
             ("memory".to_owned(), true),

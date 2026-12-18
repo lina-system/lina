@@ -52,6 +52,23 @@ def test_arrows_own_schema_tests_and_prose_pass(tmp_path: Path) -> None:
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
 
+def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> None:
+    channels = "crates/lina-core/src/channels/mod.rs"
+    repo = tree(tmp_path, {
+        TALK: 'use crate::channels;\nconst Q: &str = "SELECT id FROM channels.messages";\n',
+        "crates/lina-core/src/memory.rs": "use crate::channels;\n",
+        channels: "use crate::{talk::forget, memory::forget, permissions, world};\n",
+        GOALS: "use crate::channels;\n",
+    }, migrations={"0001_a.sql": "CREATE SCHEMA channels; CREATE TABLE channels.messages (id bigint);"})
+    code, out = run(repo)
+    assert code == 1
+    assert crossings(out) == [
+        f"{channels} use crate::world",
+        f"{GOALS} use crate::channels",
+        f"{TALK} read channels.messages",
+    ]
+
+
 def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
     repo = tree(tmp_path, {GOALS: (
         "use crate::talk::{self, run::{Engine, Turn as T}};\n"

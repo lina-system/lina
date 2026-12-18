@@ -1,0 +1,4 @@
+openapi: 3.0.3
+info: {title: LINA channels API, version: 0.1.0, description: "Outside messenger accounts, rooms, messages, and delivery."}
+servers: [{url: /api/lina}]
+paths: {}

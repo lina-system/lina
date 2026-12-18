@@ -4,12 +4,10 @@
     python3 scripts/ci/check_domain_boundaries.py            # check the working tree
     python3 scripts/ci/check_domain_boundaries.py --shrink   # drop allowlist entries the code no longer has
 
-ARCHITECTURE.md (Core domains) gives each of talk, goals, memory, world and permissions its own code and schema,
-and the arrows of its diagram the only directions one domain may use another. Two rules follow:
+ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
 
 - use:   production code under crates/lina-core/src/<domain> names `crate::<other domain>` only along an arrow
-         (talk -> goals, memory, world, permissions; goals -> memory, world, permissions; memory -> permissions;
-         world -> permissions, since every risky call passes permissions first).
+         in ARROWS. The check enforces direction, not the purpose of a call.
 - read / write / call: an SQL string in a domain's production code names only its own schema's tables, views and
          functions, and `public`. Even along an arrow it goes through the owning domain's code.
 - platform: a shared-platform module that left a domain (PLATFORM) is bound by no arrow and may call any domain's
@@ -33,13 +31,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-DOMAINS = ("talk", "goals", "memory", "world", "permissions")
+DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels")
 ARROWS = {
-    "talk": {"goals", "memory", "world", "permissions"},
+    "talk": {"goals", "memory", "world", "permissions", "channels"},
     "goals": {"memory", "world", "permissions"},
-    "memory": {"permissions"},
+    "memory": {"permissions", "channels"},
     "world": {"permissions"},
     "permissions": set(),
+    "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
 }
 # Shared-platform modules under crates/lina-core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.

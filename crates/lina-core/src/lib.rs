@@ -4,6 +4,7 @@
 pub const VERSION: &str = env!("LINA_VERSION");
 
 pub mod artifacts;
+pub mod channels;
 mod events;
 pub mod forge;
 pub mod goals;
