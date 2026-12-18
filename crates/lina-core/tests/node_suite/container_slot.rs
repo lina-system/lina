@@ -20,7 +20,7 @@ use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in OCI runtime that enforces `--label`, records create argv, executes the container's
 /// command on `start -a -i`, tracks its PID group, and kills + removes it on `rm -f`.
-fn fake_container_runtime(dir: &Path, state_dir: &Path, log_file: &Path) -> PathBuf {
+pub(super) fn fake_container_runtime(dir: &Path, state_dir: &Path, log_file: &Path) -> PathBuf {
     fs::create_dir_all(state_dir).unwrap();
     let bin = dir.join("fake-container-rt");
     let script = format!(
@@ -164,7 +164,9 @@ case "$cmd" in
     fi
     set --
     while IFS= read -r arg; do
-      if [ -n "$node_bin_src" ] && [ "$arg" = "{node_bin}" ]; then
+      if [ "$arg" = /sys/fs/cgroup ]; then
+        arg="$STATE/cgroup"
+      elif [ -n "$node_bin_src" ] && [ "$arg" = "{node_bin}" ]; then
         arg="$node_bin_src"
       elif [ -n "$outbound_sock_src" ] && [ "$arg" = "{outbound_sock}" ]; then
         arg="$outbound_sock_src"

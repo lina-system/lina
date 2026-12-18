@@ -12,6 +12,8 @@ pub mod scope;
 mod send;
 mod words;
 
+pub(crate) use words::inner_command;
+
 use normalize::{
     drop_git_global_options, lower_preserving_flags, normalize, normalize_keeping_shell_escapes,
 };

@@ -293,7 +293,8 @@ impl Session {
             if let Some(fetch_server) = dirs.fetch {
                 secret_env.push(fetch_server.container_token_env());
             }
-            let command = outbound::bridge_command(vec![cmd_bin, "lina".to_owned()]);
+            let argv = crate::measure::wrap(dirs.samples, vec![cmd_bin, "lina".to_owned()]);
+            let command = outbound::bridge_command(argv);
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
