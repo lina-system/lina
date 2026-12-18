@@ -1,5 +1,8 @@
 # CI
 
+CI gates each step of the road from a pull request through the merge queue and the nightly run to a release tag;
+[versioning](versioning.md#from-a-change-to-the-core) shows the whole road and what happens after the tag.
+
 GitHub Actions workflows live in `.github/workflows/`.
 
 - `ci.yml` ("CI"): runs on pull requests into `dev` and `main`, merge-queue entries (`merge_group`), pushes to `dev`, and `workflow_dispatch`. The first job (`detect`) runs `scripts/ci/classify_changes.py` so unaffected lanes skip cleanly (plain Markdown docs and `changelog.d/` changes skip Rust, engine, and contract lanes, except `docs/core/engine.md` and `docs/api/*.yaml`; `tests/browser/` changes run only the `browser` lane; wide fan-out triggers on `.github/workflows/ci.yml` and `.github/actions/`), and `scripts/ci/queue_tested.py` so a merge-queue entry skips jobs that already passed on an identical pull-request tree.

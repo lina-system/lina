@@ -74,6 +74,25 @@ into. The switch comes after M3.6 closes, on a day with no release and an empty 
 as a tag, removes it and renames `dev` to `main`. The next release comes on a later day, once a nightly run on `main`
 is green. The Release workflow and its check accept a release on either name.
 
+## From a change to the core
+
+A change travels one road, and each step has a gate:
+
+1. **Pull request.** A short-lived branch from an issue ([delivery](delivery.md)). Its CI runs the checks that
+   decide whether it may be enqueued ([required checks](ci.md#required-checks-on-dev-and-main)).
+2. **Merge queue.** The queue tests each merge commit before it lands on the trunk, so the trunk only takes commits
+   that passed ([merge queue](ci.md#merge-queue-and-dev-push-split)). A push to the trunk runs the post-merge checks.
+3. **Nightly run.** Every night CI runs every check on the trunk, the slow ones a pull request skips included
+   ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in). Nothing
+   is released over a red night.
+4. **Release tag.** With the owner's approval, a commit whose nightly or manual CI run passed is tagged: an alpha after an epic
+   closes, later a release when its milestone closes ([Making a release](#making-a-release)). The Release workflow
+   checks the tag ([below](#what-the-release-workflow-checks)) and makes a draft the owner publishes.
+5. **The core.** The server the owner uses every day is upgraded to the published release, with a backup first
+   ([the upgrade promise](#the-upgrade-promise)). Development and nightly builds never reach it.
+
+Which check runs at which step is decided by what it costs and what it catches, and is kept in [CI](ci.md).
+
 ## What the Release workflow checks
 
 Before it builds anything for a tag, the Release workflow fails it (`scripts/release/milestone_closed.py`) when:
@@ -113,7 +132,7 @@ Every release needs the owner's approval. The steps for a release from the trunk
 2. After it merges, audit the commit. Run the pre-release audit
    ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
    archives (a manual run of the Release workflow on `main`), the upgrade from the previous release included, and
-   check that the nightly run of `main` on that commit is green. After the alpha, build candidate K first: run the
+   check that a nightly or manual CI run on that commit passed. After the alpha, build candidate K first: run the
    Release workflow on `main` with `candidate: K`. A fix found here merges into `main` like any change and is audited
    again.
 3. With the owner's approval, tag the audited commit `v<version>` and push the tag. The workflow builds the archives
@@ -149,7 +168,7 @@ newer release of `main`.
 
 ## Nightly builds
 
-Every night CI runs every check on `main` ([CI](ci.md)). A nightly build reports `0.1.0-alpha.N.nightly.YYYYMMDD`
+Every night CI runs every check on `main` ([CI](ci.md), from #2014). A nightly build reports `0.1.0-alpha.N.nightly.YYYYMMDD`
 during the alpha and `<next>-nightly.YYYYMMDD` after it. It is never tagged and never deployed.
 
 ## Where the version lives
