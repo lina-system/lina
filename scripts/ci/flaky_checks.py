@@ -174,7 +174,7 @@ def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: dat
         return []
     issue = ledger(api, repo)
     seen = {entry["job"] for entry in records(_paged(api, f"repos/{repo}/issues/{issue['number']}/comments"))}
-    wrote, mine = [], set()
+    wrote = []
     for failed_run, job in pairs:
         if job["id"] in seen:
             continue
@@ -183,13 +183,15 @@ def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: dat
                  "at": job.get("completed_at") or now.isoformat(), "tests": failed_tests(log(job["id"]))}
         entry["at"] = datetime.fromisoformat(entry["at"].replace("Z", "+00:00")).isoformat()
         seen.add(job["id"])
-        mine.update(subjects(entry))
         api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST",
             body={"body": record_body(entry, failed_run["html_url"], run["html_url"])})
         wrote.append(f"ledger: {job['name']} (job {job['id']}, tests {entry['tests']})")
     # Counted only after this run's records are in the ledger: of two recorders that write the same test at once, the
-    # one that reads last sees both records.
+    # one that reads last sees both records. Records an earlier attempt of this recorder wrote count too, so a rerun
+    # opens an issue that attempt failed to open.
     entries = records(_paged(api, f"repos/{repo}/issues/{issue['number']}/comments"))
+    jobs = {job["id"] for _, job in pairs}
+    mine = {subject for entry in entries if entry["job"] in jobs for subject in subjects(entry)}
     for subject, found in repeat_offenders(entries, now).items():
         if subject not in mine:
             continue

@@ -173,3 +173,23 @@ def test_two_recorders_that_write_the_same_test_at_once_open_its_upkeep_issue():
     repo.before_comment = rival
     _record(repo, 1)
     assert [i["title"] for i in repo.issues[1:]] == ["ci: flaky Rust tests (Linux): desk::work_search_finds_related_work"]
+
+
+def test_a_rerun_opens_the_upkeep_issue_an_earlier_attempt_failed_to_open():
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    _record(repo, 1)
+    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+
+    def unavailable(body):
+        if body["title"] != LEDGER_TITLE:
+            raise OSError("issues API unavailable")
+
+    repo.before_create = unavailable
+    try:
+        _record(repo, 4)
+    except OSError:
+        pass
+    repo.before_create = lambda body: None
+    assert _record(repo, 4) == ["issue #101 for Rust tests (Linux): desk::work_search_finds_related_work"]
