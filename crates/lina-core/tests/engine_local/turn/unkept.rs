@@ -33,7 +33,11 @@ async fn deletion(name: &str, clarify: bool) {
     let conversation = c
         .scalar("SELECT conversation_id FROM talk.turns LIMIT 1", &[])
         .await;
-    let workdir = c.core.home.join("work").join(name);
+    // Cargo's target directory can be inside a checkout, widening the scope to that repository.
+    let workdir = fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("lina-delete-{}", Uuid::new_v4()));
+    fs::create_dir(&workdir).unwrap();
     let dir = workdir.join("data");
     let file = dir.join("note");
     // A sparse file exceeds the snapshot limit without changing the process environment.
@@ -103,6 +107,7 @@ async fn deletion(name: &str, clarify: bool) {
         .header("x-forwarded-for", crate::server::OWNER_ADDRESS);
     assert_eq!(exchange(undo).await.0, 200);
     assert_eq!(fs::read(&file).unwrap(), b"original");
+    fs::remove_dir_all(&host.workdir).unwrap();
 }
 
 #[tokio::test]
