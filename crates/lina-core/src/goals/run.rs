@@ -84,7 +84,7 @@ fn claim_sql() -> &'static str {
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = stamp.claimed_at + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = stamp.claimed_at,
-        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
+        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN '{working}' ELSE r.line END,
         gpu = {gpu_for}, reservation = $8,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
@@ -97,7 +97,8 @@ fn claim_sql() -> &'static str {
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END"
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END",
+            working = super::activity::run_line!(working)
         )
     });
     SQL.as_str()

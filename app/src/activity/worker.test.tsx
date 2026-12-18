@@ -44,6 +44,22 @@ test("a full read and a resumption across gaps keep exactly the last body per me
   expect(activityBatch([{ seq: 1, at, kind: "command", data: { command: "test", tail: 1 } }], 0)).toBe(false);
 });
 
+test.each([
+  ["Stalled, last activity 21 minutes ago.", "응답 없음 · 마지막 활동 21분 전"],
+  ["4 tests passed and 2 failed, last activity 6 minutes ago.", "테스트 4개 통과, 2개 실패 · 마지막 활동 6분 전"],
+  ["Changed a file with 15 lines added and 0 removed.", "파일 1개 변경, 15줄 추가, 0줄 삭제"],
+  ["A command finished successfully.", "명령 실행 완료"],
+  ["A command failed.", "명령 실행 실패"],
+  ["A command failed. Retrying on another machine.", "A command failed. Retrying on another machine."],
+])("the task status and history show the same localized run line for %s", async (line, expected) => {
+  const { source, task, run } = scene();
+  run.line = line;
+  const view = await openApp(`#/items/${task.id}`, { source });
+  const activity = within(await view.findByRole("region", { name: W.runs }));
+  expect(activity.getByRole("status").textContent).toContain(expected);
+  expect(view.getByTestId("item-history").textContent).toContain(expected);
+});
+
 test("a task follows its latest run, catches a change during the read and resumes on resync and reconnect", async () => {
   const { source, task, run } = scene();
   let socket: ChangeHandlers | undefined;

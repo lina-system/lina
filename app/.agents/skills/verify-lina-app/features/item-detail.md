@@ -52,6 +52,7 @@ A goal opens with its current work, decisions and plan. The same detail frame sh
 - `item-follows` links the earlier item
 - `item-check` links the to-do to check
 - `item-history` lists what happened, oldest first
+- `run-line` checks that fixed activity summaries read in Korean in both the latest run and its history. Worker notes keep their own words.
 - `item-prepared` shows what a to-do's assigned agent prepared and where its file opens
 - `item-keeper` names the to-do's keeper and opens that agent's chat at the card
 - `item-branch` opens a code task's branch on the person's Mac, takes it over and hands it back
@@ -64,6 +65,8 @@ A goal opens with its current work, decisions and plan. The same detail frame sh
 - Address `/app/#/items/<id>`.
 
 ## Driving it with verify.mjs
+
+- **Run line.** Open `#/items/k-104`. Both `실행` and `기록` show `검증 안 됨 · 테스트 4개 통과, 2개 실패`. See `item-detail/run-line-<width>.png`.
 
 Preconditions:
 

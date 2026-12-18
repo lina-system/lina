@@ -712,6 +712,9 @@ const drivers = {
       await history();
       const run = (await page.getByTestId("item-history").locator("[data-kind=run]").first().innerText()).trim();
       check(Boolean(run && run.includes("검증 안 됨") && !run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
+      const status = await page.getByRole("region", { name: "실행" }).getByRole("status").innerText();
+      check(status === "검증 안 됨 · 테스트 4개 통과, 2개 실패" && run.endsWith(status), "run and history disagree: " + status + " / " + run);
+      await page.getByTestId("screen-item").screenshot({ path: path.join(evidenceRoot, "item-detail", `run-line-${page.viewportSize().width}.png`) });
       return run ?? "";
     });
     await step("a stopped task: head 중단됨 · 52분 전, and its last run with no line reads 중단됨 alone (lina-app#411)", async () => {
