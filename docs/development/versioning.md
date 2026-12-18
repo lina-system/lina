@@ -52,8 +52,9 @@ LINA is developed on one trunk, `main`:
   ([delivery](delivery.md)). A feature that is not finished ships behind a switch that keeps it off, rather than
   waiting on a long-lived branch.
 - A release is a tag on a commit of `main`. During the alpha there is no other branch to release from.
-- A tag `v<version>` is made for a release only. Tags are never moved or deleted. The tags `v0.0.1-alpha.1` and
-  `v0.0.1-alpha.1.1` stay as the record of the first alpha.
+- A tag `v<version>` is made for a release only. Tags are never moved or deleted: the repository's `release tags`
+  ruleset refuses to update or delete any `v*` tag, with no bypass. The tags `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1`
+  stay as the record of the first alpha.
 
 Until the switch made before `0.0.3`, the trunk is named `dev`, and the branch then named `main` is an older line
 that nothing merges into. The switch keeps that older line as a tag, removes it and renames `dev` to `main`; the
