@@ -92,7 +92,12 @@ Every release needs the owner's approval.
    its archives, the upgrade from the previous release included. A fix found here merges into `main` like any change,
    and the next candidate is K + 1 on the new commit.
 3. With the owner's approval, tag the audited commit `v0.0.N` and push the tag. The workflow builds the archives from
-   the tag and makes a draft pre-release page with the notes, which the owner publishes.
+   the tag, attests each archive's build provenance, and makes a draft pre-release page with the notes, every archive
+   and `SHA256SUMS` already attached. The repository's releases are immutable: once published, a release's assets
+   and its tag cannot change, so every asset goes onto the draft and nothing is added afterwards. Before publishing,
+   check the draft: each archive verifies against `SHA256SUMS` and
+   `gh attestation verify <archive> --repo lina-system/lina`. The owner then publishes it. A published release that
+   turns out wrong is followed by the next release, never edited.
 4. In a pull request to `main`, move the version to `0.0.(N+1)`, so its builds head for the next release.
 
 ## After the alpha
