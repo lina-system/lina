@@ -224,6 +224,42 @@ def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> No
     ], out
 
 
+@pytest.mark.parametrize("declaration", [
+    "CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT id FROM talk.turns; END;",
+    """CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql BEGIN ATOMIC
+           SELECT CASE WHEN true THEN 1 ELSE 0 END;
+           SELECT id FROM talk.turns;
+       END;""",
+    "CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql RETURN (SELECT id FROM talk.turns);",
+    "CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $fn$ SELECT id FROM talk.turns $fn$;",
+    "CREATE OR REPLACE PROCEDURE memory.f() LANGUAGE sql AS $$ SELECT id FROM talk.turns $$;",
+    """DO $block$ BEGIN
+           CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $$ SELECT id FROM talk.turns $$;
+       END $block$;""",
+    """DO $$ BEGIN
+           EXECUTE $ddl$CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $fn$ SELECT id FROM talk.turns $fn$;$ddl$;
+       END $$;""",
+    """DO $$ BEGIN
+           EXECUTE format('CREATE FUNCTION memory.f(x %s) RETURNS int LANGUAGE sql '
+                          'AS $fn$ SELECT id FROM talk.turns $fn$', 'int');
+       END $$;""",
+])
+def test_routine_bodies_report_crossings(tmp_path: Path, declaration: str) -> None:
+    sql = MIGRATION + "CREATE TABLE talk.turns (id int);" + declaration
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": sql})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.turns"], out
+
+
+def test_atomic_body_stops_before_replacement_and_ignores_quoted_ddl(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
+        CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT id FROM talk.messages; END;
+        CREATE OR REPLACE FUNCTION memory.f() RETURNS int LANGUAGE sql RETURN 1;
+        DO $$ BEGIN RAISE NOTICE 'CREATE VIEW memory.v AS SELECT * FROM talk.messages'; END $$;
+    """})
+    assert run(repo)[0] == 0
+
+
 def test_multiword_overloads_keep_independent_bodies(tmp_path: Path) -> None:
     repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
         CREATE TABLE talk.turns (id int);

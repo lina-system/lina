@@ -397,12 +397,17 @@ services/store/migrations/0206_domain_schemas.sql:world.taste_check_evidence rea
 services/store/migrations/0254_channel_confirmation.sql:memory.confirm_line read talk.messages
 services/store/migrations/0254_channel_confirmation.sql:memory.promotion_evidence read talk.messages
 services/store/migrations/0269_extraction_outbox.sql:memory.expand_turns read talk.messages
+services/store/migrations/0269_extraction_outbox.sql:memory.kept_for_source read talk.messages
+services/store/migrations/0269_extraction_outbox.sql:memory.source_is_live read talk.messages
 services/store/migrations/0274_brain_history.sql:memory.shared_line_forgotten read talk.messages
 services/store/migrations/0276_memory_reads.sql:memory.check_read_sources read talk.messages
 services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.goals
 services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.runs
 services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks
 services/store/migrations/0276_memory_reads.sql:memory.goal_rule_reads read talk.turns
+services/store/migrations/0276_memory_reads.sql:memory.line_readable read talk.messages
+services/store/migrations/0276_memory_reads.sql:memory.rule_readable read talk.messages
+services/store/migrations/0276_memory_reads.sql:memory.span_readable read talk.messages
 services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_accounts
 services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_messages
 services/store/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_passes
@@ -429,6 +434,7 @@ services/store/migrations/0313_handoff_work.sql:goals.handoff_view read talk.mes
 services/store/migrations/0313_handoff_work.sql:goals.handoff_view read world.agents
 services/store/migrations/0317_agent_pages.sql:memory.write_line read talk.messages
 services/store/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
+services/store/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
 services/store/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
 services/store/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
 services/store/migrations/0321_forget_source.sql:memory.forget_message read talk.messages

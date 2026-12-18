@@ -4,56 +4,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator
 from pathlib import Path
+
+from domain_sql_tokens import migration_statements, sql_tokens, unquote
 
 DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels")
 MIGRATIONS = "services/store/migrations"
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
-SQL_TOKEN = re.compile(r"""
-    (?P<space>\s+|--[^\n]*)                 # blanks and line comments
-  | (?P<value>[Ee]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|(?P<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?(?P=tag))  # a value
-  | (?P<quoted>"(?:""|[^"])*")                 # a quoted identifier
-  | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
-  | (?P<other>.)
-""", re.S | re.X)
 SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "copy", "from", "join", "into", "returning", "with",
              "values", "where", "exists"}
-
-
-def block_end(text: str, i: int) -> int:
-    """Where the block comment opening at `i` ends: PostgreSQL nests them, so each `/*` needs its own `*/`."""
-    depth = 0
-    while i < len(text):
-        if text.startswith("/*", i):
-            depth, i = depth + 1, i + 2
-        elif text.startswith("*/", i):
-            depth, i = depth - 1, i + 2
-            if not depth:
-                return i
-        else:
-            i += 1
-    return i
-
-
-def sql_tokens(text: str) -> list[tuple[str, str]]:
-    """(kind, text) of each SQL token, without blanks and comments; a word lower-cased, a quoted name unquoted."""
-    out, i = [], 0
-    while i < len(text):
-        if text.startswith("/*", i):
-            i = block_end(text, i)
-            continue
-        m = SQL_TOKEN.match(text, i)
-        i, kind = m.end(), m.lastgroup
-        if kind == "space":
-            continue
-        if kind == "word":
-            out.append(("name", m[0].lower()))
-        elif kind == "quoted":
-            out.append(("name", m[0][1:-1].replace('""', '"')))
-        else:
-            out.append((kind, m[0]))
-    return out
 
 
 def copies_in(tokens: list[tuple[str, str]], k: int) -> bool:
@@ -179,37 +138,30 @@ def signature(words: list[str], start: int) -> tuple[tuple[str, ...], int]:
     return tuple(types), len(words)
 
 
-def function_body(value: str) -> list[tuple[str, str]]:
-    if value.startswith("$"):
-        width = value.index("$", 1) + 1
-        return sql_tokens(value[width:-width])
-    return sql_tokens(value[value.index("'") + 1:-1].replace("''", "'"))
-
-
-def statements(path: Path) -> Iterator[list[tuple[str, str]]]:
-    """Split only at top-level semicolons. Quoted function bodies are single tokens."""
-    tokens = sql_tokens(path.read_text(encoding="utf-8"))
-    tokens.append(("other", ";"))
-    start = 0
-    for end, token in enumerate(tokens):
-        if token == ("other", ";"):
-            if start < end:
-                yield tokens[start:end]
-            start = end + 1
+def definition_body(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Find the body before any AS aliases inside a query."""
+    for i, token in enumerate(tokens):
+        if token == ("name", "as"):
+            if i + 1 < len(tokens) and tokens[i + 1][0] == "value":
+                return sql_tokens(unquote(tokens[i + 1][1]))
+            return tokens[i + 1:]
+        if token == ("name", "return") or tokens[i:i + 2] == [("name", "begin"), ("name", "atomic")]:
+            return tokens[i:]
+    return []
 
 
 def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
-    """Replay domain function and view definitions in migration order."""
+    """Replay functions, procedures and views in migration order."""
     latest = {}
     for path in sorted((repo / MIGRATIONS).glob("*.sql")):
-        for statement in statements(path):
+        for statement in migration_statements(sql_tokens(path.read_text(encoding="utf-8"))):
             words = [word for _, word in statement]
             if words[0] not in {"create", "alter", "drop"}:
                 continue
             i = 3 if words[1:3] == ["or", "replace"] else 1
             if words[i:i + 1] == ["materialized"]:
                 i += 1
-            if words[i:i + 1] not in (["function"], ["view"]):
+            if words[i:i + 1] not in (["function"], ["procedure"], ["view"]):
                 continue
             kind = words[i]
             i += 3 if words[i + 1:i + 3] == ["if", "exists"] else 1
@@ -217,9 +169,9 @@ def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
                 owner, name = words[i], words[i + 2]
                 i += 3
                 args = ()
-                if kind == "function" and words[i:i + 1] == ["("]:
+                if kind != "view" and words[i:i + 1] == ["("]:
                     args, i = signature(words, i)
-                elif kind == "function":
+                elif kind != "view":
                     # Without a parameter list PostgreSQL requires an unambiguous function name.
                     matches = [k[3] for k in latest if k[:3] == (kind, owner, name)]
                     if len(matches) != 1:
@@ -238,11 +190,7 @@ def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
                         break
                     i += 1
                     continue
-                if "as" in words[i:]:
-                    body = statement[words.index("as", i) + 1:]
-                    if kind == "function" and body and body[0][0] == "value":
-                        body = function_body(body[0][1])
-                    latest[key] = path.relative_to(repo).as_posix(), body
+                latest[key] = path.relative_to(repo).as_posix(), definition_body(statement[i:])
                 break
 
     found: Counter = Counter()
