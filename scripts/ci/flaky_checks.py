@@ -29,20 +29,29 @@ LOOKBACK, REPEAT = timedelta(days=7), 2
 GATES = frozenset({"Engine contract"})
 MARK = re.compile(r"<!-- flaky-check (\{.*?\}) -->")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
+_COLOR = re.compile(r"\x1b\[[\d;]*m")
 _TEST_LINES = (
     re.compile(r"^test (\S+) \.\.\. FAILED$"),  # cargo test
     re.compile(r"^FAILED (\S+::\S+)"),  # pytest
     re.compile(r"^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$"),  # bun test
     re.compile(r"^\s*\d+\) \[[\w-]+\] › (.+?)(?:\s+─+)?$"),  # Playwright's list of failures
-    re.compile(r"^not ok \d+ - (.+)$"),  # node --test
+    re.compile(r"^not ok \d+ - (.+)$"),  # node --test, TAP reporter
 )
+# node --test's spec reporter (Node 23 on) lists each failed test under "failing tests:" as `test at <file>:<line>`
+# and then `✖ <name> (<duration>)`; its tree above also marks a suite with a failed child that way.
+_SPEC_FAILURE = re.compile(r"^\u2716 (.+?) \([\d.]+m?s\)$")
 _MAX_TESTS = 20
 
 
 def failed_tests(log: str) -> list[str]:
     found: dict[str, None] = {}
+    previous = ""
     for raw in log.splitlines():
-        line = _TIMESTAMP.sub("", raw).rstrip()
+        line = _COLOR.sub("", _TIMESTAMP.sub("", raw)).rstrip()
+        after_location, previous = previous.startswith("test at "), line
+        if after_location and (match := _SPEC_FAILURE.match(line)):
+            found[match.group(1)] = None
+            continue
         for pattern in _TEST_LINES:
             if match := pattern.match(line):
                 found[match.group(1).strip()] = None
