@@ -1,6 +1,7 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
+use std::fs;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -10,6 +11,17 @@ use uuid::Uuid;
 use super::magpie::{Magpie, Reply};
 use super::server::{Core, KEY};
 use super::{Harness, Scratch, TaskOpts, env, eventually, lina_node};
+
+/// A tool that routes its models: it asks the relay the node handed it, with the key and the model it was handed.
+const ROUTED: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo 'routed 1'; exit 0; }
+cat >/dev/null
+printf 'ok\n' > proof.txt
+[ -n "$OPENAI_BASE_URL" ] || exit 0
+curl -sS -H "Authorization: Bearer $OPENAI_API_KEY" -H 'content-type: application/json' \
+  -d "{\"model\":\"$LINA_MODEL\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"count\"}]}" \
+  "$OPENAI_BASE_URL/chat/completions" > answer.txt
+"#;
 
 const ENDED: &str = "result: done\nstands: It is shipped.\nnext: Nothing.\n";
 
@@ -430,6 +442,34 @@ async fn a_request_reported_before_a_cancel_keeps_its_one_row() {
 }
 
 /// lina#1825: an external agent names none of its requests, and each one still lands in the run's ledger.
+/// lina#1825: a tool that routes its models is handed the run's relay, and its call lands in the run's ledger under
+/// the goal agent's model.
+#[tokio::test]
+async fn a_tool_that_routes_its_models_is_counted_in_the_runs_ledger() {
+    let h = harness("routed_tool").await;
+    let (_, token) = h.join("box").await;
+    let bin = h.dir("routed-bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_node::install(&bin, "lina-routed-stand-in", ROUTED);
+    let _runner = lina_node::Runner::start(&h.dir("routed-node"), &h.core, &token, 1, &bin, &[]);
+    let opts = TaskOpts {
+        tool: Some("routed-stand-in"),
+        ..TaskOpts::default()
+    };
+    let (_, _, run) = h.queue_one("routed", opts).await;
+    let (db, connection) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql = "SELECT count(*) FROM public.model_calls WHERE run_id = $1 AND model = 'model-a'";
+    let counted = eventually("the tool's call was not counted", async || {
+        let n: i64 = db.query_one(sql, &[&run.0]).await.unwrap().get(0);
+        (n > 0).then_some(n)
+    })
+    .await;
+    assert_eq!(counted, 1);
+}
+
 #[tokio::test]
 async fn a_request_that_names_no_id_still_leaves_one_row_of_the_run() {
     let t = taken("requests_unnamed").await;

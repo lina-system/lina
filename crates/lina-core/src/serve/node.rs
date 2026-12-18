@@ -670,7 +670,11 @@ fn after_note(rows: &[AfterRow]) -> String {
 }
 
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
-    if given.worker.is_some() {
+    let routed = given
+        .tool
+        .as_deref()
+        .is_some_and(goals::node_tools::routes_models);
+    if given.worker.is_some() || routed {
         match model::engine(app, given.run).await? {
             Ok(engine) => given.engine = Some(engine),
             Err(cause) => {
