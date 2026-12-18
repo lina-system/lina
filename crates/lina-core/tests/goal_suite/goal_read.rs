@@ -9,6 +9,70 @@ const ALPHA: &str = "ALPHAFACTTOKEN";
 const BETA: &str = "BETAFACTTOKEN";
 const SKILL: &str = "swarm";
 
+#[tokio::test]
+async fn goal_prompt_names_only_available_tools() {
+    let open = json!({"title": "Look it up", "purpose": "A look-up", "direction": "Look it up.", "how": "investigate"});
+    let replies = vec![
+        ("app", call_id("call_open_goal", "goal_open", open)),
+        ("app", text("The goal is open.")),
+        ("goal", text("Looking.")),
+    ];
+    let (_db, _s, m, _core) =
+        boot_talk("goal_prompt_tools", replies, "Look it up.", "goal", 1).await;
+    let app = &asked(&m, "app")[0];
+    let goal = &asked(&m, "goal")[0];
+    let chat = app.body["messages"][0]["content"].as_str().unwrap();
+    for rule in ["report-16", "know-6"] {
+        assert!(
+            chat.lines()
+                .any(|line| line.starts_with(&format!("- {rule}:")) && line.contains("`remember`"))
+        );
+    }
+    assert_eq!(tool(app, "remember")["name"], "remember");
+
+    let catalog = tool(goal, "tool_search");
+    let discoverable = catalog["description"].as_str().unwrap();
+    let offered = |name: &str| {
+        goal.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == name)
+            || discoverable
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|word| word == name)
+    };
+    let prompt = goal.body["messages"][0]["content"].as_str().unwrap();
+    assert!(!offered("remember"));
+    // The goal instructions also name tools in plain text. Inline code includes
+    // a skill link and fields of the task handoff, which are not invocations.
+    for name in [
+        "open",
+        "plan",
+        "report",
+        "search",
+        "task",
+        "todo_open",
+        "verify",
+    ] {
+        assert!(offered(name), "missing goal tool {name}");
+    }
+    let plan = tool(goal, "plan");
+    let fields = &plan["parameters"]["properties"]["add"]["items"]["properties"];
+    for name in prompt.split('`').skip(1).step_by(2) {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || fields.get(name).is_some()
+            || matches!(
+                name,
+                "unslop" | "timeout_secs" | "argv" | "then" | "test" | "branch" | "nonempty_files"
+            )
+        {
+            continue;
+        }
+        assert!(offered(name), "goal prompt names unavailable tool {name}");
+    }
+}
+
 async fn said(db: &Database, words: &str) -> String {
     let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
         .await
