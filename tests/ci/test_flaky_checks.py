@@ -122,7 +122,7 @@ def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_
     repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
     wrote = _record(repo, 4)
     [upkeep] = repo.issues[1:]
-    assert upkeep["title"] == "ci: flaky Rust tests (Linux): desk::work_search_finds_related_work"
+    assert upkeep["title"] == "ci: flaky desk::work_search_finds_related_work"
     assert upkeep["milestone"] == 9 and "## Done when" in upkeep["body"]
     assert any(line.startswith("issue #101") for line in wrote)
 
@@ -177,7 +177,7 @@ def test_two_recorders_that_write_the_same_test_at_once_open_its_upkeep_issue():
 
     repo.before_comment = rival
     _record(repo, 1)
-    assert [i["title"] for i in repo.issues[1:]] == ["ci: flaky Rust tests (Linux): desk::work_search_finds_related_work"]
+    assert [i["title"] for i in repo.issues[1:]] == ["ci: flaky desk::work_search_finds_related_work"]
 
 
 def test_a_rerun_opens_the_upkeep_issue_an_earlier_attempt_failed_to_open():
@@ -197,7 +197,7 @@ def test_a_rerun_opens_the_upkeep_issue_an_earlier_attempt_failed_to_open():
     except OSError:
         pass
     repo.before_create = lambda body: None
-    assert _record(repo, 4) == ["issue #101 for Rust tests (Linux): desk::work_search_finds_related_work"]
+    assert _record(repo, 4) == ["issue #101 for desk::work_search_finds_related_work"]
 
 
 def test_the_test_names_of_node_tests_spec_report():
@@ -228,7 +228,8 @@ def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded():
                                       [(14, "Rust tests (Linux)", "success"), (21, "Lint", "failure")],
                                       [(16, "Lint", "success")]])
     wrote = _record(repo, 1)
-    assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Lint", "ledger: Rust tests (Linux)"]
+    ledger = sorted(line.split(" (job")[0] for line in wrote if line.startswith("ledger: "))
+    assert ledger == ["ledger: Lint", "ledger: Lint", "ledger: Rust tests (Linux)"]
 
 
 
@@ -248,3 +249,23 @@ def test_a_log_that_cannot_be_read_fails_the_run_instead_of_recording_no_tests(m
     # The next run of the workflow, with the log readable, records the job with its tests.
     _record(repo, 1)
     assert "desk::work_search_finds_related_work" in "".join(c["body"] for c in sum(repo.comments.values(), []))
+
+
+def test_a_failure_after_the_pass_on_the_same_tree_is_not_recorded():
+    repo = Repo()
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
+    repo.jobs[(4, 1)][0]["completed_at"] = "2026-12-18T09:10:00Z"
+    repo.jobs[(2, 1)][0]["completed_at"] = "2026-12-18T10:10:00Z"
+    assert _record(repo, 4) == []
+
+
+def test_one_test_flaky_on_two_platforms_gets_one_upkeep_issue():
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    _record(repo, 1)
+    repo.run(6, "tree-d", "success", [[(61, "Rust tests (macOS)", "failure")], [(62, "Rust tests (macOS)", "success")]])
+    _record(repo, 6)
+    [upkeep] = repo.issues[1:]
+    assert upkeep["title"] == "ci: flaky desk::work_search_finds_related_work"
+    assert "Rust tests (Linux)" in upkeep["body"] and "Rust tests (macOS)" in upkeep["body"]

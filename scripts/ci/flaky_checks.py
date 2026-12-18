@@ -60,9 +60,11 @@ def failed_tests(log: str) -> list[str]:
 
 
 def flaky_jobs(passed_jobs: Iterable[dict], failed_jobs: Iterable[dict]) -> list[dict]:
-    green = {job["name"] for job in passed_jobs if job.get("conclusion") == "success"}
+    """The failed jobs whose check passed afterwards: a failure after the pass is no recovery."""
+    green = {job["name"]: job for job in passed_jobs if job.get("conclusion") == "success"}
     return [job for job in failed_jobs
-            if job.get("conclusion") == "failure" and job["name"] in green and job["name"] not in GATES]
+            if job.get("conclusion") == "failure" and job["name"] in green and job["name"] not in GATES
+            and job["completed_at"] <= green[job["name"]]["completed_at"]]
 
 
 def records(comments: Iterable[dict]) -> list[dict]:
@@ -79,8 +81,9 @@ def records(comments: Iterable[dict]) -> list[dict]:
 
 
 def subjects(entry: dict) -> list[str]:
-    """What a ledger entry counts against: each test, or the check when the log named none."""
-    return [f"{entry['check']}: {test}" for test in entry.get("tests") or []] or [entry["check"]]
+    """What a ledger entry counts against: each test, whichever platform's check ran it, or the check when the log
+    named none."""
+    return list(entry.get("tests") or []) or [entry["check"]]
 
 
 def repeat_offenders(entries: list[dict], now: datetime) -> dict[str, list[dict]]:
@@ -106,7 +109,8 @@ def record_body(entry: dict, failed_url: str, passed_url: str) -> str:
 
 
 def issue_body(subject: str, found: list[dict], ledger_url: str) -> str:
-    runs = "".join(f"\n- {entry['at']}: run {entry['failed_run']} failed, run {entry['passed_run']} passed"
+    runs = "".join(f"\n- {entry['at']}: {_quote(entry['check'])} failed in run {entry['failed_run']} and passed in run "
+                   f"{entry['passed_run']}"
                    for entry in found)
     return (f"## Summary\n{_quote(subject)} failed and then passed on the same tree {len(found)} times within "
             f"{LOOKBACK.days} days ([ledger]({ledger_url})).{runs}\n\n"
