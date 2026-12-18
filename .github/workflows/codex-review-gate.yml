@@ -1,11 +1,11 @@
 name: Merge gates
 
-# Sets four commit statuses on a pull request's head commit, all required by the dev ruleset
-# (docs/development/ci.md): "Automated review" (the automated reviewer looked at this head and left no P0/P1
-# finding on it), "Linked issue" (the body closes an open issue of this repository, or the
-# pull request carries the `no-issue` label) and "dev green" (the latest dev push CI passed, or
-# this is a `dev-red-fix` pull request that removes dev's red and adds none, or the owner set
-# `dev-red-approved`) and "Manifesto freeze".
+# Sets four merge gates on a pull request's head commit. During the rename, the trunk gate
+# posts both "dev green" and "main green". The dev ruleset requires the former.
+# The latest trunk push must pass unless a fix removes failures without introducing new
+# ones or an administrator approves the merge. Both dev- and main-prefixed red labels work.
+# The other gates are "Automated review", "Linked issue" and "Manifesto freeze".
+# See docs/development/ci.md for their requirements.
 # Judged by scripts/ci/codex_review_gate.py.
 #
 # Not pull_request: that event runs the workflow file from the pull request, so the pull
@@ -14,7 +14,7 @@ name: Merge gates
 # unlabeled events start Merge gate signal, which has no token and runs nothing. This
 # workflow runs from the default branch when that signal completes, checks out the gate
 # script from the default branch, and judges that one pull request. A finished dev push CI
-# run changes "dev green" for every open pull request, so it sets that one status on them
+# run changes both trunk statuses for every open pull request, so it sets those two on them
 # all. A pull request's own finished CI run judges that pull request alone, and a merge
 # group's CI run judges nothing here: its merge_group event does (#451: a sweep for every
 # CI run spent the job token's hourly API limit). Codex edits one summary comment per
@@ -28,7 +28,7 @@ on:
   workflow_run:
     workflows: [CI, "Merge gate signal"]
     types: [completed]
-  # The merge queue waits for every required check on its own merge commit, these three included.
+  # The merge queue waits for every required check on its own merge commit.
   # The script still checks itself out from dev, so the queued change cannot rewrite the verdict.
   merge_group:
     types: [checks_requested]
