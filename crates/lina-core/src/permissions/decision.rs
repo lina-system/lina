@@ -62,9 +62,12 @@ const SPEND: &str = "UPDATE permissions.decisions SET spent_by = $2 WHERE decisi
 const CLAIM: &str =
     "SELECT 1 FROM permissions.decisions WHERE decision_id = $1 AND spent_by IS NULL
      AND NOT undo ? 'undo_pending' FOR UPDATE";
-const UNSPENT: &str =
-    "SELECT decision_id, undo, extract(epoch FROM at)::bigint FROM permissions.decisions
-    WHERE kind = 'kept' AND undo IS NOT NULL AND spent_by IS NULL ORDER BY at, decision_id";
+const SWEEP: &str =
+    "SELECT k.decision_id, k.undo, extract(epoch FROM k.at)::bigint, k.spent_by IS NOT NULL
+    FROM permissions.decisions k LEFT JOIN permissions.decisions r ON r.decision_id=k.spent_by
+    WHERE k.kind='kept' AND k.undo IS NOT NULL AND (k.spent_by IS NULL OR
+        (r.kind='removed' AND k.undo ? 'node' AND NOT k.undo ? 'pruned'))
+    ORDER BY k.spent_by IS NULL, k.at, k.decision_id";
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Remote {
@@ -490,6 +493,17 @@ impl NodeCopy {
             .join(self.node.to_string())
             .join(self.snapshot.to_string())
     }
+
+    fn prune(&self, kept: &Path, decision: i64) -> bool {
+        match std::fs::remove_file(self.path(kept)) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                eprintln!("lina-core: removing node copy of decision {decision}: {error}");
+                false
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -521,33 +535,49 @@ pub async fn sweep_within(
         Err(error) => return eprintln!("lina-core: starting removal of kept copies: {error}"),
     };
     let rows = match store
-        .shared(async |tx| Ok(tx.query(UNSPENT, &[]).await?))
+        .shared(async |tx| Ok(tx.query(SWEEP, &[]).await?))
         .await
     {
         Ok(rows) => rows,
         Err(error) => return crate::store::report(&error),
     };
-    let found: Vec<(i64, CopyLocation, i64)> = rows
+    let found: Vec<(i64, CopyLocation, i64, bool)> = rows
         .iter()
         .filter_map(|r| {
             let handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
-            Some((r.get(0), handle, r.get(2)))
+            Some((r.get(0), handle, r.get(2), r.get(3)))
         })
         .collect();
     // Snapshots share stored files, so the room is the store's, read again after each removal.
     let mut remote: u64 = found
         .iter()
-        .map(|(_, copy, _)| match copy {
+        .map(|(_, copy, _, _)| match copy {
             CopyLocation::Local(_) | CopyLocation::Ssh(_) => 0,
             CopyLocation::Node(copy) => copy.bytes,
         })
         .sum();
     let mut total = keep::store_size(kept) + remote;
     let oldest = now - i64::try_from(most_age.as_secs()).unwrap_or(i64::MAX);
-    for (decision, handle, at) in found {
+    let mut pruned = Vec::new();
+    let mut blocked = false;
+    for (decision, handle, at, spent) in found {
+        // Finish committed deletions first. Do not evict a newer copy to compensate
+        // for bytes already scheduled for removal.
+        if spent {
+            if let CopyLocation::Node(copy) = handle {
+                if copy.prune(kept, decision) {
+                    pruned.push(decision);
+                    remote -= copy.bytes;
+                    total -= copy.bytes;
+                } else {
+                    blocked = true;
+                }
+            }
+            continue;
+        }
         let choice = if at < oldest {
             format!("removed it after {} days", most_age.as_secs() / 86_400)
-        } else if total > most_room && !matches!(handle, CopyLocation::Ssh(_)) {
+        } else if !blocked && total > most_room && !matches!(handle, CopyLocation::Ssh(_)) {
             format!("removed the oldest snapshot to stay within {most_room} bytes")
         } else {
             continue;
@@ -606,12 +636,12 @@ pub async fn sweep_within(
                         CopyLocation::Local(local) => keep::discard(kept, &local),
                         CopyLocation::Ssh(_) => continue,
                         CopyLocation::Node(copy) => {
-                            if let Err(error) = std::fs::remove_file(copy.path(kept)) {
-                                eprintln!(
-                                    "lina-core: removing node copy of decision {decision}: {error}"
-                                );
+                            if copy.prune(kept, decision) {
+                                pruned.push(decision);
+                                remote -= copy.bytes;
+                            } else {
+                                blocked = true;
                             }
-                            remote -= copy.bytes;
                         }
                     }
                 }
@@ -619,5 +649,20 @@ pub async fn sweep_within(
             }
             Err(error) => crate::store::report(&error),
         }
+    }
+    if !pruned.is_empty()
+        && let Err(error) = store
+            .shared(async |tx| {
+                tx.execute(
+                    "UPDATE permissions.decisions SET undo=undo || '{\"pruned\":true}'::jsonb
+                     WHERE decision_id=ANY($1)",
+                    &[&pruned],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    {
+        crate::store::report(&error);
     }
 }
