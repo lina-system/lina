@@ -1,7 +1,7 @@
 """Merge gates for a pull request: Automated review, Linked issue, trunk CI, and Manifesto freeze.
 
-    python3 scripts/ci/codex_review_gate.py --repo owner/name --trunk <branch> (--pr 123 | --all) [--dry-run]
-    python3 scripts/ci/codex_review_gate.py --repo owner/name --trunk <branch> --merge-group <head_ref> --sha <sha>
+    python3 scripts/ci/codex_review_gate.py --repo owner/name [--trunk dev|main] (--pr 123 | --all) [--dry-run]
+    python3 scripts/ci/codex_review_gate.py --repo owner/name [--trunk dev|main] --merge-group <head_ref> --sha <sha>
 """
 
 from __future__ import annotations
@@ -370,7 +370,9 @@ def _sweep_all(repo: str, trunk: str, dry_run: bool, target_url: str) -> list[in
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Set the merge gate statuses.")
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--trunk", required=True, choices=("dev", "main"))
+    # Optional: the gate workflow runs this script from the default branch but its own YAML from a merge group, so a
+    # new argument must be accepted here before the workflow passes it.
+    parser.add_argument("--trunk", default="dev", choices=("dev", "main"), help="The trunk the gates judge (default dev).")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--pr", type=int)
     which.add_argument("--all", action="store_true", help="Refresh both trunk statuses on open PRs and pending queue entries.")
