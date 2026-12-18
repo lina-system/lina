@@ -105,6 +105,33 @@ fn idle_workspaces_make_room_for_the_next_claim_and_pending_growth() {
 }
 
 #[test]
+fn physical_floor_reclaims_idle_space_even_with_a_large_managed_budget() {
+    let dir = TempDir::new("physical-floor");
+    let tasks = dir.path().join("tasks");
+    let idle = tasks.join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&idle).unwrap();
+    // A sparse file counts against the folder budget without consuming 20 GiB.
+    File::create(idle.join("output"))
+        .unwrap()
+        .set_len(disk::bytes(20))
+        .unwrap();
+    let fs = rustix::fs::statvfs(&tasks).unwrap();
+    let available = fs.f_bavail.saturating_mul(fs.f_frsize) / MIB;
+    let volume = WorkVolume {
+        folder: dir.path(),
+        limit: disk::bytes(50),
+        floor: available.saturating_sub(10 * 1024),
+    };
+    let (_, free) = volume.disk(&[]).unwrap();
+    assert!(
+        !idle.exists(),
+        "physical floor left the idle workspace in place"
+    );
+    // Eviction of sparse bytes must never be mistaken for physical free space.
+    assert!(free < WORKSPACE_MIB);
+}
+
+#[test]
 fn competing_extractions_cannot_spend_the_same_disk_and_growth_is_charged_once() {
     let dir = TempDir::new("extraction");
     let volume = WorkVolume {

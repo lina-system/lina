@@ -122,7 +122,7 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
 }
 
 pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Result<bool> {
-    let used = sweep_usage(folder, limit, extra, partials, &[])?;
+    let used = sweep_usage(folder, |_| limit.saturating_sub(extra), partials, &[])?;
     Ok(used.saturating_add(extra) <= limit
         && has_space(&folder.join("tasks"), folder, 0)
         && has_space(&folder.join("files"), folder, extra))
@@ -130,8 +130,7 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Resul
 
 pub(super) fn sweep_usage(
     folder: &Path,
-    limit: u64,
-    extra: u64,
+    budget: impl FnOnce(u64) -> u64,
     partials: bool,
     reserved: &[PathBuf],
 ) -> io::Result<u64> {
@@ -145,8 +144,9 @@ pub(super) fn sweep_usage(
         }
     }
     pinned(folder, &mut kept)?;
-    let over = |used: u64| used.saturating_add(extra) > limit;
     let used = size(&tasks)? + size(&files)?;
+    let limit = budget(used);
+    let over = |used: u64| used > limit;
     let used = drop_files(&files, &kept, partials, used, over)?;
     drop_tasks(idle, used, over)
 }

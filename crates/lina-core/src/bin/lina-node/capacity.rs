@@ -116,19 +116,25 @@ impl Host for WorkVolume<'_> {
         // Sweep before advertising space. Don't evict caches for an offer
         // that could never fit, even with an empty managed folder.
         let target = pending.saturating_add(WORKSPACE_MIB * MIB);
-        let extra = if target <= self.limit { target } else { 0 };
+        let volume_free = || -> io::Result<u64> {
+            let volume = rustix::fs::statvfs(&tasks)?;
+            Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
+        };
+        let floor = self.floor.saturating_mul(MIB);
+        let shortfall = floor.saturating_add(target).saturating_sub(volume_free()?);
         let used = disk::sweep_usage(
             self.folder,
-            self.limit,
-            extra,
+            |used| {
+                if target > self.limit || shortfall > used {
+                    return self.limit;
+                }
+                (self.limit - target).min(used - shortfall)
+            },
             downloads.is_some(),
             &reserved,
         )?;
-        let volume = rustix::fs::statvfs(&tasks)?;
-        let physical = volume
-            .f_bavail
-            .saturating_mul(volume.f_frsize)
-            .saturating_sub(self.floor.saturating_mul(MIB));
+        // Sparse files and separate mounts can free fewer blocks than their logical size.
+        let physical = volume_free()?.saturating_sub(floor);
         let free = physical
             .min(self.limit.saturating_sub(used))
             .saturating_sub(pending);
