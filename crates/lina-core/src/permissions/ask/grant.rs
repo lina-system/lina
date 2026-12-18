@@ -138,6 +138,27 @@ pub async fn interrupted(
     Ok(())
 }
 
+/// Only an explicit answer that closed a clarification can grant its named act.
+pub(crate) async fn grant_act(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    key: Option<&Key>,
+    answer: &str,
+) -> Result<(), StoreError> {
+    if let Some(Key::Question {
+        kind: Kind::Clarify,
+        conversation,
+        content_version,
+        secret: None,
+    }) = key
+        && let Some(act) = act_of(tx, *conversation, content_version).await?
+        && act.approves(answer)
+    {
+        grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
+    }
+    Ok(())
+}
+
 pub async fn act_of(
     tx: &Transaction<'_>,
     conv: Uuid,

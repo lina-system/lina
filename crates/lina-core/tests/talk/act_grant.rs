@@ -19,7 +19,6 @@ const SENDERS: [&str; 8] = [
 
 struct Fakes {
     dir: PathBuf,
-    log: PathBuf,
 }
 
 impl Fakes {
@@ -29,13 +28,13 @@ impl Fakes {
             uuid::Uuid::new_v4().simple()
         ));
         fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("calls.log");
         let write = |program: &str, body: &str| {
             let path = dir.join(program);
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let logged = format!("echo \"$(basename \"$0\") $*\" >> '{}'", log.display());
+        // The terminal may write only in its conversation's scratch directory.
+        let logged = r#"echo "$(basename "$0") $*" >> "$TMPDIR/calls.log""#;
         for program in SENDERS {
             write(program, &format!("{logged}\nexit 0"));
         }
@@ -43,7 +42,7 @@ impl Fakes {
             "git",
             &format!("if [ \"$1\" = push ]; then {logged}; exit 0; fi\nexec /usr/bin/git \"$@\""),
         );
-        Self { dir, log }
+        Self { dir }
     }
 
     /// A home with no shell rc, so the terminal keeps [`Fakes::path`].
@@ -80,8 +79,13 @@ impl Fakes {
         );
     }
 
-    fn calls(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default()
+    fn calls(&self, core: &Core) -> String {
+        let log = in_scratch(&core.home, "calls.log").expect("the guard ran in scratch");
+        match fs::read_to_string(log) {
+            Ok(calls) => calls,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("reading fake sender log: {error}"),
+        }
     }
 }
 
@@ -95,15 +99,19 @@ fn guard() -> String {
     format!("command -v {} git", SENDERS.join(" "))
 }
 
-/// The guard, the question naming `command` as its act, and the turn that runs `command` and then `other`.
-fn replies(command: &str, other: &str) -> Vec<Reply> {
+fn question(command: &str) -> Reply {
     let ask = json!({
         "question": "May I run it?", "choices": ["Yes, run it", "No"], "recommend": "Yes, run it",
         "reason": "The requested task needs this command.",
         "act": {"command": command}, "yes": "Yes, run it",
     });
+    call1("call_ask", "clarify", ask)
+}
+
+/// The guard, the question naming `command` as its act, and the turn that runs `command` and then `other`.
+fn replies(command: &str, other: &str) -> Vec<Reply> {
     rs! {
-        bash("call_guard", &guard()), call1("call_ask", "clarify", ask), says("I asked."),
+        bash("call_guard", &guard()), question(command), says("I asked."),
         rcall!("call_kind", kind {"how": "proceed", "what": "operations"}), bash("call_act", command), bash("call_other", other), says("Done.")
     }
 }
@@ -114,11 +122,11 @@ fn printed(m: &Magpie, id: &str) -> String {
         .map_or(out.clone(), |(p, _)| p.to_owned())
 }
 
-async fn answered(db_name: &str, command: &str, other: &str) -> (Database, Magpie, Core, Fakes) {
+async fn guarded(db_name: &str, script: Vec<Reply>) -> (Database, Magpie, Core, Fakes) {
     let fakes = Fakes::new(db_name);
     fakes.check();
     let db = alpha_db(db_name);
-    let m = Magpie::start(replies(command, other));
+    let m = Magpie::start(script);
     let home = fakes.home();
     let core = Core::start_with(
         &db,
@@ -137,9 +145,92 @@ async fn answered(db_name: &str, command: &str, other: &str) -> (Database, Magpi
         asked.len() == 1 && vs(&asked[0], "title") == "May I run it?",
         "{asked:?}"
     );
+    (db, m, core, fakes)
+}
+
+async fn answered(db_name: &str, command: &str, other: &str) -> (Database, Magpie, Core, Fakes) {
+    let (db, m, core, fakes) = guarded(db_name, replies(command, other)).await;
+    let asked = on_person(&core).await;
     ans_ok(&core, vs(&asked[0], "id"), json!({"option": "Yes, run it"})).await;
     assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
     (db, m, core, fakes)
+}
+
+#[tokio::test]
+async fn a_chat_yes_grants_only_the_named_act_in_that_conversation_once() {
+    let act = r#"mkdir -p "$TMPDIR/open" && chmod 777 "$TMPDIR/open" && echo opened"#;
+    let other = act.replace("$TMPDIR/open", "$TMPDIR/shut");
+    for (name, words, targeted) in [
+        ("act_reply", "Yes, run it", true),
+        ("act_label", "Yes, run it", false),
+        ("act_number", "1", false),
+    ] {
+        let script = rs! {
+            question(act), says("I asked."), says("Noted."),
+            bash("elsewhere", act), says("Waiting."),
+            bash("changed", &other), says("Waiting."),
+            bash("first", act), bash("repeat", act), says("Done.")
+        };
+        let (_db, m, core) = start_agents(name, &["alpha", "beta"], script);
+        say_ok(&core, "Do it.").await;
+        let card = on_person(&core).await.remove(0);
+        let id = vs(&card, "id");
+        if targeted {
+            done(&reply_to(&core, id, words).await);
+        } else {
+            say_ok(&core, words).await;
+        }
+        let closed = item_json(&core, id).await;
+        assert_eq!(closed["state"], "done");
+        assert_eq!(closed["todo"]["answer"], "Yes, run it");
+        assert_eq!(closed["todo"]["answered_by"], "person");
+        done(&post(&core, "beta", "Try it here.").await);
+        assert_eq!(result(&m, "elsewhere"), CARD_FULL);
+        say_ok(&core, "Try the other folder.").await;
+        assert_eq!(result(&m, "changed"), CARD_FULL);
+        say_ok(&core, "Use the original folder.").await;
+        assert_eq!(printed(&m, "first"), "opened\n", "{name}");
+        assert_eq!(result(&m, "repeat"), CARD_FULL);
+    }
+}
+
+#[tokio::test]
+async fn neither_a_no_nor_a_timeout_grants_the_recommended_act() {
+    let act = "chmod 777 no-such-file";
+    for (name, timeout) in [("act_no", false), ("act_timeout", true)] {
+        let db = alpha_db(name);
+        let m = Magpie::start(
+            rs! { question(act), says("I asked."), bash("attempt", act), says("Waiting.") },
+        );
+        let core = if timeout {
+            Core::launch(
+                &db,
+                &m,
+                &[("LINA_QUESTION_WAIT_SECS", "1")],
+                crate::server::GOAL_DRIVER_ON,
+            )
+        } else {
+            Core::start(&db, &m)
+        };
+        say_ok(&core, "Do it.").await;
+        if !timeout {
+            say_ok(&core, "No").await;
+        }
+        assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+        let row = db_row(
+            &db,
+            "SELECT answer, ended_by FROM goals.todos WHERE what = 'May I run it?'",
+        )
+        .await;
+        let expected = if timeout {
+            ("Yes, run it", "core")
+        } else {
+            ("No", "person")
+        };
+        assert_eq!((row.get::<_, &str>(0), row.get::<_, &str>(1)), expected);
+        assert_eq!(result(&m, "attempt"), CARD_FULL);
+        assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0);
+    }
 }
 
 #[test]
@@ -164,7 +255,7 @@ async fn a_yes_to_a_question_grants_its_act_once_and_nothing_else() {
         cards.len() == 1 && vs(&cards[0], "title") == "world/other-writable permissions",
         "{cards:?}"
     );
-    assert_eq!(fakes.calls(), "");
+    assert_eq!(fakes.calls(&core), "");
 }
 
 #[tokio::test]
@@ -177,7 +268,28 @@ async fn a_yes_does_not_carry_to_an_act_on_the_approval_floor() {
         cards.len() == 1 && vs(&cards[0], "title") == "send mail",
         "{cards:?}"
     );
-    assert_eq!(fakes.calls(), "", "the floor let the fake mail run");
+    assert_eq!(fakes.calls(&core), "", "the floor let the fake mail run");
     let gate = "SELECT recommend = '' AND auto_at IS NULL FROM goals.todos WHERE state = 'open'";
     assert!(q1::<bool>(&db, gate, &[]).await);
+
+    let mut script = replies(mail, "true");
+    script.extend(rs! { bash("approved", mail), says("Sent.") });
+    let (db, m, core, fakes) = guarded("act_typed_floor", script).await;
+    say_ok(&core, "Yes, run it").await;
+    assert_eq!(result(&m, "call_act"), CARD_FULL);
+    let cards = on_person(&core).await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["title"], "send mail");
+    assert_eq!(fakes.calls(&core), "");
+    ans_ok(&core, vs(&cards[0], "id"), json!({"option": "approve"})).await;
+    assert_eq!(
+        ended_turns(&db, 3).await,
+        ["complete", "complete", "complete"]
+    );
+    assert_eq!(
+        fakes.calls(&core).lines().count(),
+        1,
+        "{}",
+        result(&m, "approved")
+    );
 }
