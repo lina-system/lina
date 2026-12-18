@@ -6,22 +6,20 @@
 
 ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
 
-- use:   production code under crates/lina-core/src/<domain> names `crate::<other domain>` only along an arrow
-         in ARROWS, with one path-specific exception for memory to use `crate::talk::records`.
-         The check enforces direction, not the purpose of a call.
-- read / write / call: an SQL string in a domain's production code names only its own schema's tables, views and
-         functions, and `public`. Even along an arrow it goes through the owning domain's code.
-- platform: a shared-platform module that left a domain (PLATFORM) is bound by no arrow and may call any domain's
-         code, but it names no domain's tables, and only it names the `public` tables it owns (schema-qualified).
+- use: domain imports follow ARROWS, with memory also allowed to use talk::records. The node binary uses lina_core only through NODE_API.
+- read / write / call: production SQL anywhere under lina-core/src may name domain objects only from the
+  owning module. Only the platform owner may name its listed public tables.
+- In migrations, check the latest definition of each domain function or view. Other domains' functions
+  and public objects are allowed. Identify the definition by migration path and qualified name.
 
 Where tables end up once every migration has run is held by a test on a migrated store, not here: only Postgres knows
 which statements of a migration ran.
 
-Each finding has an identity that survives line moves: the file, the rule and the target (a `crate::` path or a
-schema-qualified object), and for SQL the number of string literals that name it. The allowlist holds
+Each finding has an identity that survives line moves: the file, the rule and the target (a Rust path or a
+schema-qualified object), and for SQL the number of literals or definitions that name it. The allowlist holds
 the debt that existed when the check began. The check fails on a finding the allowlist lacks or exceeds, so a new
 crossing is caught even when an old one is removed in the same change, and on an allowlist entry the code no longer
-has, so a crossing once removed cannot come back unnoticed.
+has, except for entries marked `# permanent: reason`, which --shrink preserves.
 """
 
 from __future__ import annotations
@@ -32,7 +30,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels")
+from domain_sql import DOMAINS, IDENT, inventory, migration_findings, sql_references, sql_tokens
+
 ARROWS = {
     "talk": {"goals", "memory", "world", "permissions", "channels"},
     "goals": {"memory", "world", "permissions"},
@@ -41,6 +40,9 @@ ARROWS = {
     "permissions": set(),
     "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
 }
+NODE_API = ("goals::contract", "nodes", "wire", "large_files",
+            "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
+            "permissions::keep::remote::Operation", "permissions::keep::remote::Outcome")
 # Shared-platform modules under crates/lina-core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
@@ -48,142 +50,13 @@ PLATFORM = {
     "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
 }
 SRC = "crates/lina-core/src"
-MIGRATIONS = "services/store/migrations"
 ALLOWLIST = ".github/domain-boundary-allowlist.txt"
 RULES = ("use", "read", "write", "call")
+PERMANENT = "# permanent:"
 
-IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
 CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
-USE_CRATE = re.compile(r"\buse\s+crate\s*::")
-CRATE_PATH = re.compile(rf"\bcrate\s*::\s*((?:{IDENT}\s*::\s*)*{IDENT})")
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
-SQL_TOKEN = re.compile(r"""
-    (?P<space>\s+|--[^\n]*)                 # blanks and line comments
-  | (?P<value>[Ee]'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|(?P<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?(?P=tag))  # a value
-  | (?P<quoted>"(?:""|[^"])*")                 # a quoted identifier
-  | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
-  | (?P<other>.)
-""", re.S | re.X)
-SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "copy", "from", "join", "into", "returning", "with",
-             "values", "where", "exists"}
-
-
-def block_end(text: str, i: int) -> int:
-    """Where the block comment opening at `i` ends: PostgreSQL nests them, so each `/*` needs its own `*/`."""
-    depth = 0
-    while i < len(text):
-        if text.startswith("/*", i):
-            depth, i = depth + 1, i + 2
-        elif text.startswith("*/", i):
-            depth, i = depth - 1, i + 2
-            if not depth:
-                return i
-        else:
-            i += 1
-    return i
-
-
-def sql_tokens(text: str) -> list[tuple[str, str]]:
-    """(kind, text) of each SQL token, without blanks and comments; a word lower-cased, a quoted name unquoted."""
-    out, i = [], 0
-    while i < len(text):
-        if text.startswith("/*", i):
-            i = block_end(text, i)
-            continue
-        m = SQL_TOKEN.match(text, i)
-        i, kind = m.end(), m.lastgroup
-        if kind == "space":
-            continue
-        if kind == "word":
-            out.append(("name", m[0].lower()))
-        elif kind == "quoted":
-            out.append(("name", m[0][1:-1].replace('""', '"')))
-        else:
-            out.append((kind, m[0]))
-    return out
-
-
-def copies_in(tokens: list[tuple[str, str]], k: int) -> bool:
-    """Whether `COPY <table> [(columns)]` from token `k` on is `FROM`, which writes the table, or `TO`, which reads it."""
-    if k < len(tokens) and tokens[k][1] == "(":
-        while k < len(tokens) and tokens[k][1] != ")":
-            k += 1
-        k += 1
-    return k < len(tokens) and tokens[k][1] == "from"
-
-
-def sql_references(text: str, owner: str, objects: set[tuple[str, str]]) -> set[tuple[str, str]]:
-    """(rule, schema.object) of each object of another domain the SQL names: written, called or read."""
-    tokens = sql_tokens(text)
-    if not any(kind == "name" and word in SQL_WORDS for kind, word in tokens):
-        return set()
-    found, truncating = set(), False
-    for k, (kind, word) in enumerate(tokens):
-        before = [w for _, w in tokens[max(0, k - 3):k]]
-        if kind == "name" and word == "truncate":
-            truncating = True
-        elif truncating and not (kind == "name" or word in {",", "."}):
-            truncating = False
-        if kind != "name" or k + 2 >= len(tokens) or tokens[k + 1][1] != "." or tokens[k + 2][0] != "name":
-            continue
-        if k and tokens[k - 1][1] == ".":
-            continue
-        schema, name = word, tokens[k + 2][1]
-        if schema == owner or (schema, name) not in objects:
-            continue
-        lead = [w for w in before if w != "only"][-2:]
-        if lead[-1:] == ["copy"]:
-            rule = "write" if copies_in(tokens, k + 3) else "read"
-        elif truncating or lead[-1:] == ["update"] or lead in (["insert", "into"], ["merge", "into"], ["delete", "from"]):
-            rule = "write"
-        elif k + 3 < len(tokens) and tokens[k + 3][1] == "(":
-            rule = "call"
-        else:
-            rule = "read"
-        found.add((rule, f"{schema}.{name}"))
-    return found
-
-
-NAME = rf"(?:\"?{IDENT}\"?\s*\.\s*)?\"?{IDENT}\"?"
-# Every way a migration gives a domain schema an object name. Function bodies, strings and conditional blocks are read
-# too: a name that never existed only widens the inventory, and the inventory only tells SQL from prose.
-NAMING = re.compile(
-    rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:UNLOGGED\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|SEQUENCE|"
-    rf"TYPE|DOMAIN)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<created>{NAME})"
-    rf"|\bALTER\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|SEQUENCE|TYPE|DOMAIN)\s+(?:IF\s+EXISTS\s+)?"
-    rf"(?:ONLY\s+)?(?P<altered>{NAME})\s*(?:\([^)]*\))?\s+"
-    rf"(?:SET\s+SCHEMA\s+\"?(?P<schema>{IDENT})\"?|RENAME\s+TO\s+\"?(?P<renamed>{IDENT})\"?)"
-    rf"|\bSET\s+(?:(?:SESSION|LOCAL)\s+)?search_path\s*(?:TO|=)\s*(?P<path>[^;$]+)",
-    re.I,
-)
-
-
-def split_name(name: str) -> list[str]:
-    return [part.strip().strip('"').lower() for part in name.split(".")]
-
-
-def inventory(repo: Path) -> set[tuple[str, str]]:
-    """Every (schema, name) a domain schema may have held after any migration: what tells an SQL reference such as
-    `talk.messages` from prose such as `talk.md`. An unqualified name counts in every schema of the file's search
-    paths, since the file may have set one before it."""
-    objects: set[tuple[str, str]] = set()
-    for path in sorted((repo / MIGRATIONS).glob("*.sql")):
-        sql = path.read_text(encoding="utf-8")
-        schemas = {"public"} | {part.strip(" '\"").lower() for m in NAMING.finditer(sql) if m["path"]
-                                 for part in m["path"].split(",")}
-        for m in NAMING.finditer(sql):
-            if m["path"]:
-                continue
-            parts = split_name(m["created"] or m["altered"])
-            homes = [parts[0]] if len(parts) == 2 else sorted(schemas)
-            name = parts[-1]
-            if m["schema"]:
-                homes = [m["schema"].lower()]
-            elif m["renamed"]:
-                name = m["renamed"].lower()
-            objects.update((home, name) for home in homes)
-    return {o for o in objects if o[0] in DOMAINS}
 
 
 def lex(src: str) -> tuple[str, list[tuple[int, str]]]:
@@ -292,15 +165,15 @@ def expand_use(tree: str) -> list[str]:
     return out
 
 
-def use_paths(code: str) -> list[tuple[int, str]]:
-    """Every `crate::` path the code names, by offset: from `use` trees and written inline."""
+def use_paths(code: str, root: str) -> list[tuple[int, str]]:
+    """Paths from the selected crate, both in `use` trees and written inline."""
     found, spans = [], []
-    for m in USE_CRATE.finditer(code):
+    for m in re.finditer(rf"\buse\s+(?:::)?{root}\s*::", code):
         end = code.index(";", m.end())
         tree = re.sub(r"\s+as\s+" + IDENT, "", code[m.end():end])
         found += [(m.start(), p) for p in expand_use(tree)]
         spans.append((m.start(), end))
-    for m in CRATE_PATH.finditer(code):
+    for m in re.finditer(rf"\b{root}\s*::\s*((?:{IDENT}\s*::\s*)*{IDENT})", code):
         if not any(a <= m.start() < b for a, b in spans):
             found.append((m.start(), re.sub(r"\s+", "", m[1])))
     return found
@@ -313,7 +186,7 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     for path in sorted(root.rglob("*.rs")):
         rel_src = path.relative_to(root)
         owner = rel_src.parts[0].removesuffix(".rs")
-        if (owner not in DOMAINS and owner not in PLATFORM) or path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
+        if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
             continue
         foreign = objects | (owned - PLATFORM.get(owner, set()))
         rel = path.relative_to(repo).as_posix()
@@ -323,33 +196,40 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
         def in_test(offset: int) -> bool:
             return any(a <= offset < b for a, b in tests)
 
-        for offset, target in use_paths(code):
-            domain = target.split("::")[0]
-            if owner == "memory" and target.split("::")[:2] == ["talk", "records"]:
-                continue
-            if owner in DOMAINS and domain in DOMAINS and domain != owner and domain not in ARROWS[owner] \
-                    and not in_test(offset):
-                found[(rel, "use", "crate::" + target)] = 1
+        if rel_src.parts[:2] == ("bin", "lina-node"):
+            for offset, target in use_paths(code, "lina_core"):
+                if not in_test(offset) and not any(target == p or target.startswith(p + "::") for p in NODE_API):
+                    found[(rel, "use", "lina_core::" + target)] = 1
+        elif owner in DOMAINS:
+            for offset, target in use_paths(code, "crate"):
+                domain = target.split("::")[0]
+                if owner == "memory" and target.split("::")[:2] == ["talk", "records"]:
+                    continue
+                if domain in DOMAINS and domain != owner and domain not in ARROWS[owner] and not in_test(offset):
+                    found[(rel, "use", "crate::" + target)] = 1
         for offset, text in literals:
             if not in_test(offset):
-                found.update({(rel, rule, target) for rule, target in sql_references(text, owner, foreign)})
+                found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), owner, foreign)})
     return found
 
 
 def findings(repo: Path) -> Counter:
-    return rust_findings(repo, inventory(repo))
+    objects = inventory(repo)
+    return rust_findings(repo, objects) + migration_findings(repo, objects)
 
 
-def read_allowlist(path: Path) -> Counter:
+def read_allowlist(path: Path) -> tuple[Counter, Counter]:
     allowed: Counter = Counter()
+    permanent: Counter = Counter()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.split("#", 1)[0].split()
         if not fields:
             continue
         if len(fields) not in (3, 4) or fields[1] not in RULES or (len(fields) == 4 and not fields[3].isdigit()):
             raise SystemExit(f"{path}:{number}: expected '<path> <{'|'.join(RULES)}> <target> [<count>]'")
-        allowed[tuple(fields[:3])] += int(fields[3]) if len(fields) == 4 else 1
-    return allowed
+        entries = permanent if PERMANENT in line else allowed
+        entries[tuple(fields[:3])] += int(fields[3]) if len(fields) == 4 else 1
+    return allowed, permanent
 
 
 def entry(key: tuple[str, str, str], count: int) -> str:
@@ -359,13 +239,15 @@ def entry(key: tuple[str, str, str], count: int) -> str:
 def shrink(path: Path, actual: Counter) -> None:
     """Lower or drop entries the code no longer has; never adds one."""
     kept = []
+    remaining = actual.copy()
     for line in path.read_text(encoding="utf-8").splitlines():
         fields = line.split("#", 1)[0].split()
-        if fields:
+        if fields and PERMANENT not in line:
             key = tuple(fields[:3])
-            count = min(int(fields[3]) if len(fields) == 4 else 1, actual.get(key, 0))
+            count = min(int(fields[3]) if len(fields) == 4 else 1, remaining[key])
             if not count:
                 continue
+            remaining[key] -= count
             note = line.partition("#")[2]
             line = entry(key, count) + (f"  #{note}" if note else "")
         kept.append(line)
@@ -379,11 +261,14 @@ def main() -> int:
     args = ap.parse_args()
     allowlist = args.repo / ALLOWLIST
     actual = findings(args.repo)
+    allowed, permanent = read_allowlist(allowlist)
+    debt = actual - permanent
     if args.shrink:
-        shrink(allowlist, actual)
-    allowed = read_allowlist(allowlist)
+        shrink(allowlist, debt)
+        allowed &= debt
+    gone = allowed - debt
+    allowed += permanent
     new = actual - allowed
-    gone = allowed - actual
     for key, count in sorted(new.items()):
         print(f"new crossing: {entry(key, count)}"
               + (f" (allowlist has {allowed[key]}, code has {actual[key]})" if allowed[key] else ""))

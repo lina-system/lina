@@ -47,7 +47,6 @@ def test_arrows_own_schema_tests_and_prose_pass(tmp_path: Path) -> None:
             '    const Q: &str = "INSERT INTO talk.messages VALUES (1)";\n}\n'
         ),
         "crates/lina-core/src/goals/tests.rs": "use crate::talk;\n",
-        "crates/lina-core/src/tools/open.rs": 'const Q: &str = "SELECT id FROM talk.messages";\n',
     })
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
@@ -172,6 +171,65 @@ def test_sql_values_comments_and_escapes_do_not_hide_or_invent_a_crossing(tmp_pa
 
 def crossings(out: str) -> list[str]:
     return [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")]
+
+
+@pytest.mark.parametrize(("file", "source", "finding"), [
+    ("serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
+    ("tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
+    ("other/new.rs", '"SELECT id FROM channels.rooms"', "read channels.rooms"),
+    ("bin/lina-node/main.rs", "lina_core::goals::drive()", "use lina_core::goals::drive"),
+    ("bin/lina-node/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
+])
+def test_crossings_outside_domain_folders_fail(tmp_path: Path, file: str, source: str, finding: str) -> None:
+    path = f"crates/lina-core/src/{file}"
+    sql = MIGRATION + "CREATE TABLE goals.goals (id int); CREATE TABLE channels.rooms (id int);"
+    code, out = run(tree(tmp_path, {path: f"fn f() {{ {source}; }}"}, migrations={"0001_a.sql": sql}))
+    assert code == 1 and crossings(out) == [f"{path} {finding}"], out
+
+
+def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {"crates/lina-core/src/bin/lina-node/main.rs": """
+        use lina_core::{goals::contract::Job, nodes, wire, large_files, permissions::keep::remote::{Inventory, Retention}};
+        #[cfg(test)] mod tests { use lina_core::goals::drive; }
+    """})
+    assert run(repo)[0] == 0
+
+
+def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={
+        "0001_a.sql": MIGRATION + """
+            CREATE TABLE talk.turns (id int);
+            CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 FROM talk.turns $$;
+            CREATE FUNCTION memory.f(x int) RETURNS int LANGUAGE sql AS $$ SELECT x FROM talk.messages $$;
+            CREATE FUNCTION memory.f(x text) RETURNS text LANGUAGE sql AS $$ SELECT x FROM talk.turns $$;
+            CREATE VIEW memory.old AS SELECT * FROM talk.turns;
+            CREATE VIEW memory.gone AS SELECT * FROM talk.turns;
+        """,
+        "0002_b.sql": """
+            CREATE OR REPLACE VIEW memory.old AS SELECT talk.lowest(1) FROM public.events;
+            DROP VIEW memory.gone;
+            DROP FUNCTION memory.f(text);
+            CREATE VIEW memory.v AS SELECT * FROM talk.messages;
+            CREATE OR REPLACE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $q$
+                SELECT talk.lowest(1) FROM talk.turns
+            $q$;
+            -- CREATE OR REPLACE FUNCTION memory.f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;
+        """,
+    })
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
+        "services/store/migrations/0002_b.sql:memory.f read talk.turns",
+        "services/store/migrations/0002_b.sql:memory.v read talk.messages",
+    ], out
+
+
+def test_shrink_preserves_unused_permanent_allowances(tmp_path: Path) -> None:
+    permanent = "crates/lina-core/src/store.rs call talk.recover_turns  # permanent: startup recovery\n"
+    repo = tree(tmp_path, {}, allowlist=permanent + f"{GOALS} read talk.messages\n")
+    assert run(repo, "--shrink")[0] == 0
+    assert (repo / ".github/domain-boundary-allowlist.txt").read_text() == permanent
+    assert run(repo)[0] == 0
 
 
 @pytest.mark.parametrize(("migration", "query", "expected"), [
