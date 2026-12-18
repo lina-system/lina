@@ -154,6 +154,28 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     assert!(response["prepare"].is_null());
     assert_eq!(response["reclaim_check"], true, "{response}");
     c.shared(async |tx| {
+        tx.execute(
+            "WITH hold AS (INSERT INTO goals.todos(todo_id,keeper,task_id,what,opened_by,state)
+            VALUES(gen_random_uuid(),'alpha',$1,'wait','agent','open') RETURNING todo_id)
+            UPDATE goals.tasks SET held_by=ARRAY(SELECT todo_id FROM hold) WHERE task_id=$1",
+            &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert!(poll().await["reclaim_check"].is_null());
+    c.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks SET held_by='{}' WHERE task_id=$1",
+            &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert_eq!(poll().await["reclaim_check"], true);
+    c.shared(async |tx| {
         use lina_core::permissions::write_grant::{self, Write};
         let owner = AgentId::new("alpha");
         nodes::machine_invite(tx, "other", &owner, "second", Duration::from_secs(60)).await?;

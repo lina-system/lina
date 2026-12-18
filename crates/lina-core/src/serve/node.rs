@@ -1258,6 +1258,12 @@ async fn poll(
                     },
                 )
                 .await?;
+                if claimed.is_none()
+                    && poll.live.is_some()
+                    && crate::forge::jobs::reclaim(tx, machine, build, allows_take).await?
+                {
+                    reclaim_check = Some(true);
+                }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
                 if build == crate::VERSION
@@ -1320,12 +1326,6 @@ async fn poll(
                 active.retain(|id| *id != selected.id);
             }
             let active_sign_ins = poll.accepts_sign_in.then_some(active);
-            if prepare.is_none()
-                && poll.live.is_some()
-                && crate::forge::jobs::reclaim(tx, machine).await?
-            {
-                reclaim_check = Some(true);
-            }
             Ok(Some((
                 stop,
                 notes,

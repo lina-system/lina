@@ -33,7 +33,12 @@ pub(super) async fn discard_abandoned(tx: &Transaction<'_>) -> Result<(), StoreE
 
 /// Match capabilities before considering free memory. The check itself can
 /// be the reason the regular claim did not fit on this poll.
-pub(crate) async fn reclaim(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
+pub(crate) async fn reclaim(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    build: &str,
+    skills: bool,
+) -> Result<bool, StoreError> {
     static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let fit = crate::goals::machine_can_take(
             "f.tools",
@@ -47,14 +52,27 @@ pub(crate) async fn reclaim(tx: &Transaction<'_>, machine: MachineId) -> Result<
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
         let nodes = crate::nodes::ACTIVE_OFFERS;
         format!(
-            "SELECT FROM goals.forge_jobs j WHERE j.node_id=$1 AND j.status='running'
-            AND EXISTS (SELECT FROM goals.runs q JOIN goals.tasks t USING(task_id)
-                JOIN goals.goals g USING(goal_id), {nodes} f
-                WHERE f.node_id=$1 AND q.state='queued' AND q.not_before<=now()
-                AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write}) LIMIT 1"
+            "SELECT t.task_id FROM goals.runs q JOIN goals.tasks t USING(task_id)
+             JOIN goals.goals g USING(goal_id), {nodes} f
+             WHERE EXISTS (SELECT FROM goals.forge_jobs j WHERE j.node_id=$1 AND j.status='running')
+               AND f.node_id=$1 AND q.state='queued' AND q.not_before<=now()
+               AND ($2 OR cardinality(t.skills)=0)
+               AND (q.started_runtime->>'node'=$3 OR (q.started_runtime IS NULL AND $4))
+               AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write}"
         )
     });
-    Ok(tx.query_opt(&*QUERY, &[&machine.0]).await?.is_some())
+    for row in tx
+        .query(
+            &*QUERY,
+            &[&machine.0, &skills, &build, &(build == crate::VERSION)],
+        )
+        .await?
+    {
+        if !crate::goals::drive::task_held(tx, crate::goals::TaskId(row.get(0))).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Serialize, Deserialize)]
