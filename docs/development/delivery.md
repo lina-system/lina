@@ -8,7 +8,7 @@ How a change reaches `main` under GitHub required checks:
 4. **Pull request.** One PR per issue into `main` from `<type>/<issue>-<slug>`, body with `Closes #<n>`, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** See [CI](ci.md#required-checks-on-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `app/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
-7. **Merge.** Only enqueue when every required check and `main` CI are green on the current head, with the [enqueue command](#enqueue); never `--admin`. A branch that adds a migration first passes the [migration number check](../../.agents/skills/store-migration/SKILL.md#before-the-last-push-and-before-enqueueing). Never merge over red `main` except via `dev-red-fix` (passing a check red on `main` without adding reds) or explicit owner `dev-red-approved` label. Never push past intended red checks.
+7. **Merge.** Only enqueue when every required check and `main` CI are green on the current head, with the [enqueue command](#enqueue); never `--admin`. A branch that adds a migration first passes the [migration number check](../../.agents/skills/store-migration/SKILL.md#before-the-last-push-and-before-enqueueing). Never merge over red `main` except via `main-red-fix` (passing a check red on `main` without adding reds) or explicit owner `main-red-approved` label. Never push past intended red checks.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `main` turns red, see [When `main` turns red](#when-main-turns-red).
 9. **Release.** Milestones close only when the owner approves the `alpha.N` tag that closes them (`alpha.5` closes M2, M3, M4 and M5; [versioning](versioning.md)).
 
@@ -16,11 +16,11 @@ How a change reaches `main` under GitHub required checks:
 
 The failing `main` push run names the commit where a check first went red; the pull request merged there is the cause.
 
-1. **Owner.** The lane or session that merged the cause opens a `dev-red-fix` pull request first, before any other work.
-2. **One hour.** If no fix has merged within an hour of the first red run, that owner reverts the cause in a `dev-red-fix` pull request instead, and reopens its issue.
-3. **No owner.** If the session that merged the cause has ended or does not answer, one of the lanes waiting on `dev green` takes it on the same terms, and says so to the others first so only one takes it.
+1. **Owner.** The lane or session that merged the cause opens a `main-red-fix` pull request first, before any other work.
+2. **One hour.** If no fix has merged within an hour of the first red run, that owner reverts the cause in a `main-red-fix` pull request instead, and reopens its issue.
+3. **No owner.** If the session that merged the cause has ended or does not answer, one of the lanes waiting on `main green` takes it on the same terms, and says so to the others first so only one takes it.
 
-Everyone else leaves their pull requests armed for `dev green` and does not bisect or fix the same red in parallel.
+Everyone else leaves their pull requests armed for `main green` and does not bisect or fix the same red in parallel.
 
 ## Enqueue
 

@@ -12,7 +12,7 @@ name: CI
 # image to main's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
-# The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
+# The macOS jobs skip on a pull request (unless it carries main-red-fix) and run in its merge-queue entry, the gate
 # before main: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
 #
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
@@ -54,7 +54,7 @@ jobs:
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
-      # Pull request or queue entry carries the dev-red-fix label.
+      # Pull request or queue entry carries the main-red-fix label.
       dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
       # Rust tests (Linux): any change outside app/.
@@ -395,7 +395,7 @@ jobs:
         uses: ./.github/actions/test-image
 
   rust-arm64:
-    # Post-merge Clippy and tests on arm64 Linux (push to main, workflow_dispatch, or a dev-red-fix
+    # Post-merge Clippy and tests on arm64 Linux (push to main, workflow_dispatch, or a main-red-fix
     # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
     # Linux gate. No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
@@ -871,7 +871,7 @@ jobs:
 
   binaries-x64:
     # The Linux binaries LINA ships, built natively (no emulation) on every push to `main`, manual
-    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # run, or main-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
     needs: detect
@@ -903,7 +903,7 @@ jobs:
 
   binaries-arm64:
     # The Linux binaries LINA ships, built natively (no emulation) on every push to `main`, manual
-    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # run, or main-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (arm64)
     needs: detect

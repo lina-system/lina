@@ -1,7 +1,7 @@
 """The ``macos`` lane of scripts/ci/classify_changes.py.
 
 On a pull request and in the merge queue it runs for a macOS-specific change or the
-dev-red-fix label. The app's paths never start it, whatever they are called.
+main-red-fix label. The app's paths never start it, whatever they are called.
 """
 
 from __future__ import annotations
