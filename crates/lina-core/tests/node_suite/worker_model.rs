@@ -488,7 +488,7 @@ async fn a_run_records_the_version_of_the_tool_it_started_on() {
         .await
         .unwrap();
     tokio::spawn(connection);
-    let sql = "SELECT started_runtime->>'tool_version' FROM goals.runs WHERE run_id = $1 AND start_accepted";
+    let sql = "SELECT started_runtime->>'tool_version' FROM goals.runs WHERE run_id = $1 AND started_runtime IS NOT NULL";
     let version = eventually("the run's start was not recorded", async || {
         db.query_opt(sql, &[&run.0])
             .await

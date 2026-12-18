@@ -966,10 +966,14 @@ async fn observed(
     } else {
         (None, None)
     };
-    let tool_version = if tool.name != ENGINE && mounted {
-        crate::upkeep::version(tool.name, program, None).await.ok()
-    } else {
-        None
+    // A resumed run reports what its first start recorded, an unknown one included, so the core's exact comparison
+    // with that record holds (lina#1827).
+    let tool_version = match given.pinned.as_ref() {
+        Some(pin) => pin.tool_version.clone(),
+        None if tool.name != ENGINE && mounted => {
+            crate::upkeep::version(tool.name, program, None).await.ok()
+        }
+        None => None,
     };
     let checkout = if given.repo.is_some() {
         Some(
@@ -2247,6 +2251,33 @@ esac
         .unwrap();
         assert_eq!(resumed, seen);
         assert!(!root.join("created").exists());
+    }
+
+    // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
+    #[tokio::test]
+    async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
+        let temp = TempDir::new("tool_version_resume");
+        let root = temp.path();
+        let tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::runtime::setup(Some(SHELL), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let program = Path::new("/bin/sh");
+        let first = observed(&given, &folder, tool, program, root, None).await.unwrap();
+        assert_eq!(first.tool_version.as_deref(), Some("posix-sh"));
+        given.pinned = Some(lina_core::goals::runtime::Runtime {
+            tool_version: None,
+            ..first
+        });
+        let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
+        assert_eq!(resumed.tool_version, None);
     }
 
     #[tokio::test]
