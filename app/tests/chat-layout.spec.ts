@@ -165,21 +165,28 @@ test.describe("chat layout", () => {
           await page.screenshot({ path: capturePath });
           const captureReturnedAt = trace ? performance.now() : undefined;
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
-          const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate(async (el, trace) => {
+          const { scroll, eventTop } = await page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns").evaluate(async (el, trace) => {
             // WebKit can return the screenshot with the bottom layout's scroll event still pending (lina#828).
             await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-            const topBefore = trace ? el.scrollTop : undefined;
+            const topBefore = el.scrollTop;
+            if (el.scrollHeight <= el.clientHeight || topBefore <= 0) throw new Error("Expected an overflowing thread scrolled down before reading up");
+            // WebKit can update scrollTop seconds before Thread receives the scroll event that shows the button.
+            const scrolled = new Promise<number>(resolve => {
+              el.addEventListener("scroll", () => resolve(el.scrollTop), { once: true });
+            });
             const requestedAt = performance.now();
             el.scrollTo({ top: 0, behavior: "instant" });
-            if (trace) {
-              const scroll = { topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop, visibility: document.visibilityState };
-              return { ...scroll, frameBeforeScroll: (window as JumpWindow).jumpTrace.afterScroll() };
-            }
+            const scroll = trace ? {
+              topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop, visibility: document.visibilityState,
+              frameBeforeScroll: (window as JumpWindow).jumpTrace.afterScroll(),
+            } : undefined;
+            return { scroll, eventTop: await scrolled };
           }, trace);
           const evaluateReturnedAt = trace ? performance.now() : undefined;
           // Read up, the button back to the latest joins the floating layer and is measured with it.
           const assertionStartedAt = trace ? performance.now() : undefined;
           try {
+            expect(eventTop, "scroll event at the top before checking the button").toBe(0);
             await expect(page.getByTestId("talk-jump")).toBeVisible();
             if (scroll) expect(scroll.frameBeforeScroll, "the measured bottom layout reached a frame before scrolling up").not.toBeNull();
           } catch (error) {
