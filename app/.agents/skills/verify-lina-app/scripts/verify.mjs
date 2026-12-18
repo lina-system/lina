@@ -1236,6 +1236,17 @@ const drivers = {
 
   async desk(page, step) {
     const tree = page.getByTestId("screen-desk"), file = page.getByTestId("screen-file");
+    await step("open the review tool from the Desk and keep a draft when returning", async () => {
+      await openApp(page, "#/desk");
+      const tool = page.getByTestId("desk-views").getByText("Review queue");
+      await tool.click();
+      const field = page.getByLabel("What to review");
+      await field.fill("Review the contract");
+      await page.goBack();
+      await tool.click();
+      check(await field.inputValue() === "Review the contract", "lost the draft when reopening the tool");
+      return field.inputValue();
+    });
     await step("open a PDF from the Desk inbox", async () => {
       await openApp(page, "#/talk");
       await page.getByTestId("nav-desk").getByRole("link").click();

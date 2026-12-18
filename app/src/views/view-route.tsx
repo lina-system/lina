@@ -16,7 +16,10 @@ export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost =>
 
 export function ViewRoute({ id }: { id: string }) {
   const { store, model } = useApp(), names = model.agents.map((a) => `${a.id}\0${agentName(model, a.id)}`).join("\n");
-  const host = useMemo(() => viewHost(store.source, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))), [store, names]);
+  const host = useMemo<ViewHost>(() => ({
+    ...viewHost(store.source, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))),
+    watch: listener => store.watchView(listener),
+  }), [store, names]);
   return <ViewScreen id={id} io={host} />;
 }
 
