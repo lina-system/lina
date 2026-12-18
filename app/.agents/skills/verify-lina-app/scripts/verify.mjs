@@ -1830,6 +1830,19 @@ const drivers = {
       await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `goal-receipt-${page.viewportSize().width}.png`) });
       return receipt;
     });
+    await step("recover a refused message in the empty field with its original goal", async () => {
+      await openApp(page, "#/talk/ag-1", "&talk=busy");
+      await box().getByTestId("choose-goal").click();
+      const goal = "릴리스 노트 정리", message = "사진을 넣어 주세요";
+      await box().getByTestId("goal-options").getByText(goal, { exact: true }).click();
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill(message);
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      await box().getByTestId("write-error").waitFor();
+      const target = await text(box().getByTestId("talk-target"));
+      check(target.includes(goal) && await field.inputValue() === message, "refusal lost the message or its goal");
+      return `${target} · ${message}`;
+    });
     await step("preview a saved page and cancel without sending or changing the earlier draft", async () => {
       await openApp(page, "#/talk/ag-1");
       const field = box().getByRole("textbox"), mine = box().getByTestId("talk-mine");
