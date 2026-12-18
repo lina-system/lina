@@ -302,7 +302,11 @@ pub(crate) fn machine_can_take(
 fn explicit_only_tools() -> Vec<&'static str> {
     node_tools::TOOLS
         .iter()
-        .filter(|t| t.kind == node_tools::Kind::Machine || !t.needs.is_empty())
+        // An external agent is never a default either (lina#1826): a node offering only one takes no unnamed run.
+        .filter(|t| {
+            matches!(t.kind, node_tools::Kind::Machine | node_tools::Kind::Agent)
+                || !t.needs.is_empty()
+        })
         .map(|t| t.name)
         .collect()
 }
