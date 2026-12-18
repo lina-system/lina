@@ -1,0 +1,46 @@
+# The stage of every job of .github/workflows/ci.yml and its expected minutes, and each stage's time budget
+# (docs/development/ci.md#stages-and-budgets). tests/ci/test_ci_stages.py fails when a job is missing here, when its
+# stages differ from the events its `if:` starts it on, or when a stage's longest chain of jobs (along `needs`) passes
+# the stage's budget. Add a job here with its stages and its expected minutes in the same change.
+#
+# Stages: pull_request (fast Linux checks), merge_group (the gate before dev: every lane the entry's diff needs, macOS
+# included), push (after a merge to dev), schedule (the nightly run: every job).
+# Expected minutes: the p90 of the job's successful runs, rounded up (100 queue, 60 pull-request and 40 dev-push runs,
+# 2026-12-17 to 12-18). A new job without runs yet takes its best estimate.
+
+budgets:
+  pull_request: 30
+  merge_group: 35
+  push: 30
+  schedule: 60
+
+jobs:
+  detect: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  lint: {stages: [pull_request, merge_group, schedule], minutes: 2}
+  rust: {stages: [pull_request, merge_group, schedule], minutes: 25}
+  engine_talk: {stages: [pull_request, merge_group, schedule], minutes: 18}
+  engine_only: {stages: [pull_request, merge_group, schedule], minutes: 12}
+  engine_contract: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
+  engine_contract_goal: {stages: [pull_request, merge_group, schedule], minutes: 21}
+  test-image: {stages: [push, schedule], minutes: 1}
+  rust-arm64: {stages: [push, schedule], minutes: 24}
+  ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  library: {stages: [pull_request, merge_group, schedule], minutes: 11}
+  browser: {stages: [pull_request, merge_group, schedule], minutes: 4}
+  rust-macos: {stages: [merge_group, schedule], minutes: 30}
+  helper-macos: {stages: [merge_group, schedule], minutes: 3}
+  app: {stages: [pull_request, merge_group, schedule], minutes: 15}
+  core-talk: {stages: [pull_request, merge_group, schedule], minutes: 9}
+  app-glasses: {stages: [pull_request, merge_group, schedule], minutes: 2}
+  binaries-x64: {stages: [push, schedule], minutes: 5}
+  binaries-arm64: {stages: [push, schedule], minutes: 4}
+  engine-check: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  engine-native-linux-x64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
+  engine-native-linux-arm64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
+  engine-native-darwin-arm64: {stages: [merge_group, schedule], minutes: 10}
+  engine-test-lina: {stages: [pull_request, merge_group, schedule], minutes: 9}
+  engine-test-workspace: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  engine-test-native-packages: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  engine-test-coding-agent-singleton: {stages: [pull_request, merge_group, schedule], minutes: 2}
+  engine-test-coding-agent-runtime: {stages: [pull_request, merge_group, schedule], minutes: 1}
+  engine-test-coding-agent-native: {stages: [pull_request, merge_group, schedule], minutes: 3}
