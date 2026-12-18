@@ -16,6 +16,8 @@ use uuid::Uuid;
 mod launch;
 use launch::{Launch, Slot};
 
+const LAUNCHES: &str = "worker-launches.json";
+
 fn load<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -36,7 +38,7 @@ pub struct Exits {
     path: PathBuf,
     pending: Vec<Exited>,
     unsaved: bool,
-    launch_path: PathBuf,
+    root: PathBuf,
     launches: Vec<Launch>,
     boot: Option<Uuid>,
     slot: Slot,
@@ -49,13 +51,13 @@ impl Exits {
         account: Option<&crate::mac_slot::MacAccountConfig>,
     ) -> io::Result<Self> {
         let path = root.join("worker-exits.json");
-        let launch_path = root.join("worker-launches.json");
+        let launch_path = root.join(owner::RUNS_DIR).join(LAUNCHES);
         let mut exits = Self {
             pending: load(&path)?,
             path,
             unsaved: false,
             launches: load(&launch_path)?,
-            launch_path,
+            root: root.to_owned(),
             boot: launch::boot_id(),
             slot: Slot::Host,
         };
@@ -78,10 +80,18 @@ impl Exits {
     }
 
     fn save_launches(&self) -> io::Result<()> {
+        // The sweep removes per-run directories, never their shared journal.
+        let runs = self.root.join(owner::RUNS_DIR);
+        let path = runs.join(LAUNCHES);
         if self.launches.is_empty() {
-            return clear(Some(&self.launch_path));
+            if runs.try_exists()? {
+                clear(Some(&path))?;
+            }
+            return Ok(());
         }
-        owner::write_synced_atomic(&self.launch_path, &serde_json::to_vec(&self.launches)?)
+        fs::create_dir_all(&runs)?;
+        fs::File::open(&self.root)?.sync_all()?;
+        owner::write_synced_atomic(&path, &serde_json::to_vec(&self.launches)?)
     }
 
     pub fn record(&mut self, held: Held) {

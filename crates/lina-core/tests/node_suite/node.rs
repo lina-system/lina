@@ -662,7 +662,7 @@ async fn cancelled_worker_exit_after_reboot_before_receipt() {
     rustix::process::kill_process(child, Signal::KILL).unwrap();
 
     // Simulate the previous boot without giving the daemon a boot-id override.
-    let launches = slot.join("worker-launches.json");
+    let launches = slot.join("runs/worker-launches.json");
     let bytes = fs::read_to_string(&launches).unwrap();
     assert!(!bytes.contains(&claim));
     let mut saved: Value = serde_json::from_str(&bytes).unwrap();
