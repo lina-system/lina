@@ -3,9 +3,9 @@
 use deadpool_postgres::ClientWrapper;
 
 use super::keep::channels::LOCK;
-use crate::goals::{self, EndedBy, NewTodo, OpenedBy, Revision};
+use crate::goals::cards;
 use crate::permissions::redact;
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{StoreError, Transaction};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeopleError {
@@ -23,8 +23,6 @@ pub enum PeopleError {
     Store(#[from] StoreError),
 }
 
-const ONCE_KEY: &str = "linking";
-const WHAT: &str = "Which of these accounts are the same person?";
 const CLEAR: &str = "DELETE FROM memory.link_proposals";
 /// Window ends at newest stored message (not now()) so late exports propose what they would have on the day.
 const PROPOSE: &str = "WITH since AS (SELECT max(ts) - interval '90 days' AS ts FROM memory.channel_messages),
@@ -173,30 +171,16 @@ async fn locked(owner: &mut ClientWrapper) -> Result<Transaction<'_>, PeopleErro
 
 pub async fn propose(owner: &mut ClientWrapper) -> Result<(), PeopleError> {
     let tx = locked(owner).await?;
-    let Some(keeper) = goals::person(&tx).await?.lina_agent else {
+    let Some(keeper) = cards::keeper(&tx).await? else {
         return Ok(());
     };
-    if !goals::todos_raised(&tx, ONCE_KEY).await?.is_empty() {
+    if cards::identity(&tx).await?.is_some() {
         return Ok(());
     }
     tx.execute(CLEAR, &[]).await?;
     tx.execute(PROPOSE, &[]).await?;
     if let Some(material) = material(&tx).await? {
-        let new = NewTodo {
-            goal: None,
-            task: None,
-            what: WHAT,
-            why: "",
-            recommend: "",
-            material: &material,
-            once_key: Some(ONCE_KEY),
-            options: &[],
-            due: None,
-            judgement: false,
-            held: true,
-            opened_by: OpenedBy::Agent,
-        };
-        goals::todo_open(&tx, &AgentId::new(keeper), new).await?;
+        cards::open_identity(&tx, &keeper, &material).await?;
     }
     Ok(tx.commit().await?)
 }
@@ -229,22 +213,8 @@ pub async fn answer(
             "not now"
         }
     };
-    if let Some(&todo) = goals::todos_raised(&tx, ONCE_KEY).await?.first() {
-        match material(&tx).await? {
-            Some(material) => {
-                let rev = Revision {
-                    what: WHAT,
-                    why: "",
-                    recommend: "",
-                    material: &material,
-                    options: &[],
-                };
-                goals::todo_revise(&tx, todo, rev).await?;
-            }
-            None => {
-                goals::todo_close(&tx, todo, None, EndedBy::Person, None).await?;
-            }
-        }
+    if let Some(todo) = cards::identity(&tx).await? {
+        cards::update_identity(&tx, todo, material(&tx).await?.as_deref()).await?;
     }
     tx.commit().await?;
     println!("lina-core: pair {pair}: {said}");
