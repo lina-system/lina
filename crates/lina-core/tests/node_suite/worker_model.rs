@@ -429,6 +429,19 @@ async fn a_request_reported_before_a_cancel_keeps_its_one_row() {
     assert_eq!(rows(&t).await, [answered(id, Some(150))]);
 }
 
+/// lina#1825: an external agent names none of its requests, and each one still lands in the run's ledger.
+#[tokio::test]
+async fn a_request_that_names_no_id_still_leaves_one_row_of_the_run() {
+    let t = taken("requests_unnamed").await;
+    let response = relay(&t, Some(&t.claim), &t.run, &request("count")).await;
+    let text = response.text().await.unwrap();
+    assert!(text.contains("apples"), "{text}");
+    stop(&t).await;
+    let rows = settled(&t, 1).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].0.is_some() && !rows[0].2, "{rows:?}");
+}
+
 #[tokio::test]
 async fn a_cancel_leaves_one_row_for_each_request_that_went_out_and_had_no_report() {
     let t = taken("requests_cut_off").await;
