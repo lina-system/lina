@@ -395,8 +395,8 @@ async fn one_message_written_on_an_item_is_in_the_agents_history_and_the_items()
 #[tokio::test]
 async fn a_numbered_notice_reply_is_taken_once_even_after_the_card_closes() {
     let ask =
-        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
-    let room = json!({"question": "Which room?", "choices": ["Oak", "Elm"], "recommend": "Oak"});
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "Everyone is free on Monday."});
+    let room = json!({"question": "Which room?", "choices": ["Oak", "Elm"], "recommend": "Oak", "reason": "Oak seats everyone."});
     let (db, _m, core) = start_alpha(
         "retry_notice_reply",
         rs! { call1("ask_day", "clarify", ask), call1("ask_room", "clarify", room), says("I asked."), says("Friday it is.") },
