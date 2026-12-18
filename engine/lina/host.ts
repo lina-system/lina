@@ -93,7 +93,7 @@ const THINKING: Record<Effort, ThinkingLevel> = {
 type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 type Turn =
 	| { phase: "idle" }
-	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent"; capped?: true }
+	| { phase: "running"; id: number; pending: SayFrame[]; hold?: "armed" | "reached" | "sent"; capped?: true }
 	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
 
 /** A model id as the core keeps it (`serve/node/usage.rs`). */
@@ -408,8 +408,11 @@ export class Engine {
 		}
 		if (frame.type === "say" || frame.type === "retry") {
 			if (this.#turn.phase === "stopping") this.#turn.held.push(frame);
-			else if (frame.type === "say") this.#say(frame);
-			else this.#retry(frame);
+			else {
+				this.#says++;
+				if (frame.type === "say") this.#say(frame);
+				else this.#retry(frame);
+			}
 		} else if (frame.type === "stop") this.#stop();
 		else if (frame.type === "hold") {
 			if (this.#turn.phase === "running") {
@@ -440,7 +443,11 @@ export class Engine {
 	}
 
 	#say(frame: SayFrame): void {
-		this.#says++;
+		// During prompt setup the session still looks idle. A steer would start its own run.
+		if (this.#turn.phase === "running" && !this.#agentStarted) {
+			this.#turn.pending.push(frame);
+			return;
+		}
 		const text = frame.notes === undefined ? frame.text : `${frame.notes}\n\n${frame.text}`;
 		if (this.#turn.phase === "running") {
 			if (this.#turn.hold === "reached" || this.#turn.hold === "sent") return;
@@ -465,7 +472,6 @@ export class Engine {
 	}
 
 	#retry(frame: RetryFrame): void {
-		this.#says++;
 		if (frame.images === false) cfgImagesBlockImages.override(this.#session.settings, true);
 		if (this.#turn.phase !== "idle") return;
 		const failure = this.#failure,
@@ -516,7 +522,7 @@ export class Engine {
 
 	#start(): number {
 		const id = ++this.#turnCount;
-		this.#turn = { phase: "running", id };
+		this.#turn = { phase: "running", id, pending: [] };
 		this.#subagents.newTurn();
 		this.#agentStarted = false;
 		this.#lastAnswer = undefined;
@@ -551,8 +557,12 @@ export class Engine {
 
 	#onEvent(event: AgentSessionEvent): void {
 		this.#settle.observe(event);
-		if (event.type === "agent_start") this.#agentStarted = true;
-		else if (event.type === "message_update") {
+		if (event.type === "agent_start") {
+			this.#agentStarted = true;
+			if (this.#turn.phase === "running") {
+				for (const frame of this.#turn.pending.splice(0)) this.#say(frame);
+			}
+		} else if (event.type === "message_update") {
 			this.#streamed(event.assistantMessageEvent);
 			this.#cards?.stream(event.assistantMessageEvent);
 		} else if (event.type === "message_end" && event.message.role === "assistant") {
