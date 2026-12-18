@@ -3,8 +3,13 @@ test recorded twice within a week gets one Upkeep issue."""
 
 from __future__ import annotations
 
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 
+import pytest
+
+from scripts.ci import flaky_checks
 from scripts.ci.flaky_checks import LEDGER_TITLE, failed_tests, record
 
 NOW = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
@@ -224,3 +229,22 @@ def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded():
                                       [(16, "Lint", "success")]])
     wrote = _record(repo, 1)
     assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Lint", "ledger: Rust tests (Linux)"]
+
+
+
+def test_a_log_that_cannot_be_read_fails_the_run_instead_of_recording_no_tests(monkeypatch):
+    class Unavailable:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setenv("GH_TOKEN", "t")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Unavailable())
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    with pytest.raises(urllib.error.HTTPError):
+        record(repo, flaky_checks._job_log("o/r"), "o/r", 1, NOW)
+    assert not any(repo.comments.values())
+
+    # The next run of the workflow, with the log readable, records the job with its tests.
+    _record(repo, 1)
+    assert "desk::work_search_finds_related_work" in "".join(c["body"] for c in sum(repo.comments.values(), []))

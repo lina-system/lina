@@ -233,27 +233,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _job_log(repo: str) -> Callable[[int], str]:
     # The API answers with a redirect to signed storage, which must not receive the token. `gh api` refuses a log
-    # holding terminal escapes, which test output has.
+    # holding terminal escapes, which test output has. A log that cannot be read fails the run before its job is
+    # recorded, so a rerun of the workflow reads it again instead of keeping a record without test names.
     def fetch(job_id: int) -> str:
         request = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs", headers={
             "Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"})
         try:
             urllib.request.build_opener(_NoRedirect).open(request, timeout=60)
-            location = None
         except urllib.error.HTTPError as answer:
-            location = answer.headers.get("Location") if answer.code in (301, 302, 303, 307, 308) else None
-            failure: object = answer
-        except OSError as error:
-            location, failure = None, error
-        if location is None:
-            print(f"::warning::no log for job {job_id}, so its tests are not named: {failure!r}")
-            return ""
-        try:
-            with urllib.request.urlopen(location, timeout=120) as body:
-                return body.read().decode("utf-8", "replace")
-        except OSError as error:
-            print(f"::warning::no log for job {job_id}, so its tests are not named: {error!r}")
-            return ""
+            if answer.code not in (301, 302, 303, 307, 308):
+                raise
+            location = answer.headers["Location"]
+        else:
+            raise RuntimeError(f"the log of job {job_id} answered without a redirect to its storage")
+        with urllib.request.urlopen(location, timeout=120) as body:
+            return body.read().decode("utf-8", "replace")
     return fetch
 
 
