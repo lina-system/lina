@@ -787,7 +787,7 @@ async fn read_after(
     Ok(files)
 }
 
-fn recorded_cause(kind: &str, report: &Report) -> String {
+fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     if kind == "code"
         && report.incomplete_checkout
         && matches!(report.cause, Cause::Exit | Cause::Stopped)
@@ -801,6 +801,12 @@ fn recorded_cause(kind: &str, report: &Report) -> String {
         return report.cause.as_str().to_owned();
     }
     // A node's last line can contain arbitrary output. Only carry known step verdicts.
+    if engine
+        && report.cause == Cause::Stopped
+        && report.line.as_deref() == Some(goals::recovery::REPEATED_READ)
+    {
+        return format!("stopped: {}", goals::recovery::REPEATED_READ);
+    }
     if kind == "code"
         && report.cause == Cause::Stopped
         && let Some(reason @ ("invalid playbook skip" | "missing Steps")) = report.line.as_deref()
