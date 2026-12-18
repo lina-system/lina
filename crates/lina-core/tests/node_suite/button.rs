@@ -221,6 +221,11 @@ async fn the_command_the_app_composes_joins_a_node_that_starts_the_waiting_run()
         TaskOpts {
             kind: TaskKind::Other { doer: None },
             brief: BRIEF,
+            // A runner's free memory is small; declare what the tool needs (#1040 placement).
+            needs: super::Needs {
+                memory: Some(128),
+                ..Default::default()
+            },
             ..Default::default()
         },
     )
@@ -230,7 +235,13 @@ async fn the_command_the_app_composes_joins_a_node_that_starts_the_waiting_run()
     let origin = lina_node::base(&h.core).to_owned();
     let code = press(&h, "box").await;
     let home = h.dir("home");
-    let _node = spawn_node(&h, &["join", &origin, &code], &home, &[]);
+    let _node = spawn_node(
+        &h,
+        &["join", &origin, &code],
+        &home,
+        // No GPU: a small Apple runner's GPU would hold every CPU it reports.
+        &["--host-memory", "0", "--host-cpus", "0", "--gpu", "none"],
+    );
 
     let tasks = home.join(".lina-node/tasks");
     eventually("no tool started after the button", async || {
