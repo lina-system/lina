@@ -224,6 +224,40 @@ def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> No
     ], out
 
 
+def test_multiword_overloads_keep_independent_bodies(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
+        CREATE TABLE talk.turns (id int);
+        CREATE FUNCTION memory.f(x timestamp with time zone) RETURNS int AS
+            $$ SELECT 1 FROM talk.turns $$ LANGUAGE sql;
+        CREATE FUNCTION memory.f(x timestamp without time zone) RETURNS int AS
+            $$ SELECT 1 $$ LANGUAGE sql;
+    """})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.turns"], out
+
+
+def test_moved_and_renamed_definitions_use_the_live_owner_and_name(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={
+        "0001_a.sql": MIGRATION + """
+            CREATE VIEW world.v AS SELECT 1 FROM talk.messages;
+            CREATE VIEW talk.local_rows AS SELECT * FROM talk.messages;
+            CREATE FUNCTION legacy.f(x timestamptz) RETURNS int LANGUAGE sql AS $$ SELECT 1 FROM talk.messages $$;
+        """,
+        "0002_b.sql": """
+            ALTER VIEW world.v SET SCHEMA talk;
+            ALTER VIEW talk.local_rows RENAME TO history;
+            ALTER VIEW talk.history SET SCHEMA world;
+            ALTER FUNCTION legacy.f(timestamp with time zone) SET SCHEMA memory;
+            ALTER FUNCTION memory.f(x timestamp with time zone) RENAME TO lookup;
+        """,
+    })
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:memory.lookup read talk.messages",
+        "services/store/migrations/0001_a.sql:world.history read talk.messages",
+    ], out
+
+
 def test_shrink_preserves_unused_permanent_allowances(tmp_path: Path) -> None:
     permanent = "crates/lina-core/src/store.rs call talk.recover_turns  # permanent: startup recovery\n"
     repo = tree(tmp_path, {}, allowlist=permanent + f"{GOALS} read talk.messages\n")

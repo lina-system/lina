@@ -137,26 +137,46 @@ def inventory(repo: Path) -> set[tuple[str, str]]:
     return {o for o in objects if o[0] in DOMAINS}
 
 
-def signature(words: list[str]) -> tuple[str, ...]:
-    """Match named CREATE arguments to DROP's types, ignoring defaults and keeping overloads distinct."""
+def input_type(argument: list[str]) -> str:
+    """Keep the full type whether the declaration includes a parameter name or just a type."""
+    if argument[0] in {"in", "inout", "variadic"}:
+        argument = argument[1:]
+    compound = {("double", "precision"), ("character", "varying"), ("char", "varying"), ("bit", "varying"),
+                ("national", "char"), ("national", "character"), ("timestamp", "with"), ("timestamp", "without"),
+                ("time", "with"), ("time", "without")}
+    if len(argument) > 1 and argument[1] not in {".", "[", "(", "%", "array"} and tuple(argument[:2]) not in compound:
+        argument = argument[1:]
+    name = " ".join(argument).removesuffix(" array").replace(" [ ]", "")
+    normalized = {
+        "timestamptz": "timestamp with time zone",
+        "timestamp": "timestamp without time zone",
+        "timetz": "time with time zone",
+        "time": "time without time zone",
+    }.get(name, name)
+    return normalized + ("[]" if argument[-1] in {"]", "array"} else "")
+
+
+def signature(words: list[str], start: int) -> tuple[tuple[str, ...], int]:
+    """Return the input types and the position after the closing parenthesis."""
     types = []
     argument: list[str] = []
     depth = 0
-    for word in words:
+    for i in range(start + 1, len(words)):
+        word = words[i]
         if not depth and word in {",", ")"}:
-            if argument:
+            if argument and argument[0] != "out":
                 for marker in ("default", "="):
                     if marker in argument:
                         argument = argument[:argument.index(marker)]
-                types.append("".join(argument[-3:] if argument[-1] == "]" else argument[-1:]))
+                types.append(input_type(argument))
             if word == ")":
-                break
+                return tuple(types), i + 1
             argument = []
         else:
-            depth += word == "("
-            depth -= word == ")"
+            depth += word in {"(", "["}
+            depth -= word in {")", "]"}
             argument.append(word)
-    return tuple(types)
+    return tuple(types), len(words)
 
 
 def function_body(value: str) -> list[tuple[str, str]]:
@@ -184,7 +204,7 @@ def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     for path in sorted((repo / MIGRATIONS).glob("*.sql")):
         for statement in statements(path):
             words = [word for _, word in statement]
-            if words[0] not in {"create", "drop"}:
+            if words[0] not in {"create", "alter", "drop"}:
                 continue
             i = 3 if words[1:3] == ["or", "replace"] else 1
             if words[i:i + 1] == ["materialized"]:
@@ -195,19 +215,31 @@ def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
             i += 3 if words[i + 1:i + 3] == ["if", "exists"] else 1
             while i + 2 < len(words) and words[i + 1] == ".":
                 owner, name = words[i], words[i + 2]
-                args = signature(words[i + 4:]) if kind == "function" else ()
+                i += 3
+                args = ()
+                if kind == "function" and words[i:i + 1] == ["("]:
+                    args, i = signature(words, i)
+                elif kind == "function":
+                    # Without a parameter list PostgreSQL requires an unambiguous function name.
+                    matches = [k[3] for k in latest if k[:3] == (kind, owner, name)]
+                    if len(matches) != 1:
+                        break
+                    args = matches[0]
                 key = kind, owner, name, args
+                if words[0] == "alter":
+                    if key in latest and words[i:i + 2] == ["set", "schema"]:
+                        latest[kind, words[i + 2], name, args] = latest.pop(key)
+                    elif key in latest and words[i:i + 2] == ["rename", "to"]:
+                        latest[kind, owner, words[i + 2], args] = latest.pop(key)
+                    break
                 if words[0] == "drop":
                     latest.pop(key, None)
-                    i += 3
-                    if words[i:i + 1] == ["("] and ")" in words[i:]:
-                        i = words.index(")", i) + 1
                     if words[i:i + 1] != [","]:
                         break
                     i += 1
                     continue
-                if owner in DOMAINS and "as" in words[i + 3:]:
-                    body = statement[words.index("as", i + 3) + 1:]
+                if "as" in words[i:]:
+                    body = statement[words.index("as", i) + 1:]
                     if kind == "function" and body and body[0][0] == "value":
                         body = function_body(body[0][1])
                     latest[key] = path.relative_to(repo).as_posix(), body
@@ -215,6 +247,8 @@ def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
 
     found: Counter = Counter()
     for (_, owner, name, _), (path, body) in latest.items():
+        if owner not in DOMAINS:
+            continue
         for rule, target in sql_references(body, owner, objects):
             if rule != "call":
                 found[(f"{path}:{owner}.{name}", rule, target)] += 1
