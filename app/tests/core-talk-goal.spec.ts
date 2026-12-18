@@ -7,7 +7,7 @@ test.use({ serviceWorkers: "block" });
 // The core-talk lane runs these against the disposable core with safe-retry.mock.json.
 // The regular capture matrix serves the same HTTP boundary with fixture data.
 for (const [status, retry] of [[504, false], [504, true], [502, true]] as const) {
-  test(`a goal message that lost its answer (${status}) settles once ${retry ? "with retry" : "from history"}`, async ({ page }, info) => {
+  test(`a goal gateway timeout (${status}) settles once ${retry ? "with retry" : "from history"}`, async ({ page }, info) => {
     const { store, token } = coreEnv();
     const agent = store ? "mock" : "ag-1", title = store ? `Review ${status} ${retry}` : "릴리스 노트 정리";
     const goal = store ? runSql(store, `
