@@ -17,11 +17,12 @@ use uuid::Uuid;
 use crate::model::{self, Attempt, Course, Purpose, Recorded, WorkerCall};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
-/// The run `$1` while the claim `$2` may ask a model.
+/// The run `$1` while the claim `$2` may ask a model; `$tools` is the parameter that holds
+/// [`crate::goals::node_tools::asking`], the tools whose runs ask models through the relay.
 macro_rules! asks_under_claim {
-    () => {
+    ($tools:literal) => {
         concat!("r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
-      AND ", crate::goals::runtime::started!(), " AND r.tool = 'lina-engine' AND (r.resume_revision IS NULL OR
+      AND ", crate::goals::runtime::started!(), " AND r.tool = ANY(", $tools, "::text[]) AND (r.resume_revision IS NULL OR
         (r.restored_claim=r.claim AND EXISTS (SELECT FROM goals.resume_points p WHERE p.run_id=r.run_id AND p.revision=r.resume_revision AND p.state='committed' AND p.pins=r.resume_pins)))")
     };
 }
@@ -33,7 +34,7 @@ const RESERVE: &str = concat!(
         'model', $4::text, 'by', $5::text, 'generation', r.claim_generation,
         'at', floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint))
     WHERE NOT r.requests ? $3 AND ",
-    asks_under_claim!()
+    asks_under_claim!("$6")
 );
 const NOTE: &str = "UPDATE goals.runs
     SET requests = jsonb_set(requests, ARRAY[$2::text], requests -> $2 || $3::jsonb)
@@ -76,8 +77,9 @@ pub(crate) async fn reserve(
     model: &str,
     call: WorkerCall,
 ) -> Result<bool, StoreError> {
-    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 5] =
-        [&run, &claim, &id.to_string(), &model, &word(call)];
+    let tools = crate::goals::node_tools::asking();
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 6] =
+        [&run, &claim, &id.to_string(), &model, &word(call), &tools];
     Ok(tx.execute(RESERVE, &params).await? == 1)
 }
 

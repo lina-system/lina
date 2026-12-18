@@ -474,6 +474,38 @@ async fn the_withdrawn_migration_leaves_the_decision_rows_a_store_holds_as_they_
 }
 
 #[tokio::test]
+async fn reopening_a_legacy_approval_withdraws_only_its_unused_grant() {
+    let conv = Uuid::new_v4();
+    let card = goals::TodoId(Uuid::new_v4());
+    let rows = format!(
+        "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv}', 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options, state, answer, ended_by, shown_at)
+            VALUES ('{}','alpha','original','Confirm','agent','question:{conv}:approval:ab',
+                    '{{approve,reject}}','done','approve','person',now());
+        INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary)
+            VALUES ('alpha','{conv}','ab','original'), ('alpha','{conv}','cd','original')",
+        card.0
+    );
+    let (old, c) = migrated_from_below(&number_of("_approval_answers.sql"), &rows, false).await;
+    let app = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
+    let opened = sh!(&app, |tx| goals::todo_reopen(tx, card).await);
+    assert_eq!(opened, goals::Reopened::Open);
+    for (version, allowed) in [("ab", false), ("cd", true)] {
+        let spent = sc!(&app, "alpha", |tx| lina_core::talk::take_approval(
+            tx, conv, version, "original", None
+        )
+        .await);
+        assert_eq!(spent, allowed, "version {version} while the card is open");
+    }
+    let retained: bool = q1! { c, "SELECT answer_id IS NULL AND used_at IS NULL AND revoked_at IS NOT NULL
+    FROM permissions.call_grants WHERE content_version='ab'" };
+    assert!(retained);
+}
+
+#[tokio::test]
 async fn approval_answers_preserve_existing_grants_and_decision_access() {
     let (store, c) = store_below(&number_of("_approval_answers.sql")).await;
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;

@@ -5,6 +5,7 @@
 mod activity;
 mod answers;
 mod build_cache;
+mod capacity;
 mod check;
 mod device_sign_in;
 mod disk;
@@ -46,20 +47,24 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use uuid::Uuid;
 
+use capacity::Host;
 use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
+use lina_core::goals::sizing::capacity::{Live, Pressure};
 use protocol::{CallError, Core, Failing, Given, Held, Noted, Probe};
 use upkeep::{AssignedGpu, Every, Kept, Note, ProbedGpu};
 
 const USAGE: &str = "\
 usage: lina-node --version
        lina-node join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
+                        [--cap <n>] [--host-memory <MiB>] [--host-cpus <n>]
+                        [--role-memory <MiB>] [--extra-reserve <MiB>] [--disk-floor <MiB>]
                         [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
                         [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
-                        [--mac-account-home-root <path>] [--build-cache <path>]
+                        [--mac-account-home-root <path>] [--build-cache <path>] [--agent <name>]...
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
                         [--os-only] [--container-image <image>] [--container-runtime <path>]
@@ -107,6 +112,8 @@ enum Error {
 
 #[derive(Deserialize, Serialize)]
 struct State {
+    #[serde(default)]
+    capacity: Option<capacity::Policy>,
     core: String,
     token: String,
     room: u32,
@@ -128,6 +135,10 @@ struct State {
     mac_account: Option<mac_slot::MacAccountConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build_cache: Option<build_cache::BuildCacheConfig>,
+    /// The external agents (pinned tool rows) the owner enabled on this node; no other is checked or run here
+    /// (lina#1824).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    agents: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -228,6 +239,8 @@ fn resolve_assigned_gpu(probed: &[ProbedGpu], index: u32) -> AssignedGpu {
 }
 
 struct Holding {
+    _workspace: Option<Arc<disk::Lease>>,
+    charge: Option<capacity::Charge>,
     claim: Uuid,
     stop: Option<oneshot::Sender<()>>,
     accepted: Arc<OnceLock<()>>,
@@ -237,6 +250,8 @@ struct Holding {
 }
 
 struct Runner {
+    policy: Option<capacity::Policy>,
+    live: Option<Live>,
     folder: PathBuf,
     core: Arc<Core>,
     facts: Facts,
@@ -370,10 +385,10 @@ impl Runner {
         .await;
         let fits = match swept.map_err(io::Error::other).and_then(|r| r) {
             Ok(Some(fits)) => fits,
-            Ok(None) => !self.full,
+            Ok(None) => false,
             Err(e) => {
                 eprintln!("lina-node: could not measure the disk: {e}");
-                true
+                false
             }
         };
         if !fits && !self.full {
@@ -439,8 +454,18 @@ impl Runner {
         eprintln!("lina-node: took probe {}", given.probe);
     }
 
-    async fn start(&mut self, given: Given) {
+    fn charges(&self) -> Vec<capacity::Charge> {
+        self.held
+            .values()
+            .filter_map(|h| h.charge.clone())
+            .collect()
+    }
+
+    async fn start(&mut self, given: Given) -> bool {
         let (run, task) = (given.run, given.task);
+        if self.held.get(&run).is_some_and(|h| h.claim == given.claim) {
+            return false;
+        }
         let tool = self
             .tools
             .iter()
@@ -450,12 +475,80 @@ impl Runner {
             run,
             claim: given.claim,
         };
+        // The poll loop is the sole writer of held. Keep the disk gate until the
+        // charge is visible, before allowing any preparation to write.
+        let grant = if let (Some(policy), Some(size)) = (self.policy, given.reservation) {
+            let folder = self.folder.clone();
+            let limit = disk::bytes(self.limits.disk);
+            let charges = self.charges();
+            let samples = Arc::clone(&given.samples);
+            let checked = tokio::task::spawn_blocking(move || -> io::Result<_> {
+                let volume = capacity::WorkVolume {
+                    folder: &folder,
+                    limit,
+                    floor: policy.floor_mib,
+                };
+                let (gate, free) = volume.disk(&charges)?;
+                if free < size.disk_mib {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                let baseline = disk::size(&folder.join("tasks").join(task.to_string()))?;
+                let workspace = disk::Workspace {
+                    task,
+                    baseline,
+                    bytes: size.disk_mib.saturating_mul(1 << 20),
+                    floor: policy.floor_mib.saturating_mul(1 << 20),
+                    limit,
+                };
+                Ok((
+                    gate,
+                    Arc::new(workspace.publish(&folder)?),
+                    capacity::Charge {
+                        task,
+                        baseline,
+                        size,
+                        gpu: given.gpu,
+                        samples,
+                    },
+                ))
+            })
+            .await
+            .map_err(io::Error::other)
+            .and_then(|r| r);
+            match checked {
+                Ok(grant) => Some(grant),
+                Err(err) => {
+                    eprintln!("lina-node: disk reservation refused: {err}");
+                    if let Err(e) = self.core.release(held, protocol::Release::Disk).await {
+                        eprintln!("lina-node: {e}");
+                    }
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(error) = self.exits.launch(held) {
+            drop(grant);
+            eprintln!("lina-node: could not save launch for {run}: {error}");
+            if let Err(error) = self
+                .core
+                .release(held, protocol::Release::Unavailable)
+                .await
+            {
+                eprintln!("lina-node: {error}");
+            }
+            return false;
+        }
         let (stop, mut stopped) = oneshot::channel();
         let (notes, noted) = mpsc::unbounded_channel();
         let accepted = Arc::new(OnceLock::new());
+        let workspace = grant.as_ref().map(|(_, lease, _)| Arc::clone(lease));
         self.held.insert(
             run,
             Holding {
+                _workspace: workspace.clone(),
+                charge: grant.as_ref().map(|(_, _, charge)| charge.clone()),
                 claim: given.claim,
                 stop: Some(stop),
                 accepted: Arc::clone(&accepted),
@@ -464,6 +557,7 @@ impl Runner {
                 notes,
             },
         );
+        drop(grant);
         let (folder, limits, container, mac_account, build_cache) = (
             self.folder.clone(),
             self.limits,
@@ -513,6 +607,8 @@ impl Runner {
             }
             drop(guard);
             run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
+            // A cancelled preparation can leave `held` before its drive finishes.
+            drop(workspace);
             let Some(pending) = pending else {
                 let _ = reported.send(held);
                 return;
@@ -544,6 +640,7 @@ impl Runner {
         }
         self.drives.insert(task, drive);
         eprintln!("lina-node: took run {run} of task {task}");
+        true
     }
 
     async fn serve(
@@ -551,7 +648,6 @@ impl Runner {
         mut reported: mpsc::UnboundedReceiver<Held>,
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
-        self.sweep().await;
         loop {
             self.probed_gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
             self.facts.gpus = self.probed_gpus.iter().map(|p| p.gpu).collect();
@@ -632,6 +728,42 @@ async fn drain_poll(driver: &mut impl PollDriver) -> Duration {
 
 impl PollDriver for Runner {
     async fn available_room(&mut self) -> u32 {
+        if let Some(policy) = self.policy {
+            let folder = self.folder.clone();
+            let charges = self.charges();
+            let facts = self.facts.clone();
+            let limit = disk::bytes(self.limits.disk);
+            self.live = tokio::task::spawn_blocking(move || {
+                policy.report(
+                    &capacity::WorkVolume {
+                        folder: &folder,
+                        limit,
+                        floor: policy.floor_mib,
+                    },
+                    &facts,
+                    &charges,
+                )
+            })
+            .await
+            .unwrap_or_else(|err| {
+                eprintln!("lina-node: capacity probe failed: {err}");
+                Live {
+                    avail_memory_mib: 0,
+                    avail_cpus: 0.0,
+                    free_gpus: Vec::new(),
+                    pressure: Pressure::Backpressure,
+                    build_runs: 0,
+                    unrealized_memory_mib: 0,
+                    disk_mib: Some(0),
+                    cap: policy.cap,
+                    idle_memory_mib: None,
+                }
+            })
+            .into();
+            return u32::from(self.live.as_ref().is_some_and(|l| {
+                l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
+            }));
+        }
         let avail = room(&self.facts, self.held.values().map(|h| h.gpu));
         // Poll with room=0 when full so held leases still renew.
         if avail > 0 && !self.fits().await {
@@ -642,7 +774,15 @@ impl PollDriver for Runner {
     }
 
     async fn poll_once(&mut self, avail: u32) -> PollStep {
-        let (gpus, (names, failing)) = (self.free_gpus(), self.standing());
+        let gpus = if avail > 0 {
+            self.free_gpus()
+        } else {
+            Vec::new()
+        };
+        if let Some(live) = &mut self.live {
+            live.free_gpus.clone_from(&gpus);
+        }
+        let (names, failing) = self.standing();
         let claims: Vec<Held> = self
             .held
             .iter()
@@ -657,7 +797,7 @@ impl PollDriver for Runner {
             .poll(
                 &self.facts,
                 avail,
-                &gpus,
+                (&gpus, self.live.as_ref()),
                 (&names, &failing),
                 &claims,
                 self.exits.pending(),
@@ -690,8 +830,7 @@ impl PollDriver for Runner {
             }
         }
         let claimed = if let Some(given) = answer.prepare {
-            self.start(given).await;
-            true
+            self.start(given).await
         } else {
             if let Some(legacy) = answer.run {
                 let held = Held {
@@ -837,16 +976,28 @@ impl MacAccountFlags {
 }
 
 fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> {
+    let mut policy = capacity::Policy::default();
+    let mut legacy = false;
     let (mut room, mut folder) = (DEFAULT_ROOM, None);
     let (mut steady, mut fast_link, mut unconfined, mut os_only) = (true, true, false, false);
     let (mut gpus, mut gpu_slots) = (None, None);
     let mut container = ContainerFlags::default();
     let mut mac_account = MacAccountFlags::default();
     let mut build_cache = None;
+    let mut agents = Vec::new();
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
-            "--room" => room = it.next()?.parse().ok()?,
+            "--room" => {
+                room = it.next()?.parse().ok()?;
+                legacy = true;
+            }
+            "--cap" => policy.cap = Some(it.next()?.parse().ok()?),
+            "--host-memory" => policy.host_mib = it.next()?.parse().ok()?,
+            "--extra-reserve" => policy.extra_mib = it.next()?.parse().ok()?,
+            "--role-memory" => policy.role_mib = it.next()?.parse().ok()?,
+            "--host-cpus" => policy.host_cpus = it.next()?.parse().ok()?,
+            "--disk-floor" => policy.floor_mib = it.next()?.parse().ok()?,
             "--gpu" => {
                 let v = it.next()?;
                 let list = if v == "none" {
@@ -876,6 +1027,14 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
                 cfg.validate().ok()?;
                 build_cache = Some(cfg);
             }
+            "--agent" => {
+                let name = it.next()?;
+                node_tools::TOOLS
+                    .iter()
+                    .any(|t| t.pin.is_some() && t.name == name)
+                    .then_some(())?;
+                agents.push(name.clone());
+            }
             _ => return None,
         }
     }
@@ -888,6 +1047,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         return None;
     }
     let state = State {
+        capacity: (!legacy).then_some(policy),
         core: core.to_owned(),
         token: String::new(),
         room,
@@ -900,6 +1060,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         container,
         mac_account,
         build_cache,
+        agents,
     };
     Some((state, folder))
 }
@@ -1146,14 +1307,38 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     }
     let ((reported, reports), (notes, noted)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
-    let tools: Vec<Kept> = node_tools::found()
+    let enabled = |name: &str| state.agents.iter().any(|a| a == name);
+    let mut tools: Vec<Kept> = node_tools::found()
         .into_iter()
+        .filter(|(t, _)| t.pin.is_none() || enabled(t.name))
         .map(|(t, b)| Kept::new(t, b))
         .collect();
+    // An enabled agent that is not on PATH is kept too, so the node reports it as not installed.
+    for tool in node_tools::TOOLS
+        .iter()
+        .filter(|t| t.pin.is_some() && enabled(t.name))
+    {
+        if !tools.iter().any(|k| k.tool.name == tool.name) {
+            tools.push(Kept::new(tool, PathBuf::new()));
+        }
+    }
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
+    let folder_path = folder.canonicalize()?;
+    let exits = {
+        let root = folder_path.clone();
+        let container = container.clone();
+        let mac_account = mac_account.clone();
+        tokio::task::spawn_blocking(move || {
+            outbox::Exits::open(&root, container.as_ref(), mac_account.as_ref())
+        })
+        .await
+        .map_err(io::Error::other)??
+    };
     let runner = Runner {
-        folder: folder.canonicalize()?,
+        folder: folder_path,
+        policy: state.capacity,
+        live: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,
@@ -1174,7 +1359,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
-        exits: outbox::Exits::open(folder)?,
+        exits,
         batches: Vec::new(),
         full: false,
         drives: HashMap::new(),

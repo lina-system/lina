@@ -1,6 +1,6 @@
 [
-  {"call": [{"name": "clarify", "arguments": {"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}}]},
-  {"call": [{"name": "clarify", "arguments": {"question": "Which room?", "choices": ["Oak", "Elm"], "recommend": "Oak"}}]},
+  {"call": [{"name": "clarify", "arguments": {"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "Everyone is free on Friday."}}]},
+  {"call": [{"name": "clarify", "arguments": {"question": "Which room?", "choices": ["Oak", "Elm"], "recommend": "Oak", "reason": "Oak seats everyone."}}]},
   {"say": ["I asked."]},
   {"say": ["Monday it is."]}
 ]

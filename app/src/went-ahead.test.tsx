@@ -26,6 +26,11 @@ const endedByDefault = (fields: Omit<Partial<TodoItem>, "todo"> = {}) => questio
 const context = { rows: [], names: new Map([["ag-1", "리나"]]), today: "2026-12-12", ticked: false };
 const tiles = (card: ReturnType<typeof cardOf>) => card.options.map((option) => option.label);
 
+test("a question puts the recommended button first and keeps the other values in order", () => {
+  const item = question({ todo: { options: ["Monday", "Friday", "Sunday"], recommend: "Friday" } });
+  expect(cardOf(item, context).options.map((option) => option.value)).toEqual(["Friday", "Monday", "Sunday"]);
+});
+
 describe("a card that went ahead on its recommendation", () => {
   test("ended by the core in a conversation, it shows what was taken by default and keeps its options", () => {
     const card = cardOf(endedByDefault(), context);

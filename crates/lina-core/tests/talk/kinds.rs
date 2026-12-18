@@ -798,7 +798,7 @@ async fn the_approval_floor_asks_under_every_method_and_every_target_and_the_lab
             let off_floor = r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#;
             r.push(bash("call_chmod", off_floor));
             r.push(says("I will wait."));
-            let ask = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"});
+            let ask = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The room is free on Friday."});
             r.push(call1("call_clarify", "clarify", ask));
             r.push(says("I asked."));
         }

@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 [package]
 name = "lina-core"
 description = "Skeleton platform-free core for future LINA native apps (M10 #35, M11)."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true

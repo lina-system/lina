@@ -1,6 +1,8 @@
 use super::TaskNeeds;
 use crate::store::{StoreError, Transaction};
 
+pub mod capacity;
+
 /// Use the same class before placement and after execution. Only command dispatchers
 /// contribute a second word: an ordinary argument can be a path or a credential.
 pub fn class_of(tool: &str, brief: &str) -> String {

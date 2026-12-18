@@ -230,7 +230,7 @@ async fn a_notice_reply_names_the_agents_view_and_answers_the_original_question(
         call_id(
             "call_day",
             "clarify",
-            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"}),
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "Reviews start on Monday."}),
         ),
         text("Which day works?"),
         text("Friday it is."),

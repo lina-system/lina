@@ -125,7 +125,7 @@ async fn recover_then_retry_and_reject_after_stop() {
     let client = protocol::Core::new(lina_node::base(&h.core), token).unwrap();
     let facts = serde_json::from_value(crate::facts()).unwrap();
     let prepare = client
-        .poll(&facts, 1, &[], (&["lina-engine"], &[]), &[], &[])
+        .poll(&facts, 1, (&[], None), (&["lina-engine"], &[]), &[], &[])
         .await
         .unwrap()
         .prepare

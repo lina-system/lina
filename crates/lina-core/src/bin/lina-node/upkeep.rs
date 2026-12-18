@@ -528,6 +528,10 @@ pub fn round(
             })
             .flatten();
         kept.checking = true;
+        // An engine can still be writing its private home after its node was killed.
+        // Give both --version and the handshake a new root on every check.
+        let scratch = matches!(kept.tool.proof, Some(Check::Handshake))
+            .then(|| folder.join(format!("engine-check-{}", Uuid::new_v4())));
         let job = Job {
             tool: kept.tool,
             binary: kept.binary.clone(),
@@ -536,9 +540,21 @@ pub fn round(
             every,
             unconfined,
             gpu: kept.gpu,
-            folder: folder.join(format!("proof-{}", kept.tool.name)),
+            folder: scratch
+                .as_deref()
+                .unwrap_or(folder)
+                .join(format!("proof-{}", kept.tool.name)),
         };
-        tokio::spawn(check(index, job, notes.clone()));
+        let notes = notes.clone();
+        tokio::spawn(async move {
+            check(index, job, notes).await;
+            if let Some(dir) = scratch
+                && let Err(e) = fs::remove_dir_all(&dir)
+                && e.kind() != ErrorKind::NotFound
+            {
+                eprintln!("lina-node: removing {}: {e}", dir.display());
+            }
+        });
     }
 }
 
@@ -580,7 +596,13 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let found = version(name, &job.binary, private_home(&job).as_deref()).await;
+    let found = match version(name, &job.binary, private_home(&job).as_deref()).await {
+        // Only a node that enabled an agent keeps it (lina#1824), so its absence is a fault to show, not silence.
+        Err(None) if job.tool.pin.is_some() => {
+            Err(Some(fail(FailureKind::NoStart, None, "not installed")))
+        }
+        found => found,
+    };
     let proof = match found.and_then(|ver| at_pin(job.tool, ver)) {
         Err(f)
             if job

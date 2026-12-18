@@ -22,7 +22,7 @@ pub fn register(tools: &mut Tools) {
                 "question": {"type": "string", "description": "The question text, options excluded"},
                 "choices": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_CHOICES, "description": "The offered answers; omit for a free-form answer"},
                 "recommend": {"type": "string", "description": "The answer the work goes on with when nobody answers: one of the choices, or, when there are none, the value you assume or that you leave that part out, never a request to the person. Leave it out on a judgement"},
-                "reason": {"type": "string", "description": "The reason shown on the card: the background and the ground for your recommendation; for a judgement, the premise and the cost of getting it wrong"},
+                "reason": {"type": "string", "description": "Required with recommend. Explain what supports the recommended answer. For a judgement, give the premise and the cost of getting it wrong."},
                 "judgement": {"type": "boolean", "description": "True for a decision on the person's ground: money, people outside, anything that cannot be undone, what a thing is"},
                 "act": {"type": "object", "description": "When you ask whether to do one act: the command, or the tool and its target. A yes lets that act run once with no second card", "properties": {"command": {"type": "string"}, "tool": {"type": "string"}, "target": {"type": "string"}}},
                 "yes": {"type": "string", "description": "With act: the choice that says yes"}
@@ -112,6 +112,11 @@ fn parse(args: &Value) -> Result<Parsed, String> {
         );
     }
     let reason = arg_str(args, "reason").trim().to_owned();
+    if recommend.is_some() && reason.is_empty() {
+        return Err(
+            "Provide a non-empty `reason` explaining what supports your recommendation.".into(),
+        );
+    }
     let act = act(args, &choices)?;
     Ok((question.into(), choices, recommend, judge, reason, act))
 }

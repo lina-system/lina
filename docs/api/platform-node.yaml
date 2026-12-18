@@ -150,7 +150,7 @@ paths:
         The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
         A refusal of the core's credential (a 401 or 403, or words of a refused sign-in, even on a 429) answers 502 with code model_authentication and none of the gateway's words, so the node reports authentication and does not wait for a reset. Otherwise the gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else answers 502.
         When the gateway answered a refused request, `error.gateway` holds its own `status`, and its `code` only when that is `model_not_found`, `account_limit` or `content_filter`. It is for the request's usage report, and for one action: a subagent's request answered `404` with `model_not_found` is not sent again to the same model. Every other retry goes by the core's own status and code. An error without `gateway` is the core's own.
-        An engine may name the request: `x-lina-request`, a UUID new for each HTTP request, and `x-lina-request-by`, one of `run`, `subagent` and `summary`. Send both or neither; the gateway is sent neither. The core keeps a named request with the run until `/runs/{run}/usage` reports that `request_id`, for the same model. When the run ends without that report, a request the core saw go out becomes one row of the model ledger with no token count: answered when the gateway ended its answer, else failed with no failure kind, with the model id the answer's first event named when it named one, and with the gateway's status when it refused; one the core did not see go out is counted nowhere. Neither is sent again.
+        An engine may name the request: `x-lina-request`, a UUID new for each HTTP request, and `x-lina-request-by`, one of `run`, `subagent` and `summary`. Send both or neither; the gateway is sent neither. A request that names none, such as one of an external agent, is named by the core as the run's own, and is kept and counted the same way. The core keeps a named request with the run until `/runs/{run}/usage` reports that `request_id`, for the same model. When the run ends without that report, a request the core saw go out becomes one row of the model ledger with no token count: answered when the gateway ended its answer, else failed with no failure kind, with the model id the answer's first event named when it named one, and with the gateway's status when it refused; one the core did not see go out is counted nowhere. Neither is sent again.
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       security: [{runClaim: []}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
@@ -422,6 +422,11 @@ components:
                 claim: {type: string, format: uuid}
                 observed: {$ref: '#/components/schemas/StartedRuntime'}
         - type: object
+          required: [disk_refused]
+          description: Requeue a current, unstarted claim when the work volume no longer has space.
+          properties:
+            disk_refused: {$ref: '#/components/schemas/Held'}
+        - type: object
           required: [checkout_failed]
           description: A fresh repository checkout failed before start. Send the run for review without releasing input.
           properties:
@@ -459,7 +464,7 @@ components:
               claim_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: Lowercase SHA-256 of the 16 claim UUID bytes in network order.}
     Live:
       type: object
-      description: The latest authenticated capacity report stays in core memory. With live the core renews held claims and makes no room-based placement. Report zero available memory and CPUs under backpressure or drain.
+      description: The core keeps the latest authenticated report in memory and grants at most one matching reservation per poll. Report zero available memory and CPUs under backpressure or drain.
       required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
       properties:
         avail_memory_mib: {type: integer, minimum: 0}
@@ -468,6 +473,9 @@ components:
         pressure: {type: string, enum: [ok, backpressure, drain]}
         build_runs: {type: integer, minimum: 0}
         unrealized_memory_mib: {type: integer, minimum: 0}
+        disk_mib: {type: integer, minimum: 0, description: Unreserved space above the work volume floor and within the managed budget. Zero on probe failure.}
+        cap: {type: integer, minimum: 0, description: Optional owner limit on concurrent runs.}
+        idle_memory_mib: {type: integer, minimum: 0, description: Build budget before current runs.}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]
@@ -501,6 +509,14 @@ components:
       description: Check the local runtime before requesting input. Release the claim if preparation fails.
       required: [run, claim, task, goal, setup]
       properties:
+        reservation:
+          type: object
+          required: [memory_mib, parallelism, limit_mib, disk_mib]
+          properties:
+            memory_mib: {type: integer, minimum: 0}
+            parallelism: {type: number, minimum: 0}
+            limit_mib: {type: integer, minimum: 4096}
+            disk_mib: {type: integer, minimum: 0}
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
         task: {type: string, format: uuid}

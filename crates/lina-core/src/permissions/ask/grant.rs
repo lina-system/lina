@@ -5,6 +5,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::permissions::ask::Act;
+use crate::permissions::ask::todo::{Key, Kind};
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Copy, Debug)]
@@ -93,7 +94,12 @@ pub async fn take(
         == 1)
 }
 
-pub async fn reopened(tx: &Transaction<'_>, card: Uuid) -> Result<(), StoreError> {
+pub async fn reopened(
+    tx: &Transaction<'_>,
+    card: Uuid,
+    once_key: &str,
+    summary: &str,
+) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE permissions.call_grants g SET revoked_at=clock_timestamp()
         FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
@@ -101,6 +107,22 @@ pub async fn reopened(tx: &Transaction<'_>, card: Uuid) -> Result<(), StoreError
         &[&card],
     )
     .await?;
+    // Before 0302 the call and the summary shown on the card were the only grant identity.
+    if let Some(Key::Question {
+        kind: Kind::Approval,
+        conversation,
+        content_version,
+        ..
+    }) = Key::parse(once_key)
+    {
+        tx.execute(
+            "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
+             WHERE conversation_id=$1 AND content_version=$2 AND summary=$3
+               AND answer_id IS NULL AND used_at IS NULL AND revoked_at IS NULL",
+            &[&conversation, &content_version, &summary],
+        )
+        .await?;
+    }
     Ok(())
 }
 

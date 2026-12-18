@@ -1110,9 +1110,8 @@ async fn clarify_answers_reach_model_and_return_in_history() {
     }
 }
 async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: bool, reply: bool) {
-    let day =
-        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
-    let free = json!({"question": "Anything to bring?", "recommend": "Nothing."});
+    let day = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."});
+    let free = json!({"question": "Anything to bring?", "recommend": "Nothing.", "reason": "The room has all the supplies."});
     let (args, opts) = if ch {
         (day, json!(["Monday", "Friday"]))
     } else {
