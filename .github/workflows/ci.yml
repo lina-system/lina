@@ -695,7 +695,10 @@ jobs:
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
           npx playwright install --with-deps chromium webkit
 
-      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
+      # Both owner-core specs invoke Cargo. Finish rustup's first install before workers race for it.
+      - name: Prepare the pinned Rust toolchain for browser tests
+        run: cargo --version
+
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 
