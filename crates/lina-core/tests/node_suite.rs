@@ -73,6 +73,8 @@ mod upkeep;
 mod usage;
 #[path = "node_suite/verify_code.rs"]
 mod verify_code;
+#[path = "node_suite/wake.rs"]
+mod wake;
 #[path = "node_suite/worker_model.rs"]
 mod worker_model;
 

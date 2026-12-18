@@ -52,7 +52,7 @@ async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
         .take()
 }
 
-fn capacity(memory: u64) -> Value {
+pub(super) fn capacity(memory: u64) -> Value {
     let mut body = report();
     body["live"]["avail_memory_mib"] = json!(memory);
     body["live"]["avail_cpus"] = json!(8);

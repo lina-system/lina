@@ -221,7 +221,8 @@ pub(crate) async fn release(
     tx.execute("UPDATE goals.runs SET state='queued', state_at=now(), claim=NULL,
         node_id=NULL,gpu=NULL,lease_until=NULL,runtime_offer=NULL, cause='runtime unavailable', tool=t.tool
         FROM goals.tasks t WHERE goals.runs.task_id=t.task_id AND run_id=$1 AND claim=$2
-        AND node_id=$3 AND NOT start_accepted AND goals.runs.state='running'",&[&run,&claim,&machine]).await?;
+        AND node_id=$3 AND NOT start_accepted AND goals.runs.state='running'
+        RETURNING pg_notify('lina_run_queued', '')",&[&run,&claim,&machine]).await?;
     Ok(())
 }
 fn hex(s: &str, n: usize) -> bool {

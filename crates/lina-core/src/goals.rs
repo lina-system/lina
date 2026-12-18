@@ -60,6 +60,7 @@ pub mod worker;
 pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
+pub(crate) use run::wake;
 
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
