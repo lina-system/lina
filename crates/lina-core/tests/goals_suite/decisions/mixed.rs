@@ -94,6 +94,81 @@ async fn only_the_oldest_node_copy_is_removed_when_the_combined_store_is_still_o
     mixed("mixed_over", true).await;
 }
 
+#[tokio::test]
+async fn retry_pruning_after_unlink_failure() {
+    retry_pruning("unlink_failure", true).await;
+}
+
+#[tokio::test]
+async fn retry_pruning_after_stop_at_removal_commit() {
+    retry_pruning("stop_at_commit", false).await;
+}
+
+async fn retry_pruning(name: &str, fail: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let db = db_init(name, &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, name);
+    let dir = core.home.join(keep::FOLDER);
+    let s = store(&db, 4).await;
+    let old = upload(&core, &s, name).await;
+    let token = format!("{name}_live");
+    let live = upload(&core, &s, &token).await;
+    let cap = live.bytes.len() as u64;
+    let age = Duration::from_secs(3600);
+    let total = || {
+        files(&dir.join("nodes"))
+            .values()
+            .map(|bytes| bytes.len() as u64)
+            .sum::<u64>()
+    };
+    if fail {
+        let parent = old.saved.parent().unwrap();
+        let mode = fs::metadata(parent).unwrap().permissions();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
+        decision::sweep_within(&s, &dir, 0, age, cap).await;
+        fs::set_permissions(parent, mode).unwrap();
+    } else {
+        // Leave exactly the committed journal and untouched file a stopped server leaves.
+        s.shared(async |tx| {
+            tx.execute(
+                "WITH removal AS (
+                    INSERT INTO permissions.decisions(agent_id,kind,what,choice,evidence)
+                    SELECT agent_id,'removed',what,'expired',jsonb_build_object('decision',decision_id,'bytes',undo->'bytes')
+                    FROM permissions.decisions WHERE decision_id=$1 RETURNING decision_id)
+                 UPDATE permissions.decisions SET spent_by=removal.decision_id FROM removal
+                 WHERE permissions.decisions.decision_id=$1",
+                &[&old.id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(removed(&s).await, [old.id]);
+    assert_eq!(total(), cap + old.bytes.len() as u64);
+    drop(s);
+    for _ in 0..2 {
+        let restarted = store(&db, 2).await;
+        decision::sweep_within(&restarted, &dir, 0, age, cap).await;
+        assert_eq!(total(), cap);
+        assert!(!old.saved.exists());
+        assert_eq!(removed(&restarted).await, [old.id]);
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&live.url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), live.bytes);
+    }
+}
+
 async fn mixed(name: &str, over: bool) {
     let db = db_init(name, &["alpha"]);
     let magpie = Magpie::start(vec![]);
