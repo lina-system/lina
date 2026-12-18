@@ -111,8 +111,9 @@ from the release line being fixed, not from a newer release of `main`.
   before `0.0.4`), with a database backup first and the way back restored from it.
 - A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
 - The app tells its user to update when the core it talks to runs a version it does not support.
-- Store migrations only go forward. The way back from an upgrade is the backup taken before it
-  ([Upgrade](../operations/install.md#upgrade)).
+- Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades;
+  the upgrade takes it by itself (#2052), and until it does the [upgrade steps](../operations/install.md#upgrade)
+  take it by hand. The release audit restores one such backup under the previous release before every release.
 
 ## Nightly builds
 
