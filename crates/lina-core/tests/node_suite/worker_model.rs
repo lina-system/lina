@@ -470,6 +470,35 @@ async fn a_tool_that_routes_its_models_is_counted_in_the_runs_ledger() {
     assert_eq!(counted, 1);
 }
 
+// lina#1827: a run on a tool other than the engine keeps the version line that tool printed when the run started.
+#[tokio::test]
+async fn a_run_records_the_version_of_the_tool_it_started_on() {
+    let h = harness("tool_version").await;
+    let (_, token) = h.join("box").await;
+    let bin = h.dir("version-bin");
+    fs::create_dir_all(&bin).unwrap();
+    lina_node::install(&bin, "lina-routed-stand-in", ROUTED);
+    let _runner = lina_node::Runner::start(&h.dir("version-node"), &h.core, &token, 1, &bin, &[]);
+    let opts = TaskOpts {
+        tool: Some("routed-stand-in"),
+        ..TaskOpts::default()
+    };
+    let (_, _, run) = h.queue_one("versioned", opts).await;
+    let (db, connection) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql = "SELECT started_runtime->>'tool_version' FROM goals.runs WHERE run_id = $1 AND start_accepted";
+    let version = eventually("the run's start was not recorded", async || {
+        db.query_opt(sql, &[&run.0])
+            .await
+            .unwrap()
+            .map(|row| row.get::<_, Option<String>>(0))
+    })
+    .await;
+    assert_eq!(version.as_deref(), Some("routed 1"));
+}
+
 #[tokio::test]
 async fn a_request_that_names_no_id_still_leaves_one_row_of_the_run() {
     let t = taken("requests_unnamed").await;

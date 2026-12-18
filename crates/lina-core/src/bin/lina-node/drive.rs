@@ -944,6 +944,9 @@ async fn observed(
 ) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
     use lina_core::goals::runtime::{Runtime, setup};
     let mut probe = None;
+    // The tool in a container is the host's binary mounted in, unless it is one of the image's own; that one's version
+    // is the image's, which the node does not read, so the run records none (lina#1827).
+    let mounted = container.is_none() || slot::container_binary(program).1.is_some();
     let image = if let Some((cfg, root, owner)) = container {
         pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
         if tool.name == ENGINE {
@@ -962,6 +965,11 @@ async fn observed(
         (Some(build), Some(protocol))
     } else {
         (None, None)
+    };
+    let tool_version = if tool.name != ENGINE && mounted {
+        crate::upkeep::version(tool.name, program, None).await.ok()
+    } else {
+        None
     };
     let checkout = if given.repo.is_some() {
         Some(
@@ -991,6 +999,7 @@ async fn observed(
         checkout,
         setup,
         image,
+        tool_version,
     })
 }
 
@@ -2313,6 +2322,7 @@ esac
             setup: "s".into(),
             checkout: Some(commit.clone()),
             image: Some(cfg.image.clone()),
+            tool_version: None,
         });
         update(&b, "after");
         let empty = TempDir::new("runtime652_empty");

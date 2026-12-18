@@ -408,6 +408,7 @@ components:
         checkout: {type: string, nullable: true}
         setup: {type: string}
         image: {type: string, nullable: true}
+        tool_version: {type: string, description: 'The `--version` line of the tool the run started on, when it is not the engine. Absent when the node did not read it.'}
     PollRequest:
       oneOf:
         - {$ref: '#/components/schemas/RegularPoll'}
