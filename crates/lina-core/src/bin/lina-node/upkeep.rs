@@ -580,7 +580,13 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let found = version(name, &job.binary, private_home(&job).as_deref()).await;
+    let found = match version(name, &job.binary, private_home(&job).as_deref()).await {
+        // Only a node that enabled an agent keeps it (lina#1824), so its absence is a fault to show, not silence.
+        Err(None) if job.tool.pin.is_some() => {
+            Err(Some(fail(FailureKind::NoStart, None, "not installed")))
+        }
+        found => found,
+    };
     let proof = match found.and_then(|ver| at_pin(job.tool, ver)) {
         Err(f)
             if job
