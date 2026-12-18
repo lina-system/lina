@@ -69,6 +69,21 @@ def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> 
     ]
 
 
+def test_memory_reaches_only_talk_records_and_never_the_table(tmp_path: Path) -> None:
+    memory = "crates/lina-core/src/memory/refine.rs"
+    repo = tree(tmp_path, {memory: (
+        "use crate::talk::{self, records::{self, Turn}, records_old, run};\n"
+        "fn f() { crate::talk::records::forget(); }\n"
+        'const Q: &str = "SELECT id FROM talk.messages";\n'
+    )})
+    assert crossings(run(repo)[1]) == [
+        f"{memory} read talk.messages",
+        f"{memory} use crate::talk",
+        f"{memory} use crate::talk::records_old",
+        f"{memory} use crate::talk::run",
+    ]
+
+
 def test_reports_each_crossing_by_identity(tmp_path: Path) -> None:
     repo = tree(tmp_path, {GOALS: (
         "use crate::talk::{self, run::{Engine, Turn as T}};\n"

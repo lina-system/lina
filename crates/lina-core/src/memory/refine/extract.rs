@@ -14,6 +14,7 @@ use crate::memory::refine::{self, ModelSpec, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::records::KEPT;
 
 const WHO_CHARS: usize = 80;
 const WHAT_CHARS: usize = 240;
@@ -23,17 +24,20 @@ const OPTIONAL_KEY: &str = "subject_key";
 const TOO_LONG: &str = "too long for the model";
 const UNREADABLE: &str = "the answer could not be read";
 
-const NEXT: &str = "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''),
+static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT m.message_id, 'msg:' || m.uid, coalesce(m.content, ''),
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'),
         concat_ws(' in ', m.author, m.conversation_id)
-    FROM talk.messages AS m
-    WHERE m.source = 'messages' AND m.forgotten_at IS NULL
-        AND m.message_id > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
+    FROM ({KEPT}) AS m
+    WHERE m.message_id > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
                                      WHERE mark.refiner = 'extract' AND mark.subject = '*'), 0)
         AND NOT EXISTS (SELECT FROM memory.extracted AS done
                         WHERE done.source_ref = 'msg:' || split_part(m.uid, '#', 1) AND done.outcome = 'written'
                             AND done.last_at >= m.observed_at)
-    ORDER BY m.message_id LIMIT 1";
+    ORDER BY m.message_id LIMIT 1"
+    )
+});
 
 const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text, n.date, n.origin FROM memory.channel_extract_next($1) AS n";
 
@@ -170,7 +174,7 @@ pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Optio
                     .query_one(SOURCE_WAIT, &[&model.timezone, &opened, &exhausted])
                     .await?
                     .try_get(0)?;
-                for (kind, sql) in [("kept", NEXT), ("channel", CHANNEL_NEXT)] {
+                for (kind, sql) in [("kept", NEXT.as_str()), ("channel", CHANNEL_NEXT)] {
                     if let Some(row) = tx.query_opt(sql, &[&model.timezone]).await? {
                         let id: i64 = row.get(0);
                         if let Some(secs) = tx
@@ -207,7 +211,10 @@ async fn candidate(
 ) -> Result<Option<(Source, Row)>, StoreError> {
     tx.execute("SELECT memory.expand_turns()", &[]).await?;
     if !cited {
-        for (source, sql) in [(Source::Kept, NEXT), (Source::Channel, CHANNEL_NEXT)] {
+        for (source, sql) in [
+            (Source::Kept, NEXT.as_str()),
+            (Source::Channel, CHANNEL_NEXT),
+        ] {
             if let Some(row) = tx.query_opt(sql, &[&zone]).await? {
                 let id: i64 = row.get(0);
                 tx.execute("INSERT INTO memory.extraction_jobs (kind, item, agent_id) VALUES ($1, $2, '*') ON CONFLICT DO NOTHING", &[&source.key(), &id]).await?;
@@ -375,7 +382,7 @@ impl Refiner for Extract {
                 )
                 .await?;
                 let sql = if matches!(batch.source, Source::Kept) {
-                    NEXT
+                    NEXT.as_str()
                 } else {
                     CHANNEL_NEXT
                 };

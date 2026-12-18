@@ -43,26 +43,12 @@ crates/lina-core/src/memory/channel_notice.rs use crate::talk::Notice
 crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::affix
 crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::day_of
 crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::field
-crates/lina-core/src/memory/keep.rs read talk.messages
-crates/lina-core/src/memory/keep.rs write talk.messages
 crates/lina-core/src/memory/people.rs use crate::goals
 crates/lina-core/src/memory/people.rs use crate::goals::EndedBy
 crates/lina-core/src/memory/people.rs use crate::goals::NewTodo
 crates/lina-core/src/memory/people.rs use crate::goals::OpenedBy
 crates/lina-core/src/memory/people.rs use crate::goals::Revision
 crates/lina-core/src/memory/refine.rs read world.agent_list
-crates/lina-core/src/memory/refine.rs use crate::talk
-crates/lina-core/src/memory/refine/embed.rs read talk.messages
-crates/lina-core/src/memory/refine/embed.rs read talk.summaries
-crates/lina-core/src/memory/refine/embed.rs use crate::talk::failure::Cause
-crates/lina-core/src/memory/refine/extract.rs read talk.messages
-crates/lina-core/src/memory/refine/person.rs read talk.messages 3
-crates/lina-core/src/memory/refine/person.rs read talk.turns 3
-crates/lina-core/src/memory/refine/promote.rs read talk.messages 2
-crates/lina-core/src/memory/refine/summary.rs read talk.messages 3
-crates/lina-core/src/memory/refine/summary.rs read talk.summaries 2
-crates/lina-core/src/memory/refine/summary.rs read talk.turns 3
-crates/lina-core/src/memory/sources.rs use crate::talk::Turn
 crates/lina-core/src/permissions/ask/grant.rs read talk.tool_calls
 crates/lina-core/src/permissions/ask/todo.rs read goals.todos 3
 crates/lina-core/src/permissions/ask/todo.rs read talk.tool_calls 2
