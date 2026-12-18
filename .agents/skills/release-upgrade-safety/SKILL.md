@@ -5,8 +5,7 @@ description: "Run the pre-release upgrade-safety audit before tagging a v<versio
 
 # Release upgrade safety
 
-Run this audit on the exact candidate release commit before fast-forwarding `main` and pushing a
-`v<version>` tag. Release versioning rules live in [docs/development/versioning.md](../../../docs/development/versioning.md)
+Run this audit on the exact candidate release commit before pushing its `v<version>` tag. Release versioning rules live in [docs/development/versioning.md](../../../docs/development/versioning.md)
 and store migration rules live in [docs/store.md](../../../docs/store.md).
 
 ## Gates (run from repository root)
@@ -64,12 +63,11 @@ python3 scripts/ci/check_ported_notices.py
 node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md
 ```
 
-### 4. Release-branch and tag discipline
+### 4. Tag discipline
 
-1. Do not merge `dev` into the release commit or branch after the version-bump commit.
-2. Wait until every required check on the version-bump commit is green on `dev`.
-3. Fast-forward `main` to that audited `dev` commit, obtain owner approval, and tag that exact
-   commit `v<version>`. Never move or delete a published tag.
+1. Audit the one commit the release is tagged on: if anything merges after a run, run it again on the new commit.
+2. Wait until every required check on that commit is green.
+3. Obtain owner approval and tag that exact commit `v<version>`. Never move or delete a published tag.
 
 ### 5. Install and upgrade on the candidate
 
@@ -78,7 +76,7 @@ request's, never a live server):
 
 1. Clean install: the run's `Install` jobs pass (install.sh from the archives, a first answer, a second run changes
    nothing). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
-2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.0.1-alpha.5`): install it, write
+2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.1.0-alpha.1`): install it, write
    synthetic data (conversations, goals, a joined node), back up, upgrade to the candidate with the steps of
    [docs/operations/install.md](../../../docs/operations/install.md#upgrade) and compare `data report --before`. Then take the way back
    (restore the backup under the old release, which must answer again) and run the upgrade a second time.

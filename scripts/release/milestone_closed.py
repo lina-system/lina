@@ -1,18 +1,21 @@
-"""Fails a release tag that docs/development/versioning.md does not allow yet.
+"""Fails a release tag that docs/development/versioning.md does not allow.
 
-Usage: milestone_closed.py <version> --tags <file> --notes <file> < milestones.json
+Usage: milestone_closed.py <version> --notes <file> --branches <file> --tags <file> --issues <file> < milestones.json
+       milestone_closed.py --epics-of <notes file>
 
-milestones.json is the GitHub milestones API (state=all), --tags a file with the repository's tags one per line, and
---notes the release notes `docs/releases/<version>.md` of the tagged commit (it may be missing).
+milestones.json is the GitHub milestones API (state=all), --notes the release notes `docs/releases/<version>.md` of the
+tagged commit (it may be missing; the notes of earlier alphas are read from its folder), --branches the branches that
+contain the tagged commit and --tags the repository's tags, one per line, and --issues the GitHub issues API record of
+each epic the notes name, as one JSON list. --epics-of prints the epic numbers the notes name, for the workflow to read.
 
-- `0.0.1-alpha.N` closes milestone MN: the milestone whose title starts with `MN ` must exist once and have no open
-  issue.
-- `0.0.1-alpha.5` closes M2, M3, M4 and M5 together. Each must also be closed and be named in a row of the notes'
-  `## Exit criteria` table whose state is `Done: <evidence>`.
-- `0.0.1-alpha.2`, `0.0.1-alpha.3` and `0.0.1-alpha.4` are never made, nor any `0.0.1-alpha.2.K`, `0.0.1-alpha.3.K` or
-  `0.0.1-alpha.4.K`.
-- `0.0.1-alpha.5.K` needs the tag `v0.0.1-alpha.5`. Any other `0.0.1-alpha.N.K` passes, as does a `+dev` build.
-- A release whose milestones read is not a list of milestones fails.
+- `0.1.0-alpha.N` (N >= 1) is tagged on the trunk after `v0.1.0-alpha.(N-1)`. Its notes' `## Epics` table names at least
+  one epic issue of milestone `0.1.0`, each closed, with a `Done: <evidence>` row, and named by no earlier alpha's notes.
+- `0.M.P` closes the one milestone titled exactly with its version: it exists, is closed and has no open issue, and
+  the notes' `## Milestones` table has a `Done: <evidence>` row for it. Any other milestone the table names is closed
+  too. `0.M.0` is tagged on the trunk (`main`, named `dev` before the switch); a fix release `0.M.P` (P > 0) on
+  `release/0.M` after `v0.M.(P-1)`.
+- A build that is not a release (`.dev`, `.nightly`, `-dev`, `-nightly`, `-rc.K`), the old `0.0.1-alpha` forms and
+  `1.0` or later are never tagged.
 """
 
 from __future__ import annotations
@@ -23,100 +26,177 @@ import re
 import sys
 from pathlib import Path
 
-RELEASE = re.compile(r"^0\.0\.1-alpha\.([1-9][0-9]*)(?:\.([1-9][0-9]*))?$")
-# The one release that closes several milestones, each with its exit check in the notes.
-TOGETHER, TOGETHER_CLOSES = 5, (2, 3, 4, 5)
-NEVER = {2, 3, 4}
+ALPHA = re.compile(r"^0\.1\.0-alpha\.([1-9][0-9]*)$")
+RELEASE = re.compile(r"^0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+# The trunk is renamed from dev to main after M3.6 closes; a release is a commit of either name.
+TRUNK = {"main", "dev"}
+# A row names a milestone by its whole first cell (`0.2.0`), an epic by the issue number it starts with (`#2059 World`).
+VERSION_CELL = re.compile(r"^0\.[0-9]+\.[0-9]+$")
+EPIC_CELL = re.compile(r"^#([1-9][0-9]*)\b")
 ROW = re.compile(r"^\|\s*(?P<what>[^|]*?)\s*\|\s*(?P<state>[^|]*?)\s*\|\s*$")
+DONE = re.compile(r"Done:\s*\S.*")
 
 
-def exit_rows(notes: str | None) -> list[tuple[str, str]]:
-    """The rows of the notes' `## Exit criteria` table: (criterion, state)."""
+def table(notes: str | None, heading: str) -> dict[str, str]:
+    """The rows of the notes' table under `## <heading>`: first cell to second, the header row left out."""
     if notes is None:
-        return []
-    rows, inside = [], False
+        return {}
+    rows, inside, header = {}, False, True
     for line in notes.splitlines():
         if line.startswith("## "):
-            inside = line.strip() == "## Exit criteria"
+            inside, header = line.strip() == f"## {heading}", True
             continue
         found = ROW.match(line) if inside else None
-        if found and not set(found["state"]) <= set("-: "):
-            rows.append((found["what"], found["state"]))
-    return rows[1:]  # the first row is the header
+        if not found or set(found["state"]) <= set("-: "):
+            continue
+        if header:
+            header = False
+            continue
+        # A name given twice has no one state, so a later Done row cannot hide an earlier open one.
+        rows[found["what"]] = "" if found["what"] in rows else found["state"]
+    return rows
 
 
-def milestone_problem(version: str, number: int, milestones: list[dict]) -> str | None:
-    prefix = f"M{number} "
-    named = [m for m in milestones if m["title"].startswith(prefix)]
-    if len(named) != 1:
-        return f"{version} closes milestone M{number}, but {len(named)} milestones have a title starting {prefix!r}"
-    if named[0]["open_issues"]:
-        return f"{version} closes milestone {named[0]['title']!r}, which still has {named[0]['open_issues']} open issues"
-    return None
+def epics(notes: str | None) -> dict[int, str]:
+    """The epics the notes' `## Epics` table names, by issue number, each with its state."""
+    found: dict[int, str] = {}
+    for what, state in table(notes, "Epics").items():
+        if m := EPIC_CELL.match(what):
+            number = int(m.group(1))
+            found[number] = "" if number in found else state
+    return found
 
 
-def evidence_problem(version: str, number: int, milestones: list[dict], rows: list[tuple[str, str]]) -> str | None:
-    title = next(m["title"] for m in milestones if m["title"].startswith(f"M{number} "))
-    if next(m["state"] for m in milestones if m["title"] == title) != "closed":
-        return f"{version} closes milestone {title!r}, which is not closed"
-    mine = [state for what, state in rows if re.search(rf"\bM{number}\b", what)]
-    if not any(re.fullmatch(r"Done:\s*\S.*", state) for state in mine):
-        return (
-            f"{version} closes milestone {title!r}, but the release notes' Exit criteria have no row for M{number}"
-            " whose state is 'Done: <evidence>'"
-        )
-    return None
-
-
-def is_milestones(milestones: object, with_state: bool) -> bool:
+def is_milestones(milestones: object) -> bool:
     return isinstance(milestones, list) and all(
         isinstance(m, dict)
         and isinstance(m.get("title"), str)
         and isinstance(m.get("open_issues"), int)
-        and (not with_state or m.get("state") in ("open", "closed"))
+        and m.get("state") in ("open", "closed")
         for m in milestones
     )
 
 
-def problem(version: str, milestones: object, tags: set[str], notes: str | None) -> str | None:
-    """Why `version` may not be released now, or None."""
-    found = RELEASE.match(version)
-    if not found:
-        return None
-    n, k = int(found.group(1)), found.group(2)
-    if not is_milestones(milestones, with_state=n == TOGETHER):
+def milestone_problem(version: str, title: str, milestones: list[dict]) -> str | None:
+    named = [m for m in milestones if m["title"] == title]
+    if len(named) != 1:
+        return f"{version} closes milestone {title!r}, but {len(named)} milestones are titled {title!r}"
+    if named[0]["open_issues"]:
+        return f"{version} closes milestone {title!r}, which still has {named[0]['open_issues']} open issues"
+    if named[0]["state"] != "closed":
+        return f"{version} closes milestone {title!r}, which is not closed"
+    return None
+
+
+def release_problem(version: str, milestones: object, notes: str | None) -> str | None:
+    if not is_milestones(milestones):
         return "the milestones read from GitHub are not a list of milestones"
-    if n in NEVER:
-        return f"{version}: there is no 0.0.1-alpha.{n} release; 0.0.1-alpha.5 closes M2, M3, M4 and M5 together"
-    if k:
-        if n == TOGETHER and "v0.0.1-alpha.5" not in tags:
-            return f"{version} follows v0.0.1-alpha.5, which is not tagged"
-        return None
-    if n != TOGETHER:
-        return milestone_problem(version, n, milestones)
-    rows = exit_rows(notes)
-    for number in TOGETHER_CLOSES:
-        if reason := milestone_problem(version, number, milestones) or evidence_problem(
-            version, number, milestones, rows
-        ):
+    rows = {what: state for what, state in table(notes, "Milestones").items() if VERSION_CELL.match(what)}
+    if reason := milestone_problem(version, version, milestones):
+        return reason
+    if not DONE.fullmatch(rows.get(version, "")):
+        return f"the release notes' Milestones table has no row for {version} whose state is 'Done: <evidence>'"
+    for title in sorted(set(rows) - {version}):
+        if reason := milestone_problem(version, title, milestones):
             return reason
     return None
 
 
+def alpha_problem(version: str, notes: str | None, issues: object, earlier: list[str]) -> str | None:
+    named = epics(notes)
+    if not named:
+        return f"{version}: the release notes' Epics table names no epic; an alpha follows a closed epic of 0.1.0"
+    if not isinstance(issues, list) or not all(isinstance(i, dict) and isinstance(i.get("number"), int) for i in issues):
+        return "the epics read from GitHub are not a list of issues"
+    found = {i["number"]: i for i in issues}
+    shipped = {number for text in earlier for number in epics(text)}
+    for number, state in sorted(named.items()):
+        issue = found.get(number)
+        if not DONE.fullmatch(state):
+            return f"{version}: the Epics row for #{number} is not 'Done: <evidence>'"
+        if issue is None or "pull_request" in issue:
+            return f"{version} names #{number}, which is not an issue"
+        if (issue.get("milestone") or {}).get("title") != "0.1.0":
+            return f"{version} names #{number}, which is not an epic of milestone 0.1.0"
+        if issue.get("state") != "closed":
+            return f"{version} names #{number}, which is not closed"
+        if number in shipped:
+            return f"{version} names #{number}, which an earlier alpha already shipped"
+    return None
+
+
+def problem(
+    version: str,
+    milestones: object,
+    notes: str | None,
+    branches: set[str],
+    tags: set[str],
+    issues: object = (),
+    earlier: list[str] = (),
+) -> str | None:
+    """Why the tag `v<version>` may not be released now, or None. `earlier` holds the notes of the alphas before it."""
+    alpha, release = ALPHA.match(version), RELEASE.match(version)
+    if not alpha and not release:
+        return (
+            f"{version} is not a release: development builds, nightlies, candidates and the 0.0.1-alpha forms are never"
+            " tagged, and 1.0 waits for the owner"
+        )
+    if alpha:
+        n = int(alpha.group(1))
+        if n > 1 and f"v0.1.0-alpha.{n - 1}" not in tags:
+            return f"{version} follows v0.1.0-alpha.{n - 1}, which is not tagged"
+    else:
+        minor, patch = int(release.group(1)), int(release.group(2))
+        if patch:
+            if f"release/0.{minor}" not in branches:
+                return f"v{version} is not on release/0.{minor}: a fix release is tagged on its release branch"
+            if f"v0.{minor}.{patch - 1}" not in tags:
+                return f"{version} follows v0.{minor}.{patch - 1}, which is not tagged"
+    if (alpha or not patch) and not TRUNK & branches:
+        return f"v{version} is not on main: a release that is not a fix is a commit of the trunk"
+    if alpha:
+        return alpha_problem(version, notes, issues, list(earlier))
+    return release_problem(version, milestones, notes)
+
+
+def earlier_alphas(version: str, folder: Path) -> list[str]:
+    """The notes of the alphas before `version` in the release notes folder."""
+    alpha = ALPHA.match(version)
+    if not alpha:
+        return []
+    return [
+        path.read_text()
+        for n in range(1, int(alpha.group(1)))
+        if (path := folder / f"0.1.0-alpha.{n}.md").is_file()
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("version")
-    parser.add_argument("--tags", type=Path, required=True)
-    parser.add_argument("--notes", type=Path, required=True)
+    parser.add_argument("version", nargs="?")
+    parser.add_argument("--epics-of", type=Path)
+    parser.add_argument("--notes", type=Path)
+    parser.add_argument("--branches", type=Path)
+    parser.add_argument("--tags", type=Path)
+    parser.add_argument("--issues", type=Path)
     args = parser.parse_args()
+    if args.epics_of:
+        notes = args.epics_of.read_text() if args.epics_of.is_file() else None
+        print("\n".join(str(number) for number in sorted(epics(notes))))
+        return 0
+    if not (args.version and args.notes and args.branches and args.tags and args.issues):
+        parser.error("a check needs <version>, --notes, --branches, --tags and --issues")
     try:
         milestones = json.load(sys.stdin)
+        branches = set(args.branches.read_text().split())
         tags = set(args.tags.read_text().split())
+        issues = json.loads(args.issues.read_text())
     except (OSError, ValueError) as error:
-        print(f"::error::could not read the milestones or the tags: {error}")
+        print(f"::error::could not read the milestones, the branches, the tags or the epics: {error}")
         return 1
     notes = args.notes.read_text() if args.notes.is_file() else None
-    reason = problem(args.version, milestones, tags, notes)
+    earlier = earlier_alphas(args.version, args.notes.parent)
+    reason = problem(args.version, milestones, notes, branches, tags, issues, earlier)
     if reason:
         print(f"::error::{reason}")
         return 1
