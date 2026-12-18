@@ -363,6 +363,7 @@ const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = now()
             THEN encode(sha256(uuid_send(r.claim)), 'hex') END,
         exit_confirmed = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND ", super::runtime::started!(), "
             THEN coalesce(r.runtime_offer ? 'exited', false) END,
+        unverified_cause = CASE WHEN $3 = 'unverified' THEN coalesce($4, r.cause) ELSE r.unverified_cause END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
