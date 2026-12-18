@@ -14,7 +14,7 @@ and store migration rules live in [docs/store.md](../../../docs/store.md).
 
 The baseline is the previous release tag, not `origin/dev`: the candidate is already on `dev`, so
 `origin/dev` compares it with itself and sees no new migrations. `check_release_migrations.py`
-picks the newest `v*` tag the candidate commit descends from, other than one on that commit. Against that tag it fails when a
+picks the newest `v*` tag that is not on the candidate commit. Against that tag it fails when a
 released migration was modified, deleted, or renamed, and runs the numbering and data-removal
 checks on every migration added in the release interval. Check that the tag it names is the
 previous release; pass `--tag` otherwise:

@@ -73,7 +73,7 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 - The milestones cannot be read or are not a list of milestones.
 
 The tag must also equal the version the commit builds, and released store migrations must be unchanged
-(`scripts/ci/check_release_migrations.py`, which compares against the newest release tag the commit descends from).
+(`scripts/ci/check_release_migrations.py`).
 
 ## Making a release
 
@@ -102,7 +102,8 @@ releases, the patch P fix releases of one. `0.M.0` is still a tag on `main`. Onl
 and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M` with a
 matching change to `main`. The first `0.M.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable
 release. The Release workflow's check, this document and `app/scripts/version.ts` change to these rules in the same
-pull request, before the first `0.M.0` is tagged.
+pull request, before the first `0.M.0` is tagged; `scripts/ci/check_release_migrations.py` then takes its baseline
+from the release line being fixed, not from a newer release of `main`.
 
 ## The upgrade promise
 
