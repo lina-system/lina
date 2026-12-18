@@ -1,7 +1,7 @@
 //! Compare fresh offers inside the same transaction as the final locked claim.
 use super::{
-    MachineId, StoreError, TaskNeeds, Transaction, gpu_for_sql, machine_can_take, pin_allows_claim,
-    write_grant,
+    MachineId, StoreError, TaskNeeds, Transaction, gpu_candidates_sql, machine_can_take,
+    pin_allows_claim, write_grant,
 };
 use crate::goals::sizing::{
     self,
@@ -58,14 +58,14 @@ static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
     );
     let pin = pin_allows_claim("q", "t", "f.node_id");
     let write = write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
-    let gpu = gpu_for_sql(
+    let gpu = gpu_candidates_sql(
         "f",
         "t.needs->'joined'",
         "ARRAY(SELECT jsonb_array_elements_text($2::jsonb->f.node_id::text)::bigint)",
         "q",
     );
     format!(
-        "SELECT f.node_id, {gpu} AS gpu, q.run_id,
+        "SELECT f.node_id, ARRAY({gpu}) AS gpus, q.run_id,
         EXISTS (SELECT FROM goals.runs old JOIN goals.tasks prior USING(task_id)
           WHERE old.node_id=f.node_id AND old.started_runtime IS NOT NULL AND
           (prior.task_id=t.task_id OR (prior.repo=t.repo AND prior.base IS NOT DISTINCT FROM t.base
@@ -152,7 +152,7 @@ impl Queue {
         tx: &Transaction<'_>,
         candidate: &Row,
         default: Option<&str>,
-    ) -> Result<Option<Reservation>, StoreError> {
+    ) -> Result<Option<(Reservation, Option<u32>)>, StoreError> {
         let needs = candidate.get::<_, Json<TaskNeeds>>("needs").0;
         let gpu = needs.joined.gpu_memory.is_some() || needs.joined.gpu_vendor.is_some();
         let tier = (candidate.get::<_, bool>("ops"), gpu);
@@ -193,17 +193,20 @@ impl Queue {
             {
                 continue;
             }
+            // SQL orders by card size then index. The first zero shortfall wins.
+            // If none fit, use the smallest shortfall for the warm wait decision.
+            let shortfall = size.memory_mib.saturating_sub(live.avail_memory_mib);
             let card = row
-                .get::<_, Option<i64>>(1)
-                .and_then(|idx| node.facts.gpus.iter().find(|g| i64::from(g.index) == idx));
+                .get::<_, Vec<i64>>("gpus")
+                .into_iter()
+                .filter_map(|idx| node.facts.gpus.iter().find(|g| i64::from(g.index) == idx))
+                .filter(|g| live.free_gpus.contains(&g.index))
+                .min_by_key(|g| shortfall.saturating_sub(host_share(g)));
             if gpu && card.is_none() {
                 continue;
             }
             let needed = size.memory_mib.saturating_sub(card.map_or(0, host_share));
             let warm: bool = row.get("warm");
-            if card.is_some_and(|g| !live.free_gpus.contains(&g.index)) {
-                continue;
-            }
             let idle = live.idle_memory_mib.unwrap_or(node.facts.memory);
             if live.avail_memory_mib < needed
                 || (!gpu && live.avail_cpus <= 0.0)
@@ -240,7 +243,7 @@ impl Queue {
             return Ok(None);
         }
         if here {
-            return Ok(Some(size));
+            return Ok(Some((size, card)));
         }
         // Only within this scan: leaving one run for a better peer must not
         // leave the entire backlog for that same unchanging report.

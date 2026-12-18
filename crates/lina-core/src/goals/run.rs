@@ -222,9 +222,14 @@ fn node_has_gpu_sql(facts: &str, needs: &str) -> String {
 }
 
 fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
+    let cards = gpu_candidates_sql(node, needs, free, run);
+    format!("({cards} LIMIT 1)")
+}
+
+fn gpu_candidates_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
     let facts = format!("{node}.facts");
     format!(
-        "(SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
+        "SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
              CASE WHEN jsonb_typeof({facts}->'gpus') = 'array' THEN {facts}->'gpus' ELSE '[]'::jsonb END\
          ) g \
          WHERE ({needs}->>'gpu_memory' IS NOT NULL OR {needs}->>'gpu_vendor' IS NOT NULL) \
@@ -234,8 +239,7 @@ fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
                  AND busy.gpu = (g->>'index')::bigint AND busy.run_id <> {run}.run_id) \
            AND ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
            AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor') \
-         ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint \
-         LIMIT 1)"
+         ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint"
     )
 }
 
@@ -992,13 +996,16 @@ pub(crate) async fn claim_queued(
         if super::drive::task_held(tx, task).await? {
             continue;
         }
-        let reservation = if let Some(queue) = &mut placement {
-            let Some(size) = queue.choose(tx, &candidate, tool).await? else {
+        let selected;
+        let (reservation, cards) = if let Some(queue) = &mut placement {
+            let Some((size, gpu)) = queue.choose(tx, &candidate, tool).await? else {
                 continue;
             };
-            Some(json!(size))
+            // Revalidate only the card whose host share funded this reservation.
+            selected = gpu.map(i64::from);
+            (Some(json!(size)), selected.as_slice())
         } else {
-            None
+            (None, free.as_slice())
         };
         let row = tx
             .query_opt(
@@ -1009,7 +1016,7 @@ pub(crate) async fn claim_queued(
                     &secs,
                     &Some(run),
                     &skills,
-                    &free,
+                    &cards,
                     &tool,
                     &reservation,
                 ],

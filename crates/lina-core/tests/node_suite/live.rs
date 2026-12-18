@@ -1,6 +1,9 @@
 use super::{Harness, MachineId, ScriptedRunner, StatusCode, TaskOpts, facts};
 use serde_json::{Value, json};
 
+#[path = "live/gpu.rs"]
+mod gpu;
+
 async fn stored(h: &Harness, id: MachineId) -> (String, Value, i64) {
     h.shared(async |tx| {
         let row = tx
