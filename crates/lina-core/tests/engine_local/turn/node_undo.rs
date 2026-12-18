@@ -64,6 +64,84 @@ fn start_with_days(node: &Path, limit: u64, days: &str) -> tokio::process::Child
 }
 
 #[tokio::test]
+async fn interrupted_ssh_take_expires_once_and_preserves_shared_bytes() {
+    use lina_core::permissions::keep::{
+        self, Place,
+        remote::{Inventory, Operation, Outcome},
+    };
+    let c = TurnCtx::with_server("interrupted_take", &[], crate::server::owner_args).await;
+    let (node, _store, _) = joined(&c).await;
+    let folder = node.join(".lina-node");
+    let kept = folder.join(keep::FOLDER);
+    let shared = node.join("shared");
+    let exclusive = node.join("exclusive");
+    fs::write(&shared, "shared").unwrap();
+    fs::write(&exclusive, "old").unwrap();
+    let Outcome::Kept { id: valid, .. } = (Operation::Take {
+        user: None,
+        paths: vec![shared.display().to_string()],
+        files: 8,
+        bytes: 64,
+    })
+    .run(&folder) else {
+        panic!("take failed")
+    };
+    // Stop at the same manifest boundary as Take, before publishing the remote handle.
+    let place = Place {
+        workdir: &node,
+        home: Some(&node),
+        scratch: None,
+        kept: &kept,
+    };
+    let id = keep::files(&[shared.clone(), exclusive], &place)
+        .unwrap()
+        .unwrap()
+        .id;
+    let saved = keep::stored(&kept, id);
+    fs::remove_file(&shared).unwrap();
+    assert!(matches!(
+        (Operation::Finish { id: valid }).run(&folder),
+        Outcome::Finished { .. }
+    ));
+    let report = async || {
+        exchange(
+            client()
+                .post(format!("{}/node/snapshots/retention", api(&c.core)))
+                .bearer_auth(NODE_TOKEN)
+                .json(&Inventory::read(&folder)),
+        )
+        .await
+    };
+    assert_eq!(report().await, (200, json!("fit")));
+    assert!(saved.exists());
+    fs::File::open(&saved)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(report().await, (200, json!({"remove":id})));
+    let removed = "SELECT count(*) FROM permissions.decisions WHERE kind='removed' AND evidence->>'snapshot'=$1";
+    let key = id.to_string();
+    assert_eq!(c.scalar::<i64>(removed, &[&key]).await, 1);
+    assert!(saved.exists());
+    assert_eq!(keep::store_size(&kept), 9);
+    let mut process = start_node(&node, 64);
+    wait_until("interrupted copy reclaimed on restart", async || {
+        (!saved.exists() && keep::store_size(&kept) == 6).then_some(())
+    })
+    .await;
+    process.kill().await.unwrap();
+    assert_eq!(report().await, (200, json!("fit")));
+    assert_eq!(c.scalar::<i64>(removed, &[&key]).await, 1);
+    assert!(matches!(
+        (Operation::Undo { id: valid }).run(&folder),
+        Outcome::Restored
+    ));
+    assert_eq!(fs::read(&shared).unwrap(), b"shared");
+    assert_eq!(keep::store_size(&kept), 0);
+    fs::remove_dir_all(node).unwrap();
+}
+
+#[tokio::test]
 async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
     let c = TurnCtx::with_server("node_undo", &[], crate::server::owner_args).await;
     let (node, store, machine) = joined(&c).await;
