@@ -1631,6 +1631,13 @@ async fn watch(
             (result, Some(session.updates))
         }
     };
+    // A stale result or branch in the work folder cannot complete a stopped read cycle.
+    if updates.is_some()
+        && report.cause == Cause::Stopped
+        && report.line.as_deref() == Some(lina_core::goals::recovery::REPEATED_READ)
+    {
+        return Some((report, updates));
+    }
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
