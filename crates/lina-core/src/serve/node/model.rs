@@ -59,7 +59,7 @@ const SUMMARY: usize = 1;
 
 const HELD: &str = concat!(
     "SELECT EXISTS (SELECT FROM goals.runs r WHERE ",
-    asks_under_claim!(),
+    asks_under_claim!("$3"),
     ")"
 );
 /// The engine's id for one HTTP request, and who in the run made it (engine/lina/host.ts). They end here: the gateway
@@ -136,7 +136,8 @@ pub(super) async fn engine(app: &App, run: Uuid) -> Result<Result<Engine, String
 }
 
 async fn holds(app: &App, run: Uuid, claim: Uuid) -> Result<bool, Refusal> {
-    app.shared(async |tx| Ok(tx.query_one(HELD, &[&run, &claim]).await?.get(0)))
+    let tools = crate::goals::node_tools::asking();
+    app.shared(async |tx| Ok(tx.query_one(HELD, &[&run, &claim, &tools]).await?.get(0)))
         .await
 }
 

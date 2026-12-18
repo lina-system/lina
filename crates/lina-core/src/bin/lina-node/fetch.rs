@@ -27,7 +27,7 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 use crate::State;
-use crate::disk::{self, Full};
+use crate::disk::{self, Full, UnlockOnDrop};
 use crate::protocol::{CallError, Core, LargeError, unreachable};
 use crate::slot::{FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, SlotMount};
 
@@ -352,9 +352,14 @@ async fn write_verified(
     mut resp: Response,
     partial: &Path,
     sha256: Sha256,
+    mut allowance: Download,
 ) -> Result<(), FetchError> {
     let (mut file, mut hasher) = (File::create(partial).await?, Hasher::new());
     while let Some(chunk) = resp.chunk().await.map_err(unreachable)? {
+        allowance.remaining = allowance
+            .remaining
+            .checked_sub(chunk.len() as u64)
+            .ok_or(Full(allowance.disk))?;
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
     }
@@ -366,8 +371,13 @@ async fn write_verified(
     Ok(())
 }
 
-async fn ask(folder: &Path, sha256: Sha256) -> Result<Response, FetchError> {
-    let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
+struct Download {
+    remaining: u64,
+    disk: u64,
+}
+
+async fn ask(folder: &Path, sha256: Sha256) -> Result<(Response, u64), FetchError> {
+    let state: State = serde_json::from_reader(io::BufReader::new(crate::state::open(folder)?))?;
     let core = Core::new(&state.core, state.token).map_err(CallError::from)?;
     let url = core.large_file_url(sha256).await?;
     // No whole-request timeout: large files may take long to transfer.
@@ -379,7 +389,10 @@ async fn ask(folder: &Path, sha256: Sha256) -> Result<Response, FetchError> {
     if !resp.status().is_success() {
         return Err(LargeError::Status(resp.status()).into());
     }
-    Ok(resp)
+    let floor = state
+        .capacity
+        .map_or(0, |p| p.floor_mib.saturating_mul(1 << 20));
+    Ok((resp, floor))
 }
 
 fn touch(kept: &Path) -> io::Result<()> {
@@ -400,14 +413,6 @@ fn link_only(kept: &Path, dest: &Path) -> io::Result<()> {
 fn link(kept: &Path, dest: &Path) -> io::Result<()> {
     touch(kept)?;
     link_only(kept, dest)
-}
-
-struct UnlockOnDrop(fs::File);
-
-impl Drop for UnlockOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
 }
 
 struct PartialFile(Option<PathBuf>);
@@ -500,17 +505,17 @@ async fn ensure_cached(
     if try_hit(folder, &kept, sha256, dest, pin_dir)? {
         return Ok(());
     }
-    let response = ask(folder, sha256).await?;
+    let (response, floor) = ask(folder, sha256).await?;
     let incoming = response.content_length().or(size).unwrap_or(0);
-    {
+    let allowance = {
         let gate = disk::gate(folder)?;
         gate.lock()?;
         let _gate = UnlockOnDrop(gate);
-        let fits = disk::sweep(folder, disk::bytes(disk), incoming, true)?;
-        if !fits {
-            return Err(Full(disk).into());
-        }
-    }
+        let remaining = disk::Budget::load(folder, disk::bytes(disk), floor)?
+            .download(incoming, true)?
+            .ok_or(Full(disk))?;
+        Download { remaining, disk }
+    };
     fs::create_dir_all(&files)?;
     let partial = files.join(format!(
         ".{sha256}.{}.{}",
@@ -518,7 +523,7 @@ async fn ensure_cached(
         Uuid::new_v4().simple()
     ));
     let mut partial_guard = PartialFile(Some(partial.clone()));
-    write_verified(response, &partial, sha256).await?;
+    write_verified(response, &partial, sha256, allowance).await?;
     let gate = disk::gate(folder)?;
     gate.lock()?;
     let _gate = UnlockOnDrop(gate);
@@ -576,6 +581,42 @@ mod tests {
 
     use super::*;
     use crate::test_support::TempDir;
+
+    #[tokio::test]
+    async fn unbounded_response_cannot_overrun_a_workspace_reservation() {
+        let root = TempDir::new("fetch-budget");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        fs::write(
+            root.path().join("state.json"),
+            format!(r#"{{"core":"http://{addr}","token":"test","room":1}}"#),
+        )
+        .unwrap();
+        let payload = "larger than the remaining byte";
+        let sha = Sha256(Hasher::digest(payload.as_bytes()).into());
+        let _lease = disk::Workspace {
+            task: Uuid::new_v4(),
+            baseline: 0,
+            bytes: disk::bytes(1) - 1,
+            limit: disk::bytes(1),
+            floor: 0,
+        }
+        .publish(root.path())
+        .unwrap();
+        let server = async {
+            for body in [format!(r#"{{"url":"http://{addr}/blob"}}"#), payload.into()] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        let fetch = ensure_cached(root.path(), sha, None, 50, None, None);
+        let (_, result) = tokio::join!(server, fetch);
+        assert!(matches!(result, Err(FetchError::Full(_))), "{result:?}");
+        assert_eq!(disk::size(&root.path().join("files")).unwrap(), 0);
+    }
 
     #[test]
     fn brief_note_uses_container_binary_path_in_container_slots() {

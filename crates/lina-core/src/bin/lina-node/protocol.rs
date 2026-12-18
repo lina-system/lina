@@ -50,6 +50,8 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    #[serde(default)]
+    pub reclaim_check: bool,
     pub prepare: Option<Given>,
     #[serde(default)]
     pub protected: lina_core::goals::runtime::ProtectedVersions,
@@ -81,6 +83,7 @@ pub struct ProbeReport {
 
 #[derive(Deserialize)]
 pub struct Noted {
+    pub note_id: Option<Uuid>,
     pub run: Uuid,
     pub words: String,
     /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the
@@ -94,6 +97,9 @@ pub struct Noted {
 
 #[derive(Deserialize)]
 pub struct Given {
+    #[serde(skip)]
+    pub samples: std::sync::Arc<std::sync::OnceLock<std::fs::File>>,
+    pub reservation: Option<lina_core::goals::sizing::capacity::Reservation>,
     pub workspace_head: Option<String>,
     pub setup: Option<String>,
     pub kit: Option<String>,
@@ -355,6 +361,7 @@ pub struct Core {
 }
 
 pub enum Release {
+    Disk,
     Unavailable,
     NotHanded,
     CheckoutFailed,
@@ -419,6 +426,18 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn forge_check(
+        &self,
+        request: &lina_core::forge::jobs::Request,
+    ) -> Result<Option<lina_core::forge::jobs::Job>, CallError> {
+        let url = Url::parse(&format!("{}/forge/check", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(request);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn snapshot(
         &self,
         reply: &Option<lina_core::nodes::copies::Reply>,
@@ -432,16 +451,20 @@ impl Core {
         &self,
         facts: &Facts,
         room: u32,
-        free_gpus: &[u32],
+        capacity: (&[u32], Option<&lina_core::goals::sizing::capacity::Live>),
         (tools, failing): (&[&str], &[Failing]),
         claims: &[Held],
         exited: &[Exited],
     ) -> Result<Answer, CallError> {
-        let body = json!({
+        let (free_gpus, live) = capacity;
+        let mut body = json!({
             "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
+        if let Some(live) = live {
+            body["live"] = json!(live);
+        }
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
             .req(Method::POST, url)
@@ -452,6 +475,7 @@ impl Core {
 
     pub async fn release(&self, held: Held, reason: Release) -> Result<(), CallError> {
         let body = match reason {
+            Release::Disk => json!({"disk_refused":held}),
             Release::Unavailable => json!({"release":held}),
             Release::NotHanded => json!({"release":held,"not_handed":true}),
             Release::CheckoutFailed => json!({"checkout_failed":held}),

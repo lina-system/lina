@@ -222,7 +222,7 @@ pub(super) async fn hand(tx: &Transaction<'_>, runs: &[Uuid]) -> Result<Vec<Hand
     let noted: Vec<Uuid> = query_map(tx, TOOLS, &[&runs], |r| (r.get(0), r.get::<_, String>(1)))
         .await?
         .into_iter()
-        .filter(|(_, tool)| node_tools::takes_notes(tool))
+        .filter(|(_, tool)| node_tools::takes_answer_file(tool))
         .map(|(run, _)| run)
         .collect();
     if noted.is_empty() {

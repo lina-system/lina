@@ -14,12 +14,12 @@ use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
 use crate::goals::kit::{Verdict, operations, research};
 use crate::goals::run_result::{Outcome, RunResult};
-use crate::goals::run_skills::Folder;
+use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, Transaction};
 
 const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
-        r.head, coalesce(r.head ~ $2, false) AS pushed,
+        r.head, coalesce(r.head ~ $2, false) AS pushed, r.started_runtime->>'kit' AS revision, r.kit_checker,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1 AND r.state = 'checking'";
@@ -210,9 +210,37 @@ impl Rerun {
     }
 }
 
+/// Keep only the checker and its dependencies from the same folder used to authorize the start.
+pub(crate) async fn pin_checker(
+    tx: &Transaction<'_>,
+    run: RunId,
+    named: &[String],
+    folder: &Folder,
+) -> Result<(), StoreError> {
+    let Some(kit) = Rerun::of(named) else {
+        return Ok(());
+    };
+    let (skill, script) = kit.checker().split_once('/').expect("kit checker path");
+    let snapshot = folder
+        .gather(&[skill.to_owned()], |_, _| true)
+        .expect("worker assembly already gathered the checker");
+    if !snapshot.skills[0].files.iter().any(|f| f.path == script) {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE goals.runs SET kit_checker=$2 WHERE run_id=$1 AND kit_checker IS NULL
+            AND started_runtime->>'kit'=$3",
+        &[&run.0, &Json(snapshot), &folder.version],
+    )
+    .await?;
+    Ok(())
+}
+
 /// A run whose kit's check decides it: its uploads as listed under the lock, and how the run ended.
 struct Rerunning {
     kit: Rerun,
+    revision: Option<String>,
+    snapshot: Option<Json<Skills>>,
     ended: String,
     uploads: Vec<(String, Artifact)>,
 }
@@ -229,6 +257,28 @@ impl Rerunning {
     ) -> Result<Found, StoreError> {
         let (kit, ended) = (self.kit, self.ended);
         let checker = kit.checker();
+        let Some(revision) = self.revision else {
+            return Ok(Found::Unverified(format!(
+                "{ended}: {checker} did not run: no kit revision was recorded"
+            )));
+        };
+        // Runs started before the snapshot migration can still use an identical installation.
+        let skills = match self.snapshot {
+            Some(Json(saved)) => Folder::from_snapshot(saved),
+            None => match Folder::read(&home.join("skills")) {
+                Ok(folder) => folder,
+                Err(error) => {
+                    return Ok(Found::Unverified(format!(
+                        "{ended}: {checker} did not run: kit revision {revision} is unreadable: {error}"
+                    )));
+                }
+            },
+        };
+        if skills.version != revision {
+            return Ok(Found::Unverified(format!(
+                "{ended}: {checker} did not run: kit revision {revision} is unavailable"
+            )));
+        }
         let mut uploaded = BTreeMap::new();
         for (name, artifact) in self.uploads {
             if artifact.large {
@@ -247,10 +297,7 @@ impl Rerunning {
         }
         let names = uploaded.keys().cloned().collect::<Vec<_>>().join(", ");
         let verified = kit.verified(&uploaded);
-        let verdict = match Folder::read(&home.join("skills")) {
-            Ok(skills) => kit.rerun(&skills, uploaded).await,
-            Err(error) => Verdict::Broken(format!("the core's skills are not read: {error}")),
-        };
+        let verdict = kit.rerun(&skills, uploaded).await;
         Ok(match verdict {
             Verdict::Passed => {
                 Found::ProvenOn(format!("{ended}: {checker} passed: {verified} in {names}"))
@@ -298,7 +345,7 @@ pub async fn one(
             };
             let found = if r.get::<_, &str>("kind") == "code" {
                 let pushed = r.get("pushed");
-                if let Some(timeout) = code::expired(r.get("waited")) {
+                if let Some(timeout) = code::verification_timeout(tx, run, r.get("waited")).await? {
                     timeout
                 } else if pushed
                     && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))
@@ -368,6 +415,8 @@ pub async fn one(
                 };
                 return Ok(Some(Rerunning {
                     kit,
+                    revision: r.get("revision"),
+                    snapshot: r.try_get("kit_checker")?,
                     ended,
                     uploads,
                 }));

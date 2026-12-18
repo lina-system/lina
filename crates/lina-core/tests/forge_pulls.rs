@@ -2,6 +2,8 @@
 //! the copy of a repository's branches to an outside host (lina#649).
 
 use lina_mock_magpie as magpie;
+#[path = "forge_pulls/checks.rs"]
+mod checks;
 #[allow(dead_code)]
 mod server;
 mod support;
@@ -1478,6 +1480,47 @@ async fn decision(core: &Core, link: &str, body: Value) {
         "{}",
         response.text().await.unwrap()
     );
+}
+
+#[tokio::test]
+async fn forge_platform_without_evidence_holds_the_queue() {
+    let mut c = Ctx::setup("platform").await;
+    let start = c.push_branch(
+        "origin/main",
+        "main",
+        "forge-checks.json",
+        r#"{"checks":[{"name":"build","platform":"macos","command":"make"}]}"#,
+    );
+    let (run, _, link) = c.checked_run(&start, "change", "new").await;
+    c.accept(run).await;
+    c.drive().await;
+    assert_eq!(c.main_tip(), start);
+    let pr = c.pull_request(&link).await;
+    assert!(pr.checks.iter().any(|check| {
+        check.name == "build" && check.detail.as_deref().is_some_and(|d| d.contains("macos"))
+    }));
+}
+
+#[tokio::test]
+async fn forge_fast_check_cannot_be_removed_by_the_proposed_branch() {
+    let mut c = Ctx::setup("fast").await;
+    let start = c.push_branch(
+        "origin/main",
+        "main",
+        "forge-checks.json",
+        r#"{"checks":[{"name":"lint","platform":"linux-x64","command":"make lint","fast":true}]}"#,
+    );
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let head = c.push_branch(
+        &start,
+        &format!("lina/{}", task.0),
+        "forge-checks.json",
+        r#"{"checks":[]}"#,
+    );
+    let run = c.run_ended(task, &head, Some(RESULT)).await;
+    c.drive().await;
+    assert_eq!(c.seen(run).await.state, "checking");
+    assert_eq!(c.main_tip(), start);
 }
 
 #[tokio::test]

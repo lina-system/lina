@@ -309,16 +309,18 @@ const ABSENT: &str = " is not in the result";
 /// What a person reads of an unverified run's stored cause when a proof is why: the core's own words, with none of the
 /// cause or of the proof's text. `None` for any other cause.
 pub(super) fn proof_line(cause: &str) -> Option<String> {
+    use super::activity::run_line;
+
     let (_, why) = cause.split_once(": ")?;
     if why.starts_with(STRAY) {
-        return Some("The report names a proof the task does not have.".into());
+        return Some(run_line!(stray_proof).into());
     }
     let (n, rest) = why.strip_prefix("proof ")?.split_once(" (")?;
     let n: usize = n.parse().ok()?;
     Some(if rest.ends_with(ABSENT) {
-        format!("Proof {n} is missing.")
+        format!(run_line!(missing_proof), n)
     } else {
-        format!("Proof {n} was not confirmed.")
+        format!(run_line!(unconfirmed_proof), n)
     })
 }
 
