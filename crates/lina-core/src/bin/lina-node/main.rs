@@ -438,7 +438,7 @@ impl Runner {
         eprintln!("lina-node: took probe {}", given.probe);
     }
 
-    async fn start(&mut self, given: Given) {
+    async fn start(&mut self, given: Given) -> bool {
         let (run, task) = (given.run, given.task);
         let tool = self
             .tools
@@ -449,6 +449,17 @@ impl Runner {
             run,
             claim: given.claim,
         };
+        if let Err(error) = self.exits.launch(held) {
+            eprintln!("lina-node: could not save launch for {run}: {error}");
+            if let Err(error) = self
+                .core
+                .release(held, protocol::Release::Unavailable)
+                .await
+            {
+                eprintln!("lina-node: {error}");
+            }
+            return false;
+        }
         let (stop, mut stopped) = oneshot::channel();
         let (notes, noted) = mpsc::unbounded_channel();
         let accepted = Arc::new(OnceLock::new());
@@ -543,6 +554,7 @@ impl Runner {
         }
         self.drives.insert(task, drive);
         eprintln!("lina-node: took run {run} of task {task}");
+        true
     }
 
     async fn serve(
@@ -550,7 +562,6 @@ impl Runner {
         mut reported: mpsc::UnboundedReceiver<Held>,
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
-        self.sweep().await;
         loop {
             self.probed_gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
             self.facts.gpus = self.probed_gpus.iter().map(|p| p.gpu).collect();
@@ -689,8 +700,7 @@ impl PollDriver for Runner {
             }
         }
         let claimed = if let Some(given) = answer.prepare {
-            self.start(given).await;
-            true
+            self.start(given).await
         } else {
             if let Some(legacy) = answer.run {
                 let held = Held {
@@ -1151,8 +1161,19 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         .collect();
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
+    let folder_path = folder.canonicalize()?;
+    let exits = {
+        let root = folder_path.clone();
+        let container = container.clone();
+        let mac_account = mac_account.clone();
+        tokio::task::spawn_blocking(move || {
+            outbox::Exits::open(&root, container.as_ref(), mac_account.as_ref())
+        })
+        .await
+        .map_err(io::Error::other)??
+    };
     let runner = Runner {
-        folder: folder.canonicalize()?,
+        folder: folder_path,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,
@@ -1173,7 +1194,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
-        exits: outbox::Exits::open(folder)?,
+        exits,
         batches: Vec::new(),
         full: false,
         drives: HashMap::new(),

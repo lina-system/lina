@@ -599,9 +599,7 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(starts, [CLAUDE_SAID, second]);
 }
 
-#[tokio::test]
-async fn cancelled_worker_exit_holds_room_until_the_group_ends() {
-    let h = Harness::with_args("exit_room", &["--lease", LEASE]).await;
+fn install_group(h: &Harness) {
     let script = lina_node::STAND_IN.replace(
         "marker=\n",
         r#"case "$brief" in *hold-group*)
@@ -620,6 +618,89 @@ marker=
 "#,
     );
     h.install("claude", &script);
+}
+
+#[tokio::test]
+async fn cancelled_worker_exit_after_reboot_before_receipt() {
+    let h = Harness::with_args("exit_reboot", &["--lease", LEASE]).await;
+    install_group(&h);
+    let (_, task, run) = queued_task(&h, other(), "hold-group").await;
+    let (_, token) = h.join("only").await;
+    let gate = h.gate().await;
+    let slot = h.dir("slot");
+    let start = || Runner::start_at(&slot, &gate.base, &token, 1, &h.bin, &[]);
+    let (mut polls, _answer) = gate.lose_poll(lina_node::PollLoss::Request, None);
+    let runner = start();
+    let dir = h.task_dir("slot", task);
+    let parent = pid_from(&dir.join("parent")).await;
+    let child = pid_from(&dir.join("child")).await;
+    let claim = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let poll = polls.recv().await.unwrap();
+            if let Some(claim) = poll["claims"][0]["claim"].as_str() {
+                break claim.to_owned();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    drop(runner);
+    rustix::process::kill_process(parent, Signal::USR1).unwrap();
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let (mut polls, _answer) = gate.lose_poll(lina_node::PollLoss::Request, None);
+    let restarted = start();
+    assert_eq!(next(&mut polls).await["exited"], json!([]));
+    test_kill_process(child).unwrap();
+    assert_eq!(exit_record(&h, task).await, false);
+    drop(restarted);
+    rustix::process::kill_process(child, Signal::KILL).unwrap();
+
+    // Simulate the previous boot without giving the daemon a boot-id override.
+    let launches = slot.join("worker-launches.json");
+    let bytes = fs::read_to_string(&launches).unwrap();
+    assert!(!bytes.contains(&claim));
+    let mut saved: Value = serde_json::from_str(&bytes).unwrap();
+    assert!(saved[0]["boot"].is_string());
+    saved[0]["boot"] = json!(Uuid::new_v4());
+    fs::write(&launches, saved.to_string()).unwrap();
+    let (mut polls, lost) = gate.lose_poll(lina_node::PollLoss::Response, None);
+    let rebooted = start();
+    let receipt = next(&mut polls).await;
+    assert_eq!(receipt["exited"][0]["run"], json!(run.0));
+    eventually("missing reboot exit", async || {
+        (exit_record(&h, task).await == json!(true)).then_some(())
+    })
+    .await;
+    drop(rebooted);
+    drop(lost);
+    let node = h.scripted(&token);
+    assert_eq!(
+        node.end(&run.0.to_string(), &claim, "late").await,
+        StatusCode::CONFLICT
+    );
+    let newer = h.queue_run(task, "next", None).await;
+    assert_eq!(node.poll(1, &[]).await["run"]["run"], json!(newer.0));
+    let _replay = start();
+    assert_eq!(next(&mut polls).await["exited"], receipt["exited"]);
+    eventually("receipt not acknowledged", async || {
+        (!slot.join("worker-exits.json").exists()).then_some(())
+    })
+    .await;
+    assert!(!launches.exists());
+    assert_eq!(h.run_state(newer).await, "running");
+    assert_eq!(h.run_state(run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn cancelled_worker_exit_holds_room_until_the_group_ends() {
+    let h = Harness::with_args("exit_room", &["--lease", LEASE]).await;
+    install_group(&h);
     let (_, task, run) = queued_task(&h, other(), "hold-group").await;
     let (_, token) = h.join("only").await;
     let gate = h.gate().await;

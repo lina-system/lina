@@ -13,33 +13,79 @@ use std::{fs, io};
 use tokio::time::sleep;
 use uuid::Uuid;
 
+mod launch;
+use launch::{Launch, Slot};
+
+fn load<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn assignment(held: Held) -> Exited {
+    Exited {
+        run: held.run,
+        claim_hash: lina_core::goals::resume::hash(held.claim.as_bytes()),
+    }
+}
+
 /// Only the poll loop writes these receipts. A lost response replays the same batch.
 pub struct Exits {
     path: PathBuf,
     pending: Vec<Exited>,
     unsaved: bool,
+    launch_path: PathBuf,
+    launches: Vec<Launch>,
+    boot: Option<Uuid>,
+    slot: Slot,
 }
 
 impl Exits {
-    pub fn open(root: &Path) -> io::Result<Self> {
+    pub fn open(
+        root: &Path,
+        container: Option<&crate::slot::ContainerConfig>,
+        account: Option<&crate::mac_slot::MacAccountConfig>,
+    ) -> io::Result<Self> {
         let path = root.join("worker-exits.json");
-        let pending = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        Ok(Self {
+        let launch_path = root.join("worker-launches.json");
+        let mut exits = Self {
+            pending: load(&path)?,
             path,
-            pending,
             unsaved: false,
-        })
+            launches: load(&launch_path)?,
+            launch_path,
+            boot: launch::boot_id(),
+            slot: Slot::Host,
+        };
+        exits.sweep_and_reconcile(root, container, account);
+        exits.persist();
+        Ok(exits)
+    }
+
+    pub fn launch(&mut self, held: Held) -> io::Result<()> {
+        self.launches.push(Launch {
+            assignment: assignment(held),
+            boot: self.boot,
+            slot: self.slot.clone(),
+        });
+        let result = self.save_launches();
+        if result.is_err() {
+            self.launches.pop();
+        }
+        result
+    }
+
+    fn save_launches(&self) -> io::Result<()> {
+        if self.launches.is_empty() {
+            return clear(Some(&self.launch_path));
+        }
+        owner::write_synced_atomic(&self.launch_path, &serde_json::to_vec(&self.launches)?)
     }
 
     pub fn record(&mut self, held: Held) {
-        self.pending.push(Exited {
-            run: held.run,
-            claim_hash: lina_core::goals::resume::hash(held.claim.as_bytes()),
-        });
+        self.pending.push(assignment(held));
         self.unsaved = true;
         self.persist();
     }
@@ -64,6 +110,10 @@ impl Exits {
 
     pub fn acknowledged(&mut self) -> io::Result<()> {
         if !self.pending.is_empty() {
+            // A crash between these writes can only replay the acknowledged receipts.
+            self.launches
+                .retain(|launch| !launch.in_batch(&self.pending));
+            self.save_launches()?;
             clear(Some(&self.path))?;
             self.pending.clear();
             self.unsaved = false;
