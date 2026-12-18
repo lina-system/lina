@@ -271,7 +271,7 @@ impl Todo {
 }
 
 /// `$3` is NULL for a secret answer, which is never stored.
-const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = now()
+const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = $5
     WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
 const ASKED_IN: &str =
     "SELECT DISTINCT conversation_id, question ->> 'kind', question ->> 'version'
@@ -291,6 +291,7 @@ pub async fn answered(
     tx: &Transaction<'_>,
     once_key: &str,
     made: SystemTime,
+    ended: SystemTime,
     answer: &str,
 ) -> Result<(), StoreError> {
     if let Some(Key::Question {
@@ -301,8 +302,11 @@ pub async fn answered(
     }) = Key::parse(once_key)
     {
         let answer = secret.is_none().then_some(answer);
-        tx.execute(ANSWERED, &[&conversation, &content_version, &answer, &made])
-            .await?;
+        tx.execute(
+            ANSWERED,
+            &[&conversation, &content_version, &answer, &made, &ended],
+        )
+        .await?;
     }
     Ok(())
 }
