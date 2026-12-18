@@ -187,6 +187,28 @@ fn refused(a: &Ans, st: u16, code: &str) {
 }
 
 #[tokio::test]
+async fn thinking_levels_match_the_store_frames_and_settings_contracts() {
+    use lina_core::wire::frame::{EFFORTS, Effort};
+
+    let app = App::new("thinking_levels").await;
+    let stored: Vec<String> = q1! {
+        &app.s,
+        "SELECT ARRAY(SELECT m[1] FROM regexp_matches(pg_get_expr(conbin, conrelid), '''([^'']+)''', 'g') m)
+         FROM pg_constraint WHERE conrelid = 'world.agents'::regclass AND conname = 'agents_reasoning_effort_check'"
+    };
+    assert_eq!(stored, EFFORTS);
+    for word in EFFORTS {
+        assert_eq!(json!(word.parse::<Effort>().unwrap()), *word);
+    }
+    let platform: Value =
+        serde_norway::from_str(include_str!("../../../../docs/api/platform.yaml")).unwrap();
+    for name in ["ModelChoice", "IntakeSettings"] {
+        let field = &platform["components"]["schemas"][name]["properties"]["reasoning_effort"];
+        assert_eq!(field["enum"], json!(EFFORTS), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edit() {
     let app = App::new("settings_model_uses").await;
     app.gateway

@@ -1325,6 +1325,17 @@ const drivers = {
       await page.getByTestId("settings-connections").waitFor();
       return "hours saved, model choices, totals and connections visible";
     });
+    await step("choose no thinking and maximum on the same runner", async () => {
+      await openApp(page, "#/settings/runner/claude/effort");
+      for (const name of ["없음", "최대"]) {
+        await page.getByRole("radio", { name, exact: true }).click();
+        await page.getByRole("radio", { name, exact: true, checked: true }).waitFor();
+      }
+      await (page.viewportSize().width <= 900 ? page.getByTestId("back") : page.locator(".settings-crumb")).click();
+      await page.getByText("model-a", { exact: true }).first().waitFor();
+      await page.getByText("최대", { exact: true }).first().waitFor();
+      return "없음 → 최대, model-a";
+    });
   },
 
   async nodes(page, step) {

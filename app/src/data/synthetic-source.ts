@@ -7,7 +7,7 @@ import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, t
 import type { TalkSearch } from "../api/client";
 import { latestRun } from "../model/items";
 import { compareNotices, olderThan } from "../model/notice";
-import { mergePatch } from "../model/settings";
+import { EFFORTS, mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
 import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult, type OAuth } from "./source";
 import type { AccessCan } from "../views/access-model";
@@ -1055,7 +1055,7 @@ export class SyntheticSource implements Source {
     if (!card) return fail(404, "unknown agent");
     if (patch.display_name?.trim() === "") return fail(400, "display_name: the name must not be empty");
     if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return fail(400, "color: the color must be # and six hexadecimal digits, as #1a2b3c");
-    if (patch.reasoning_effort === "") return fail(400, "reasoning_effort: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max");
+    if (patch.reasoning_effort === "") return fail(400, `reasoning_effort: reasoning_effort must be one of ${EFFORTS.join(", ")}`);
     const { display_name, timezone, reasoning_effort, ...fields } = patch;
     const saved = this.agentEdits.get(agent);
     const depth = reasoning_effort ?? saved?.reasoning_effort ?? card.reasoning_effort ?? "medium";
