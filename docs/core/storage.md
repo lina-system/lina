@@ -43,11 +43,16 @@ The same pointer and size rules apply to both backends. The built-in store ignor
   ```json
   {"checks":[
     {"name":"lint","platform":"linux-x64","command":"make lint","fast":true},
+    {"name":"tests","platform":"linux-x64","command":"sh verify.sh"},
     {"name":"apple","platform":"macos","command":"make apple","github_app":"github-actions"}
   ]}
   ```
 
-  Names must be unique. Fast checks run on the pushed head. Every check runs on the candidate merge tree in ticket order. `goals.forge_jobs` binds each result to the run, head, stage, target tip and tree. A preemption or expired lease returns the job to the queue. A second attempt after failure only classifies it. A pass on that attempt records both logs, opens a flaky-check to-do and still blocks the merge.
+  Names must be unique. Fast checks and `tests` run on the pushed head. Every check must pass on the candidate merge tree in ticket order. `goals.forge_jobs` binds each result to the run, head, stage, target tip and tree. A preemption or expired lease returns the job to the queue. A second attempt after failure only classifies it. A pass on that attempt records both logs, opens a flaky-check to-do and still blocks the merge.
+
+  The `tests` command runs in the repository root. Have the test wrapper preserve the test runner's exit code and print `LINA_TEST_COUNTS <passed> <failed>` as its final line, with totals across all suites. For example, `LINA_TEST_COUNTS 42 0` reports 42 passes. The check detail records both counts. A nonzero exit, any failed test, zero tests or missing totals blocks the merge. When using the GitHub fallback for `tests`, the check output summary must end with the same totals.
+
+  The core can reuse a passing node result for `tests` on the same run and head when the merge produces the tested Git tree and the target's `forge-checks.json` is unchanged. A changed tree or policy requires a new check. A favorable review cannot override a failed test.
 
   A Linux container node (`linux-x64` or `linux-arm64`) offers one idle slot after agent work. Its configured image needs Git, `sh`, `timeout` and the build tools. Each job gets a fresh network-isolated container with the tree and a 90-second command limit. Only a local Forge push authorized for the run or an owner hand-back qualifies. A label, author or check name cannot grant a slot.
 
