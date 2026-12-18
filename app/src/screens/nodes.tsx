@@ -66,13 +66,18 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
   );
 }
 
-function NodeRow({ name, load, assigned = "", state, alert = false }: { name: string; load?: string; assigned?: string; state: string; alert?: boolean }) {
+function NodeRow({ name, load, assigned = "", state, alert = false, live }: { name: string; load?: string; assigned?: string; state: string; alert?: boolean; live?: RecordNode["live"] }) {
   const { selected } = useApp(), to = pageHref(`device/${name}`);
   return (
     <li class="row" data-testid="node-row">
       <Link href={to} class="node-cells" current={selected === to} label={[name, load && `${W.nodeLoad} ${load}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
         <span class="title wrap-line">{name}</span><span>{load}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
       </Link>
+      {live && <div class="sub node-capacity" data-testid="node-capacity">{[
+        live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure],
+        W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))),
+        W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length),
+      ].join(SEP)}</div>}
     </li>
   );
 }
@@ -89,7 +94,11 @@ export function NodesScreen() {
           <div class="node-bar">{join("text-button")}</div>
           <div class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></div>
           <ul class="rows" aria-label={W.nodes}>
-            {rows.map((row) => <NodeRow key={row.name} name={row.name} load={`${row.running} / ${capOf(row)}`} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />)}
+            {rows.map((row) => {
+              const live = devices.nodes.find((node) => node.name === row.name)?.live;
+              const cap = live ? live.cap : capOf(row);
+              return <NodeRow key={row.name} name={row.name} load={cap === undefined ? String(row.running) : `${row.running} / ${cap}`} live={row.connected ? live : undefined} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />;
+            })}
             {waiting.map((node) => <NodeRow key={node.name} name={node.name} state={W.nodeWaiting} />)}
           </ul>
         </>

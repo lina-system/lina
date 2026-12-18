@@ -2,7 +2,7 @@
 //! destroyed the cgroup. The image may not be able to run the host node binary.
 
 use std::fs::File;
-use std::io::Read;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -74,7 +74,13 @@ impl Samples {
         if crate::secrets::masked(&given.secrets, &class) != class {
             class = tool.to_owned();
         }
-        Self::open(tmp, class)
+        let samples = Self::open(tmp, class)?;
+        if given.reservation.is_some()
+            && let Ok(reader) = samples.file.try_clone()
+        {
+            given.samples.get_or_init(|| reader);
+        }
+        Some(samples)
     }
 
     fn open(tmp: &Path, class_key: String) -> Option<Self> {
@@ -89,33 +95,48 @@ impl Samples {
     }
 
     pub fn finish(self, wall: Duration) -> Option<Resources> {
-        let mut text = String::new();
-        // The slot can write to its own temp directory. Bound the input even on malformed output.
-        const LIMIT: u64 = 4 * 1024 * 1024;
-        self.file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-        if u64::try_from(text.len()).ok()? > LIMIT || wall.is_zero() {
+        if wall.is_zero() {
             return None;
         }
-        let mut peak = None;
-        let mut cpu = None;
-        for line in text.lines() {
-            let mut fields = line.split_ascii_whitespace();
-            let anon = fields.next()?.parse::<u64>().ok()?;
-            let shmem = fields.next()?.parse::<u64>().ok()?;
-            let bytes = anon.checked_add(shmem)?;
-            peak = Some(bytes.max(peak.unwrap_or_default()));
-            cpu = Some(fields.next()?.parse::<u64>().ok()?);
-            if fields.next().is_some() {
-                return None;
-            }
-        }
+        let (peak, cpu) = usage(&self.file)?;
         Some(Resources {
             class_key: self.class_key,
-            peak_anon_mib: i32::try_from(peak?.div_ceil(1024 * 1024)).ok()?,
-            cpu_secs: Duration::from_micros(cpu?).as_secs_f64(),
+            peak_anon_mib: i32::try_from(peak).ok()?,
+            cpu_secs: Duration::from_micros(cpu).as_secs_f64(),
             wall_secs: wall.as_secs_f64(),
         })
     }
+}
+
+pub(super) fn peak_mib(file: &File) -> Option<u64> {
+    usage(file).map(|(peak, _)| peak)
+}
+
+fn usage(file: &File) -> Option<(u64, u64)> {
+    // The slot can write to its own temp directory. Bound the input even on malformed output.
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let len = file.metadata().ok()?.len();
+    if len > LIMIT {
+        return None;
+    }
+    // Positional reads leave the end report's cursor untouched.
+    let mut bytes = vec![0; usize::try_from(len).ok()?];
+    file.read_exact_at(&mut bytes, 0).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let mut peak = None;
+    let mut cpu = None;
+    for line in text.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let anon = fields.next()?.parse::<u64>().ok()?;
+        let shmem = fields.next()?.parse::<u64>().ok()?;
+        let bytes = anon.checked_add(shmem)?;
+        peak = Some(bytes.max(peak.unwrap_or_default()));
+        cpu = Some(fields.next()?.parse::<u64>().ok()?);
+        if fields.next().is_some() {
+            return None;
+        }
+    }
+    Some((peak?.div_ceil(1024 * 1024), cpu?))
 }
 
 #[cfg(test)]

@@ -844,6 +844,7 @@ async fn engine_probe_slot(
     mounts.extend(mount);
     let path = home.to_string_lossy().into_owned();
     let spec = SlotSpec {
+        reservation: None,
         name: slot::container_name(Uuid::new_v4()),
         image: cfg.image.clone(),
         memory_mib: cfg.memory_mib,
@@ -992,6 +993,31 @@ async fn observed(
     })
 }
 
+/// A tool that routes its models (lina#1825) reaches them only through the run's relay, so every call is in the run's
+/// ledger: the route and the model as plain variables, and the claim as the run's key, a secret the node masks and
+/// scans for like any other.
+fn route_models(core: &Core, given: &mut Given, tool: &Tool) -> io::Result<Vec<(String, String)>> {
+    if !tool.models {
+        return Ok(Vec::new());
+    }
+    let model = given
+        .engine
+        .as_ref()
+        .ok_or_else(|| io::Error::other("missing worker models"))?
+        .model
+        .clone();
+    given.secrets.push(Handed {
+        item: "model route key".to_owned(),
+        env: "OPENAI_API_KEY".to_owned(),
+        file: false,
+        value: given.claim.to_string().into_bytes(),
+    });
+    Ok(vec![
+        ("OPENAI_BASE_URL".to_owned(), core.model_url(given.run)),
+        ("LINA_MODEL".to_owned(), model),
+    ])
+}
+
 async fn start(
     core: &Core,
     workspace: (bool, Option<Checkout>),
@@ -1068,6 +1094,7 @@ async fn start(
     } else {
         None
     };
+    let routed = route_models(core, given, tool)?;
     let allowed = given.write.as_deref().map(Path::new);
     if let Some(path) = allowed
         && mode == Mode::Confined
@@ -1156,6 +1183,7 @@ async fn start(
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
+        container_env.extend(routed.iter().cloned());
         for (k, v) in dirs.outbound.container_env() {
             container_env.push((k.to_owned(), v));
         }
@@ -1185,6 +1213,7 @@ async fn start(
         );
         let command = outbound::bridge_command(crate::measure::wrap(dirs.samples, argv));
         let spec = SlotSpec {
+            reservation: given.reservation,
             name: slot::container_name(given.run),
             image: container_cfg.image.clone(),
             memory_mib: container_cfg.memory_mib,
@@ -1263,6 +1292,7 @@ async fn start(
         for (k, v) in dirs.outbound.host_env() {
             account_env.push((k.to_owned(), v));
         }
+        account_env.extend(routed.iter().cloned());
         let secret_env: Vec<(String, String)> = given
             .secrets
             .iter()
@@ -1363,6 +1393,7 @@ async fn start(
         }
         command.envs(preview::variables(port, given.run));
         command.envs(dirs.outbound.host_env());
+        command.envs(routed.iter().map(|(k, v)| (k, v)));
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
@@ -1696,6 +1727,8 @@ pub async fn drive(
                     if kit != runtime.kit.as_ref() {
                         return Err(SetUp::NotGiven);
                     }
+                    delivery.reservation = given.reservation;
+                    delivery.samples = given.samples.clone();
                     delivery.pinned = Some(runtime);
                     return Ok((workspace, delivery));
                 }
