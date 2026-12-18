@@ -58,7 +58,7 @@ usage: lina-node --version
                         [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
-                        [--mac-account-home-root <path>] [--build-cache <path>]
+                        [--mac-account-home-root <path>] [--build-cache <path>] [--agent <name>]...
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
                         [--os-only] [--container-image <image>] [--container-runtime <path>]
@@ -127,6 +127,10 @@ struct State {
     mac_account: Option<mac_slot::MacAccountConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build_cache: Option<build_cache::BuildCacheConfig>,
+    /// The external agents (pinned tool rows) the owner enabled on this node; no other is checked or run here
+    /// (lina#1824).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    agents: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -842,6 +846,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
     let mut container = ContainerFlags::default();
     let mut mac_account = MacAccountFlags::default();
     let mut build_cache = None;
+    let mut agents = Vec::new();
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -875,6 +880,14 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
                 cfg.validate().ok()?;
                 build_cache = Some(cfg);
             }
+            "--agent" => {
+                let name = it.next()?;
+                node_tools::TOOLS
+                    .iter()
+                    .any(|t| t.pin.is_some() && t.name == name)
+                    .then_some(())?;
+                agents.push(name.clone());
+            }
             _ => return None,
         }
     }
@@ -899,6 +912,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         container,
         mac_account,
         build_cache,
+        agents,
     };
     Some((state, folder))
 }
@@ -1145,10 +1159,21 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     }
     let ((reported, reports), (notes, noted)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
-    let tools: Vec<Kept> = node_tools::found()
+    let enabled = |name: &str| state.agents.iter().any(|a| a == name);
+    let mut tools: Vec<Kept> = node_tools::found()
         .into_iter()
+        .filter(|(t, _)| t.pin.is_none() || enabled(t.name))
         .map(|(t, b)| Kept::new(t, b))
         .collect();
+    // An enabled agent that is not on PATH is kept too, so the node reports it as not installed.
+    for tool in node_tools::TOOLS
+        .iter()
+        .filter(|t| t.pin.is_some() && enabled(t.name))
+    {
+        if !tools.iter().any(|k| k.tool.name == tool.name) {
+            tools.push(Kept::new(tool, PathBuf::new()));
+        }
+    }
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
     let runner = Runner {
