@@ -50,6 +50,9 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    pub queue_epoch: Option<Uuid>,
+    #[serde(default)]
+    pub reclaim_check: bool,
     pub prepare: Option<Given>,
     #[serde(default)]
     pub protected: lina_core::goals::runtime::ProtectedVersions,
@@ -81,6 +84,7 @@ pub struct ProbeReport {
 
 #[derive(Deserialize)]
 pub struct Noted {
+    pub note_id: Option<Uuid>,
     pub run: Uuid,
     pub words: String,
     /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the
@@ -423,12 +427,30 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn forge_check(
+        &self,
+        request: &lina_core::forge::jobs::Request,
+    ) -> Result<Option<lina_core::forge::jobs::Job>, CallError> {
+        let url = Url::parse(&format!("{}/forge/check", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(request);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn snapshot(
         &self,
         reply: &Option<lina_core::nodes::copies::Reply>,
     ) -> Result<Option<lina_core::nodes::copies::Request>, CallError> {
         let url = Url::parse(&format!("{}/snapshots/next", self.base))?;
         let req = self.req(Method::POST, url).json(reply);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn wait(&self, epoch: Uuid, interval: Duration) -> Result<Option<Uuid>, CallError> {
+        let url = Url::parse(&format!("{}/wait", self.base))?;
+        let req = self.req(Method::POST, url).timeout(interval).json(&epoch);
         Ok(check_status(req, false).await?.json().await?)
     }
 
@@ -444,6 +466,7 @@ impl Core {
         let (free_gpus, live) = capacity;
         let mut body = json!({
             "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
         });

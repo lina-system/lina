@@ -37,7 +37,6 @@ const MAIN_WINDOW: [(&str, &str); 2] = [
     ("Cursor", "custom:Total"),
 ];
 const FIVE_HOURS: &str = "5 hours";
-const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// A removed coding tool that older settings may still name (lina#973).
 const REMOVED_RUNNER: &str = "omo";
 
@@ -658,7 +657,9 @@ fn resolve_model(value: &str, worker: &Value) -> Option<(String, String)> {
         ));
     }
     let named = match trimmed.rsplit_once(':') {
-        Some((named, thinking)) if THINKING.contains(&thinking) => named,
+        Some((named, level)) if level == "off" || crate::wire::frame::EFFORTS.contains(&level) => {
+            named
+        }
         _ => trimmed,
     };
     let (provider, id) = named.split_once('/')?;
@@ -830,6 +831,25 @@ async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_suffix_keeps_the_listed_model_usable() {
+        let magpie = MagpieState {
+            models: vec![ListedModel {
+                provider: "example".into(),
+                id: "model:version".into(),
+            }],
+            accounts: vec![account(&json!({"provider": "example"}))],
+            read: true,
+        };
+        for level in crate::world::agent::EFFORTS.iter().chain(["off"].iter()) {
+            let saved = format!("example/model:version:{level}");
+            let row = check_model("runner", Some(&saved), None, &Value::Null, &magpie, None);
+            assert_eq!(row["identity"], "example/model:version", "{saved}");
+            assert_eq!(row["usable"], true);
+            assert_eq!(row["warning"], Value::Null);
+        }
+    }
 
     #[test]
     fn standing_orders_unknown_reset_behind_known_reset_on_tie() {

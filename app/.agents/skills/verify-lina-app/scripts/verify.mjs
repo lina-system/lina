@@ -712,6 +712,9 @@ const drivers = {
       await history();
       const run = (await page.getByTestId("item-history").locator("[data-kind=run]").first().innerText()).trim();
       check(Boolean(run && run.includes("검증 안 됨") && !run.includes("검증 중") && !run.includes("완료")), "the item run reads " + run);
+      const status = await page.getByRole("region", { name: "실행" }).getByRole("status").innerText();
+      check(status === "검증 안 됨 · 테스트 4개 통과, 2개 실패" && run.endsWith(status), "run and history disagree: " + status + " / " + run);
+      await page.getByTestId("screen-item").screenshot({ path: path.join(evidenceRoot, "item-detail", `run-line-${page.viewportSize().width}.png`) });
       return run ?? "";
     });
     await step("a stopped task: head 중단됨 · 52분 전, and its last run with no line reads 중단됨 alone (lina-app#411)", async () => {
@@ -1325,6 +1328,17 @@ const drivers = {
       await page.getByTestId("settings-connections").waitFor();
       return "hours saved, model choices, totals and connections visible";
     });
+    await step("choose no thinking and maximum on the same runner", async () => {
+      await openApp(page, "#/settings/runner/claude/effort");
+      for (const name of ["없음", "최대"]) {
+        await page.getByRole("radio", { name, exact: true }).click();
+        await page.getByRole("radio", { name, exact: true, checked: true }).waitFor();
+      }
+      await (page.viewportSize().width <= 900 ? page.getByTestId("back") : page.locator(".settings-crumb")).click();
+      await page.getByText("model-a", { exact: true }).first().waitFor();
+      await page.getByText("최대", { exact: true }).first().waitFor();
+      return "없음 → 최대, model-a";
+    });
   },
 
   async nodes(page, step) {
@@ -1840,6 +1854,19 @@ const drivers = {
       check(receipt === "읽음" && !(await box().getByTestId("talk-target").count()), "receipt or target changed: " + receipt);
       await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `goal-receipt-${page.viewportSize().width}.png`) });
       return receipt;
+    });
+    await step("recover a refused message in the empty field with its original goal", async () => {
+      await openApp(page, "#/talk/ag-1", "&talk=busy");
+      await box().getByTestId("choose-goal").click();
+      const goal = "릴리스 노트 정리", message = "사진을 넣어 주세요";
+      await box().getByTestId("goal-options").getByText(goal, { exact: true }).click();
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill(message);
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      await box().getByTestId("write-error").waitFor();
+      const target = await text(box().getByTestId("talk-target"));
+      check(target.includes(goal) && await field.inputValue() === message, "refusal lost the message or its goal");
+      return `${target} · ${message}`;
     });
     await step("preview a saved page and cancel without sending or changing the earlier draft", async () => {
       await openApp(page, "#/talk/ag-1");

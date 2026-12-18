@@ -112,6 +112,10 @@ pub struct Reducer {
 }
 
 impl Reducer {
+    pub fn alone(&self, call: &str) -> bool {
+        self.parts.is_empty() && self.calls.keys().all(|id| id == call)
+    }
+
     pub fn for_run(given: &Given, wall: Instant) -> Self {
         let secrets = given
             .secrets
@@ -228,11 +232,32 @@ impl Reducer {
         );
     }
 
+    pub fn note(&mut self, id: uuid::Uuid, outcome: &str, now: Stamp) {
+        self.push(
+            now,
+            Activity::Text {
+                message: format!("run_note:{id}"),
+                text: outcome.into(),
+            },
+        );
+    }
+
     pub fn event(&mut self, event: &Event, now: Stamp) {
         if self.closing.is_some() {
             return;
         }
         match event {
+            Event::Noted { note_id, outcome } => {
+                use lina_core::wire::frame::Admission;
+                self.note(
+                    *note_id,
+                    match outcome {
+                        Admission::Taken => "taken",
+                        Admission::Queued => "queued",
+                    },
+                    now,
+                );
+            }
             Event::Piece { answer, text } => self.piece(answer, text, now),
             Event::Line(line) => self.line(line, now),
             Event::Rewrite { lines, .. } => lines.iter().for_each(|l| self.scan(l.as_bytes())),

@@ -17,6 +17,7 @@ No do-not-disturb control and no light or dark control stands outside the profil
 - `quiet` checks the switch in the profile menu, the mark on the owner's button and the daily hours.
 - `scheme` checks the light and dark choice in the profile menu.
 - `models` checks the gateway, choices and read-only embedding name.
+- `thinking` checks that the runner keeps its model when thinking is set to none or maximum.
 - `usage` checks totals and the connections group.
 
 ## How to get to it (user POV)
@@ -31,6 +32,7 @@ Preconditions: disposable synthetic instance, full app.
 - **Scheme.** In the same menu choose `다크`, then `라이트`. Check the page's scheme after each.
 - **Hours.** Follow the menu's `설정` row, open `알림`, enter the two times and save. Confirm the values remain, the clear action appears and the index row shows the hours.
 - **Models and usage.** Open `모델`, `사용량` and `연결` from the index. Check the goal choices, embedding name, totals and connections at both widths.
+- **Thinking.** Open the runner's `생각 깊이` page. Choose `없음`, then `최대`. Each choice stays selected, and the runner still shows `model-a`.
 
 ## Gotchas
 

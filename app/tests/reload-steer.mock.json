@@ -2,7 +2,7 @@
   {
     "call": [
       {
-        "name": "terminal",
+        "name": "bash",
         "arguments": {
           "command": "sleep 20"
         }
@@ -30,7 +30,7 @@
   {
     "call": [
       {
-        "name": "terminal",
+        "name": "bash",
         "arguments": {
           "command": "sleep 20"
         }
@@ -58,7 +58,7 @@
   {
     "call": [
       {
-        "name": "terminal",
+        "name": "bash",
         "arguments": {
           "command": "sleep 20"
         }

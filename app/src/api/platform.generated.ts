@@ -1105,7 +1105,7 @@ export interface components {
                 version: string;
             }[];
             /** @enum {string} */
-            reasoning_effort?: "none" | "low" | "medium" | "high" | "xhigh";
+            reasoning_effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
             todo_domain_rules?: {
                 agent: string;
                 domain: string;

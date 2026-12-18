@@ -52,7 +52,7 @@ async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
         .take()
 }
 
-fn capacity(memory: u64) -> Value {
+pub(super) fn capacity(memory: u64) -> Value {
     let mut body = report();
     body["live"]["avail_memory_mib"] = json!(memory);
     body["live"]["avail_cpus"] = json!(8);
@@ -80,6 +80,8 @@ async fn fresh_join_reports_live_capacity_and_runs_without_a_room_setting() {
             "0",
             "--host-cpus",
             "0",
+            "--gpu",
+            "none",
         ],
     );
     let live = super::eventually("no authenticated live report", async || {

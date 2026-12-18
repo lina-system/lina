@@ -38,7 +38,10 @@ mod outward;
 mod plan;
 pub mod progress;
 mod pull_request;
-pub(crate) use pull_request::{Decision as ForgeDecision, decide, prepare_merge, still_current};
+pub(crate) use pull_request::{
+    Decision as ForgeDecision, decide, gate as merge_gate, pending_pull, prepare_merge,
+    still_current,
+};
 mod read;
 pub mod recovery;
 pub(crate) mod requests;
@@ -60,6 +63,7 @@ pub mod worker;
 pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
+pub(crate) use run::wake;
 
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
@@ -109,8 +113,8 @@ pub use read::{
 };
 pub(crate) use read::{item_for_board, items_with_contacts};
 pub(crate) use run::{
-    Availability, claim_queued, confirm_exit, machine_can_take, recover_with_contacts,
-    run_round_limit, runs_recover_revoked, take_with_contacts,
+    Availability, claim_queued, confirm_exit, leave_note, machine_can_take, pin_allows_claim,
+    recover_with_contacts, run_round_limit, runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
@@ -195,6 +199,16 @@ async fn emit(
     goal: Option<Uuid>,
 ) -> Result<(), StoreError> {
     event(tx, kind, id).await?;
+    // Include every queue transition that emits a run event, even when a
+    // different writer displaces an assignment. PostgreSQL signals on commit.
+    if matches!(kind, Kind::Run) {
+        tx.execute(
+            "SELECT pg_notify('lina_run_queued', '') FROM goals.runs
+             WHERE run_id=$1 AND state='queued'",
+            &[&id],
+        )
+        .await?;
+    }
     if let Some(goal) = goal {
         touch(tx, GoalId(goal)).await?;
     }

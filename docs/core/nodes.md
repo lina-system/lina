@@ -175,6 +175,16 @@ cannot enforce the sandbox, it does not start the command.
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
 
+### Early polls
+
+That schedule is the fallback. The node also polls when a run finishes and keeps polling while it receives work and has room.
+
+With room left, a node sets `accepts_wait` on its regular poll. An empty reply can include a `queue_epoch` for that node and poll. The node posts it once to `/api/lina/node/wait` alongside its renewal timer. The core checks the queue on subscription, on committed arrivals and requeues, and when a placement delay expires. A matching epoch invites an early regular poll with fresh capacity. Only that poll can claim work. A later regular poll invalidates the previous epoch.
+
+An absent epoch, a disconnected wait, a stale reply or an older peer leaves the timer in place (30 seconds with the default 90-second lease). A failed regular poll still backs off for five seconds. Waiting never renews a lease.
+
+### Capacity reports
+
 New joins use [live placement](machines.md#live-capacity-and-placement). `--cap` optionally bounds simultaneous runs. `--host-memory` (2048 MiB), `--host-cpus` (2), `--role-memory` and `--extra-reserve` (both 0 MiB) set the reserves. `--disk-floor` leaves 20480 MiB free on the work volume by default. Existing state files without `capacity` and explicit `--room` joins retain the previous placement and slot limits.
 
 Every `POST /api/lina/node/poll` reports:
@@ -267,6 +277,8 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
 
 A tool row with a `pin` (`crates/lina-core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
 
+Every run on a tool other than the engine records the version it started on (lina#1827): when the node starts the run it runs the tool's `--version` once more and sends that line with the run's other versions, and the core keeps it as `tool_version` in the run's `started_runtime`, which the goals API shows on the run. A run whose node sent none, such as one started before this or on an image's own copy of the tool in a container slot, has no `tool_version`: its tool version is unknown, never the one the node offers now.
+
 A pinned row is an external agent, and a node checks, runs and offers it only when its owner enabled it there (lina#1824): `lina-node join --agent <name>`, once per agent, or the `agents` list in `state.json`. A join that names something other than a pinned row is refused. On any other node the agent is never started, not even for its version, whatever is on `PATH`. An enabled agent that is not on `PATH` shows in `failing` with kind `no_start` and the tail `not installed`, instead of being left out as a missing tool is.
 
 ## Worker package
@@ -319,6 +331,7 @@ The decision points of a worker run are rows of the judge's switch table ([goals
   - `codex` (binary `codex`)
   - `cursor` (binary `cursor-agent`)
   - `antigravity` (binary `agy`)
+  - `omo` (binary `omo`, lina#1826), the first external agent: pinned to one version, offered only on nodes that enable it with `--agent omo`, and only on a task a goal names it for. The node gives it a home in the run folder with a `models.json` whose `lina` provider is the run's relay (the claim stays in `OPENAI_API_KEY`), starts it as `omo -p --no-session --provider lina --model <the goal agent's model> -` with the brief on stdin, and holds its writes to the run folders as it does the shell's. It runs on container slots and whole-device nodes, not in a macOS account slot.
   - `transcribe` (binary `transcribe`, requires `gpu_memory: 8000` and `steady`)
 - **Installing `transcribe`.** The transcription kit holds the tool's contract and its checker ([tool.md](../../library/skills/transcribe/references/tool.md)). A node's keeper puts a program that keeps the contract on the node's `PATH` as `transcribe`, then runs `node library/skills/transcribe/scripts/check.mjs --cases <folder> --gpu <index> transcribe` from a checkout of this repository on the node, with recordings whose words are known. The node offers the tool once its own proof passes on a free GPU. The version the node records is the line `transcribe --version` prints, which names the program, the engine it wraps and the model it loads. When the node sees the line change, it offers the tool again only after the new version's proof passes.
 - **Confinement (`--unconfined`).** By default, coding tools run under their own built-in sandbox. On nodes started with `--unconfined`, when a tool's own sandbox cannot start (such as `cursor` or `antigravity`), `lina-node` runs the tool without its internal sandbox and instead confines its writes via Linux Landlock or macOS `sandbox-exec` to the run folders, the temp folders (`$TMPDIR` and `/tmp`) and the tool's own state folders under the home (such as `~/.cursor`).

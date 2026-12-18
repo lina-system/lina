@@ -50,6 +50,22 @@ def test_other_changes_skip_the_lane(changed):
     assert not _mod.macos_lane([changed])
 
 
+# The node, goals and placement code passes on Linux and can still fail on macOS (#1843), so a pull request that touches
+# it runs the lane before it merges, not only dev's push after.
+@pytest.mark.parametrize("changed", [
+    "crates/lina-core/src/goals/run/placement.rs",
+    "crates/lina-core/src/goals.rs",
+    "crates/lina-core/src/bin/lina-node/upkeep.rs",
+    "crates/lina-core/src/serve/node.rs",
+    "crates/lina-core/src/nodes/live.rs",
+    "crates/lina-core/tests/node_suite/live.rs",
+    "crates/lina-core/tests/goals_suite/goals.rs",
+    "crates/lina-core/tests/lina_node/mod.rs",
+])
+def test_a_node_or_goals_change_runs_the_lane(changed):
+    assert _mod.macos_lane([changed])
+
+
 def test_the_red_fix_label_and_fail_open_run_the_lane():
     assert _mod.macos_lane(["README.md"], red_fix=True)
     assert _mod.macos_lane([])

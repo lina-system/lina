@@ -79,14 +79,27 @@ impl OwnerStore {
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 pub struct CoreLock {
-    _client: Client,
+    client: Client,
+    queue: watch::Receiver<()>,
     connection: JoinHandle<Result<(), tokio_postgres::Error>>,
 }
 
 impl CoreLock {
     pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
-        let (client, connection) = app_config(app_dsn)?.connect(NoTls).await?;
-        let connection = tokio::spawn(connection);
+        let (client, mut connection) = app_config(app_dsn)?.connect(NoTls).await?;
+        // The core already keeps this connection for its lifetime. No pooled
+        // connection belongs to an idle node, even with a pool of one.
+        let (changed, queue) = watch::channel(());
+        let connection = tokio::spawn(async move {
+            while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+                if let tokio_postgres::AsyncMessage::Notification(n) = message?
+                    && n.channel() == "lina_run_queued"
+                {
+                    changed.send_replace(());
+                }
+            }
+            Ok(())
+        });
         let deadline = tokio::time::Instant::now() + LOCK_WAIT;
         loop {
             let sql = "SELECT pg_try_advisory_lock(hashtextextended('lina.core', 0))";
@@ -100,9 +113,15 @@ impl CoreLock {
         }
         client.execute("SELECT talk.recover_turns()", &[]).await?;
         Ok(CoreLock {
-            _client: client,
+            client,
+            queue,
             connection,
         })
+    }
+
+    pub async fn listen(&self) -> Result<watch::Receiver<()>, StoreError> {
+        self.client.batch_execute("LISTEN lina_run_queued").await?;
+        Ok(self.queue.clone())
     }
 
     pub async fn lost(self) -> StoreError {
@@ -171,6 +190,7 @@ pub(crate) async fn within<R>(
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) queue: Option<watch::Receiver<()>>,
     pub(crate) copies: std::sync::Arc<crate::nodes::copies::Exchange>,
     pool: Pool,
     wake: watch::Sender<()>,
@@ -186,6 +206,7 @@ impl Store {
             .build()
             .expect("unconnected pool builds without a server");
         Self {
+            queue: None,
             pool,
             wake: watch::Sender::new(()),
             copies: Default::default(),
@@ -195,10 +216,16 @@ impl Store {
     pub async fn connect(app_dsn: &str, pool_size: usize) -> Result<Store, StoreError> {
         let pool = build_pool(app_config(app_dsn)?, pool_size).await?;
         Ok(Store {
+            queue: None,
             pool,
             wake: watch::Sender::new(()),
             copies: Default::default(),
         })
+    }
+
+    pub fn with_queue(mut self, queue: watch::Receiver<()>) -> Self {
+        self.queue = Some(queue);
+        self
     }
 
     pub async fn scoped<R>(

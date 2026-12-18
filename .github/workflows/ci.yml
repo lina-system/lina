@@ -5,7 +5,7 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), Core talk (browser) and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
+# (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
 # Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
 # It also saves the core tests' Postgres
@@ -803,12 +803,13 @@ jobs:
         run: |
           set -euo pipefail
           talk() {
-            local script=$1 title=$2 json="$RUNNER_TEMP/talk-$(basename "$1").json"
+            local script=$1 title=$2 json
+            json="$RUNNER_TEMP/talk-$(basename "$1").json"
             PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "app/tests/$script" -- \
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
           }
-          # reload-steer.mock.json ("a reload while a turn runs") fails on dev against the real engine: lina#1712.
+          talk reload-steer.mock.json "a reload while a turn runs"
           talk reload-stream.mock.json "a reload mid-reply"
           talk attach-reply.mock.json "a picture and a file"
           talk safe-retry.mock.json "lost its answer"

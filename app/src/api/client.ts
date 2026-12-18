@@ -41,6 +41,7 @@ export type DndState = Platform["schemas"]["DndState"];
 export type DndStatus = Platform["schemas"]["DndStatus"];
 export type ModelUsesPatch = Platform["schemas"]["ModelUsesPatch"];
 export type ModelUsesView = Platform["schemas"]["ModelUsesView"];
+export type Effort = NonNullable<Platform["schemas"]["ModelChoice"]>["reasoning_effort"];
 export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Goals["schemas"]["DeskTree"]; export type DeskRepo = Goals["schemas"]["DeskRepo"];
 export type NodesView = Platform["schemas"]["NodesView"];

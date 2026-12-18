@@ -9,6 +9,7 @@ mod model;
 mod named;
 mod probe;
 mod usage;
+mod wait;
 
 pub(super) use model::settling as requests_settling;
 
@@ -93,6 +94,8 @@ enum RequestPoll {
 
 #[derive(Deserialize)]
 struct Poll {
+    #[serde(default)]
+    accepts_wait: bool,
     build: Option<String>,
     #[serde(default)]
     accepts_sign_in: bool,
@@ -129,6 +132,10 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_epoch: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reclaim_check: Option<bool>,
     prepare: Option<serde_json::Value>,
     protected: goals::runtime::ProtectedVersions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +153,8 @@ struct Answer {
 
 #[derive(Serialize)]
 struct Note {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_id: Option<Uuid>,
     run: Uuid,
     words: String,
     /// The receipt of the version of the person's answer this note carries (lina#1058); the end report gives it back
@@ -460,6 +469,11 @@ async fn give(
         if moved {
             goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
             return Ok(None);
+        }
+        if task == guidance::Task::Other
+            && let Some(folder) = folder
+        {
+            goals::verify::pin_checker(tx, claimed.run, &claimed.skills, folder).await?;
         }
     }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
@@ -785,7 +799,7 @@ async fn read_after(
     Ok(files)
 }
 
-fn recorded_cause(kind: &str, report: &Report) -> String {
+fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     if kind == "code"
         && report.incomplete_checkout
         && matches!(report.cause, Cause::Exit | Cause::Stopped)
@@ -799,6 +813,12 @@ fn recorded_cause(kind: &str, report: &Report) -> String {
         return report.cause.as_str().to_owned();
     }
     // A node's last line can contain arbitrary output. Only carry known step verdicts.
+    if engine
+        && report.cause == Cause::Stopped
+        && report.line.as_deref() == Some(goals::recovery::REPEATED_READ)
+    {
+        return format!("stopped: {}", goals::recovery::REPEATED_READ);
+    }
     if kind == "code"
         && report.cause == Cause::Stopped
         && let Some(reason @ ("invalid playbook skip" | "missing Steps")) = report.line.as_deref()
@@ -854,6 +874,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/wait", post(wait::wait))
+        .route("/forge/check", post(forge_check))
         .merge(kept::routes())
         .route("/snapshots/next", post(next_snapshot))
         .route("/snapshots/retention", post(snapshot_retention))
@@ -915,6 +937,29 @@ async fn snapshot_retention(
     })
     .await
     .map(Json)
+}
+
+async fn forge_check(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(request): Json<crate::forge::jobs::Request>,
+) -> JsonRes<Option<crate::forge::jobs::Job>> {
+    let token = bearer(&headers)?;
+    if let crate::forge::jobs::Request::Offer { live, .. } = &request {
+        live.validate()?;
+    }
+    app.shared(async |tx| {
+        if !nodes::poll_authorized(tx, machine, token).await? {
+            return Ok(None);
+        }
+        Ok(Some(
+            crate::forge::jobs::exchange(tx, machine, &request).await?,
+        ))
+    })
+    .await?
+    .map(Json)
+    .ok_or_else(unauthorized)
 }
 
 async fn next_snapshot(
@@ -1074,6 +1119,8 @@ async fn poll(
     }
     let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
     let mut selection = None;
+    let mut idle = None;
+    let mut reclaim_check = None;
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
     let offer = match &request {
@@ -1184,6 +1231,7 @@ async fn poll(
                 .map(|n| {
                     let (answer, answered) = n.answer.unzip();
                     Note {
+                        note_id: n.note_id,
                         run: n.run,
                         words: n.words,
                         answer,
@@ -1235,6 +1283,12 @@ async fn poll(
                     },
                 )
                 .await?;
+                if claimed.is_none()
+                    && poll.live.is_some()
+                    && crate::forge::jobs::reclaim(tx, machine, build, allows_take).await?
+                {
+                    reclaim_check = Some(true);
+                }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
                 if build == crate::VERSION
@@ -1257,6 +1311,9 @@ async fn poll(
                         Some((&contacts, fleet.as_ref())),
                     )
                     .await?;
+                }
+                if claimed.is_none() && app.services.store.queue.is_some() {
+                    idle = wait::Idle::new(machine, poll, allows_take);
                 }
             }
             let prepare = if let Some(ref c) = claimed
@@ -1312,6 +1369,7 @@ async fn poll(
     if let RequestPoll::Regular(_) = request {
         reports.record(machine, received, offer);
     }
+    let queue_epoch = idle.map(|idle| idle.register(&mut reports));
     drop(reports);
     if !supports_device && let Some(selected) = selection.take() {
         app.prompts.remove(selected.id);
@@ -1408,6 +1466,8 @@ async fn poll(
         None => sign_in,
     };
     Ok(Json(Answer {
+        queue_epoch,
+        reclaim_check,
         prepare,
         protected,
         run,

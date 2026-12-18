@@ -1136,5 +1136,5 @@ components:
               keywords: {type: array, items: {type: string}}
         model_enabled: {type: boolean}
         model: {type: string}
-        reasoning_effort: {type: string, enum: [none, low, medium, high, xhigh]}
+        reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
     CoreError: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

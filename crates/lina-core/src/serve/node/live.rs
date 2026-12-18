@@ -24,6 +24,7 @@ impl Live {
 pub(in crate::serve) struct Reports {
     recorded_since: f64,
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
+    pub(super) idle: HashMap<Uuid, super::wait::Idle>,
 }
 
 impl Reports {
@@ -34,10 +35,12 @@ impl Reports {
         Self {
             recorded_since: started.saturating_sub(hold).as_secs_f64(),
             current: HashMap::new(),
+            idle: HashMap::new(),
         }
     }
 
     pub(super) fn record(&mut self, machine: MachineId, at: SystemTime, live: Option<Offer>) {
+        self.idle.remove(&machine.0);
         self.current.insert(machine.0, (at, live));
     }
 
@@ -56,6 +59,7 @@ impl Reports {
     }
 
     pub(in crate::serve) fn forget(&mut self, machine: MachineId) {
+        self.idle.remove(&machine.0);
         self.current.remove(&machine.0);
     }
 

@@ -1,5 +1,5 @@
 //! The copy of chosen repositories' branches to an outside Git host (lina#649). It is off unless `serve` names both the
-//! address and the repositories. It goes one way: the forge's branches go out, and nothing outside is read back.
+//! address and the repositories. No outside branch is imported into the Forge.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -28,6 +28,30 @@ pub struct OutsideSync {
 }
 
 impl OutsideSync {
+    pub fn checks(&self) -> HashMap<String, String> {
+        self.repos
+            .iter()
+            .filter_map(|repo| {
+                let address = self.url.replace("{repo}", repo);
+                let path = address
+                    .strip_prefix("https://github.com/")
+                    .or_else(|| address.strip_prefix("git@github.com:"))?;
+                let path = path.strip_suffix(".git").unwrap_or(path);
+                let (owner, name) = path.split_once('/')?;
+                if [owner, name].iter().any(|s| {
+                    s.is_empty()
+                        || matches!(*s, "." | "..")
+                        || !s
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                }) {
+                    return None;
+                }
+                Some((repo.clone(), format!("https://api.github.com/repos/{path}")))
+            })
+            .collect()
+    }
+
     /// `None` when neither the address nor the repositories are named: the forge is copied nowhere.
     pub fn new(
         url: Option<&str>,

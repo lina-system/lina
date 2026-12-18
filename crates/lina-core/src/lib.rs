@@ -9,6 +9,8 @@ pub mod forge;
 pub mod goals;
 pub mod grade;
 mod host;
+#[cfg(feature = "test-tools")]
+pub use {host::Host, tools::Tools};
 pub mod intake;
 pub mod judge;
 pub mod kits;
