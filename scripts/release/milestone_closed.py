@@ -6,8 +6,9 @@ milestones.json is the GitHub milestones API (state=all), --notes the release no
 tagged commit (it may be missing), --branches the branches that contain the tagged commit and --tags the repository's
 tags, one per line.
 
-- The alpha releases `0.0.3` and `0.0.4` close milestone MN and every MN.x. `0.1.0` closes M5 and every M5.x and ends
-  the alpha; there is no `0.0.5` or later. A later `0.M.0` closes the milestones whose title starts with `0.M.0`.
+- A release `0.M.P` closes the one milestone titled exactly with its version. Until the milestones are renamed, `0.0.3`
+  and `0.0.4` close MN and every MN.x by their old names, and `0.1.0` M5 and every M5.x. `0.1.0` ends the alpha; there
+  is no `0.0.5` or later.
 - Each milestone a release closes, and any other milestone its notes' `## Milestones` table names, exists, is closed
   and has no open issue; the table has a row for each milestone it closes whose state is `Done: <evidence>`.
 - `0.0.N` and `0.M.0` are tagged on the trunk (`main`, named `dev` before the switch). A fix release `0.M.P` (P > 0)
@@ -31,8 +32,8 @@ RELEASE = re.compile(r"^0\.([1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 FIRST_ALPHA, LAST_ALPHA, ALPHA_END = 3, 4, 5
 # The trunk is renamed from dev to main after M3.6 closes; a release is a commit of either name.
 TRUNK = {"main", "dev"}
-# A milestone's key: its stage (`M3.6`) or the version it targets (`0.2.0`), at the start of its title or a row.
-KEY = re.compile(r"^(M[0-9]+(?:\.[0-9]+)?|0\.[0-9]+\.[0-9]+)(?: |$)")
+# A milestone's key: its old stage name (`M3.6 ...`) or its version, the whole title (`0.2.0`); likewise a row's.
+KEY = re.compile(r"^(?:(M[0-9]+(?:\.[0-9]+)?)(?: |$)|(0\.[0-9]+\.[0-9]+)$)")
 ROW = re.compile(r"^\|\s*(?P<what>[^|]*?)\s*\|\s*(?P<state>[^|]*?)\s*\|\s*$")
 
 
@@ -51,8 +52,8 @@ def milestone_rows(notes: str | None) -> dict[str, str]:
         if header:  # the first row of the table names its columns
             header = False
             continue
-        if key := KEY.match(found["what"]):
-            rows[key.group(1)] = found["state"]
+        if key := key_of_text(found["what"]):
+            rows[key] = found["state"]
     return rows
 
 
@@ -67,19 +68,24 @@ def is_milestones(milestones: object) -> bool:
 
 
 def key_of(milestone: dict) -> str | None:
-    found = KEY.match(milestone["title"])
-    return found.group(1) if found else None
+    return key_of_text(milestone["title"])
+
+
+def key_of_text(text: str) -> str | None:
+    found = KEY.match(text)
+    return (found.group(1) or found.group(2)) if found else None
 
 
 def closed_problem(version: str, key: str, milestones: list[dict]) -> str | None:
     named = [m for m in milestones if key_of(m) == key]
-    if not named or (key.startswith("M") and len(named) != 1):
-        return f"{version} closes milestone {key}, but {len(named)} milestones have a title starting {key + ' '!r}"
-    for m in named:
-        if m["open_issues"]:
-            return f"{version} closes milestone {m['title']!r}, which still has {m['open_issues']} open issues"
-        if m["state"] != "closed":
-            return f"{version} closes milestone {m['title']!r}, which is not closed"
+    if len(named) != 1:
+        title = f"{key} ..." if key.startswith("M") else key
+        return f"{version} closes milestone {key}, but {len(named)} milestones are titled {title!r}"
+    m = named[0]
+    if m["open_issues"]:
+        return f"{version} closes milestone {m['title']!r}, which still has {m['open_issues']} open issues"
+    if m["state"] != "closed":
+        return f"{version} closes milestone {m['title']!r}, which is not closed"
     return None
 
 
@@ -87,6 +93,17 @@ def stage_keys(n: int, milestones: list[dict]) -> list[str]:
     """MN and every MN.x among the milestones."""
     keys = {key for m in milestones if (key := key_of(m)) and key.startswith(f"M{n}.")} | {f"M{n}"}
     return sorted(keys, key=lambda k: [int(part) for part in k[1:].split(".")])
+
+
+def own_milestones(version: str, milestones: list[dict]) -> list[str]:
+    """The milestones a release closes: its own, else, before the renaming, the old stages of 0.0.N and 0.1.0."""
+    if any(m["title"] == version for m in milestones):
+        return [version]
+    if alpha := ALPHA.match(version):
+        return stage_keys(int(alpha.group(1)), milestones)
+    if version == "0.1.0":
+        return stage_keys(ALPHA_END, milestones)
+    return [version]
 
 
 def milestones_problem(version: str, own: list[str], milestones: list[dict], notes: str | None) -> str | None:
@@ -126,18 +143,11 @@ def problem(version: str, milestones: object, notes: str | None, branches: set[s
                 return f"v{version} is not on release/0.{minor}: a fix release is tagged on its release branch"
             if f"v0.{minor}.{patch - 1}" not in tags:
                 return f"{version} follows v0.{minor}.{patch - 1}, which is not tagged"
-            return None
-    if not TRUNK & branches:
-        return f"v{version} is not on main: a release that closes milestones is a commit of the trunk"
+    if (alpha or not patch) and not TRUNK & branches:
+        return f"v{version} is not on main: a release that is not a fix is a commit of the trunk"
     if not is_milestones(milestones):
         return "the milestones read from GitHub are not a list of milestones"
-    if alpha:
-        own = stage_keys(int(alpha.group(1)), milestones)
-    elif minor == 1:
-        own = stage_keys(ALPHA_END, milestones)
-    else:
-        own = [version]
-    return milestones_problem(version, own, milestones, notes)
+    return milestones_problem(version, own_milestones(version, milestones), milestones, notes)
 
 
 def main() -> int:

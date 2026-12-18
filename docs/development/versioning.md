@@ -12,21 +12,22 @@ The release that closes M5 is `0.1.0` and ends the alpha.
 
 | Version | What it is |
 | --- | --- |
-| `0.0.3`, `0.0.4` | The alpha release that closes milestone MN together with every MN.x milestone (`0.0.3`: M3, M3.5 and M3.6) |
-| `0.1.0` | The release that closes M5 and every M5.x, and ends the alpha; there is no `0.0.5` |
-| `0.M.0` (M of 2 or more) | The release that closes the milestones whose title starts with `0.M.0` |
-| `0.M.P` (P of 1 or more) | The P-th fix release of `0.M.0`, after the alpha only ([After the alpha](#after-the-alpha)) |
+| `0.0.3`, `0.0.4` | An alpha release: it closes milestone `0.0.3` (M2, M3, M3.5 and M3.6) or `0.0.4` (M4) |
+| `0.1.0` | The release that closes milestone `0.1.0` (M5) and ends the alpha; there is no `0.0.5` |
+| `0.M.0` (M of 2 or more) | The release that closes milestone `0.M.0` |
+| `0.M.P` (P of 1 or more) | The P-th fix release of `0.M.0`, after the alpha only, closing milestone `0.M.P` ([After the alpha](#after-the-alpha)) |
 | `<release>-rc.K` | Candidate K of the next release; never tagged |
 | `<release>-nightly.YYYYMMDD` | The nightly build of `main` on that date (UTC); never tagged |
 | `<release>-dev.<count>+<commit>` | Any other build: `<count>` is `git rev-list --count HEAD`, `<commit>` the short commit |
 
 `<release>` is always the next release of the branch the build is made from.
 
-- Milestones up to M5 are named `MN <name>` and `MN.x <name>` on GitHub; the stage in the title counts, never the
-  number GitHub gives the milestone, and MN.x ships with MN. The milestones after M5 are named by the release they
-  target, and several can target one release: `0.2.0 World` and `0.2.0 Records` both ship in `0.2.0`, then
-  `0.3.0 Desktop app, Hands and computer capture` and `0.4.0 Glasses`. A milestone with no version in its title
-  (`Native mobile app (later)`) is not planned for a release yet.
+- Each release has one milestone on GitHub, titled exactly with its version (`0.2.0`). Its work is split into epic
+  issues and their sub-issues (World, Records and Glasses in `0.2.0`), never into more milestones. A milestone whose
+  title is not a version (`Native mobile app (later)`) is not planned for a release yet.
+- The alpha's milestones were named by stage: `MN <name>` and `MN.x <name>`, where MN.x ships with MN. Once M3.5 is
+  closed they are renamed `0.0.3`, `0.0.4` and `0.1.0`; until then the Release workflow's check also accepts the old
+  names, MN with every MN.x for `0.0.N` and M5 with every M5.x for `0.1.0`.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as they are. M2 is
   closed and ships in `0.0.3`, the first release of this scheme: there is no `0.0.2`. M4 ships as `0.0.4` and M5 as
   `0.1.0`.
@@ -75,11 +76,12 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 - The tag is not a release: a candidate, a nightly, a development build, an old `0.0.1-alpha` form, `0.0.1`, `0.0.2`,
   `0.0.5` or later, a fix release of the alpha (`0.0.3.1`) and `1.0.0` or later are never tagged.
 - `v0.0.3`, `v0.0.4`, `v0.1.0` or `v0.M.0`: the tagged commit is not on the trunk (`main`, or `dev` before the
-  switch); or a milestone it closes (MN and every MN.x; M5 and every M5.x for `0.1.0`; every milestone titled
-  `0.M.0 ...` for `0.M.0`) is missing, still has open issues or is not closed, or has no row in the `## Milestones`
-  table of `docs/releases/<version>.md` whose state is `Done: <evidence>`. Another milestone the table names (M2 in
-  `0.0.3`) must be closed too.
+  switch).
 - `v0.M.P` with P above 0: the tagged commit is not on `release/0.M`, or `v0.M.(P-1)` is not tagged.
+- The milestone titled exactly with the version (before the renaming, MN and every MN.x, or M5 and every M5.x for
+  `0.1.0`) is missing, still has open issues or is not closed, or has no row in the `## Milestones` table of
+  `docs/releases/<version>.md` whose state is `Done: <evidence>`. Another milestone the table names (M2 in `0.0.3`)
+  must be closed too.
 - The milestones cannot be read or are not a list of milestones.
 
 The tag must also equal the version the commit builds, and released store migrations must be unchanged
@@ -89,9 +91,9 @@ The tag must also equal the version the commit builds, and released store migrat
 
 Every release needs the owner's approval.
 
-The steps for `0.0.3`, `0.0.4` and `0.1.0`; a later `0.M.0` follows them with its version's milestones.
+The steps for a release from the trunk; a fix release follows them on `release/0.M` ([After the alpha](#after-the-alpha)).
 
-1. When MN and every MN.x are closed, open the release pull request to `main`. Run
+1. When the release's milestone is closed, open the release pull request to `main`. Run
    `python3 scripts/release/fold_changelog.py` from the repository root: it groups the
    [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]` in `CHANGELOG.md`
    and removes the fragment files. Insert `## [<version>] - <date>` between `## [Unreleased]` and the new entries. Add
@@ -117,8 +119,7 @@ The steps for `0.0.3`, `0.0.4` and `0.1.0`; a later `0.M.0` follows them with it
 
 The alpha ends with `0.1.0`, when M5 closes, and LINA is then in daily use. Versions are `0.M.P`: the minor M counts
 releases in order (`0.1.0`, `0.2.0`, ...) and is not tied to a milestone number, and the patch P counts the fix
-releases of one; the milestones after M5 are named by the release they target, and the release notes name the
-milestones each release closes. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a branch
+releases of one; each release closes the milestone titled with its version. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a branch
 `release/0.M` cut from its tag; every `0.M.P` with P above 0 is built and tagged there. A fix merges into `main` first
 and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M` with a
 matching change to `main`. `0.1.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable release.

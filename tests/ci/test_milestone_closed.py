@@ -57,7 +57,7 @@ def test_0_0_3_is_refused_while_m3_6_is_open() -> None:
 
 
 def test_a_milestone_is_found_by_its_stage_never_by_a_longer_one() -> None:
-    assert "0 milestones have a title starting 'M3 '" in problem(
+    assert "0 milestones are titled 'M3 ...'" in problem(
         "0.0.3", [m for m in m3() if not m["title"].startswith("M3 ")], DONE, ON_TRUNK, TAGS)
     # M3.5 and M3.6 belong to M3; M30 or M4.1 do not.
     later = [*m3(), milestone("M30 Far", 4, "open"), milestone("M4.1 After memory", 2, "open")]
@@ -97,7 +97,7 @@ def test_0_0_4_closes_m4_and_its_m4_x() -> None:
 
 
 def test_m5_ends_the_alpha_as_0_1_0_and_there_is_no_0_0_5() -> None:
-    m5_done = closed(["M4 Memory (0.0.4)", "M5 Always on (0.1.0, alpha ends)", "M5.1 Wake on time"], milestone("0.2.0 World", 23, "open"))
+    m5_done = closed(["M4 Memory (0.0.4)", "M5 Always on (0.1.0, alpha ends)", "M5.1 Wake on time"], milestone("0.2.0", 23, "open"))
     five = notes("M5 Always on | Done: run 9", "M5.1 Wake on time | Done: run 10")
     assert problem("0.1.0", m5_done, five, ON_TRUNK, TAGS) is None
     assert "no row for M5.1 whose" in problem("0.1.0", m5_done, notes("M5 Always on | Done: run 9"), ON_TRUNK, TAGS)
@@ -107,24 +107,33 @@ def test_m5_ends_the_alpha_as_0_1_0_and_there_is_no_0_0_5() -> None:
         assert "M5 closes the alpha as 0.1.0" in problem(version, m5_done, five, ON_TRUNK, TAGS)
 
 
-def test_a_later_release_closes_the_milestones_titled_with_its_version() -> None:
-    two = notes("0.2.0 World | Done: run 11", "0.2.0 Records | Done: run 12")
-    done = closed(["M5 Always on (0.1.0, alpha ends)", "0.2.0 World", "0.2.0 Records"], milestone("0.3.0 Desktop app, Hands and computer capture", 25, "open"), milestone("Native mobile app (later)", 5, "open"))
+def test_after_the_renaming_a_release_closes_the_one_milestone_titled_with_its_version() -> None:
+    renamed = closed(["M2 Conversation", "M3.5 Owed before Memory", "0.0.3"], milestone("0.0.4", 80, "open"))
+    assert problem("0.0.3", renamed, notes("0.0.3 | Done: run 1"), ON_TRUNK, TAGS) is None
+    assert "no row for 0.0.3 whose" in problem("0.0.3", renamed, DONE, ON_TRUNK, TAGS)
+    m5_renamed = closed(["0.0.4", "0.1.0"], milestone("0.2.0", 23, "open"))
+    assert problem("0.1.0", m5_renamed, notes("0.1.0 | Done: run 9"), ON_TRUNK, TAGS) is None
+
+
+def test_a_later_release_closes_the_milestone_titled_exactly_with_its_version() -> None:
+    two = notes("0.2.0 | Done: run 11")
+    done = closed(["0.1.0", "0.2.0"], milestone("0.3.0", 25, "open"), milestone("Native mobile app (later)", 5, "open"))
     assert problem("0.2.0", done, two, ON_TRUNK, TAGS | {"v0.1.0"}) is None
-    one_open = closed(["0.2.0 World"], milestone("0.2.0 Records", 2, "open"))
-    assert "'0.2.0 Records', which still has 2 open issues" in problem("0.2.0", one_open, two, ON_TRUNK, TAGS)
-    assert "0 milestones have a title starting '0.2.0 '" in problem("0.2.0", closed(["0.3.0 Desktop app, Hands and computer capture"]), two, ON_TRUNK, TAGS)
+    assert "'0.2.0', which still has 2 open issues" in problem("0.2.0", [milestone("0.2.0", 2, "open")], two, ON_TRUNK, TAGS)
     assert "no row for 0.2.0 whose" in problem("0.2.0", done, None, ON_TRUNK, TAGS)
-    # A title that only begins with the same digits names another version.
-    assert "0 milestones" in problem("0.2.0", closed(["0.2.01 Typo", "0.20.0 Far"]), two, ON_TRUNK, TAGS)
+    # A title that only begins with the version, or with the same digits, names no release.
+    for other in (["0.2.0 World"], ["0.2.01", "0.20.0"], ["0.3.0"]):
+        assert "0 milestones are titled '0.2.0'" in problem("0.2.0", closed(other), two, ON_TRUNK, TAGS)
 
 
 def test_a_fix_release_after_the_alpha_follows_the_one_before_on_its_release_branch() -> None:
-    assert problem("0.1.1", {"message": "Not Found"}, None, {"release/0.1"}, TAGS | {"v0.1.0"}) is None
-    assert problem("0.2.3", [], None, {"release/0.2"}, {"v0.2.2"}) is None
-    assert "v0.1.0, which is not tagged" in problem("0.1.1", [], None, {"release/0.1"}, TAGS)
+    fix = notes("0.1.1 | Done: run 13")
+    after = TAGS | {"v0.1.0"}
+    assert problem("0.1.1", closed(["0.1.0", "0.1.1"]), fix, {"release/0.1"}, after) is None
+    assert "0 milestones are titled '0.1.1'" in problem("0.1.1", closed(["0.1.0"]), fix, {"release/0.1"}, after)
+    assert "v0.1.0, which is not tagged" in problem("0.1.1", closed(["0.1.1"]), fix, {"release/0.1"}, TAGS)
     for branches in ({"main"}, {"dev"}, {"release/0.2"}, set()):
-        assert "not on release/0.1" in problem("0.1.1", [], None, branches, TAGS | {"v0.1.0"})
+        assert "not on release/0.1" in problem("0.1.1", closed(["0.1.1"]), fix, branches, after)
 
 
 def test_candidates_nightlies_development_builds_and_alpha_fix_releases_are_never_tagged() -> None:
