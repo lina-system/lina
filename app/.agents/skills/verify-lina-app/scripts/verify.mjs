@@ -1834,6 +1834,20 @@ const drivers = {
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
       return "ag-4, no work panel, no sidebar";
     });
+    await step("keep a goal instruction on its retry line after a gateway error", async () => {
+      await openApp(page, "#/talk/ag-1", "&talk=down");
+      const goal = "릴리스 노트 정리", words = "날짜를 확인해 주세요";
+      await box().getByTestId("choose-goal").click();
+      await box().getByTestId("goal-options").getByText(goal, { exact: true }).click();
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill(words);
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      const line = box().getByTestId("talk-mine").filter({ hasText: words });
+      await line.getByTestId("talk-resend").waitFor();
+      check(await field.inputValue() === "" && await text(line.getByTestId("talk-to-goal")) === goal, "lost the pending goal");
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `goal-timeout-${page.viewportSize().width}.png`) });
+      return text(line);
+    });
     await step("send to one goal and read its receipt without claiming a result", async () => {
       await openApp(page, "#/talk/ag-1");
       await box().getByTestId("choose-goal").click();
