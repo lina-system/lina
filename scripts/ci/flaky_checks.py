@@ -159,10 +159,13 @@ def ledger(api: Api, repo: str) -> dict:
 def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict]]) -> list[tuple[dict, list[dict]]]:
     found = [({**run, "run_attempt": attempt}, jobs) for attempt, jobs in enumerate(attempts[:-1], 1)]
     since = (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - LOOKBACK).date().isoformat()
-    for other in _paged(api, f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status=failure&created=%3E%3D{since}",
-                        "workflow_runs", limit=500):
+    # A cancelled run (a pull request's newer push cancels its CI) can hold a job that failed before the cancel.
+    others = [other for status in ("failure", "cancelled")
+              for other in _paged(api, f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status={status}"
+                                       f"&created=%3E%3D{since}", "workflow_runs", limit=500)]
+    for other in others:
         if other["id"] != run["id"] and other["head_commit"]["tree_id"] == run["head_commit"]["tree_id"]:
-            # A failed run is never recorded itself, so each of its attempts is read here.
+            # A failed or cancelled run is never recorded itself, so each of its attempts is read here.
             for attempt in range(1, int(other["run_attempt"]) + 1):
                 jobs = _paged(api, f"repos/{repo}/actions/runs/{other['id']}/attempts/{attempt}/jobs", "jobs")
                 found.append(({**other, "run_attempt": attempt}, jobs))

@@ -79,7 +79,7 @@ class Repo:
         if route.endswith("/jobs"):
             return {"jobs": self.jobs[(int(parts[-4]), int(parts[-2]))]}
         if route.endswith("/runs"):
-            return {"workflow_runs": [r for r in self.runs.values() if r["conclusion"] == "failure"]}
+            return {"workflow_runs": [r for r in self.runs.values() if r["conclusion"] == params["status"]]}
         return self.runs[int(parts[-1])]
 
 
@@ -269,3 +269,11 @@ def test_one_test_flaky_on_two_platforms_gets_one_upkeep_issue():
     [upkeep] = repo.issues[1:]
     assert upkeep["title"] == "ci: flaky desk::work_search_finds_related_work"
     assert "Rust tests (Linux)" in upkeep["body"] and "Rust tests (macOS)" in upkeep["body"]
+
+
+def test_a_job_that_failed_in_a_cancelled_run_of_the_same_tree_is_recorded():
+    repo = Repo()
+    repo.run(2, "tree-b", "cancelled", [[(21, "Rust tests (Linux)", "failure"), (22, "Lint", "cancelled")]],
+             event="pull_request")
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
+    assert [line.split(" (job")[0] for line in _record(repo, 4)] == ["ledger: Rust tests (Linux)"]
