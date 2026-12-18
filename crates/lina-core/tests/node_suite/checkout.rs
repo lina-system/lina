@@ -13,6 +13,53 @@ async fn waiting(node: &ScriptedRunner, run: &Taken, request: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn a_retry_keeps_the_first_checkout_reserved_even_after_the_second_settles() {
+    let h = Harness::with_args("checkout_retry", &["--lease", "90"]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let (goal, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let run = take(&node).await;
+    let mut offer = order(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600,
+    );
+    offer["content"]["amount_micros"] = json!(50_000_000);
+    for ok in [None, Some(true)] {
+        approve(&h, &waiting(&node, &run, &offer).await).await;
+        let (_, started) = act(&node, &run, offer.clone()).await;
+        assert_eq!(started["answer"], "go");
+        let end = json!({"call":"end","key":started["key"],"ok":ok,"result":"checkout"});
+        let (_, reply) = act(&node, &run, end).await;
+        if ok.is_none() {
+            assert_eq!(reply["recorded"], "outcome_unknown");
+            goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+            answer_unknown(&h, task, AGAIN).await;
+        } else {
+            assert_eq!(reply["recorded"], "done");
+        }
+    }
+    assert_eq!(balance(&h, goal).await, (50_000_000, 50_000_000));
+    offer["content"]["item"] = json!("lamps");
+    assert_eq!(act(&node, &run, offer).await.1["answer"], "refused");
+}
+
+async fn balance(h: &Harness, goal: goals::GoalId) -> (i64, i64) {
+    h.shared(async |tx| {
+        let row = tx
+            .query_one(
+                "SELECT used::bigint, reserved::bigint FROM goals.goal_spend WHERE goal_id=$1",
+                &[&goal.0],
+            )
+            .await?;
+        Ok((row.get(0), row.get(1)))
+    })
+    .await
+}
+
+#[tokio::test]
 async fn checkout_rechecks_the_offer_and_limit_after_preparation() {
     let h = Harness::with_args("checkout_caps", &["--lease", "90"]).await;
     let (_, token) = h.join("box").await;
@@ -95,18 +142,11 @@ async fn checkout_rechecks_the_offer_and_limit_after_preparation() {
     assert_eq!(act(&node, &run, end).await.1["recorded"], "outcome_unknown");
     goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
     answer_unknown(&h, task, WAS_DONE).await;
-    let balance: (i64, i64) = h
-        .shared(async |tx| {
-            let row = tx
-                .query_one(
-                    "SELECT used::bigint, reserved::bigint FROM goals.goal_spend WHERE goal_id=$1",
-                    &[&goal.0],
-                )
-                .await?;
-            Ok((row.get(0), row.get(1)))
-        })
-        .await;
-    assert_eq!(balance, (80_000_000, 0), "confirmed checkout must settle");
+    assert_eq!(
+        balance(&h, goal).await,
+        (80_000_000, 0),
+        "confirmed checkout must settle"
+    );
     h.shared(async |tx| goals::goal_stop(tx, goal, "person").await)
         .await;
     assert_eq!(act(&node, &run, offer).await.0, StatusCode::CONFLICT);

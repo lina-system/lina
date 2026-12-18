@@ -154,16 +154,20 @@ pub(super) async fn reserve_checkout(
     Ok(())
 }
 
-/// An uncertain delivery keeps its reservation until the act record is settled.
+/// A requested retry ends the attempt without establishing its cost. Keep that amount
+/// reserved and exclude the stopped attempt from the next receipt for the same key.
 pub(super) async fn settle_checkout(tx: &Transaction<'_>, act: Uuid) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE goals.paid_calls p SET actual=CASE WHEN a.state='done' THEN p.estimate ELSE 0 END
+    let sql = concat!(
+        "UPDATE goals.paid_calls p SET stopped_at=clock_timestamp(),
+        actual=CASE WHEN a.state='done' THEN p.estimate WHEN ",
+        super::acts::retried!("$2"),
+        " THEN NULL ELSE 0 END
         FROM goals.acts a WHERE a.act_id=$1 AND a.state IN ('done','failed')
         AND p.run_id=a.run_id AND p.service='checkout' AND p.tool='outward'
-        AND p.request=decode(a.key,'hex') AND p.actual IS NULL",
-        &[&act],
-    )
-    .await?;
+        AND p.request=decode(a.key,'hex') AND p.actual IS NULL AND p.stopped_at IS NULL"
+    );
+    tx.execute(sql, &[&act, &super::acts::BY_PERSON_AGAIN])
+        .await?;
     Ok(())
 }
 
