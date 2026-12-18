@@ -7,7 +7,6 @@ use crate::{
     protocol::Held,
     slot::{SlotContainer, SlotMount, SlotSpec},
 };
-use lina_core::nodes::outbound::{Outbound, Sends};
 use std::{process::Stdio, time::Duration};
 
 #[derive(Deserialize)]
@@ -91,22 +90,12 @@ impl Store {
                 hash(&blob.stdout),
                 std::env::consts::ARCH,
             ))?);
-            // npm and Bun send registry-specific negotiation headers. Keep
-            // the gate read-only even for these declared package hosts.
-            let packages = Outbound {
-                hosts: vec![
-                    "registry.npmjs.org".into(),
-                    "index.crates.io".into(),
-                    "static.crates.io".into(),
-                ],
-                ..Default::default()
-            };
             let gate = OutboundGate::start(
                 Held {
                     run,
                     claim: Uuid::nil(),
                 },
-                Sends::new(core.base_url(), &packages).map_err(io::Error::other)?,
+                outbound::build_reads(core.base_url())?,
                 core.as_ref().clone(),
                 dir.join("ca.pem"),
                 self.node.join(outbound::AUDIT_LOG_FILE),

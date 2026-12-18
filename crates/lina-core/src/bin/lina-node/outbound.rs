@@ -169,6 +169,21 @@ pub struct OutboundGate {
     task: tokio::task::JoinHandle<()>,
 }
 
+// Package clients send registry-specific headers. Claimless slots still
+// reject every send, including requests to these package hosts.
+pub(crate) fn build_reads(core: &str) -> io::Result<Sends> {
+    let packages = outbound::Outbound {
+        hosts: vec![
+            "registry.npmjs.org".into(),
+            "cdn.sheetjs.com".into(),
+            "index.crates.io".into(),
+            "static.crates.io".into(),
+        ],
+        ..Default::default()
+    };
+    Sends::new(core, &packages).map_err(io::Error::other)
+}
+
 impl OutboundGate {
     /// Starts a per-run outbound gate. Uses a Unix domain socket for container slots and a host
     /// loopback TCP listener for whole-device nodes and macOS account slots.
@@ -1316,6 +1331,51 @@ mod tests {
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn prebuild_fetches_the_sheetjs_tarball_but_refuses_uploads() {
+        let temp = TempDir::new("build-read");
+        let (core, asked) = start_mock_core(CoreMode::Allow).await;
+        let url = format!("http://{core}");
+        let ca = OutboundCa::generate();
+        let (target, hits) = start_https_target(&ca, "cdn.sheetjs.com").await;
+        let gate = OutboundGate::start_with(
+            Held {
+                run: Uuid::new_v4(),
+                claim: Uuid::nil(),
+            },
+            build_reads(&url).unwrap(),
+            Core::new(&url, "token".into()).unwrap(),
+            temp.path().join("ca.pem"),
+            temp.path().join(AUDIT_LOG_FILE),
+            false,
+            Duration::from_secs(2),
+            build_upstream_tls(Some(ca.ca_der())).unwrap(),
+            Resolver::Static(Arc::new(HashMap::from([(
+                ("cdn.sheetjs.com".into(), 443),
+                target,
+            )]))),
+        )
+        .await
+        .unwrap();
+        let client = client_via_proxy(
+            &gate.proxy_url().unwrap(),
+            &fs::read_to_string(gate.ca_path()).unwrap(),
+        );
+        let tarball = "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz";
+        let download = client
+            .get(tarball)
+            .header("npm-command", "ci")
+            .header("pacote-req-type", "tarball")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(download.status(), StatusCode::OK);
+        let upload = client.post(tarball).body("upload").send().await.unwrap();
+        assert_eq!(upload.status(), StatusCode::FORBIDDEN);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
