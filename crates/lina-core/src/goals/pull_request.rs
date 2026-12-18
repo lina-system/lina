@@ -51,7 +51,15 @@ const CHECKS: &str =
     ORDER BY at, name";
 const RUN_CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
-    FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";
+    FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3
+    UNION ALL
+    SELECT j.run_id,j.name,j.head,j.status='passed',array_to_string(j.logs,E'\\n'),
+        floor(extract(epoch FROM j.finished_at))::bigint,j.tip
+    FROM goals.forge_jobs j
+    WHERE j.run_id=$1 AND j.head=$3 AND NOT j.candidate AND j.status IN ('passed','failed','flaky')
+      AND EXISTS (SELECT FROM goals.pull_request_checks c
+        WHERE c.run_id=j.run_id AND c.pull_request_id=$2 AND c.head=j.head
+          AND c.name='pushed' AND c.base_tip=j.tip)";
 
 /// The checks of a pushed branch (`forge::pulls`) on the run's head, while that head is still the pull request's.
 pub(super) async fn branch_checks(tx: &Transaction<'_>, run: RunId) -> Result<Outcome, StoreError> {

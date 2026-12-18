@@ -19,13 +19,15 @@ pub(crate) async fn reclaim(tx: &Transaction<'_>, machine: MachineId) -> Result<
             "t.needs->'joined'",
         );
         let pin = crate::goals::pin_allows_claim("q", "t", "f.node_id");
+        let write =
+            crate::permissions::write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
         let nodes = crate::nodes::ACTIVE_OFFERS;
         format!(
             "SELECT FROM goals.forge_jobs j WHERE j.node_id=$1 AND j.status='running'
             AND EXISTS (SELECT FROM goals.runs q JOIN goals.tasks t USING(task_id)
                 JOIN goals.goals g USING(goal_id), {nodes} f
                 WHERE f.node_id=$1 AND q.state='queued' AND q.not_before<=now()
-                AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin}) LIMIT 1"
+                AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write}) LIMIT 1"
         )
     });
     Ok(tx.query_opt(&*QUERY, &[&machine.0]).await?.is_some())

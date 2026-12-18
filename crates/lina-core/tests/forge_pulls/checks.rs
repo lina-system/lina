@@ -19,6 +19,8 @@ async fn fast_check_queue_time_does_not_expire_verification() {
     );
     let (run, _) = c.worker_push(&tip, "change", "new").await;
     c.shared(async |tx| {
+        tx.execute("UPDATE goals.tasks SET done_when=$2 WHERE task_id=(SELECT task_id FROM goals.runs WHERE run_id=$1)",
+            &[&run.0,&r#"{"forge_checks":["quick"]}"#]).await?;
         tx.execute(
             "UPDATE goals.runs SET state_at=now()-interval '7 minutes' WHERE run_id=$1",
             &[&run.0],
@@ -40,6 +42,7 @@ async fn fast_check_queue_time_does_not_expire_verification() {
     c.finish(job.claim, Some(true), "ok").await;
     c.drive().await;
     assert_eq!(c.seen(run).await.state, "unverified");
+    assert_eq!(c.seen(run).await.cause, REVIEW);
 }
 
 #[tokio::test]
@@ -69,16 +72,49 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     let magpie = Magpie::start(Vec::new());
     let core = c.reviewer(&magpie);
     let base = core.agents.strip_suffix("/agents").unwrap();
-    let response = reqwest::Client::new().post(format!("{base}/node/poll"))
+    let poll = async || {
+        reqwest::Client::new().post(format!("{base}/node/poll"))
         .bearer_auth("synthetic-token-box")
         .json(&serde_json::json!({
             "build":lina_core::VERSION,"room":0,"claims":[],"tools":["claude"],
             "live":{"avail_memory_mib":0,"avail_cpus":2,"pressure":"ok","free_gpus":[],
                 "disk_mib":32768,"build_runs":0,"unrealized_memory_mib":0},
             "facts":{"os":"linux","arch":"x86_64","cpus":4,"memory":16384,"slots":1,"steady":true,"fast_link":true}
-        })).send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+        })).send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    };
+    let response = poll().await;
     assert!(response["prepare"].is_null());
     assert_eq!(response["reclaim_check"], true, "{response}");
+    c.shared(async |tx| {
+        use lina_core::permissions::write_grant::{self, Write};
+        let owner = AgentId::new("alpha");
+        nodes::machine_invite(tx, "other", &owner, "second", Duration::from_secs(60)).await?;
+        let other = nodes::machine_join(tx, "second", "synthetic-second")
+            .await?
+            .unwrap();
+        let todo = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO goals.todos(todo_id,keeper,task_id,what,opened_by,state)
+            VALUES($1,'alpha',$2,'write','agent','open')",
+            &[&todo, &task.0],
+        )
+        .await?;
+        write_grant::ask(
+            tx,
+            &owner,
+            todo,
+            task.0,
+            &Write {
+                node: other.0,
+                target: "/output".into(),
+            },
+        )
+        .await?;
+        write_grant::card_ended(tx, todo, true).await?;
+        Ok(())
+    })
+    .await;
+    assert!(poll().await["reclaim_check"].is_null());
     c.finish(job.claim, None, "").await;
     assert_eq!(c.main_tip(), tip);
 }
