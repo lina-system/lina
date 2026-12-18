@@ -147,6 +147,19 @@ def test_auto_selects_latest_semver_release_tag(repo: Path):
     assert "v0.0.1-alpha.1.1" in proc.stdout
 
 
+def test_a_fix_release_compares_against_its_own_line_not_a_newer_release_of_dev(repo: Path):
+    _git(repo, "tag", "v0.3.0")
+    _git(repo, "branch", "release/0.3")
+    _commit(repo, {f"{DIR}/0002_memory.sql": "SELECT 2;\n"}, "dev goes on")
+    _git(repo, "tag", "v0.4.0")
+    _git(repo, "switch", "-q", "release/0.3")
+    _commit(repo, {f"{DIR}/0002_fix.sql": "SELECT 3;\n"}, "fix on release/0.3")
+
+    proc = _run(repo)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "from v0.3.0 are unchanged (1 added)" in proc.stdout
+
+
 def test_missing_tag_fails_closed_unless_allowed(repo: Path):
     _commit(repo, {f"{DIR}/0002_next.sql": "SELECT 2;\n"}, "untagged")
 
