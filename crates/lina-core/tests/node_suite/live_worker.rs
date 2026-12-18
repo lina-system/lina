@@ -1450,10 +1450,13 @@ mod write_grant {
         assert!(!groups.is_empty() && !process_gone(child));
         if lost {
             crate::shared(&h.store, async |tx| {
+                // Match run_renew's lock order and keep renewal out until run_lost commits.
+                tx.execute("SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))", &[]).await?;
                 tx.execute("UPDATE goals.runs SET lease_until = now() - interval '1 minute' WHERE run_id = $1", &[&run.0]).await?;
                 assert!(lina_core::goals::run_lost(tx, run).await?);
                 Ok(())
             }).await;
+            assert_eq!(h.reaches(run, "rejected").await.0, "lost");
         } else {
             assert_eq!(cancel(&h, run).await, StatusCode::NO_CONTENT);
             h.reaches(run, "cancelled").await;

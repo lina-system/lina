@@ -1,6 +1,45 @@
 use super::TaskNeeds;
 use crate::store::{StoreError, Transaction};
 
+/// Use the same class before placement and after execution. Only command dispatchers
+/// contribute a second word: an ordinary argument can be a path or a credential.
+pub fn class_of(tool: &str, brief: &str) -> String {
+    if tool != super::node_tools::SHELL {
+        return tool.to_owned();
+    }
+    let identifier = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    };
+    let Some((program, args)) = crate::permissions::policy::command::inner_command(brief) else {
+        return tool.to_owned();
+    };
+    if !identifier(&program) || program.len() > 256 {
+        return tool.to_owned();
+    }
+    if matches!(
+        program.as_str(),
+        "cargo"
+            | "git"
+            | "go"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "bun"
+            | "uv"
+            | "docker"
+            | "podman"
+            | "make"
+    ) && let Some(subcommand) = args.first()
+        && identifier(subcommand)
+        && program.len() + 1 + subcommand.len() <= 256
+    {
+        return format!("{program} {subcommand}");
+    }
+    program
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Estimate {
     pub memory_mib: Option<u64>,
@@ -28,4 +67,27 @@ pub async fn estimate(
         memory_mib: Some((peak * 5).div_ceil(4 * 512) * 512),
         parallelism: row.get(1),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::class_of;
+
+    #[test]
+    fn class_of_uses_the_wrapped_command_without_arguments() {
+        for command in [
+            "sh -c 'cargo test -p x'",
+            "/bin/bash -lc 'cargo test --workspace'",
+            "env -u OLD KEY=value cargo test",
+            "timeout -k 5 30s cargo test",
+            "nice -n 10 cargo test",
+            "time -p cargo test",
+            "env A=b timeout 1m nice bash -lc 'time /bin/cargo test -p x'",
+        ] {
+            assert_eq!(class_of("shell", command), "cargo test", "{command}");
+        }
+        assert_eq!(class_of("shell", "echo confidential"), "echo");
+        assert_eq!(class_of("shell", "sh -c"), "shell");
+        assert_eq!(class_of("lina-engine", "cargo test"), "lina-engine");
+    }
 }

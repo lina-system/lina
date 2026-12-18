@@ -24,6 +24,42 @@ struct Work {
 const BASE_REF: &str = "refs/lina/base";
 const BRANCH_REF: &str = "refs/lina/branch";
 
+pub(crate) async fn review_diff(
+    forge: &Git,
+    diff: &goals::run_after::Diff,
+) -> Result<Vec<u8>, ForgeError> {
+    let scratch = ScratchDir::new(&forge.scratch).await?;
+    let listed = forge.branches(&diff.repo).await?;
+    let dir = listed.scratch_repository(&scratch.0).await?;
+    let url = forge.url(&diff.repo);
+    git(
+        &dir,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--depth=1",
+            "--",
+            &url,
+            &diff.base,
+            &diff.head,
+        ],
+    )
+    .await?;
+    git(
+        &dir,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            &diff.base,
+            &diff.head,
+            "--",
+        ],
+    )
+    .await
+}
+
 /// The checks of a pushed head, in the order they run. The first red one ends the run: a later check that cannot run
 /// is not recorded.
 #[derive(Clone, Copy)]

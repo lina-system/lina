@@ -177,7 +177,17 @@ pub struct Leak {
 pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
+pub struct Resources {
+    pub class_key: String,
+    pub peak_anon_mib: i32,
+    pub cpu_secs: f64,
+    pub wall_secs: f64,
+}
+
+#[derive(Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<lina_core::goals::resume::Save>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -559,7 +569,11 @@ impl Core {
         };
         let bytes = serde_json::to_vec(&end).expect("serializable worker end report");
         if report.checkpoint.is_some() && bytes.len() > lina_core::goals::resume::REPORT_LIMIT {
-            return serde_json::to_vec(&json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot})).unwrap();
+            let mut failure = json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot});
+            if let Some(resources) = &report.resources {
+                failure["resources"] = json!(resources);
+            }
+            return serde_json::to_vec(&failure).unwrap();
         }
         bytes
     }

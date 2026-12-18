@@ -437,6 +437,7 @@ printf 'result: done\nstands: File written.\nnext: Review it.\n' > RESULT.md
     }).await;
     let _runner = h.runner("machine", &token, 1, &[]);
     h.reaches(run, "proven").await;
+    assert_eq!(measured(&h, run).await, None);
     let observation: Value = h
         .shared(async |tx| {
             let row = tx
@@ -450,6 +451,50 @@ printf 'result: done\nstands: File written.\nnext: Review it.\n' > RESULT.md
         .await;
     assert_eq!(observation["json_matches"], true);
     assert!(!observation.to_string().contains("local only"));
+}
+
+#[tokio::test]
+async fn container_slot_reports_the_inner_command_and_usage_to_the_core() {
+    use std::fs;
+
+    let h = Harness::new("slot_usage").await;
+    let state = h.dir("runtime");
+    let group = state.join("cgroup");
+    fs::create_dir_all(&group).unwrap();
+    fs::write(
+        group.join("memory.stat"),
+        "anon 7340032\nfile 99999999\nshmem 1048576\n",
+    )
+    .unwrap();
+    fs::write(group.join("cpu.stat"), "usage_usec 125000\n").unwrap();
+    let runtime =
+        super::container_slot::fake_container_runtime(&state, &state, &h.dir("runtime.log"));
+    let (_, token) = h.join("worker").await;
+    let (_, _, run) = h.queue_one("Measure the shell", TaskOpts {
+        tool: Some("shell"),
+        done_when: r#"{"nonempty_files":["notes.md"]}"#,
+        brief: "sh -c 'git version' > notes.md\nprintf 'result: done\\nstands: Ready.\\nnext: Review it.\\nartifacts: notes.md\\n' > RESULT.md",
+        ..Default::default()
+    }).await;
+    let _runner = h.runner(
+        "machine",
+        &token,
+        1,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            runtime.to_str().unwrap(),
+        ],
+    );
+    h.reaches(run, "proven").await;
+    let usage = measured(&h, run)
+        .await
+        .expect("container end report must include resources");
+    assert_eq!(usage["class_key"], "git version");
+    assert_eq!(usage["peak_anon_mib"], 8);
+    assert_eq!(usage["cpu_secs"], 0.125);
+    assert!(usage["wall_secs"].as_f64().unwrap() > 0.0);
 }
 
 fn resources() -> Value {

@@ -77,7 +77,7 @@ async fn a_message_that_does_not_answer_the_card_lets_it_go_ahead_and_a_later_an
 async fn a_reply_to_the_card_or_its_option_by_label_or_number_answers_it() {
     for (db, words, by_item, answer) in [
         ("question_default_label", "Monday", false, "Monday"),
-        ("question_default_number", "1", false, "Monday"),
+        ("question_default_number", "2", false, "Monday"),
         (
             "question_default_reply",
             "the one after the holiday",
@@ -102,6 +102,45 @@ async fn a_reply_to_the_card_or_its_option_by_label_or_number_answers_it() {
             (row.1.as_deref(), row.2.as_deref()),
             (Some(answer), Some("person")),
             "{words}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn numbered_replies_record_the_displayed_button_value() {
+    for (name, number, targeted, answer) in [
+        ("day_chat_one", "1", false, "Friday"),
+        ("day_chat_two", "2", false, "Monday"),
+        ("day_chat_three", "3", false, "Sunday"),
+        ("day_reply_one", "1", true, "Friday"),
+        ("day_reply_two", "2", true, "Monday"),
+        ("day_reply_three", "3", true, "Sunday"),
+        ("day_judgement", "1", false, "Monday"),
+    ] {
+        let mut args = json!({"question": DAY, "choices": ["Monday", "Friday", "Sunday"]});
+        if name == "day_judgement" {
+            args["judgement"] = json!(true);
+        } else {
+            args["recommend"] = json!("Friday");
+            args["reason"] = json!("Everyone is free on Friday.");
+        }
+        let (db, _m, core) = start_alpha(
+            name,
+            rs! { call1("call_day", "clarify", args), says("I asked."), says("Noted.") },
+        );
+        ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+        let card = on_person(&core).await.remove(0);
+        let sent = if targeted {
+            reply_to(&core, vs(&card, "id"), number).await
+        } else {
+            say(&core, number).await
+        };
+        ev_end(&sent, "run.completed done");
+        let row = todo_row(&db, DAY).await;
+        assert_eq!(
+            (row.1.as_deref(), row.2.as_deref()),
+            (Some(answer), Some("person")),
+            "{name}"
         );
     }
 }

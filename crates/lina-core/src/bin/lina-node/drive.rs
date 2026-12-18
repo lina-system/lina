@@ -37,6 +37,7 @@ use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
+use crate::measure::Samples;
 use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
@@ -749,6 +750,7 @@ fn appended(
 
 pub(super) fn failed(cause: Cause) -> Report {
     Report {
+        resources: None,
         resume_error: None,
         checkpoint: None,
         cause,
@@ -810,6 +812,7 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
+    samples: Option<&'a Samples>,
     wall: Instant,
     disk: u64,
     node_root: &'a Path,
@@ -1207,7 +1210,7 @@ async fn start(
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
-        let command = outbound::bridge_command(argv);
+        let command = outbound::bridge_command(crate::measure::wrap(dirs.samples, argv));
         let spec = SlotSpec {
             name: slot::container_name(given.run),
             image: container_cfg.image.clone(),
@@ -1481,12 +1484,14 @@ async fn ended(
 async fn watch(
     gate: Gate<'_>,
     folder: &Folder,
-    tool: Running,
+    (tool, samples): (Running, Option<Samples>),
     checkout: Option<Checkout>,
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<(Report, Option<engine::Updates>)> {
+    let started = Instant::now();
+    let resources = || samples.and_then(|s| s.finish(started.elapsed()));
     let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
     let interrupt = async {
         tokio::select! {
@@ -1502,10 +1507,13 @@ async fn watch(
                 ending = interrupt => ending,
                 status = process.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
             };
-            (ended(folder, *process, ending, secrets).await?, None)
+            let usage = resources();
+            let mut report = ended(folder, *process, ending, secrets).await?;
+            report.resources = usage;
+            (report, None)
         }
         Running::Engine(mut session) => {
-            let result = tokio::select! {
+            let mut result = tokio::select! {
                 biased;
                 ending = interrupt => {
                     session.stop().await;
@@ -1525,11 +1533,13 @@ async fn watch(
                         session.stop().await;
                         note(&folder.log, format_args!("the worker ended: {error}"));
                         if matches!(error, engine::Failure::Stale) { return None; }
+                        let usage = resources();
                         if let Err(error) = session.flush(gate).await { note(&folder.log, format_args!("the worker's usage was not recorded: {error}")); }
-                        return Some((failed(Cause::Exit), None));
+                        return Some((Report { resources: usage, ..failed(Cause::Exit) }, None));
                     }
                 },
             };
+            result.resources = resources();
             // The usage of a request the stop broke off is recorded before the run ends.
             if let Err(error) = session.flush(gate).await {
                 note(
@@ -1864,6 +1874,7 @@ pub async fn drive(
         }
     });
     let led = ties.led;
+    let samples = container.and_then(|_| Samples::for_run(&run_temp.tmp, &given));
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -1877,6 +1888,7 @@ pub async fn drive(
             core,
             workspace,
             RunDirs {
+                samples: samples.as_ref(),
                 wall,
                 disk: limits.disk,
                 node_root: &node_root,
@@ -1927,7 +1939,15 @@ pub async fn drive(
     });
     // The preview is carried only while the tool is watched: it ends with the tool's group.
     let (mut report, updates) = {
-        let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
+        let watching = watch(
+            gate,
+            &folder,
+            (started.0, samples),
+            started.1,
+            limits,
+            wall,
+            stop,
+        );
         tokio::pin!(watching);
         match preview_target {
             Some(target) => tokio::select! {
@@ -1982,7 +2002,11 @@ pub async fn drive(
             );
             return match error {
                 engine::Failure::Stale => None,
-                _ => prepare(stop, false, failed(Cause::Exit)).await,
+                _ => {
+                    let mut failure = failed(Cause::Exit);
+                    failure.resources = report.resources;
+                    prepare(stop, false, failure).await
+                }
             };
         }
     }
