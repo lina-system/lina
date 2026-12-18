@@ -121,6 +121,56 @@ async fn remaining(
     })
 }
 
+/// The act lock serializes this check and the reservation with metered work. A checkout
+/// always needs its own card, even when a standing allowance would cover the price.
+pub(super) async fn checkout_fits(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    agent: &crate::store::AgentId,
+    price: i64,
+) -> Result<bool, StoreError> {
+    let zone = goals::drive::zone_in_tx(tx, agent).await?;
+    let room = remaining(tx, goal, "checkout", &zone).await?;
+    let has_budget = tx
+        .query_opt(
+            "SELECT FROM goals.spend_cards WHERE goal_id=$1 AND kind='budget' AND approved",
+            &[&goal.0],
+        )
+        .await?
+        .is_some();
+    Ok(price <= room.day && price <= room.month && (!has_budget || price <= room.goal))
+}
+
+pub(super) async fn reserve_checkout(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    run: goals::RunId,
+    key: &str,
+    price: i64,
+) -> Result<(), StoreError> {
+    tx.execute("INSERT INTO goals.paid_calls (call_id,goal_id,run_id,request,service,tool,units,estimate,standing,deadline)
+        VALUES (gen_random_uuid(),$1,$2,decode($3,'hex'),'checkout','outward',1,$4,false,'infinity')",
+        &[&goal.0,&run.0,&key,&price]).await?;
+    Ok(())
+}
+
+/// A requested retry ends the attempt without establishing its cost. Keep that amount
+/// reserved and exclude the stopped attempt from the next receipt for the same key.
+pub(super) async fn settle_checkout(tx: &Transaction<'_>, act: Uuid) -> Result<(), StoreError> {
+    let sql = concat!(
+        "UPDATE goals.paid_calls p SET stopped_at=clock_timestamp(),
+        actual=CASE WHEN a.state='done' THEN p.estimate WHEN ",
+        super::acts::retried!("$2"),
+        " THEN NULL ELSE 0 END
+        FROM goals.acts a WHERE a.act_id=$1 AND a.state IN ('done','failed')
+        AND p.run_id=a.run_id AND p.service='checkout' AND p.tool='outward'
+        AND p.request=decode(a.key,'hex') AND p.actual IS NULL AND p.stopped_at IS NULL"
+    );
+    tx.execute(sql, &[&act, &super::acts::BY_PERSON_AGAIN])
+        .await?;
+    Ok(())
+}
+
 async fn reserve_under_shared_caps(
     tx: &Transaction<'_>,
     call: &Call<'_>,

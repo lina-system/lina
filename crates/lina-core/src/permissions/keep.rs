@@ -1312,6 +1312,12 @@ fn by_path(files: &[File]) -> HashMap<&Path, &File> {
 /// the command changed, git puts the tree back first. It runs only while each of those still looks as the command
 /// left it, so it never lands on a newer change; what changed elsewhere in the scope is left as it is.
 pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
+    restore_files(kept, handle)?;
+    discard(kept, handle);
+    Ok(())
+}
+
+fn restore_files(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
     handle.after.as_ref().ok_or(Unrestored::Unsettled)?;
     let after: Vec<Option<State>> = fs::read(after_path(kept, handle.id))
         .ok()
@@ -1547,7 +1553,6 @@ pub fn restore(kept: &Path, handle: &Handle) -> Result<(), Unrestored> {
             }
         }
     }
-    discard(kept, handle);
     Ok(())
 }
 

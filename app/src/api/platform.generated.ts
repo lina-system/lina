@@ -1370,6 +1370,8 @@ export interface components {
             osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
+            /** @description The current registration has reported. A renewed node can retain a historical seenAt before its first report. */
+            reported: boolean;
             running: number;
             seenAt: number | null;
             steady: boolean | null;

@@ -131,6 +131,8 @@ export class Live {
 
   private receive(message: ChangeMessage, fromTail: boolean, opened: boolean): void {
     this.cursor = message.cursor;
+    // Desk writes have no event of their own. Even an idle batch can follow a save.
+    this.store.refreshViews(opened || "resync" in message);
     if ("resync" in message) { this.store.talkChanged(); this.store.reportsChanged(); }
     else if (fromTail || opened) this.store.talkTailed();
     if (opened || "resync" in message) this.store.runsChanged();

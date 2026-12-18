@@ -19,6 +19,7 @@ pub const LIMITS: Subagents = Subagents {
     answers: 30,
     // Four subagents at their full answers: a turn's delegation costs at most a bounded multiple of the turn.
     turn_requests: 120,
+    turn_requests_used: None,
 };
 
 /// The host tools a subagent may call: each only reads, and none speaks for the session or asks the person. Every other

@@ -132,15 +132,14 @@ impl Policy {
             .saturating_sub(self.host_mib)
             .saturating_sub(self.extra_mib)
             .saturating_sub(self.role_mib);
-        let mut cpus = f64::from(
-            facts
-                .cpus
-                .saturating_sub(self.host_cpus.min(facts.cpus.saturating_sub(1))),
-        );
+        let mut reserved_cpus = self.host_cpus;
         for gpu in &facts.gpus {
             budget = budget.saturating_sub(host_share(gpu));
-            cpus -= 4.0;
+            reserved_cpus = reserved_cpus.saturating_add(4);
         }
+        // Only running builds may consume the last CPU.
+        let reserved_cpus = reserved_cpus.min(facts.cpus.saturating_sub(1));
+        let mut cpus = f64::from(facts.cpus - reserved_cpus);
         let idle = budget;
         let mut unrealized = 0u64;
         let mut builds = 0;
@@ -170,6 +169,7 @@ impl Policy {
             && disk > 0
             && self.cap.is_none_or(|cap| charges.len() < cap as usize);
         Live {
+            warm: Vec::new(),
             avail_memory_mib: if open { budget.min(live) } else { 0 },
             avail_cpus: if open { cpus.max(0.0) } else { 0.0 },
             pressure: if open {

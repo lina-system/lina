@@ -108,6 +108,33 @@ async fn fresh_join_reports_live_capacity_and_runs_without_a_room_setting() {
 }
 
 #[tokio::test]
+async fn matching_generation_beats_a_larger_node_without_run_history() {
+    let h = Harness::new("generation").await;
+    let warm = h.scripted(&h.join("warm").await.1);
+    let cold = h.scripted(&h.join("cold").await.1);
+    let mut small = capacity(8192);
+    let mut large = capacity(32000);
+    let repo = "example/project";
+    small["live"]["warm"] = json!([{"repo":repo,"base":"dev","commit":"a".repeat(40)}]);
+    large["live"]["warm"] = json!([{"repo":repo,"base":"other","commit":"b".repeat(40)}]);
+    assert!(prepare(&warm, &small).await.is_null());
+    let (_, _, run) = h
+        .queue_one(
+            "Build",
+            TaskOpts {
+                kind: super::TaskKind::Code {
+                    repo: repo.into(),
+                    base: Some("dev".into()),
+                },
+                ..TaskOpts::default()
+            },
+        )
+        .await;
+    assert!(prepare(&cold, &large).await.is_null());
+    assert_eq!(prepare(&warm, &small).await["run"], json!(run.0));
+}
+
+#[tokio::test]
 async fn a_warm_retry_beats_balance_but_a_busy_tree_only_holds_it_for_twenty_seconds() {
     let h = Harness::new("livewarm").await;
     let warm = h.scripted(&h.join("warm").await.1);
@@ -444,8 +471,70 @@ async fn restart_preserves_a_recent_legacy_record_but_drops_live_contact() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(after["nodes"][0]["name"], "a-old");
     assert!(after["nodes"][0]["seenAt"].is_number());
+    assert_eq!(after["nodes"][0]["reported"], true);
     assert_eq!(after["nodes"][1]["name"], "b-live");
     assert!(after["nodes"][1]["seenAt"].is_null());
+}
+
+#[tokio::test]
+async fn renewal_keeps_recent_history_but_waits_for_the_new_token_to_report() {
+    for live in [false, true] {
+        let (h, _gate) = gated(if live { "renewlive" } else { "renewroom" }, &[]).await;
+        let (id, token) = h.join("box").await;
+        let old = h.scripted(&token);
+        let (_, task, run) = h.queue_one("Build", TaskOpts::default()).await;
+        assert_eq!(old.poll(1, &[]).await["run"]["run"], json!(run.0));
+        let node = async || api(&h, Method::GET, "/nodes", None).await.1["nodes"][0].clone();
+        let history = node().await["seenAt"].clone();
+        assert!(history.is_number());
+        if live {
+            assert_eq!(send(&old, &report()).await, StatusCode::OK);
+        }
+        let (status, change) = api(
+            &h,
+            Method::POST,
+            "/nodes/box/remove",
+            Some(json!({"renew":true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, joined) = api(
+            &h,
+            Method::POST,
+            "/node/join",
+            Some(json!({"code":change["invite"]["code"]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(joined["node"], json!(id.0));
+        assert_eq!(send(&old, &report()).await, StatusCode::UNAUTHORIZED);
+        let waiting = node().await;
+        assert_eq!(waiting["seenAt"], history);
+        assert_eq!(waiting["reported"], false);
+        assert!(waiting.get("live").is_none());
+        let path = format!("/goals/items/{}", task.0);
+        for (url, prefix) in [(path.as_str(), ""), ("/goals/items?kind=task", "/items/0")] {
+            let (status, item) = api(&h, Method::GET, url, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                item.pointer(&format!("{prefix}/task/runs/0/silent_since")),
+                Some(&Value::Null)
+            );
+        }
+        let new = h.scripted(joined["token"].as_str().unwrap());
+        let before = stored(&h, id).await;
+        for _ in 0..2 {
+            if live {
+                assert_eq!(send(&new, &report()).await, StatusCode::OK);
+            } else {
+                new.poll(0, &[]).await;
+            }
+            let after = stored(&h, id).await;
+            assert_eq!(after.1, before.1);
+            assert_eq!(after.2, before.2 + 1);
+            assert_eq!(node().await["reported"], true);
+        }
+    }
 }
 
 #[tokio::test]

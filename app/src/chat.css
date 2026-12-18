@@ -44,6 +44,10 @@
 .talk > .talk-card + .talk-group.is-agent > .mark, .talk > .talk-card + .talk-group.is-agent .talk-by { display: none; }
 .talk-turn { display: flex; min-width: 0; max-width: 100%; }
 .talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: var(--chat-inside); width: 100%; }
+.talk-reply-button { display: grid; place-items: center; align-self: flex-start; width: 32px; height: 32px; color: var(--label-2); border-radius: var(--r-round); }
+.talk-reply-button svg { width: 18px; height: 18px; }
+.talk-reply-button:hover, .talk-reply-button:focus-visible { color: var(--accent); background: var(--fill); }
+.stack .talk-reply-button { width: var(--hit); height: var(--hit); }
 .is-agent > .talk-lines > .talk-turn + .talk-turn { margin-top: calc(var(--chat-related) - var(--chat-inside)); }
 /* What is read: 16 px on every layout, lines of 25.28 px, letters 0.32 px closer; code and tables keep their own. */
 .talk-bubble { min-width: 0; max-width: 100%; color: var(--label); font-size: var(--text-read); line-height: 1.58; letter-spacing: -0.02em; overflow-wrap: anywhere; }

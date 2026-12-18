@@ -88,6 +88,14 @@ paths:
               required: [snapshots, expired, bytes, limit]
               properties:
                 snapshots: {type: array, items: {type: string, format: uuid}}
+                restored:
+                  description: Completed SSH undo IDs. Keep reporting them until fit confirms the journal commit.
+                  type: array
+                  items: {type: string, format: uuid}
+                rechecked:
+                  description: Echo the recheck IDs only after reading a fresh inventory.
+                  type: array
+                  items: {type: string, format: uuid}
                 expired: {type: array, items: {type: string, format: uuid}}
                 bytes: {type: integer, minimum: 0}
                 limit: {type: integer, minimum: 1}
@@ -99,6 +107,10 @@ paths:
               schema:
                 oneOf:
                   - {type: string, enum: [fit, retry]}
+                  - type: object
+                    required: [recheck]
+                    properties:
+                      recheck: {type: array, items: {type: string, format: uuid}}
                   - type: object
                     required: [remove]
                     properties:
@@ -384,7 +396,10 @@ components:
             - type: object
               required: [action, id]
               properties:
-                action: {type: string, enum: [finish, undo]}
+                action:
+                  type: string
+                  enum: [finish, read_finish, undo]
+                  description: Only finish may record command-end fingerprints. read_finish returns the stored result or unavailable.
                 id: {type: string, format: uuid}
     SnapshotReply:
       type: object
@@ -533,6 +548,16 @@ components:
         disk_mib: {type: integer, minimum: 0, description: Unreserved space above the work volume floor and within the managed budget. Zero on probe failure.}
         cap: {type: integer, minimum: 0, description: Optional owner limit on concurrent runs.}
         idle_memory_mib: {type: integer, minimum: 0, description: Build budget before current runs.}
+        warm:
+          type: array
+          description: Published build generations for this node's current slot image. HEAD denotes the repository default branch.
+          items:
+            type: object
+            required: [repo, base, commit]
+            properties:
+              repo: {type: string}
+              base: {type: string}
+              commit: {type: string}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]
