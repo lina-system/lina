@@ -38,7 +38,9 @@ The proposal holds fixed limits only, never a slot count or a slot size.
 | Host reserve | 2 CPUs and 4 GiB |
 | Extra reserve (`extra_reserve_mib`) | 0 |
 | Cap on concurrent runs | None |
-| GPUs offered | Every detected GPU, each reserving its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) |
+| GPUs offered | Every detected GPU. Each reserves up to 4 CPUs. A discrete GPU also reserves 8 GiB of host memory or the GPU's memory, whichever is larger. |
+
+The host and GPU reserves together leave at least one CPU for runs that need no GPU whenever the node has a CPU. Running work can use that last CPU. On Apple Silicon, the integrated GPU remains available for GPU runs as device `0`. It shares host memory, so the node reserves no separate memory for it.
 
 After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode and limits. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks, GPU selection and the limits in both modes, and the load and exclusivity rules for a whole device. Disable **Confirm** if the reserves leave no room for one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. A changed limit applies from the next poll. Runs already going keep their slots.
 

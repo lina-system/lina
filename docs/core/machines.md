@@ -184,7 +184,7 @@ Evidence, from one installation (2026-12-14):
 ### GPUs
 
 - **One physical GPU per run.** A run that needs a GPU holds one whole card until its processes exit. Consumer cards offer no hardware partitioning. Sharing by time or by a multi-process service gives weak memory and fault isolation, and consumer AMD cards have no enforced memory partition on a standard kernel. A machine with cards from two vendors reports each card, and each card takes one run.
-- **Host share first.** Each GPU reserves its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) whether or not a GPU run is going. Build capacity is what remains, so a GPU run never waits for CPU work.
+- **Host share first.** Each GPU reserves up to 4 CPUs even when idle. The host and GPU reserves together leave the last CPU for builds. Each discrete GPU also reserves 8 GiB of host memory or the GPU's memory, whichever is larger.
 - **Separate order.** GPU runs and build runs each keep their own order, so a stream of GPU runs cannot hold back the oldest build run, and the reverse.
 - **Any vendor.** The node reads NVIDIA, AMD and Apple GPUs. On Apple Silicon, GPU and host memory are one pool, and a GPU run is charged against the same `avail_memory_mib`.
 
