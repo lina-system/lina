@@ -71,7 +71,8 @@ def test_the_red_fix_label_and_fail_open_run_the_lane():
     assert _mod.macos_lane([])
 
 
-def test_main_emits_the_lane_from_the_label(monkeypatch, capsys):
+@pytest.mark.parametrize("label", ["dev-red-fix", "main-red-fix"])
+def test_main_emits_the_lane_from_the_label(monkeypatch, capsys, label):
     monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(_mod, "pull_request_labels", list)
@@ -79,7 +80,7 @@ def test_main_emits_the_lane_from_the_label(monkeypatch, capsys):
     assert "macos=false" in capsys.readouterr().out.splitlines()
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
-    monkeypatch.setattr(_mod, "pull_request_labels", lambda: [_mod.DEV_RED_FIX_LABEL])
+    monkeypatch.setattr(_mod, "pull_request_labels", lambda: [label])
     assert _mod.main() == 0
     assert "macos=true" in capsys.readouterr().out.splitlines()
 
