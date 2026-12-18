@@ -59,6 +59,7 @@ jobs:
     permissions:
       contents: read
       issues: read
+      actions: read # CI's nightly runs and the runs of the tagged commit
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
@@ -110,6 +111,18 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$LINA_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
+      # The macOS checks run only in CI's nightly and manual runs (docs/development/ci.md#nightly-run).
+      - name: Dev's nightly CI is green and a full CI run passed on the tagged commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq .workflow_runs > "$RUNNER_TEMP/tag-runs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=dev&event=schedule&per_page=20" \
+            --jq .workflow_runs > "$RUNNER_TEMP/nightly-runs.json"
+          python3 scripts/release/ci_passed.py --tag-runs "$RUNNER_TEMP/tag-runs.json" \
+            --nightly-runs "$RUNNER_TEMP/nightly-runs.json"
       - name: Released store migrations are immutable
         run: python3 scripts/ci/check_release_migrations.py
 

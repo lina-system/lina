@@ -1,0 +1,35 @@
+name: Nightly CI report
+
+# After CI's nightly run of dev, opens or comments on one issue while it is red and closes it when it passes
+# (scripts/ci/nightly_issue.py, lina#2003). A workflow_run workflow runs dev's file and checks out only that script.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    name: Report
+    if: ${{ github.event.workflow_run.event == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/nightly_issue.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Open, comment on or close the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/ci/nightly_issue.py "$RUN_ID"

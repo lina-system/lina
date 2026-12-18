@@ -113,6 +113,8 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 
 The tag must also equal the version the commit builds, and released store migrations must be unchanged
 (`scripts/ci/check_release_migrations.py`).
+It also fails any release tag while `dev`'s last nightly CI run is red, or whose commit has no nightly or manual CI
+run that passed (`scripts/release/ci_passed.py`, [Nightly run](ci.md#nightly-run)).
 
 ## Making a release
 
