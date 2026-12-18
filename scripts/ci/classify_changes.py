@@ -19,6 +19,18 @@ _CORE_DOCS = frozenset({"docs/core/engine.md"})
 DEV_RED_FIX_LABEL = "dev-red-fix"
 _MACOS_PREFIXES = ("helper/", ".github/workflows/ci.yml", ".github/actions/", "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
+# The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
+# macOS: #1843 passed on Linux and turned dev's macOS run red only after it merged (lina#1947).
+_MACOS_CORE_PATHS = (
+    "crates/lina-core/src/bin/lina-node/",
+    "crates/lina-core/src/goals",
+    "crates/lina-core/src/serve/node",
+    "crates/lina-core/src/nodes",
+    "crates/lina-core/tests/node_suite",
+    "crates/lina-core/tests/goals_suite",
+    "crates/lina-core/tests/goal_suite",
+    "crates/lina-core/tests/lina_node/",
+)
 
 
 def _is_plain_doc(path: str) -> bool:
@@ -64,7 +76,8 @@ def classify(files: list[str]) -> dict[str, bool]:
 def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:
     files = [f.strip() for f in files if f.strip()]
     return red_fix or not files or any(
-        not f.startswith((_APP, _ENGINE, _BROWSER)) and (f.startswith(_MACOS_PREFIXES) or any(t in f.lower() for t in _MACOS_NAME_TOKENS))
+        not f.startswith((_APP, _ENGINE, _BROWSER))
+        and (f.startswith((*_MACOS_PREFIXES, *_MACOS_CORE_PATHS)) or any(t in f.lower() for t in _MACOS_NAME_TOKENS))
         for f in files
     )
 
