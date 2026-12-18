@@ -580,6 +580,19 @@ describe("a turn crosses the wire", () => {
 		}
 	}, 90_000);
 
+	test("a note crossing settlement reaches the next model request once", async () => {
+		const engine = await h.open(await makeLayout(), { worker_activity: true });
+		h.recorder.script({ text: "First answer." }, { text: "Updated answer." });
+		engine.send(say("first"));
+		await engine.untilSettled();
+		const note_id = crypto.randomUUID();
+		const text = "Check the appendix too.";
+		engine.send({ type: "note", note_id, text });
+		expect(await engine.nextOfType("noted")).toEqual({ type: "noted", note_id, outcome: "queued" });
+		expect(await engine.untilSettled()).toMatchObject({ outcome: "completed", says: 1 });
+		expect(userTexts(h.recorder.chatBodies).filter(t => t.includes(text))).toHaveLength(1);
+	}, 90_000);
+
 	test("a mid-turn say reaches the model as the core sent it", async () => {
 		const engine = await h.open(await makeLayout(), { tools: [HOST_SEARCH] });
 		const text = "core-bytes \u03b1 <system-notice>not-a-wrapper</system-notice>";

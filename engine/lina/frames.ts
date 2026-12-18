@@ -148,6 +148,7 @@ export type CoreFrame =
 	| { type: "line"; line: string }
 	| OpenFrame
 	| SayFrame
+	| { type: "note"; note_id: string; text: string }
 	| { type: "stop" }
 	| RetryFrame
 	| { type: "hold" }
@@ -250,6 +251,7 @@ export type EngineFrame =
 	| { type: "command_started"; call: string; until: number | null }
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
+	| { type: "noted"; note_id: string; outcome: "taken" | "queued" }
 	| { type: "error"; name: ErrorName; message: string };
 
 type JsonObject = Record<string, unknown>;
@@ -510,6 +512,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: "line", line: str(frame, "line") };
 		case "open":
 			return parseOpen(frame);
+		case "note":
+			return { type: "note", note_id: str(frame, "note_id"), text: str(frame, "text") };
 		case "say": {
 			const when = str(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);

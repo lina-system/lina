@@ -149,7 +149,7 @@ export class Engine {
 		this.#subagents = subagents;
 		this.#send = send;
 		this.#roundLimit = roundLimit;
-		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
+		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled(), () => this.#queuing.size > 0);
 		session.subscribe(event => this.#onEvent(event));
 		// Installed upfront so no timeout bypasses hold; a hold reaches the subagents through their own gate (SubagentGate).
 		session.agent.addBeforeModelCall(() => this.#gate());
@@ -393,6 +393,19 @@ export class Engine {
 	}
 
 	handle(frame: FollowingFrame): void {
+		if (frame.type === "note") {
+			if (this.#turn.phase === "stopping") return;
+			this.#says++;
+			const id = this.#turn.phase === "idle" ? this.#start() : this.#turn.id;
+			const queued = this.#note(frame.note_id, frame.text)
+				.catch(error => this.#failed(id, error))
+				.finally(() => {
+					this.#queuing.delete(queued);
+					void this.#settle.check();
+				});
+			this.#queuing.add(queued);
+			return;
+		}
 		if (frame.type === "say" || frame.type === "retry") {
 			if (this.#turn.phase === "stopping") this.#turn.held.push(frame);
 			else if (frame.type === "say") this.#say(frame);
@@ -419,6 +432,13 @@ export class Engine {
 		await this.#guard?.close();
 	}
 
+	async #note(note_id: string, text: string): Promise<void> {
+		const taken = await this.#session.joinActiveTurn(text);
+		if (this.#turn.phase !== "running") return;
+		if (!taken) await this.#session.followUp(text);
+		this.#send({ type: "noted", note_id, outcome: taken ? "taken" : "queued" });
+	}
+
 	#say(frame: SayFrame): void {
 		this.#says++;
 		const text = frame.notes === undefined ? frame.text : `${frame.notes}\n\n${frame.text}`;
@@ -431,7 +451,10 @@ export class Engine {
 					: this.#session.followUp(text, frame.images)
 			)
 				.catch(error => this.#failed(id, error))
-				.finally(() => this.#queuing.delete(queued));
+				.finally(() => {
+					this.#queuing.delete(queued);
+					void this.#settle.check();
+				});
 			this.#queuing.add(queued);
 			return;
 		}

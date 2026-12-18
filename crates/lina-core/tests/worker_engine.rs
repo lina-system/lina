@@ -69,6 +69,38 @@ async fn next(worker: &mut Worker) -> Report {
 }
 
 #[tokio::test]
+async fn a_note_in_flight_keeps_the_worker_open_across_a_turn_boundary() {
+    use lina_core::wire::frame::Admission;
+    let task = Task::new();
+    let id = Uuid::new_v4();
+    let program = task.script(&format!(
+        r#"
+IFS= read -r open
+IFS= read -r brief
+echo '{{"type":"settled","says":1,"outcome":"completed"}}'
+IFS= read -r note
+case "$note" in *"{id}"*"appendix"*) ;; *) exit 1 ;; esac
+echo '{{"type":"noted","note_id":"{id}","outcome":"queued"}}'
+echo '{{"type":"settled","says":1,"outcome":"completed"}}'
+cat >/dev/null
+"#
+    ));
+    let mut worker = Worker::start(&program, &task.0, open(), Start::First("read")).unwrap();
+    worker.note(id, "appendix".into()).unwrap();
+    assert!(
+        matches!(next(&mut worker).await, Report::Event(Event::Noted {note_id, outcome: Admission::Queued}) if note_id == id)
+    );
+    assert!(matches!(
+        next(&mut worker).await,
+        Report::Event(Event::Settled {
+            outcome: Outcome::Completed,
+            ..
+        })
+    ));
+    assert!(matches!(next(&mut worker).await, Report::End(End::Closed)));
+}
+
+#[tokio::test]
 async fn stop_reaps_the_group_and_resume_replays_lines_without_sending_the_brief_again() {
     let task = Task::new();
     let program = task.script(
@@ -289,6 +321,7 @@ async fn the_engine_resumes_after_a_failed_request_without_repeating_a_completed
         load_mode: ToolLoadMode::Essential,
     });
     let mut calls = 0;
+    let note = Uuid::new_v4();
     let mut counts = Vec::new();
     for start in [Start::First("Save a receipt."), Start::Resume] {
         let first = matches!(start, Start::First(_));
@@ -301,6 +334,20 @@ async fn the_engine_resumes_after_a_failed_request_without_repeating_a_completed
                     assert_eq!(call.tool, "save_receipt");
                     calls += 1;
                     fs::File::create_new(task.0.join("work/receipt")).unwrap();
+                    worker.note(note, "Check the invoice too.".into()).unwrap();
+                    loop {
+                        match next(&mut worker).await {
+                            Report::Event(Event::Noted { note_id, outcome }) => {
+                                assert_eq!(note_id, note);
+                                assert_eq!(outcome, lina_core::wire::frame::Admission::Taken);
+                                break;
+                            }
+                            Report::Event(Event::Settled { .. }) | Report::End(_) => {
+                                panic!("ended during the call")
+                            }
+                            Report::Event(_) => {}
+                        }
+                    }
                     worker
                         .handle
                         .tool_result(call.id, "receipt number seven", false, None);
@@ -338,6 +385,14 @@ async fn the_engine_resumes_after_a_failed_request_without_repeating_a_completed
     let requests = model.requests();
     assert_eq!(requests.len(), 3);
     let replay = requests[2].body["messages"].to_string();
+    assert_eq!(
+        requests[1].body["messages"]
+            .to_string()
+            .matches("Check the invoice too.")
+            .count(),
+        1
+    );
+    assert_eq!(replay.matches("Check the invoice too.").count(), 1);
     assert_eq!(replay.matches("Save a receipt.").count(), 1);
     assert_eq!(replay.matches("receipt number seven").count(), 1);
 }
