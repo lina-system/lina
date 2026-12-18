@@ -187,9 +187,81 @@ def test_crossings_outside_domain_folders_fail(tmp_path: Path, file: str, source
     assert code == 1 and crossings(out) == [f"{path} {finding}"], out
 
 
+NODE_MAIN = "crates/lina-core/src/bin/lina-node/main.rs"
+
+
+@pytest.mark.parametrize(("source", "targets"), [
+    ("use lina_core as core; fn f() { core::goals::drive(); }", ["goals::drive"]),
+    ("use lina_core::goals as g; fn f() { g::drive(); }", ["goals", "goals::drive"]),
+    ("use lina_core::{self as core, goals::{self as g}}; fn f() { g::drive(); core::wire::send(); }",
+     ["goals", "goals::drive"]),
+    ("use core::goals as g; use lina_core as core; fn f() { g::drive(); }", ["goals", "goals::drive"]),
+    ("extern crate lina_core as y; fn f() { y::goals::drive(); }", ["goals::drive"]),
+    ("extern crate lina_core; fn f() { lina_core::goals::drive(); }", ["goals::drive"]),
+    ("use lina_core; fn f() { lina_core::goals::drive(); }", ["goals::drive"]),
+    ("use {lina_core::{goals::{drive as d, contract::Job}, wire}, std::fmt};", ["goals::drive"]),
+    ("use lina_core as a; use a::{goals::{drive as d}}; fn f() { d(); }", ["goals::drive"]),
+    ("use lina_core::goals::*; fn f() { drive(); }", ["goals::*"]),
+    ("pub use lina_core::goals::drive as run;", ["goals::drive"]),
+    ("pub use lina_core as api; pub use api::goals::drive;", ["goals::drive"]),
+    ("fn f() { ::lina_core::goals::drive(); }", ["goals::drive"]),
+    ("use other as lina_core; fn f() { return ::lina_core::goals::drive(); }", ["goals::drive"]),
+    ("use ::lina_core as api; fn f() { self::api::goals::drive(); }", ["goals::drive"]),
+    ("use lina_core as api; mod child { fn f() { super::api::goals::drive(); } }", ["goals::drive"]),
+    ("use lina_core as api; type Jobs = Vec<api::goals::Job>;", ["goals::Job"]),
+    ("use lina_core as api; impl api::goals::Driver for Local {}", ["goals::Driver"]),
+    ("use lina_core as api; fn f<T: api::goals::Driver>() {}", ["goals::Driver"]),
+])
+def test_node_aliases_resolve_to_original_paths(tmp_path: Path, source: str, targets: list[str]) -> None:
+    code, out = run(tree(tmp_path, {NODE_MAIN: source}))
+    assert code == 1 and crossings(out) == [f"{NODE_MAIN} use lina_core::{target}" for target in targets], out
+
+
+def test_node_macro_arguments_check_paths_and_sql_but_ignore_rust_in_strings(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {NODE_MAIN: """
+        use lina_core as api;
+        fn f() {
+            format!("api::memory::ignored {:?}", api::goals::drive());
+            matches!(state, api::goals::State::Done);
+            sqlx::query!(r#"SELECT id FROM talk.messages"#);
+        }
+    """})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        f"{NODE_MAIN} read talk.messages", f"{NODE_MAIN} use lina_core::goals::State::Done",
+        f"{NODE_MAIN} use lina_core::goals::drive",
+    ], out
+
+
+def test_node_relative_paths_follow_reexports_across_files(tmp_path: Path) -> None:
+    worker = "crates/lina-core/src/bin/lina-node/worker.rs"
+    repo = tree(tmp_path, {
+        NODE_MAIN: "pub use lina_core as api; mod worker;",
+        worker: "use super::api as root; fn f() { root::goals::drive(); crate::api::memory::read(); }",
+    })
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        f"{worker} use lina_core::goals::drive", f"{worker} use lina_core::memory::read",
+    ], out
+
+
+def test_rust_paths_stop_at_the_other_domains_public_name(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {
+        GOALS: "use crate as root; use root::talk as chat; fn f() { chat::notice(); }",
+        "crates/lina-core/src/talk.rs": "pub use internal::notice;",
+    })
+    assert crossings(run(repo)[1]) == [f"{GOALS} use crate::talk", f"{GOALS} use crate::talk::notice"]
+
+
 def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:
     repo = tree(tmp_path, {"crates/lina-core/src/bin/lina-node/main.rs": """
         use lina_core::{goals::contract::Job, nodes, wire, large_files, permissions::keep::remote::{Inventory, Retention}};
+        use lina_core as api;
+        use api::goals::contract as jobs;
+        fn allowed() { jobs::run(); api::wire::send(); }
+        fn local() { use other as api; api::goals::drive(); }
+        #[cfg(test)] use lina_core as testing;
+        fn unrelated() { testing::goals::drive(); }
         #[cfg(test)] mod tests { use lina_core::goals::drive; }
     """})
     assert run(repo)[0] == 0

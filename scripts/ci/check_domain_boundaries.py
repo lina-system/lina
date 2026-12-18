@@ -6,11 +6,17 @@
 
 ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
 
-- use: domain imports follow ARROWS, with memory also allowed to use talk::records. The node binary uses lina_core only through NODE_API.
+- use: domain imports follow ARROWS, with memory also allowed to use talk::records.
+  The node binary uses lina_core only through NODE_API.
 - read / write / call: production SQL anywhere under lina-core/src may name domain objects only from the
   owning module. Only the platform owner may name its listed public tables.
 - In migrations, check the latest definition of each domain function, procedure or view. Other domains' functions
   and public objects are allowed. Identify the definition by migration path and qualified name.
+
+Rust coverage is lexical. Resolve grouped use trees, pub use, extern crate aliases, self/super/crate paths
+and ordinary module files. Inspect written macro arguments, type paths and SQL literals. A glob is checked
+at its import, since bare names after it require the compiler's export list. No macro expansion, generated
+code, Cargo dependency renames, custom #[path] layouts, type inference or SQL assembled at runtime.
 
 Migration coverage (static SQL, in filename and statement order):
 
@@ -46,12 +52,12 @@ has, except for entries marked `# permanent: reason`, which --shrink preserves.
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from collections import Counter
 from pathlib import Path
 
-from domain_sql import DOMAINS, IDENT, inventory, migration_findings, sql_references
+from domain_rust import RustPaths, lex, test_items
+from domain_sql import DOMAINS, inventory, migration_findings, sql_references
 from domain_sql_tokens import sql_tokens
 
 ARROWS = {
@@ -76,135 +82,14 @@ ALLOWLIST = ".github/domain-boundary-allowlist.txt"
 RULES = ("use", "read", "write", "call")
 PERMANENT = "# permanent:"
 
-CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
-CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
-ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
-
-
-def lex(src: str) -> tuple[str, list[tuple[int, str]]]:
-    """Rust source with comments and string literals blanked (line breaks kept), and the string literals by offset."""
-    code, literals, i, n = list(src), [], 0, len(src)
-
-    def blank(start: int, end: int) -> None:
-        for k in range(start, end):
-            if code[k] != "\n":
-                code[k] = " "
-
-    while i < n:
-        c = src[i]
-        if src.startswith("//", i):
-            end = src.find("\n", i)
-            end = n if end == -1 else end
-            blank(i, end)
-            i = end
-        elif src.startswith("/*", i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if src.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif src.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            blank(i, j)
-            i = j
-        elif (m := re.compile(r'b?r(#*)"').match(src, i)) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            close = '"' + m[1]
-            end = src.find(close, m.end())
-            end = n if end == -1 else end
-            literals.append((i, src[m.end():end]))
-            blank(i, end + len(close))
-            i = end + len(close)
-        elif c == '"' or (c == "b" and src.startswith('b"', i) and (i == 0 or not src[i - 1].isalnum())):
-            j, buf = i + (2 if c == "b" else 1), []
-            while j < n and src[j] != '"':
-                if src[j] == "\\" and j + 1 < n:
-                    if src[j + 1] == "\n":  # a line continuation drops the break and the next line's indent
-                        j += 2
-                        while j < n and src[j] in " \t\n\r":
-                            j += 1
-                        continue
-                    buf.append(ESCAPES.get(src[j + 1], src[j + 1]))
-                    j += 2
-                    continue
-                buf.append(src[j])
-                j += 1
-            literals.append((i, "".join(buf)))
-            blank(i, j + 1)
-            i = j + 1
-        elif c == "'" and (m := CHAR_LITERAL.match(src, i)):
-            blank(i, m.end())
-            i = m.end()
-        else:
-            i += 1
-    return "".join(code), literals
-
-
-def test_items(code: str) -> list[tuple[int, int]]:
-    """Offsets of each `#[cfg(test)]` item: test code may reach across domains to set rows up."""
-    spans = []
-    for m in CFG_TEST.finditer(code):
-        j = m.end()
-        while True:
-            while j < len(code) and code[j].isspace():
-                j += 1
-            if not code.startswith("#[", j):
-                break
-            j = code.index("]", j) + 1
-        depth = 0
-        while j < len(code):
-            if code[j] == ";" and depth == 0:
-                break
-            if code[j] == "{":
-                depth += 1
-            elif code[j] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        spans.append((m.start(), j + 1))
-    return spans
-
-
-def expand_use(tree: str) -> list[str]:
-    """`talk::{self, run::{Engine, Running}}` -> ['talk', 'talk::run::Engine', 'talk::run::Running']."""
-    tree = re.sub(r"\s+", "", tree)
-    brace = tree.find("{")
-    if brace == -1:
-        return [re.sub(r"::self$", "", tree)]
-    prefix, body = tree[:brace], tree[brace + 1:tree.rindex("}")]
-    items, depth, start = [], 0, 0
-    for k, ch in enumerate(body):
-        depth += ch == "{"
-        depth -= ch == "}"
-        if ch == "," and depth == 0:
-            items.append(body[start:k])
-            start = k + 1
-    items.append(body[start:])
-    out = []
-    for item in filter(None, items):
-        out += [prefix.rstrip(":") if sub == "self" else prefix + sub for sub in expand_use(item)]
-    return out
-
-
-def use_paths(code: str, root: str) -> list[tuple[int, str]]:
-    """Paths from the selected crate, both in `use` trees and written inline."""
-    found, spans = [], []
-    for m in re.finditer(rf"\buse\s+(?:::)?{root}\s*::", code):
-        end = code.index(";", m.end())
-        tree = re.sub(r"\s+as\s+" + IDENT, "", code[m.end():end])
-        found += [(m.start(), p) for p in expand_use(tree)]
-        spans.append((m.start(), end))
-    for m in re.finditer(rf"\b{root}\s*::\s*((?:{IDENT}\s*::\s*)*{IDENT})", code):
-        if not any(a <= m.start() < b for a, b in spans):
-            found.append((m.start(), re.sub(r"\s+", "", m[1])))
-    return found
-
 
 def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     found: Counter = Counter()
     root = repo / SRC
     owned = set().union(*PLATFORM.values())
+    node = RustPaths()
+    # Stop at the public path of another domain, even if it re-exports an internal module.
+    domains = {owner: RustPaths() for owner in DOMAINS}
     for path in sorted(root.rglob("*.rs")):
         rel_src = path.relative_to(root)
         owner = rel_src.parts[0].removesuffix(".rs")
@@ -218,20 +103,25 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
         def in_test(offset: int) -> bool:
             return any(a <= offset < b for a, b in tests)
 
+        for start, end in reversed(tests):
+            code = code[:start] + " " * (end - start) + code[end:]
         if rel_src.parts[:2] == ("bin", "lina-node"):
-            for offset, target in use_paths(code, "lina_core"):
-                if not in_test(offset) and not any(target == p or target.startswith(p + "::") for p in NODE_API):
-                    found[(rel, "use", "lina_core::" + target)] = 1
+            node.collect(rel, rel_src.relative_to("bin/lina-node"), code)
         elif owner in DOMAINS:
-            for offset, target in use_paths(code, "crate"):
-                domain = target.split("::")[0]
-                if owner == "memory" and target.split("::")[:2] == ["talk", "records"]:
-                    continue
-                if domain in DOMAINS and domain != owner and domain not in ARROWS[owner] and not in_test(offset):
-                    found[(rel, "use", "crate::" + target)] = 1
+            domains[owner].collect(rel, rel_src, code)
         for offset, text in literals:
             if not in_test(offset):
                 found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), owner, foreign)})
+    for rel, target in node.targets("lina_core"):
+        if not any(target == p or target.startswith(p + "::") for p in NODE_API):
+            found[(rel, "use", "lina_core::" + target)] = 1
+    for owner, paths in domains.items():
+        for rel, target in paths.targets("crate"):
+            domain = target.split("::")[0]
+            if owner == "memory" and target.split("::")[:2] == ["talk", "records"]:
+                continue
+            if domain in DOMAINS and domain != owner and domain not in ARROWS[owner]:
+                found[(rel, "use", "crate::" + target)] = 1
     return found
 
 
