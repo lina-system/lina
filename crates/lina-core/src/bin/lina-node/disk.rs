@@ -50,7 +50,7 @@ fn entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
     read.map(|e| e.map(|e| e.path())).collect()
 }
 
-fn size(path: &Path) -> io::Result<u64> {
+pub(super) fn size(path: &Path) -> io::Result<u64> {
     let Some(found) = present(fs::symlink_metadata(path))? else {
         return Ok(0);
     };
@@ -110,6 +110,18 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
 }
 
 pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Result<bool> {
+    let used = sweep_usage(folder, limit, extra, partials)?;
+    Ok(used.saturating_add(extra) <= limit
+        && has_space(&folder.join("tasks"), folder, 0)
+        && has_space(&folder.join("files"), folder, extra))
+}
+
+pub(super) fn sweep_usage(
+    folder: &Path,
+    limit: u64,
+    extra: u64,
+    partials: bool,
+) -> io::Result<u64> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
@@ -123,8 +135,7 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Resul
     let over = |used: u64| used.saturating_add(extra) > limit;
     let used = size(&tasks)? + size(&files)?;
     let used = drop_files(&files, &kept, partials, used, over)?;
-    let used = drop_tasks(idle, used, over)?;
-    Ok(!over(used) && has_space(&tasks, folder, 0) && has_space(&files, folder, extra))
+    drop_tasks(idle, used, over)
 }
 
 // Either directory may be a mount. Before its first use, check the parent volume.

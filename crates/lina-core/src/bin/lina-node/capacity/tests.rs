@@ -1,0 +1,142 @@
+use super::*;
+use crate::test_support::TempDir;
+use sha2::{Digest, Sha256};
+use std::fs;
+
+struct Reading(Option<u64>, Option<u64>);
+
+impl Host for Reading {
+    fn available(&self) -> Option<u64> {
+        self.0
+    }
+    fn disk(&self, _: &[Charge]) -> io::Result<(File, u64)> {
+        Ok((
+            File::open("/dev/null")?,
+            self.1.ok_or(io::ErrorKind::NotFound)?,
+        ))
+    }
+}
+
+fn charge() -> Charge {
+    Charge {
+        task: Uuid::new_v4(),
+        baseline: 0,
+        gpu: None,
+        samples: Arc::default(),
+        size: Reservation {
+            memory_mib: 4096,
+            limit_mib: 8192,
+            parallelism: 2.5,
+            disk_mib: 4,
+        },
+    }
+}
+
+#[test]
+fn host_reserves_only_reduce_the_budget_and_missing_readings_close_admission() {
+    let mut facts = crate::read_facts(2, 1, true, true, false);
+    facts.memory = 32768;
+    facts.cpus = 16;
+    facts.gpus = vec![crate::Gpu {
+        index: 1,
+        memory: 8192,
+        vendor: None,
+    }];
+    let policy = Policy {
+        extra_mib: 2048,
+        role_mib: 1024,
+        ..Policy::default()
+    };
+    let charges = [charge()];
+    let read = |memory| policy.report(&Reading(Some(memory), Some(64000)), &facts, &charges);
+    let initial = read(32768);
+    assert_eq!(initial.avail_memory_mib, 15360);
+    assert_eq!(initial.avail_cpus, 7.5);
+    assert_eq!(read(12288).avail_memory_mib, 6144);
+    let temp = TempDir::new("live-samples");
+    let path = temp.path().join("samples");
+    fs::write(&path, "2147483648 0 1000\n").unwrap();
+    charges[0].samples.set(File::open(&path).unwrap()).unwrap();
+    assert_eq!(read(12288).avail_memory_mib, 8192);
+    fs::write(path, "2147483648 0 1000\n5368709120 0 2000\n").unwrap();
+    assert_eq!(read(12288).unrealized_memory_mib, 0);
+    for sample in [
+        Reading(None, Some(65536)),
+        Reading(Some(32768), None),
+        Reading(Some(32768), Some(0)),
+    ] {
+        let closed = policy.report(&sample, &facts, &charges);
+        assert_eq!(closed.pressure, Pressure::Backpressure);
+        assert_eq!((closed.avail_memory_mib, closed.avail_cpus), (0, 0.0));
+        assert!(closed.free_gpus.is_empty());
+    }
+}
+
+#[test]
+fn competing_extractions_cannot_spend_the_same_disk_and_growth_is_charged_once() {
+    let dir = TempDir::new("extraction");
+    let volume = WorkVolume {
+        folder: dir.path(),
+        limit: 6 * MIB,
+        floor: 0,
+    };
+    let (first, second) = (charge(), charge());
+    let (gate, space) = volume.disk(&[]).unwrap();
+    assert_eq!(space, 6);
+    std::thread::scope(|s| {
+        let contender = s.spawn(|| volume.disk(&[]));
+        assert_eq!(
+            contender.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    });
+    let held = [first];
+    drop(gate);
+    let extract = |c: &Charge, byte: u8| {
+        let path = dir
+            .path()
+            .join("tasks")
+            .join(c.task.to_string())
+            .join("work");
+        fs::create_dir_all(&path).unwrap();
+        let payload = vec![byte; 2 * 1024 * 1024];
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("payload"), &payload).unwrap();
+        let archive = dir.path().join("layer.tar.gz");
+        let tar = || std::process::Command::new("tar");
+        assert!(
+            tar()
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(source)
+                .arg("payload")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            tar()
+                .arg("-xzf")
+                .arg(archive)
+                .arg("-C")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            Sha256::digest(fs::read(path.join("payload")).unwrap()),
+            Sha256::digest(payload)
+        );
+    };
+    assert!(volume.disk(&held).unwrap().1 < second.size.disk_mib);
+    extract(&held[0], 1);
+    assert_eq!(volume.disk(&held).unwrap().1, 2);
+    for _ in 0..2 {
+        assert_eq!(volume.disk(&[]).unwrap().1, second.size.disk_mib);
+    }
+    extract(&second, 2);
+    assert_eq!(volume.disk(&[]).unwrap().1, 2);
+}

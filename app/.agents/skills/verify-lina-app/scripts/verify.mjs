@@ -1334,6 +1334,8 @@ const drivers = {
       await openApp(page, "#/nodes");
       await rows().first().waitFor();
       const lines = await rows().allInnerTexts();
+      const capacity = await page.getByTestId("node-capacity").innerText();
+      check(capacity === "사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개", "unexpected node capacity " + capacity);
       check(lines.length === 3, "the rows read " + JSON.stringify(lines));
       check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
       return lines.map((line) => line.replace(/\s+/g, " ")).join(" | ");

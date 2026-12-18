@@ -19,6 +19,9 @@ use crate::permissions::{secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
+mod placement;
+use placement::Fleet;
+
 pub(super) const CORE: &str = "core";
 
 const LIMIT: &str = "usage limit";
@@ -82,7 +85,7 @@ fn claim_sql() -> &'static str {
         claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = stamp.claimed_at + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = stamp.claimed_at,
         line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
-        gpu = {gpu_for},
+        gpu = {gpu_for}, reservation = $8,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
     WHERE r.run_id = (
@@ -103,7 +106,9 @@ fn claim_sql() -> &'static str {
 /// Queued runs, oldest first. The claim statement checks the machine; `task_held` decides which one starts, so a
 /// held task does not hide a later run.
 fn claim_candidates_sql() -> &'static str {
-    "SELECT q.run_id, t.task_id,
+    "SELECT q.run_id, t.task_id, t.needs, q.tool, t.brief AS task_brief, q.brief,
+            (q.started_by='person' OR coalesce(q.tool='shell',false)) AS ops,
+            q.state_at <= now() - interval '20 seconds' AS aged,
             q.started_runtime IS NULL AND q.limit_waited > interval '0' AS legacy_wait
         FROM goals.runs q JOIN goals.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
@@ -111,7 +116,7 @@ fn claim_candidates_sql() -> &'static str {
           AND ($1::uuid IS NULL OR q.run_id = $1)
           AND ($2 OR cardinality(t.skills) = 0)
           AND (q.started_runtime->>'node' = $3 OR (q.started_runtime IS NULL AND $4))
-        ORDER BY q.state_at"
+        ORDER BY CASE WHEN $5 THEN (q.started_by='person' OR coalesce(q.tool='shell',false)) END DESC, q.state_at"
 }
 
 fn queued_match(fit: &str, pin: &str) -> String {
@@ -119,12 +124,12 @@ fn queued_match(fit: &str, pin: &str) -> String {
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND NOT EXISTS (
+          AND ($8::jsonb IS NOT NULL OR NOT EXISTS (
               SELECT FROM goals.runs occupied WHERE occupied.node_id = f.node_id
                 AND (occupied.state = 'running' OR occupied.exit_claim_hash IS NOT NULL)
               HAVING bool_or(occupied.exit_claim_hash IS NOT NULL)
                  AND sum(CASE WHEN occupied.gpu IS NULL THEN 1 ELSE (f.facts->>'gpu_slots')::bigint END)
-                     >= (f.facts->>'slots')::bigint)
+                     >= (f.facts->>'slots')::bigint))
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND {pin}
@@ -840,6 +845,7 @@ pub async fn run_claim(
         lease,
         None,
         Availability {
+            fleet: None,
             skills: true,
             build: crate::VERSION,
         },
@@ -863,6 +869,7 @@ pub async fn run_claim_without_skills(
         lease,
         None,
         Availability {
+            fleet: None,
             skills: false,
             build: crate::VERSION,
         },
@@ -888,11 +895,11 @@ pub(crate) async fn take_with_contacts(
     free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
-    contacts: Option<&nodes::Contacts>,
+    reports: Option<(&nodes::Contacts, Option<&Fleet>)>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let times = nodes::last_polls(tx, contacts).await?;
+    let times = nodes::last_polls(tx, reports.map(|(contacts, _)| contacts)).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
@@ -926,6 +933,7 @@ pub(crate) async fn take_with_contacts(
         lease,
         Some(next),
         Availability {
+            fleet: reports.and_then(|(_, fleet)| fleet),
             skills: true,
             build: crate::VERSION,
         },
@@ -934,6 +942,7 @@ pub(crate) async fn take_with_contacts(
 }
 
 pub(crate) struct Availability<'a> {
+    pub fleet: Option<&'a Fleet>,
     pub skills: bool,
     pub build: &'a str,
 }
@@ -945,7 +954,11 @@ pub(crate) async fn claim_queued(
     free_gpus: &[u32],
     lease: Duration,
     only: Option<RunId>,
-    Availability { skills, build }: Availability<'_>,
+    Availability {
+        skills,
+        build,
+        fleet,
+    }: Availability<'_>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
@@ -954,9 +967,21 @@ pub(crate) async fn claim_queued(
     let candidates = tx
         .query(
             claim_candidates_sql(),
-            &[&only, &skills, &build, &(build == crate::VERSION)],
+            &[
+                &only,
+                &skills,
+                &build,
+                &(build == crate::VERSION),
+                &fleet.is_some(),
+            ],
         )
         .await?;
+    let mut placement = match fleet {
+        Some(fleet) if !candidates.is_empty() => {
+            Some(placement::Queue::new(tx, machine, fleet, &candidates).await?)
+        }
+        _ => None,
+    };
     for candidate in candidates {
         let run: Uuid = candidate.get(0);
         if candidate.get("legacy_wait") {
@@ -967,10 +992,27 @@ pub(crate) async fn claim_queued(
         if super::drive::task_held(tx, task).await? {
             continue;
         }
+        let reservation = if let Some(queue) = &mut placement {
+            let Some(size) = queue.choose(tx, &candidate, tool).await? else {
+                continue;
+            };
+            Some(json!(size))
+        } else {
+            None
+        };
         let row = tx
             .query_opt(
                 claim_sql(),
-                &[&machine.0, &tools, &secs, &Some(run), &skills, &free, &tool],
+                &[
+                    &machine.0,
+                    &tools,
+                    &secs,
+                    &Some(run),
+                    &skills,
+                    &free,
+                    &tool,
+                    &reservation,
+                ],
             )
             .await?;
         if row.is_some() {

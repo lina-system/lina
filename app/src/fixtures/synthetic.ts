@@ -174,7 +174,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   return {
     now, rows, agents: { agents }, reports: {},
     devices: { version: 1, at: now, nodes: [
-      machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
+      { ...machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
+        live: { cap: 2, avail_memory_mib: 6144, avail_cpus: 2.5, free_gpus: [], pressure: "ok", build_runs: 2, unrealized_memory_mib: 512 } },
       machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], { 탐색: { kind: "no_token", exitCode: 1, tail: "", since: now - 2 * HOUR } }),
       machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"], { 글결: { kind: "timeout", exitCode: null, tail: "", since: now - 4 * HOUR } }),
       machineRow(filesName, agentId(2), now - 15, 2, 0, ["보관"]),

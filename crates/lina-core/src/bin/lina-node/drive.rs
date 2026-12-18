@@ -844,6 +844,7 @@ async fn engine_probe_slot(
     mounts.extend(mount);
     let path = home.to_string_lossy().into_owned();
     let spec = SlotSpec {
+        reservation: None,
         name: slot::container_name(Uuid::new_v4()),
         image: cfg.image.clone(),
         memory_mib: cfg.memory_mib,
@@ -1185,6 +1186,7 @@ async fn start(
         );
         let command = outbound::bridge_command(crate::measure::wrap(dirs.samples, argv));
         let spec = SlotSpec {
+            reservation: given.reservation,
             name: slot::container_name(given.run),
             image: container_cfg.image.clone(),
             memory_mib: container_cfg.memory_mib,
@@ -1696,6 +1698,8 @@ pub async fn drive(
                     if kit != runtime.kit.as_ref() {
                         return Err(SetUp::NotGiven);
                     }
+                    delivery.reservation = given.reservation;
+                    delivery.samples = given.samples.clone();
                     delivery.pinned = Some(runtime);
                     return Ok((workspace, delivery));
                 }

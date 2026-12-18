@@ -83,7 +83,7 @@ No machine is cut into fixed slots. Each run gets a container slot sized for tha
 
 ### What a node reports
 
-A node polls the core every few seconds (5 by default). Each poll carries two separate objects.
+A node polls the core every third of its lease. Each regular poll carries two separate objects.
 
 | Object | What it holds | How often it changes | What the core does with it |
 | --- | --- | --- | --- |
@@ -102,6 +102,9 @@ A node polls the core every few seconds (5 by default). Each poll carries two se
 | `pressure` | `ok`, `backpressure` or `drain`. See [Pressure, eviction and requeue](#pressure-eviction-and-requeue). |
 | `build_runs` | Number of build runs on the node now. |
 | `unrealized_memory_mib` | Reservations of runs that started recently and have not yet grown to their measured size. Counting them stops two placements in a row from using the same free memory. |
+| `disk_mib` | Free space above the work volume floor, bounded by the managed folder budget. Subtract reserved growth that has not yet appeared on disk. An unknown reading closes admission. |
+| `idle_memory_mib` | The build budget before charging active runs. The queue only holds space for a run that could fit when idle. |
+| `cap` | Optional owner limit on simultaneous runs. |
 
 A node with `pressure` other than `ok`, or with the person active on a machine that is also their user computer, reports `avail_memory_mib = 0` and `avail_cpus = 0`. The core then places nothing new there.
 
@@ -168,6 +171,10 @@ Among the nodes where the run fits, the core picks in this order.
 The queue has two tiers. **Ops** runs are work a person is waiting on: a conversation's tool run, an owner check. **Batch** runs are everything else. Ops runs are placed first. Inside a tier, the oldest run goes first. A large run that has waited long enough holds the next free share it fits, so a stream of small runs cannot pass it forever.
 
 The core places one run per poll and records its reservation at once. The claim locks the queued row (`FOR UPDATE SKIP LOCKED`), so two nodes that poll together never take the same run. The node subtracts the new run as `unrealized_memory_mib` until the run reaches its measured size, so one node never takes the same free memory twice.
+
+The core compares reports received within one poll interval. A previous attempt on the same task or work on the same repository and base in the last 24 hours counts as warm. A build waiting 20 seconds holds its place within its tier. Until a class has enough measurements, a missing memory request defaults to 4096 MiB and parallelism defaults to four.
+
+Each preparation reserves 16 GiB for workspace growth. The node rechecks the budget under the disk gate before writing. If space has disappeared, `disk_refused` returns that same claim to the queue only while it is current and unstarted. A missing reply leaves the reservation in force until lease recovery.
 
 Evidence, from one installation (2026-12-14):
 
