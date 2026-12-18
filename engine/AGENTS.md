@@ -24,7 +24,7 @@ This folder (`engine/`) contains multiple TypeScript packages and Rust crates; *
 |`packages/natives`|TypeScript/N-API loader and bindings for `crates/natives`|
 |`packages/omptype`|ArkType-compatible schema validation with a lazy JIT runtime|
 |`packages/utils`|Shared utilities (logger, streams, temp files)|
-|`packages/wire`|Typed JSON-line wire schemas for LINA|
+|`packages/wire`|Types the engine packages share (rich text, tool intent, shell traces); the core protocol's frames are in `lina/frames.ts`|
 |`crates/natives`|Rust N-API cdylib crate for fast text, diff, glob, grep, html-to-markdown, git/jj VCS, and tool execution|
 |`crates/shell`, `crates/builtins`|Embedded Rust shell engine and builtin commands (`rg`, `fd`, etc.)|
 |`crates/edit`, `crates/web`, `crates/xfs`, `crates/vcs`, `crates/vfs`, `crates/ast`, `crates/iso`, `crates/diff`, `crates/vendor`|Supporting Rust libraries for editing, web rendering, filesystems, VCS, AST, and diffing|
