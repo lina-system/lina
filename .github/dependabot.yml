@@ -4,6 +4,7 @@ updates:
     directories:
       - /app
       - /services/browser/test/desktop-apps/lib/ledger
+    labels: [dependencies, javascript, no-issue]
     schedule:
       interval: weekly
     groups:
@@ -12,6 +13,7 @@ updates:
 
   - package-ecosystem: cargo
     directory: /
+    labels: [dependencies, rust, no-issue]
     schedule:
       interval: weekly
     groups:
@@ -20,6 +22,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    labels: [dependencies, github_actions, no-issue]
     schedule:
       interval: weekly
     groups:
