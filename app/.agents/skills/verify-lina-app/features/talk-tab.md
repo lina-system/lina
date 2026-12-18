@@ -50,6 +50,7 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 
 - Search lists matching messages below agents, goals, and to-dos. Each row shows the agent, chat, time, and an excerpt. Opening a row checks the chat again and scrolls to that message.
 - A refused goal message returns to an empty field with its goal. If another draft occupies the field, the original line keeps its picture, goal and retry across agent switches.
+- A gateway error leaves a one-time goal instruction in the thread until its ID appears in history. A manual retry uses the same ID, goal, agent and parts.
 
 ## Sub-features
 
@@ -101,6 +102,7 @@ Preconditions:
 - **A message to one goal (1280 and 390, Chromium and WebKit).** Open `#/talk/ag-1` and press `인용` on the `릴리스 노트 정리` card in the thread (named `릴리스 노트 정리 인용`, pressed while it is the target); opening `#/talk/ag-1/items/G1` points nothing and its detail has no such button. A row above the field reads `보낼 곳` and `릴리스 노트 정리`, with `목표 지정 해제`. It takes the doing line's place: the field's bar names that goal once and no other goal. With `G4` running beside `G1`, pointing at `G4` shows `온보딩 문서 갱신` alone. Send `깨지는 변경은 맨 위에 올려 주세요`: the row is gone and the doing line is back as before, with no `보낼 곳`, the line stays as the owner's with `릴리스 노트 정리` under it, no reply of the goal's shows in the chat, and the name opens `#/talk/ag-1/items/G1`. The next message goes to the agent. `tests/talk-chat.spec.ts` "a message to one goal" drives it (lina#793).
 - **Goal receipt (1280 and 390).** Select `목표` in the composer and send a correction to `릴리스 노트 정리`. The line keeps the goal link and shows `읽음` without a result. Only a checked change shows `반영됨` with the file that opens that run's output. See `tests/goal-threads.spec.ts` for retry, ordinary chat and a separate question card.
 - **Goal refusal.** With `&talk=busy`, send to `릴리스 노트 정리` and check the field and target return. `tests/goal-refusal.spec.ts` holds the POST while you type a second draft, then checks both destinations after a 429 or 409.
+- **Gateway error.** With `&talk=down`, send to a goal. The original line keeps its goal and retry while the field stays empty. `tests/core-talk-goal.spec.ts` holds history across a 504 after acceptance and a 502 before delivery.
 - **Goal, rows (spec).** `npx playwright test tests/talk-tab.spec.ts` (after `npm run build`): the older goal address opens the goal in the sidebar and back returns to the agent's page, with no work panel beside the chat; the agent rows' marks and last lines; in dark the current row's words reach 4.5:1.
 - **Many goals (spec).** `npx playwright test tests/talk-goals.spec.ts` (after `npm run build`): the core's client API, not `?source=synthetic`, serves the synthetic scene with the first agent holding 28 goals; at 390 the conversation draws no work panel (lina-app#162).
 - **Contrast.** In light and in dark, load `#/talk`, `#/todos` and `#/settings`; for every text node in the viewport, compose its colour over the backgrounds and opacities of its element and every ancestor (`scripts/contrast.mjs`): each pair reaches 4.5:1, 3:1 when large.
