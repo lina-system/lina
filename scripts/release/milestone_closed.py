@@ -52,13 +52,19 @@ def table(notes: str | None, heading: str) -> dict[str, str]:
         if header:
             header = False
             continue
-        rows[found["what"]] = found["state"]
+        # A name given twice has no one state, so a later Done row cannot hide an earlier open one.
+        rows[found["what"]] = "" if found["what"] in rows else found["state"]
     return rows
 
 
 def epics(notes: str | None) -> dict[int, str]:
     """The epics the notes' `## Epics` table names, by issue number, each with its state."""
-    return {int(m.group(1)): state for what, state in table(notes, "Epics").items() if (m := EPIC_CELL.match(what))}
+    found: dict[int, str] = {}
+    for what, state in table(notes, "Epics").items():
+        if m := EPIC_CELL.match(what):
+            number = int(m.group(1))
+            found[number] = "" if number in found else state
+    return found
 
 
 def is_milestones(milestones: object) -> bool:

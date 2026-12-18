@@ -125,3 +125,10 @@ def test_the_command_reads_the_earlier_alphas_and_lists_the_epics(tmp_path: Path
     listed = run(tmp_path, "--epics-of", str(tmp_path / "releases" / "0.1.0-alpha.1.md"))
     assert listed.returncode == 0 and listed.stdout.split() == ["2070"]
     assert run(tmp_path, "--epics-of", str(tmp_path / "missing.md")).stdout.split() == []
+
+
+def test_a_milestone_or_epic_named_twice_has_no_done_state() -> None:
+    twice = notes("Milestones", "0.2.0 | Open: running", "0.2.0 | Done: run 11")
+    assert "no row for 0.2.0 whose" in problem("0.2.0", [milestone("0.2.0")], twice, ON_TRUNK, TAGS)
+    epic_twice = notes("Epics", "#2070 Owed | Open: running", "#2070 Owed before Memory | Done: run 1")
+    assert "is not 'Done: <evidence>'" in problem("0.1.0-alpha.1", [], epic_twice, ON_TRUNK, TAGS, EPICS)
