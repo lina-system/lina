@@ -106,10 +106,10 @@ def issue_body(subject: str, found: list[dict], ledger_url: str) -> str:
             "## Context\nDepends on: none. Opened by the Flaky checks workflow (lina#2005).\n\nSize: S")
 
 
-def _paged(api: Api, path: str, key: str | None = None, limit: int = 1000) -> list[dict]:
+def _paged(api: Api, path: str, key: str | None = None, limit: int | None = None) -> list[dict]:
     items: list[dict] = []
     page = 1
-    while len(items) < limit:
+    while limit is None or len(items) < limit:
         answer = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
         batch = answer[key] if key else answer
         items += batch
@@ -119,13 +119,24 @@ def _paged(api: Api, path: str, key: str | None = None, limit: int = 1000) -> li
     return items
 
 
+def _ledgers(api: Api, repo: str) -> list[dict]:
+    return [issue for issue in _paged(api, f"repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D"
+                                           "&sort=created&direction=asc")
+            if issue["title"] == LEDGER_TITLE and "pull_request" not in issue]
+
+
 def ledger(api: Api, repo: str) -> dict:
-    for issue in _paged(api, f"repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D&sort=created"):
-        if issue["title"] == LEDGER_TITLE and "pull_request" not in issue:
-            return issue
+    if found := _ledgers(api, repo):
+        return found[0]
     body = ("Checks that failed and then passed on the same tree, one comment each, written by the Flaky checks "
             f"workflow (lina#2005). A test recorded {REPEAT} times within {LOOKBACK.days} days gets an Upkeep issue.")
-    return api(f"repos/{repo}/issues", method="POST", body={"title": LEDGER_TITLE, "body": body})
+    mine = api(f"repos/{repo}/issues", method="POST", body={"title": LEDGER_TITLE, "body": body})
+    # Recorders of two trees can both find no ledger and both open one; each then keeps the oldest and closes its own,
+    # before writing anything, so every record lands in one issue.
+    oldest = _ledgers(api, repo)[0]
+    if oldest["number"] != mine["number"]:
+        api(f"repos/{repo}/issues/{mine['number']}", method="PATCH", body={"state": "closed", "state_reason": "not_planned"})
+    return oldest
 
 
 def failed_counterparts(api: Api, repo: str, run: dict) -> list[tuple[dict, list[dict]]]:

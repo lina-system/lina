@@ -26,6 +26,15 @@ class Repo:
         self.issues: list[dict] = []
         self.comments: dict[int, list[dict]] = {}
 
+    def open_issue(self, body, number=None):
+        number = number or 100 + len(self.issues)
+        issue = {**body, "number": number, "state": "open", "html_url": f"https://issue/{number}"}
+        self.issues.append(issue)
+        return issue
+
+    def before_create(self, body):
+        pass
+
     def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group"):
         self.runs[run_id] = {"id": run_id, "run_attempt": len(jobs_per_attempt), "conclusion": conclusion,
                              "event": event, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
@@ -40,20 +49,23 @@ class Repo:
         parts = route.split("/")
         page = int(dict(p.split("=", 1) for p in query.split("&") if "=" in p).get("page", 1))
         if method == "POST" and route.endswith("/issues"):
-            issue = {**body, "number": 100 + len(self.issues), "html_url": f"https://issue/{len(self.issues)}"}
-            self.issues.append(issue)
-            return issue
+            self.before_create(body)
+            return self.open_issue(body)
         if method == "POST":
             self.comments.setdefault(int(parts[-2]), []).append(body)
             return body
+        if method == "PATCH":
+            next(i for i in self.issues if i["number"] == int(parts[-1]))["state"] = body["state"]
+            return None
+        if route.endswith("/comments"):
+            return list(self.comments.get(int(parts[-2]), []))[(page - 1) * 100:page * 100]
         if page > 1:
             return {"jobs": [], "workflow_runs": []} if "actions" in route else []
         if route.endswith("/milestones"):
             return [{"title": "Upkeep (rolling)", "number": 9}]
         if route.endswith("/issues"):
-            return [i for i in self.issues if "milestone" not in i]
-        if route.endswith("/comments"):
-            return list(self.comments.get(int(parts[-2]), []))
+            return sorted((i for i in self.issues if i["state"] == "open" and "milestone" not in i),
+                          key=lambda i: i["number"])
         if route.endswith("/jobs"):
             return {"jobs": self.jobs[(int(parts[-4]), int(parts[-2]))]}
         if route.endswith("/runs"):
@@ -119,3 +131,23 @@ def test_a_check_that_failed_on_both_trees_or_a_failed_run_is_not_flaky():
     repo.run(2, "tree-a", "success", [[(21, "Lint", "success")]])
     assert _record(repo, 2) == []
     assert repo.issues == []
+
+
+def test_two_recorders_that_open_a_ledger_at_once_write_into_the_oldest_one():
+    repo = Repo()
+    # Another tree's recorder opened its ledger (#50) just before this one opens #100.
+    repo.before_create = lambda body: body["title"] == LEDGER_TITLE and repo.open_issue(body, number=50)
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    _record(repo, 1)
+    [(rival, rival_state), (mine, mine_state)] = [(i["number"], i["state"]) for i in repo.issues]
+    assert (rival, rival_state, mine_state) == (50, "open", "closed")
+    assert 50 in repo.comments and mine not in repo.comments
+
+
+def test_a_ledger_past_a_thousand_comments_still_records_each_job_once():
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    _record(repo, 1)
+    [ledger] = repo.issues
+    repo.comments[ledger["number"]][:0] = [{"body": "a reply"}] * 1000
+    assert _record(repo, 1) == []
