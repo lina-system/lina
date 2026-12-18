@@ -1,11 +1,11 @@
 //! The node retains its own manifest. A later request can name only its snapshot id, never replacement paths.
 use super::{
-    Caps, Handle, Place, Target, Unrestored, discard, hold, prints, resolve, restore_files, within,
-    write_json,
+    Caps, Handle, Place, Target, Unrestored, discard, hold, prints, resolve, restore_files,
+    within_locked, write_json,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -84,10 +84,24 @@ fn age(kept: &Path, id: Uuid) -> Option<Duration> {
     Some(created.elapsed().unwrap_or_default())
 }
 
+fn ids(dir: PathBuf) -> impl Iterator<Item = Uuid> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "json" {
+                return None;
+            }
+            Uuid::parse_str(path.file_stem()?.to_str()?).ok()
+        })
+}
+
 impl Inventory {
     pub fn read(folder: &Path) -> Self {
         let kept = folder.join(super::FOLDER);
-        let mut snapshots = Vec::new();
+        let mut found = HashSet::new();
         let mut restored = Vec::new();
         for entry in fs::read_dir(kept.join("remote"))
             .into_iter()
@@ -103,11 +117,25 @@ impl Inventory {
                 continue;
             };
             match path.extension().and_then(|s| s.to_str()) {
-                Some("json") => snapshots.push(id),
+                Some("json") => {
+                    found.insert(id);
+                }
                 Some("restored") => restored.push(id),
                 _ => {}
             }
         }
+        // A stopped Take can leave just the manifest. Wait for live writers to publish their handles.
+        let manifests = kept.join(super::SNAPSHOTS);
+        if manifests.is_dir()
+            && let Ok(_held) = hold(&kept, true)
+        {
+            found.extend(ids(manifests));
+        }
+        // An undo can publish its receipt before discarding the manifest.
+        for id in &restored {
+            found.remove(id);
+        }
+        let snapshots: Vec<_> = found.into_iter().collect();
         let (period, limit) = super::retention();
         let mut expired = Vec::new();
         let age_seconds = snapshots
@@ -155,11 +183,15 @@ pub fn collect_unused(folder: &Path) {
 
 pub fn remove(folder: &Path, id: Uuid) -> bool {
     let kept = folder.join(super::FOLDER);
-    let Some(handle) = load(&kept, id) else {
-        return false;
+    let manifest = super::stored(&kept, id);
+    let record = record(&kept, id);
+    let has_record = match record.try_exists() {
+        Ok(true) if load(&kept, id).is_some() => true,
+        Ok(false) if manifest.is_file() => false,
+        _ => return false,
     };
-    discard(&kept, &handle);
-    !super::stored(&kept, id).exists() && fs::remove_file(record(&kept, id)).is_ok()
+    super::discard_id(&kept, id);
+    matches!(manifest.try_exists(), Ok(false)) && (!has_record || fs::remove_file(record).is_ok())
 }
 
 pub(crate) fn caps() -> Caps {
@@ -203,8 +235,10 @@ impl Operation {
                     files: files.min(local.files),
                     bytes: bytes.min(local.bytes),
                 };
-                let handle = within(Target::Files(&paths), &place, caps).ok()??;
+                let held = hold(kept, false).ok()?;
+                let handle = within_locked(Target::Files(&paths), &place, caps).ok()??;
                 if write_json(&record(kept, handle.id), &handle).is_err() {
+                    drop(held);
                     discard(kept, &handle);
                     return None;
                 }
