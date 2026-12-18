@@ -90,6 +90,7 @@ async fn fresh_join_reports_live_capacity_and_runs_without_a_room_setting() {
     .await;
     assert!(live.get("cap").is_none());
     assert_eq!(live["pressure"], "ok");
+    eprintln!("diag live report: {live}");
     h.reaches(run, "proven").await;
     let reservation: Value = h
         .shared(async |tx| {
