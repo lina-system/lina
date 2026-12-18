@@ -493,12 +493,18 @@ async fn renewal_keeps_recent_history_but_waits_for_the_new_token_to_report() {
             );
         }
         let new = h.scripted(joined["token"].as_str().unwrap());
-        if live {
-            assert_eq!(send(&new, &report()).await, StatusCode::OK);
-        } else {
-            new.poll(0, &[]).await;
+        let before = stored(&h, id).await;
+        for _ in 0..2 {
+            if live {
+                assert_eq!(send(&new, &report()).await, StatusCode::OK);
+            } else {
+                new.poll(0, &[]).await;
+            }
+            let after = stored(&h, id).await;
+            assert_eq!(after.1, before.1);
+            assert_eq!(after.2, before.2 + 1);
+            assert_eq!(node().await["reported"], true);
         }
-        assert_eq!(node().await["reported"], true);
     }
 }
 

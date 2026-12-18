@@ -41,6 +41,10 @@ impl Reports {
         self.current.insert(machine.0, (at, live));
     }
 
+    pub(super) fn has_report(&self, machine: MachineId) -> bool {
+        self.current.contains_key(&machine.0)
+    }
+
     pub(super) fn fresh(&self, at: SystemTime, lease: std::time::Duration) -> HashMap<Uuid, Offer> {
         self.current
             .iter()

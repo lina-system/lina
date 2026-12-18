@@ -405,7 +405,7 @@ pub async fn machine_seen(
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
-    machine_report(tx, machine, tools, facts, true).await
+    machine_report(tx, machine, tools, facts, true, false).await
 }
 
 pub(crate) async fn machine_report(
@@ -414,11 +414,13 @@ pub(crate) async fn machine_report(
     tools: &[String],
     facts: &Facts,
     legacy: bool,
+    first_report: bool,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
     let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
     tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
-    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 {
+    // A renewed machine can report identical facts. The open join sheet still needs a refresh.
+    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || first_report {
         event(tx, machine.0).await?;
     }
     Ok(())
