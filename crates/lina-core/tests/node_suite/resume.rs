@@ -148,23 +148,24 @@ async fn check_upstream(mode: &str) {
     )
     .await;
     let mut r = super::super::research_with(h, Some("lina-engine")).await;
-    drop(r._runner.take());
     let h = &r.h;
     let run = h
         .queue_run(r.report, "Write the report.", Some("lina-engine"))
         .await;
     let db = owner(h).await;
-    let node = h.runner("machine", &r.token, 1, &[]);
     wait("upstream saved", async || {
         db.query_opt(
-            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            "SELECT 1 FROM goals.runs r JOIN goals.resume_points p
+             ON p.run_id=r.run_id AND p.revision=r.resume_revision
+             WHERE r.run_id=$1 AND r.state='queued' AND r.limit_until IS NOT NULL
+             AND p.state='committed'",
             &[&run.0],
         )
         .await
         .unwrap()
     })
     .await;
-    drop(node);
+    drop(r._runner.take());
     let original = h.task_dir("machine", r.report).join("work");
     let source = "after/1/lund.md";
     let expected = "Lund has 128000 people.\n";
