@@ -442,6 +442,10 @@ pub fn asking() -> Vec<&'static str> {
 }
 
 pub fn takes_notes(name: &str) -> bool {
+    name == ENGINE || takes_answer_file(name)
+}
+
+pub(super) fn takes_answer_file(name: &str) -> bool {
     lookup(name).is_some_and(|t| t.notes.is_some())
 }
 

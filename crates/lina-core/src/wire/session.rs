@@ -19,6 +19,7 @@ pub enum Timer { Start, Stop }
 #[derive(Clone, Debug, PartialEq)]
 #[rustfmt::skip]
 pub enum Event {
+    Noted { note_id: uuid::Uuid, outcome: super::frame::Admission },
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
@@ -195,6 +196,7 @@ impl Session {
             }
             FromEngine::Usage(usage) => emit(Event::Usage(usage)),
             FromEngine::Held => emit(Event::Held),
+            FromEngine::Noted { note_id, outcome } => emit(Event::Noted { note_id, outcome }),
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::SubagentProgress(part) => emit(Event::SubagentProgress(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
@@ -277,7 +279,7 @@ impl Session {
     }
 
     #[rustfmt::skip]
-    fn turn(&mut self, frame: ToEngine) -> Vec<Act> {
+    pub(super) fn turn(&mut self, frame: ToEngine) -> Vec<Act> {
         match &mut self.phase {
             Phase::Ended => Vec::new(),
             Phase::Starting { said, .. } => { said.push(frame); Vec::new() }

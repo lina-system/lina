@@ -28,6 +28,7 @@ pub enum Start<'a> {
 }
 
 pub struct Worker {
+    pending_notes: std::collections::BTreeSet<Uuid>,
     pub handle: Handle,
     reports: UnboundedReceiver<Report>,
     pub journal: Journal,
@@ -142,29 +143,50 @@ impl Worker {
             Start::Resume => handle.retry(),
         }
         Ok(Self {
+            pending_notes: Default::default(),
             handle,
             reports,
             journal,
         })
     }
 
-    pub async fn next(&mut self) -> io::Result<Report> {
-        let report = self
-            .reports
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        if let Report::Event(event) = &report {
-            if let Err(error) = self.journal.keep(event) {
-                self.handle.ender().end(End::Store);
-                while self.reports.recv().await.is_some() {}
-                return Err(error);
-            }
-            if matches!(event, Event::Settled { .. }) {
-                self.handle.ender().end(End::Closed);
-            }
+    pub fn note(&mut self, id: Uuid, text: String) -> io::Result<()> {
+        if !self.pending_notes.insert(id) || !self.handle.note(id, text) {
+            return Err(io::ErrorKind::BrokenPipe.into());
         }
-        Ok(report)
+        Ok(())
+    }
+
+    pub async fn next(&mut self) -> io::Result<Report> {
+        loop {
+            let report = self
+                .reports
+                .recv()
+                .await
+                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+            if let Report::Event(event) = &report {
+                match event {
+                    Event::Noted { note_id, .. } if !self.pending_notes.remove(note_id) => {
+                        return Err(invalid());
+                    }
+                    // The previous turn can settle while a note is still on its way to the engine.
+                    Event::Settled {
+                        outcome: Outcome::Completed,
+                        ..
+                    } if !self.pending_notes.is_empty() => continue,
+                    _ => {}
+                }
+                if let Err(error) = self.journal.keep(event) {
+                    self.handle.ender().end(End::Store);
+                    while self.reports.recv().await.is_some() {}
+                    return Err(error);
+                }
+                if matches!(event, Event::Settled { .. }) {
+                    self.handle.ender().end(End::Closed);
+                }
+            }
+            return Ok(report);
+        }
     }
 }
 
