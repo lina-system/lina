@@ -6,8 +6,8 @@ name: Release
 # licence and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a
 # SHA256SUMS file and a build provenance attestation per archive. Before the release page exists, the Install job
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
-# A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
-# `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
+# A release tag gets a draft pre-release with its notes (`v0.0.1-alpha.N.K`: its changelog section) and every asset,
+# which the owner checks and publishes. A pull request that changes the release, or a
 # manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
 
 on:
@@ -360,8 +360,6 @@ jobs:
             awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$notes"
             test -s "$notes" || { echo "::error::CHANGELOG.md has no section ## [$VERSION]"; exit 1; }
           fi
-          # alpha.N closes a milestone: a draft the owner publishes. alpha.N.K: published as it is built.
-          draft=()
-          if [[ "$VERSION" =~ ^0\.0\.1-alpha\.[0-9]+$ ]]; then draft=(--draft); fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease "${draft[@]}" \
+          # Releases are immutable: every release is a draft with all its assets, which the owner checks and publishes.
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --draft \
             --title "LINA $VERSION" --notes-file "$notes" out/*.tar.gz out/SHA256SUMS
