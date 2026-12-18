@@ -209,7 +209,10 @@ async fn check_upstream(mode: &str) {
     let node = h.runner("machine", &r.token, 1, &[]);
     wait("upstream saved", async || {
         db.query_opt(
-            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            "SELECT 1 FROM goals.runs r JOIN goals.resume_points p
+             ON p.run_id=r.run_id AND p.revision=r.resume_revision
+             WHERE r.run_id=$1 AND r.state='queued' AND r.limit_until IS NOT NULL
+             AND p.state='committed'",
             &[&run.0],
         )
         .await

@@ -79,6 +79,41 @@ async fn a_node_proves_the_engine_by_its_hello_with_no_model_call_and_offers_it(
 }
 
 #[tokio::test]
+async fn restarting_during_an_engine_proof_gives_the_new_engine_a_private_home() {
+    let h = Harness::with_args("routing_restart", &["--lease", LEASE]).await;
+    let (id, token) = h.join("restart").await;
+    h.install(
+        ENGINE,
+        r#"#!/bin/sh
+here=$(dirname "$0")
+if test "$1" = --version; then
+    if test -e "$HOME/in-progress"; then echo "reused interrupted proof home" >&2; exit 1; fi
+    echo lina-engine/test
+elif test ! -e "$here/started"; then
+    touch "$HOME/in-progress" && touch "$here/started"
+    cat >/dev/null
+else
+    printf '{"type":"hello","version":1}\n'
+    cat >/dev/null
+fi
+"#,
+    );
+    let first = h.runner("machine", &token, 1, &[]);
+    eventually("first handshake did not start", async || {
+        h.bin.join("started").exists().then_some(())
+    })
+    .await;
+    drop(first);
+    let _second = h.runner("machine", &token, 1, &[]);
+    eventually("no engine proof after restart", async || {
+        let (tools, failing) = reported(&h, id).await;
+        assert!(failing.get(ENGINE).is_none(), "{failing}");
+        tools.get(ENGINE).map(|_| ())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn an_engine_that_speaks_another_protocol_version_fails_its_proof() {
     let (h, id, _runner) = engine_node("version", "2", &[]).await;
     let failing = eventually("the engine did not fail", async || {
