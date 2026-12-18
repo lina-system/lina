@@ -12,6 +12,9 @@ use lina_core::large_files::Sha256;
 
 use crate::folder::LOG;
 
+mod reservation;
+pub(super) use reservation::{Budget, Lease, Workspace};
+
 pub const FETCH_PINS_DIR: &str = "fetch-pins";
 pub const FETCH_PIN_LOCK: &str = "lock";
 
@@ -122,22 +125,24 @@ fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
 }
 
 pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Result<bool> {
-    let used = sweep_usage(folder, |_| limit.saturating_sub(extra), partials, &[])?;
-    Ok(used.saturating_add(extra) <= limit
-        && has_space(&folder.join("tasks"), folder, 0)
-        && has_space(&folder.join("files"), folder, extra))
+    if !folder.try_exists()? {
+        return Ok(false);
+    }
+    fs::create_dir_all(folder.join("tasks"))?;
+    let budget = Budget::load(folder, limit, 0)?;
+    Ok(budget.download(extra, partials)?.is_some())
 }
 
 pub(super) fn sweep_usage(
     folder: &Path,
     budget: impl FnOnce(u64) -> u64,
     partials: bool,
-    reserved: &[PathBuf],
+    reserved: impl Fn(&Path) -> bool,
 ) -> io::Result<u64> {
     let (tasks, files) = (folder.join("tasks"), folder.join("files"));
     let (mut idle, mut kept) = (Vec::new(), HashSet::new());
     for task in entries(&tasks)? {
-        if reserved.contains(&task) || running(&task) {
+        if reserved(&task) || running(&task) {
             linked(&task.join("work/large"), &mut kept)?;
         } else if fs::symlink_metadata(&task).is_ok_and(|m| m.is_dir()) {
             idle.push(task);
@@ -149,24 +154,6 @@ pub(super) fn sweep_usage(
     let over = |used: u64| used > limit;
     let used = drop_files(&files, &kept, partials, used, over)?;
     drop_tasks(idle, used, over)
-}
-
-// Either directory may be a mount. Before its first use, check the parent volume.
-fn has_space(target: &Path, folder: &Path, incoming: u64) -> bool {
-    let volume = rustix::fs::statvfs(target).or_else(|error| match error {
-        rustix::io::Errno::NOENT => rustix::fs::statvfs(folder),
-        _ => Err(error),
-    });
-    match volume {
-        Ok(v) => v.f_bavail.saturating_mul(v.f_frsize) > incoming,
-        Err(error) => {
-            eprintln!(
-                "lina-node: cannot measure free space on {}: {error}",
-                target.display()
-            );
-            false
-        }
-    }
 }
 
 fn drop_files(

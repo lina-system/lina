@@ -470,7 +470,22 @@ fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> 
 impl Folder {
     /// Opens the task folder under the disk gate so any concurrent sweep sees it running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
-        disk::gate(folder)?.lock()?;
+        loop {
+            match Self::try_open(folder, task)? {
+                Ok(open) => return Ok(open),
+                Err(busy) => {
+                    // Wait without the gate, then reopen in case a sweep removed the folder.
+                    busy.lock()?;
+                    busy.unlock()?;
+                }
+            }
+        }
+    }
+
+    fn try_open(folder: &Path, task: Uuid) -> io::Result<Result<Self, File>> {
+        let gate = disk::gate(folder)?;
+        gate.lock()?;
+        let _gate = disk::UnlockOnDrop(gate);
         let root = folder.join("tasks").join(task.to_string());
         fs::create_dir_all(&root)?;
         let log = OpenOptions::new()
@@ -479,13 +494,16 @@ impl Folder {
             .open(root.join(LOG))?;
         // Separate fd for the lock so child copies of `log` never retain the lock across fork.
         let lock = File::open(root.join(LOG))?;
-        lock.lock()?;
-        Ok(Self {
+        // A prior drive may need the disk gate for fetch before releasing its log.
+        if !crate::try_lock(&lock)? {
+            return Ok(Err(lock));
+        }
+        Ok(Ok(Self {
             work: root.join("work"),
             root,
             log,
             _lock: lock,
-        })
+        }))
     }
 
     pub fn shared(&self) -> [PathBuf; 2] {

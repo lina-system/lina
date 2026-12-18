@@ -235,6 +235,7 @@ fn resolve_assigned_gpu(probed: &[ProbedGpu], index: u32) -> AssignedGpu {
 }
 
 struct Holding {
+    _workspace: Option<Arc<disk::Lease>>,
     charge: Option<capacity::Charge>,
     claim: Uuid,
     stop: Option<oneshot::Sender<()>>,
@@ -488,8 +489,16 @@ impl Runner {
                     return Err(io::ErrorKind::StorageFull.into());
                 }
                 let baseline = disk::size(&folder.join("tasks").join(task.to_string()))?;
+                let workspace = disk::Workspace {
+                    task,
+                    baseline,
+                    bytes: size.disk_mib.saturating_mul(1 << 20),
+                    floor: policy.floor_mib.saturating_mul(1 << 20),
+                    limit,
+                };
                 Ok((
                     gate,
+                    Arc::new(workspace.publish(&folder)?),
                     capacity::Charge {
                         task,
                         baseline,
@@ -530,10 +539,12 @@ impl Runner {
         let (stop, mut stopped) = oneshot::channel();
         let (notes, noted) = mpsc::unbounded_channel();
         let accepted = Arc::new(OnceLock::new());
+        let workspace = grant.as_ref().map(|(_, lease, _)| Arc::clone(lease));
         self.held.insert(
             run,
             Holding {
-                charge: grant.as_ref().map(|(_, charge)| charge.clone()),
+                _workspace: workspace.clone(),
+                charge: grant.as_ref().map(|(_, _, charge)| charge.clone()),
                 claim: given.claim,
                 stop: Some(stop),
                 accepted: Arc::clone(&accepted),
@@ -592,6 +603,8 @@ impl Runner {
             }
             drop(guard);
             run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
+            // A cancelled preparation can leave `held` before its drive finishes.
+            drop(workspace);
             let Some(pending) = pending else {
                 let _ = reported.send(held);
                 return;

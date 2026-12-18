@@ -73,6 +73,28 @@ fn host_reserves_only_reduce_the_budget_and_missing_readings_close_admission() {
 }
 
 #[test]
+fn gpu_host_share_only_charges_the_excess_to_build_capacity() {
+    let mut facts = crate::read_facts(2, 1, true, true, false);
+    facts.memory = 32768;
+    facts.cpus = 16;
+    facts.gpus = vec![crate::Gpu {
+        index: 0,
+        memory: 8192,
+        vendor: None,
+    }];
+    let mut held = charge();
+    held.gpu = Some(0);
+    held.size.memory_mib = 12288;
+    let policy = Policy::default();
+    let read = Reading(Some(32768), Some(65536));
+    let idle = policy.report(&read, &facts, &[]);
+    let active = policy.report(&read, &facts, &[held]);
+    assert_eq!(idle.avail_memory_mib - active.avail_memory_mib, 4096);
+    assert_eq!(active.avail_cpus, idle.avail_cpus);
+    assert_eq!(active.build_runs, 0);
+}
+
+#[test]
 fn idle_workspaces_make_room_for_the_next_claim_and_pending_growth() {
     let dir = TempDir::new("idle-budget");
     let volume = WorkVolume {

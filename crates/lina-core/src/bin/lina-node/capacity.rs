@@ -103,46 +103,16 @@ impl Host for WorkVolume<'_> {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let _downloads = disk::UnlockOnDrop(downloads);
-        let tasks = self.folder.join("tasks");
-        let mut reserved = Vec::with_capacity(charges.len());
-        let mut pending = 0u64;
+        let mut budget =
+            disk::Budget::load(self.folder, self.limit, self.floor.saturating_mul(MIB))?;
         for charge in charges {
-            let path = tasks.join(charge.task.to_string());
-            let growth = disk::size(&path)?.saturating_sub(charge.baseline);
-            pending = pending.saturating_add(
-                charge
-                    .size
-                    .disk_mib
-                    .saturating_mul(MIB)
-                    .saturating_sub(growth),
-            );
-            reserved.push(path);
+            budget.reserve(
+                charge.task,
+                charge.baseline,
+                charge.size.disk_mib.saturating_mul(MIB),
+            )?;
         }
-        // Sweep before advertising space. Don't evict caches for an offer
-        // that could never fit, even with an empty managed folder.
-        let target = pending.saturating_add(WORKSPACE_MIB * MIB);
-        let volume_free = || -> io::Result<u64> {
-            let volume = rustix::fs::statvfs(&tasks)?;
-            Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
-        };
-        let floor = self.floor.saturating_mul(MIB);
-        let shortfall = floor.saturating_add(target).saturating_sub(volume_free()?);
-        let used = disk::sweep_usage(
-            self.folder,
-            |used| {
-                if target > self.limit || shortfall > used {
-                    return self.limit;
-                }
-                (self.limit - target).min(used - shortfall)
-            },
-            true,
-            &reserved,
-        )?;
-        // Sparse files and separate mounts can free fewer blocks than their logical size.
-        let physical = volume_free()?.saturating_sub(floor);
-        let free = physical
-            .min(self.limit.saturating_sub(used))
-            .saturating_sub(pending);
+        let free = budget.workspace(WORKSPACE_MIB * MIB)?;
         Ok((gate, free / MIB))
     }
 }
