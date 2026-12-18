@@ -517,6 +517,11 @@ async fn checking_run(
     .await;
     let cl = try_claim(s, machine, "lina-engine").await.unwrap();
     assert_eq!(cl.run, run);
+    // These direct claims predate checker snapshots but still pin the installed kit.
+    let folder = goals::run_skills::Folder::read(&home.join("skills")).unwrap();
+    let pin = "UPDATE goals.runs SET started_runtime=started_runtime ||
+        jsonb_build_object('kit', $2::text) WHERE run_id=$1";
+    assert_eq!(exec(s, pin, &[&run.0, &folder.version]).await, 1);
     let names: Vec<&str> = uploads.iter().map(|(name, _)| *name).collect();
     let named = format!("artifacts: {}\n{RUN_RESULT}", names.join(", "));
     for (name, bytes) in uploads {
