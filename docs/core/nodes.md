@@ -175,6 +175,16 @@ cannot enforce the sandbox, it does not start the command.
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
 
+### Early polls
+
+That schedule is the fallback. The node also polls when a run finishes and keeps polling while it receives work and has room.
+
+With room left, a node sets `accepts_wait` on its regular poll. An empty reply can include a `queue_epoch` for that node and poll. The node posts it once to `/api/lina/node/wait` alongside its renewal timer. The core checks the queue on subscription, on committed arrivals and requeues, and when a placement delay expires. A matching epoch invites an early regular poll with fresh capacity. Only that poll can claim work. A later regular poll invalidates the previous epoch.
+
+An absent epoch, a disconnected wait, a stale reply or an older peer leaves the timer in place (30 seconds with the default 90-second lease). A failed regular poll still backs off for five seconds. Waiting never renews a lease.
+
+### Capacity reports
+
 New joins use [live placement](machines.md#live-capacity-and-placement). `--cap` optionally bounds simultaneous runs. `--host-memory` (2048 MiB), `--host-cpus` (2), `--role-memory` and `--extra-reserve` (both 0 MiB) set the reserves. `--disk-floor` leaves 20480 MiB free on the work volume by default. Existing state files without `capacity` and explicit `--room` joins retain the previous placement and slot limits.
 
 Every `POST /api/lina/node/poll` reports:

@@ -9,6 +9,7 @@ mod model;
 mod named;
 mod probe;
 mod usage;
+mod wait;
 
 pub(super) use model::settling as requests_settling;
 
@@ -93,6 +94,8 @@ enum RequestPoll {
 
 #[derive(Deserialize)]
 struct Poll {
+    #[serde(default)]
+    accepts_wait: bool,
     build: Option<String>,
     #[serde(default)]
     accepts_sign_in: bool,
@@ -129,6 +132,8 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_epoch: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reclaim_check: Option<bool>,
     prepare: Option<serde_json::Value>,
@@ -869,6 +874,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/wait", post(wait::wait))
         .route("/forge/check", post(forge_check))
         .merge(kept::routes())
         .route("/snapshots/next", post(next_snapshot))
@@ -1113,6 +1119,7 @@ async fn poll(
     }
     let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
     let mut selection = None;
+    let mut idle = None;
     let mut reclaim_check = None;
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
@@ -1298,6 +1305,9 @@ async fn poll(
                     )
                     .await?;
                 }
+                if claimed.is_none() && app.services.store.queue.is_some() {
+                    idle = wait::Idle::new(machine, poll, allows_take);
+                }
             }
             let prepare = if let Some(ref c) = claimed
                 && let Some(entry) = c.secrets.iter().find(|entry| entry.file)
@@ -1352,6 +1362,7 @@ async fn poll(
     if let RequestPoll::Regular(_) = request {
         reports.record(machine, received, offer);
     }
+    let queue_epoch = idle.map(|idle| idle.register(&mut reports));
     drop(reports);
     if !supports_device && let Some(selected) = selection.take() {
         app.prompts.remove(selected.id);
@@ -1448,6 +1459,7 @@ async fn poll(
         None => sign_in,
     };
     Ok(Json(Answer {
+        queue_epoch,
         reclaim_check,
         prepare,
         protected,

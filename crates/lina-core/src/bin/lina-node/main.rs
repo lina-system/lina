@@ -420,7 +420,7 @@ impl Runner {
         .await;
     }
 
-    async fn poll(&mut self) -> Duration {
+    async fn poll(&mut self) -> (Duration, Option<Uuid>) {
         self.sweep().await;
         self.facts.permissions = upkeep::read_permissions().await;
         let names_if = |pred: fn(&Kept) -> bool| -> Vec<String> {
@@ -681,11 +681,24 @@ impl Runner {
                 &self.notes,
             );
             let standing = self.standing();
-            let sleep = tokio::time::sleep(self.poll().await);
-            tokio::pin!(sleep);
+            let (interval, epoch) = self.poll().await;
+            let core = Arc::clone(&self.core);
+            let sleep = tokio::time::sleep(interval);
+            let wake = async {
+                if let Some(epoch) = epoch
+                    && matches!(core.wait(epoch, interval).await, Ok(Some(hint)) if hint == epoch)
+                {
+                    return;
+                }
+                // One subscription per empty reply. An old core, lost hint or
+                // failed wait leaves the original renewal deadline in charge.
+                std::future::pending().await
+            };
+            tokio::pin!(sleep, wake);
             loop {
                 tokio::select! {
                     () = &mut sleep => break,
+                    () = &mut wake => break,
                     Some(done) = reported.recv() => {
                         eprintln!("lina-node: finished run {}", done.run);
                         // A stale end response can precede the stop on the next poll.
@@ -710,7 +723,7 @@ impl Runner {
 
 enum PollStep {
     Claimed(Duration),
-    Idle(Duration),
+    Idle(Duration, Option<Uuid>),
     Error,
 }
 
@@ -721,18 +734,18 @@ trait PollDriver {
 
 /// Claims queued runs back-to-back within one poll cycle until local slots fill, the queue
 /// empties, or an error occurs.
-async fn drain_poll(driver: &mut impl PollDriver) -> Duration {
+async fn drain_poll(driver: &mut impl PollDriver) -> (Duration, Option<Uuid>) {
     let mut avail = driver.available_room().await;
     loop {
         match driver.poll_once(avail).await {
             PollStep::Claimed(wait) => {
                 avail = driver.available_room().await;
                 if avail == 0 {
-                    return wait;
+                    return (wait, None);
                 }
             }
-            PollStep::Idle(wait) => return wait,
-            PollStep::Error => return PAUSE,
+            PollStep::Idle(wait, epoch) => return (wait, epoch.filter(|_| avail > 0)),
+            PollStep::Error => return (PAUSE, None),
         }
     }
 }
@@ -917,7 +930,7 @@ impl PollDriver for Runner {
                 && let Some(check) = self.check.take()
             {
                 check.preempt().await;
-                return PollStep::Idle(Duration::ZERO);
+                return PollStep::Idle(Duration::ZERO, None);
             }
             if avail > 0
                 && self.held.is_empty()
@@ -926,7 +939,7 @@ impl PollDriver for Runner {
             {
                 self.check = forge_check::offer(self.core.clone(), config, live).await;
             }
-            PollStep::Idle(wait)
+            PollStep::Idle(wait, answer.queue_epoch)
         }
     }
 }
@@ -1744,7 +1757,7 @@ mod tests {
                     self.held.push(gpu);
                     PollStep::Claimed(wait)
                 }
-                Some(FakeReply::Empty) => PollStep::Idle(wait),
+                Some(FakeReply::Empty) => PollStep::Idle(wait, Some(Uuid::nil())),
                 Some(FakeReply::Error) => PollStep::Error,
                 None => panic!("unexpected extra poll with avail={avail}"),
             }
@@ -1757,7 +1770,7 @@ mod tests {
         let wait = drain_poll(&mut driver).await;
         assert_eq!(driver.held.len(), 6);
         assert_eq!(driver.seen_avail, vec![6, 5, 4, 3, 2, 1]);
-        assert_eq!(wait, Duration::from_secs(10));
+        assert_eq!(wait, (Duration::from_secs(10), None));
     }
 
     #[tokio::test]
@@ -1769,7 +1782,7 @@ mod tests {
         let wait = drain_poll(&mut driver).await;
         assert_eq!(driver.held.len(), 2);
         assert_eq!(driver.seen_avail, vec![6, 5, 4]);
-        assert_eq!(wait, Duration::from_secs(10));
+        assert_eq!(wait, (Duration::from_secs(10), Some(Uuid::nil())));
     }
 
     #[tokio::test]
@@ -1782,6 +1795,6 @@ mod tests {
         assert_eq!(driver.held.len(), 1);
         assert_eq!(driver.seen_avail, vec![6, 5]);
         assert_eq!(driver.responses.len(), 1);
-        assert_eq!(wait, PAUSE);
+        assert_eq!(wait, (PAUSE, None));
     }
 }

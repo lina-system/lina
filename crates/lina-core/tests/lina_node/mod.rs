@@ -215,6 +215,7 @@ struct LostPoll {
 }
 
 struct Passage {
+    idle: watch::Sender<()>,
     poll: std::sync::Mutex<Option<LostPoll>>,
     core: String,
     client: reqwest::Client,
@@ -229,6 +230,7 @@ struct Passage {
 impl Gate {
     pub async fn start(core: &Core) -> Self {
         let passage = Arc::new(Passage {
+            idle: watch::Sender::new(()),
             poll: std::sync::Mutex::new(None),
             core: base(core).to_owned(),
             client: reqwest::Client::new(),
@@ -273,6 +275,9 @@ impl Gate {
             .wait_for(|w| *w)
             .await
             .unwrap();
+    }
+    pub fn idle(&self) -> watch::Receiver<()> {
+        self.passage.idle.subscribe()
     }
     pub fn lose_reply(&self, suffix: &'static str) -> tokio::sync::oneshot::Receiver<()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -358,6 +363,13 @@ async fn pass(
         withheld.await;
         return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }
+    let offered = p.idle.receiver_count() > 0 && uri.path().ends_with("/poll") && {
+        let poll: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        poll["room"].as_u64().is_some_and(|room| room > 0)
+            && poll["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t == "claude"))
+    };
     let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
@@ -390,7 +402,15 @@ async fn pass(
         let _ = tx.send(());
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
-    (resp.status(), returned, resp.bytes().await.unwrap())
+    let status = resp.status();
+    let bytes = resp.bytes().await.unwrap();
+    if offered && status.is_success() {
+        let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if reply["prepare"].is_null() && reply["run"].is_null() {
+            p.idle.send_replace(());
+        }
+    }
+    (status, returned, bytes)
 }
 
 pub fn home(folder: &Path) -> PathBuf {

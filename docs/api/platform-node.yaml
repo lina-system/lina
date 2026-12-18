@@ -66,6 +66,15 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /wait:
+    post:
+      operationId: nodeWait
+      description: Send the last empty poll's queue_epoch once. Wait up to one third of the lease. Only a matching reply invites a regular poll. Keep the renewal timer running even if the request fails.
+      requestBody: {required: true, content: {application/json: {schema: {type: string, format: uuid}}}}
+      responses:
+        '200': {description: Matching epoch or null on timeout or supersession. No work or lease is granted., content: {application/json: {schema: {type: string, format: uuid, nullable: true}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /snapshots/retention:
     post:
       operationId: nodeSnapshotRetention
@@ -491,6 +500,7 @@ components:
         - required: [live]
       properties:
         build: {type: string, description: Node build offered for new work.}
+        accepts_wait: {type: boolean, default: false, description: Request a queue epoch when offering capacity.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
@@ -593,6 +603,7 @@ components:
         - type: object
           properties:
             reclaim_check: {type: boolean, description: Release the running Forge check and report capacity again for queued agent work.}
+            queue_epoch: {type: string, format: uuid, description: Optional wait token for this node and this empty poll only.}
       required: [run, stop, notes, lease]
       properties: {prepare: {oneOf: [{$ref: '#/components/schemas/Preparation'}, {enum: [null]}]}, protected: {$ref: '#/components/schemas/ProtectedVersions'}, active_sign_ins: {type: array, items: {type: string, format: uuid}, description: 'Dispatched requests still active on this node. When present, stop other login commands and use checked outcomes.'}, sign_in: {$ref: '#/components/schemas/SignIn'}, run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, note_id: {type: string, format: uuid, description: 'Goal note receipt. Post a text activity with message run_note:<note_id> and text taken or queued on engine acknowledgement, or refused if the worker ended before delivery. The core records not_known on claim loss without a receipt.'}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
     RunAnswer:
