@@ -145,11 +145,34 @@ def test_a_failed_detect_skips_nothing():
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
-        "engine-native-darwin-arm64", "engine_contract",
+        "engine-native-darwin-arm64", "engine_contract", "rust-cache-linux", "rust-cache-contract",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
         "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
+        "rust-cache-linux", "rust-cache-contract",
     } | _ENGINE_NATIVE_JOBS | {"engine_contract"}
+
+
+def _rust_cache(job: dict) -> dict | None:
+    return next((step.get("with") or {} for step in job["steps"] if "Swatinem/rust-cache@" in step.get("uses", "")), None)
+
+
+def _cache_env(job: dict) -> dict:
+    return {key: value for key, value in (job.get("env") or {}).items() if key.startswith(("CARGO", "RUST"))}
+
+
+# A Rust cache saved by a pull request or queue entry sits on a ref no other run reads (lina#2003). Every key such a run
+# reads is saved by a push to dev, from a job whose Cargo environment (part of the cache key) is the same.
+def test_every_rust_cache_a_queue_entry_reads_is_saved_by_dev_with_its_environment():
+    queue, push = _started("[]"), _started("[]", event="push")
+    for key, job in _JOBS.items():
+        if (cache := _rust_cache(job)) is None:
+            continue
+        saves = cache.get("save-if", True)
+        if key in queue:
+            assert saves != True and not gha.condition(saves, {"github": {"event_name": "merge_group"}}), key  # noqa: E712
+            assert any(_rust_cache(other)["shared-key"] == cache["shared-key"] and _cache_env(other) == _cache_env(job)
+                       for name, other in _JOBS.items() if name in push and _rust_cache(other)), key
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "merge_group"])
