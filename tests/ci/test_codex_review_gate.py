@@ -986,7 +986,7 @@ def test_a_failed_queue_status_post_logs_stderr_and_continues(monkeypatch, capsy
 WORKFLOW = SCRIPT.parents[2] / ".github" / "workflows" / "codex-review-gate.yml"
 
 
-def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] | None:
+def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any], trunk: str) -> list[str] | None:
     """The real step of codex-review-gate.yml, rendered for a workflow_run event and run in bash
     with a stand-in gate script: the arguments it is started with, or None when it starts none."""
     from ruamel.yaml import YAML
@@ -994,7 +994,7 @@ def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] |
     from tests.ci import _gha_expr
 
     step = YAML(typ="safe").load(WORKFLOW.read_text())["jobs"]["gates"]["steps"][1]
-    context = {"github": {"event": {"workflow_run": workflow_run}, "repository": REPO,
+    context = {"github": {"event": {"workflow_run": workflow_run, "repository": {"default_branch": trunk}}, "repository": REPO,
                           "server_url": "https://github.com", "run_id": 1, "token": "t"}}
     env = {name: _gha_expr.to_string(_gha_expr.render(value, context)) for name, value in step["env"].items()}
     gate_dir = tmp_path / "scripts" / "ci"
@@ -1011,17 +1011,21 @@ def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] |
     return args_file.read_text().split("\n")[:-1] if args_file.exists() else None
 
 
-@pytest.mark.parametrize("event,branch,pulls,which", [
-    ("push", "dev", [], ["--all"]),
-    ("pull_request", "fix/7-x", [{"number": 7}], ["--pr", "7"]),
-    ("merge_group", "gh-readonly-queue/dev/pr-7-abc", [], None),
-    ("push", "main", [], None),
+@pytest.mark.parametrize("trunk,event,branch,pulls,which", [
+    ("dev", "push", "dev", [], ["--all"]),
+    ("main", "push", "main", [], ["--all"]),
+    ("main", "push", "dev", [], None),
+    ("dev", "pull_request", "fix/7-x", [{"number": 7}], ["--pr", "7"]),
+    ("dev", "merge_group", "gh-readonly-queue/dev/pr-7-abc", [], None),
+    ("dev", "push", "main", [], None),
 ])
-def test_only_a_dev_push_ci_run_sweeps_every_pull_request(tmp_path, event, branch, pulls, which):
+def test_only_a_trunk_push_ci_run_sweeps_every_pull_request(tmp_path, trunk, event, branch, pulls, which):
     """Regression for #451: every finished CI run swept every open pull request."""
     run = {"name": "CI", "id": 9, "event": event, "head_branch": branch, "pull_requests": pulls}
-    started = _gate_arguments(tmp_path, run)
-    assert (started and started[2:-2]) == which
+    started = _gate_arguments(tmp_path, run, trunk)
+    if started:
+        assert started[2:4] == ["--trunk", trunk]
+    assert (started and started[4:-2]) == which
 
 
 def _group(workflow_run: dict[str, Any], run_id: int) -> str:
