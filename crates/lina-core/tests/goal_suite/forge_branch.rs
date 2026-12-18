@@ -9,6 +9,32 @@ use reqwest::StatusCode;
 
 const MEMO: &str = "result: done\nstands: The totals are fixed. The branch is not pushed.\nnext: The runner pushes the branch.\nproof 1: passed 3, failed 0, by make test\n";
 
+#[tokio::test]
+async fn a_stopped_implementation_reports_the_step_failure_and_the_review_route() {
+    let (db, s) = store("review_step").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let task = new_task(
+        "Totals",
+        TaskKind::Code {
+            repo: "example/chairs".into(),
+            base: None,
+        },
+    );
+    open_goal(&s, "alpha", "Totals", "Check totals", &[task]).await;
+    let m = keyed(vec![]);
+    let core = driver(&db, &m);
+    let runner = Runner::new(&core, &token);
+    let first = runner.take().await;
+    let report =
+        json!({"cause":"stopped","exit_code":0,"line":"invalid playbook skip","result":MEMO});
+    assert_eq!(runner.end(&first, report).await, StatusCode::NO_CONTENT);
+    wait_runs(&s, first.task, 2).await;
+    let attempts = runs(&s, first.task).await;
+    assert_eq!(attempts[0].state, "rejected");
+    assert_contains_all(&attempts[0].cause, &["invalid playbook skip", "review_of"]);
+    assert!(attempts[1].brief.contains(&attempts[0].cause));
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .current_dir(dir)
@@ -140,4 +166,94 @@ async fn a_pushed_branch_is_reviewed_by_its_forge_record_though_the_memo_says_it
     let states: Vec<_> = runs(&s, second.task).await;
     let states: Vec<_> = states.iter().map(|run| run.state.as_str()).collect();
     assert_eq!(states, ["rejected", "accepted"]);
+}
+
+#[tokio::test]
+async fn a_replacement_reviews_the_accepted_diff_even_after_the_base_advances() {
+    let (db, s) = store("review_diff").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let home = temp_dir("review_diff");
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills");
+    std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
+    let root = home.join("repositories");
+    std::fs::create_dir(&root).unwrap();
+    let (url, work) = forge(&root);
+    let base = git(&work, &["rev-parse", "HEAD"]);
+    let (goal, conv, _) = open_goal(&s, "alpha", "Totals", "Push and review", &[]).await;
+    assert!(shared(&s, async |tx| goals::goal_area(tx, goal, "chairs").await).await);
+    let code = json!({"add":[{"kind":"code","repo":url.replace("{repo}", "chairs"),
+        "base":"main","title":"Fix","purpose":"Fix totals","brief":"Fix totals.txt",
+        "done_when":"Pushed fix","proof":[{"kind":"branch","what":"the fix"}],"outward":["push"]}]});
+    let review = json!({"add":[{"kind":"other","review_of":1,"title":"Review",
+        "purpose":"Check totals","brief":"Review only. Report the change.",
+        "done_when":r#"{"nonempty_files":["review.md"]}"#,
+        "proof":[{"kind":"file","what":"review.md with findings"}]}]});
+    let mut replacement = review.clone();
+    replacement["add"][0]["replaces"] = json!(2);
+    let m = keyed(vec![
+        ("goal", call("plan", code)),
+        ("goal", text("Planned.")),
+        ("goal", ver(1, "accept", "The branch holds.")),
+        ("goal", call("plan", review.clone())),
+        (
+            "goal",
+            call("plan", json!({"drop":[{"task":2,"why":"Change reviewer"}]})),
+        ),
+        ("goal", done("Done without review.")),
+        ("goal", call("plan", review)),
+        ("goal", call("plan", replacement)),
+        ("goal", text("Review requested.")),
+        ("goal", done("Reviewed.")),
+        ("goal", text("Done.")),
+    ]);
+    let env = [("LINA_HOME", home.to_str().unwrap())];
+    let core = Core::launch(
+        &db,
+        &m,
+        &env,
+        &[GOAL_DRIVER_ON, &["--forge", &url]].concat(),
+    );
+    let runner = Runner::engine(&core, &token);
+    let first = runner.take().await;
+    assert_eq!(first.verify_steps, Some(true));
+    let head = commit(&work, &format!("lina/{}", first.task.0), "two\n");
+    let report = json!({"cause":"exit","exit_code":0,"head":head,
+        "result":"result: done\nstands: Fixed.\nnext: Review.\n"});
+    assert_eq!(runner.end(&first, report).await, StatusCode::NO_CONTENT);
+    wait_asked(&m, "goal", 5).await;
+    let planned = content(messages(&asked(&m, "goal")[4]).last().unwrap());
+    assert!(planned.contains("Review"), "{planned}");
+    wait_asked(&m, "goal", 9).await;
+    let requests = asked(&m, "goal");
+    let missing = content(messages(&requests[6]).last().unwrap());
+    assert!(missing.contains("Missing proof for task 2"), "{missing}");
+    let unlinked = content(messages(&requests[7]).last().unwrap());
+    assert!(
+        unlinked.contains("replaces") && unlinked.contains('2'),
+        "{unlinked}"
+    );
+    git(&work, &["checkout", "--detach", &base]);
+    commit(&work, "main", "later\n");
+    let given = runner.take().await;
+    assert!(given.repo.is_none());
+    assert_eq!(given.verify_steps, Some(false));
+    assert_contains_all(&given.brief, &[&base, &head, "after/1/review.diff"]);
+    let [file] = given.after.as_slice() else {
+        panic!("{:?}", given.after)
+    };
+    assert_eq!(file.path(), "after/1/review.diff");
+    let diff = std::str::from_utf8(&file.content).unwrap();
+    assert_contains_all(diff, &["-one\n", "+two\n"]);
+    assert!(!diff.contains("later"));
+    runner
+        .upload(&given, "review.md", b"totals.txt: one became two")
+        .await;
+    runner.exit(&given, "result: done\nstands: Reviewed.\nnext: Finish.\nartifacts: review.md\nproof 1: review.md\n").await;
+    until("review not proven", async || {
+        goal_state(&s, goal).await == "done"
+    })
+    .await;
+    wait_settled(&s, conv).await;
+    assert_eq!(runs(&s, first.task).await[0].state, "accepted");
+    assert_eq!(runs(&s, given.task).await[0].state, "proven");
 }

@@ -168,6 +168,8 @@ async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_rea
         brief: String::new(),
         answers: Vec::new(),
         repo: None,
+        after: Vec::new(),
+        verify_steps: None,
     };
     let report = json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": [receipt(&handed[0])]});
     assert_eq!(g.runner.end(&stale, report).await, StatusCode::CONFLICT);

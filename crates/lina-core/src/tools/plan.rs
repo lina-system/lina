@@ -100,6 +100,7 @@ struct Playbook {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Add {
+    review_of: Option<i32>,
     replaces: Option<i32>,
     title: String,
     purpose: String,
@@ -178,14 +179,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.secrets.clone(),
         needs.services.forge.clone(),
     );
-    tools.add(
-        "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
-        obj!({
-            "add": {
-                "type": "array",
-                "description": "New tasks, numbered after the goal's last one in this order",
-                "items": obj!({
+    let mut task = obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
                     "done_when": {"type": "string", "description": "A condition for review or one JSON check as text, e.g. {\"nonempty_files\":[\"report.md\"]} or {\"command\":{\"argv\":[\"make\",\"test\"],\"then\":[[\"make\",\"lint\"]],\"timeout_secs\":30}}. Put every additional check in then, one argument list per test proof in order. Omit then for one command. Optional stdout pattern applies to the first command. Also forge_checks (names), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
@@ -234,7 +228,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "file": {"type": "boolean", "description": "Not supported: a run is given values only in variables, so a part that asks for a file does not start"}
                         }, "item", "field", "env")
                     }
-                }, "title", "purpose", "done_when", "proof", "kind", "brief")
+    }, "title", "purpose", "done_when", "proof", "kind", "brief");
+    task["properties"]["review_of"] = json!({"type": "integer", "minimum": 1, "description": "For a read-only diff review use kind other and the accepted code task number. The core supplies the diff. Omit repo, base, tool and outward. Require file proof and done_when {\"nonempty_files\":[\"review.md\"]}. For a replacement also set replaces to the prior review task."});
+    tools.add(
+        "plan",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected, playbook or line. To read a task and its results instead, give only read and optionally at.",
+        obj!({
+            "add": {
+                "type": "array",
+                "description": "New tasks, numbered after the goal's last one in this order",
+                "items": task
             },
             "drop": {
                 "type": "array",
@@ -387,8 +390,51 @@ async fn change(
         }
     }
     let add = fresh.as_slice();
-    if add.iter().any(|t| t.needs.replaces.is_some()) {
+    if add
+        .iter()
+        .any(|t| t.needs.replaces.is_some() || t.needs.review_of.is_some())
+    {
         tx.execute(events::LOCK, &[]).await?;
+    }
+    for task in add {
+        let Some(source) = task.needs.review_of else {
+            continue;
+        };
+        ensure!(
+            forge.is_some()
+                && goals::run_after::submitted(tx, goal.id, source)
+                    .await?
+                    .is_some(),
+            format!(
+                "review_of needs an accepted code task with a checked Forge diff in this goal. Verify task {source} first."
+            )
+        );
+        if let Some(row) = tx
+            .query_opt(
+                "SELECT t.n, t.purpose FROM goals.tasks t
+             WHERE t.goal_id = $1 AND t.needs->>'review_of' = $2
+               AND (t.state = 'dropped' OR t.recheck OR t.n = ANY($3))
+               AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
+                   AND newer.needs->>'replaces' = t.n::text)
+             ORDER BY (t.n = $4) DESC, t.n LIMIT 1",
+                &[
+                    &goal.id.0,
+                    &source.to_string(),
+                    &args.drop.iter().map(|d| d.task).collect::<Vec<_>>(),
+                    &task.needs.replaces,
+                ],
+            )
+            .await?
+        {
+            let n: i32 = row.get(0);
+            let purpose: &str = row.get(1);
+            ensure!(
+                task.needs.replaces == Some(n) && task.purpose == purpose,
+                format!(
+                    "The review of task {source} still needs proof. Set replaces to {n} and repeat its purpose: {purpose}"
+                )
+            );
+        }
     }
     let mut revised = Vec::new();
     for (replacement, n) in add.iter().filter_map(|t| t.needs.replaces.map(|n| (t, n))) {
@@ -396,14 +442,16 @@ async fn change(
         let eligible = tx.query_opt(
             "SELECT FROM goals.tasks t WHERE t.task_id = $1 AND (t.state IN ('done','dropped') OR $2)
              AND coalesce(t.purpose, $3) = $3
+             AND (t.needs->>'review_of' IS NULL OR t.needs->>'review_of' = $4)
              AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                 AND newer.needs->>'replaces' = t.n::text)",
-            &[&original.0, &dropped.iter().any(|(id, _)| *id == original), &replacement.purpose],
+            &[&original.0, &dropped.iter().any(|(id, _)| *id == original), &replacement.purpose,
+              &replacement.needs.review_of.map(|n| n.to_string())],
         ).await?.is_some();
         ensure!(
             eligible && !revised.contains(&n),
             format!(
-                "replace only the latest done or dropped task once and repeat its purpose exactly: task {n}"
+                "replace only the latest done or dropped task once and repeat its purpose exactly: task {n}. For a diff review keep the same review_of."
             )
         );
         revised.push(n);
@@ -655,6 +703,14 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         ensure!(!hollow(&task.done_when), format!("the done_when of '{}' holds nothing a check can decide", task.title));
         let condition = goals::check::parse_condition(&task.done_when)
             .map_err(|why| err(format!("invalid done_when for '{}': {why}", task.title)))?;
+        if task.review_of.is_some() {
+            ensure!(matches!(task.kind, AddKind::Other) && task.agent.is_none() && task.tool.is_none()
+                && task.repo.is_none() && task.base.is_none() && task.outward.is_empty() && task.secrets.is_empty(),
+                "For review_of use kind other without agent, tool, repo, base, secrets or outward. The core supplies the checked diff.");
+            ensure!(matches!(&condition, Some(goals::check::Condition::NonemptyFiles(files)) if files == &["review.md"])
+                && matches!(task.proof.as_slice(), [Proof { kind: goals::ProofKind::File, .. }]),
+                r#"For review_of request one file proof with findings and set done_when to {"nonempty_files":["review.md"]}."#);
+        }
         if task.agent.is_none() && !matches!(condition, Some(goals::check::Condition::Command { .. }))
             && let Some(i) = task.proof.iter().position(|p| p.kind == goals::ProofKind::Test) {
             return Err(err(format!("task '{}' proof {} needs a command in done_when to check the test", task.title, i + 1)));
@@ -712,6 +768,7 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         }
         let mut needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
         needs.replaces = task.replaces;
+        needs.review_of = task.review_of;
         needs.paths = task.paths.clone();
         let mut skills = task.skills.clone();
         let kit = match task.kind {

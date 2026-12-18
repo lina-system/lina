@@ -14,6 +14,8 @@ Use code for a repository branch, research for a sourced report, operations for 
 
 For code on the person's Forge, name a `branch` proof for the push, its changes and its pull request. Never ask for them as a source or in the brief: the node pushes after the worker's report, so the worker cannot show them.
 
+For a separate read-only patch review, first verify and accept the code task. Then plan `kind: other` with `review_of` set to its number. Ask for one file proof with findings and a verdict in `review.md`. Use the `nonempty_files` check for `review.md` in `done_when`. The worker receives the checked diff in its own folder. Omit repo, base, tool and outward. A code task must push a branch and other workers cannot open the local Forge. When replacing a review, keep `review_of`, repeat its purpose exactly and set `replaces` to the review task number.
+
 Parts that share no file go out as separate tasks in one plan, within the live limit. A part that uses another's result names that task in `after`, and so does a part that writes a file another part writes. Use task for a short lookup and plan a worker for longer work.
 
 To hand a part to another agent, give the task's `agent`: that agent works it as a goal of its own, and the task is done when that goal is done. Say the handoff in your reply.

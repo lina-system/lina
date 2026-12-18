@@ -734,6 +734,8 @@ pub struct Given {
     /// The person's answers the claim gives apart from the brief (lina#573), as the node reads them.
     pub answers: Vec<goals::RunAnswer>,
     pub repo: Option<String>,
+    pub after: Vec<goals::run_after::AfterFile>,
+    pub verify_steps: Option<bool>,
 }
 fn answer_line(a: &goals::RunAnswer) -> String {
     format!("{} -> {}", a.question, a.answer)
@@ -787,6 +789,8 @@ impl Runner {
             brief: run["brief"].as_str().unwrap().into(),
             answers: serde_json::from_value(run["answers"].clone()).unwrap(),
             repo: run["repo"].as_str().map(str::to_owned),
+            after: serde_json::from_value(run["after"].clone()).unwrap(),
+            verify_steps: run["worker"]["verify_steps"].as_bool(),
         })
     }
     /// One poll that holds `given`'s claim and takes no new run, as a node polls while the run runs: the notes it
