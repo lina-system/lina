@@ -155,23 +155,29 @@ def test_a_failed_detect_skips_nothing():
 
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
-        "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
-        "engine-native-darwin-arm64", "engine_contract",
+        "detect", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image", "engine_contract",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
-        "detect", "rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
-    } | _ENGINE_NATIVE_JOBS | {"engine_contract"}
+        "detect", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image",
+    } | _ENGINE_NATIVE_JOBS - {"engine-native-darwin-arm64"} | {"engine_contract"}
 
 
-@pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "merge_group"])
-def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_push_and_dispatch(event):
+# A push to dev runs no macOS job (lina#2003): the nightly run of dev runs every job, macOS included, and a red one
+# blocks a release tag (scripts/release/ci_passed.py).
+def test_the_nightly_run_runs_every_job_and_a_push_no_macos_job():
+    assert _started("[]", event="schedule") == set(_JOBS)
+    assert not _started("[]", event="push") & _MACOS_JOBS
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", "pull_request", "merge_group"])
+def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_nightly_and_dispatch(event):
     job = _JOBS["engine-native-darwin-arm64"]
     for name in ("Build the Apple Silicon worker", "Check the unpacked worker and engine"):
         [step] = [s for s in job["steps"] if s.get("name") == name]
         assert gha.condition(step.get("if", "true"), {"github": {"event_name": event}})
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == "lina-darwin-arm64"]
     [upload] = uploads
-    assert gha.condition(upload["if"], {"github": {"event_name": event}}) == (event in {"push", "workflow_dispatch"})
+    assert gha.condition(upload["if"], {"github": {"event_name": event}}) == (event in {"schedule", "workflow_dispatch"})
 
 
 def test_mac_archive_checks_both_unpacked_files_with_the_input_before_verify_arch(tmp_path):

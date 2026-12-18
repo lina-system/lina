@@ -7,10 +7,12 @@ name: CI
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
+# Rust tests (Linux arm64) and Linux binaries (x64 and arm64).
 # It also saves the core tests' Postgres
 # image to dev's cache (Test image cache (x64)). A manual run
-# (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
+# (`workflow_dispatch`) has no diff and runs every job, and so does the nightly run of dev (`schedule`), which also runs
+# the macOS jobs a push skips: Rust tests (macOS) and the macOS worker pair. A red nightly run opens an issue
+# (nightly-ci.yml) and blocks a release tag (scripts/release/ci_passed.py). A skipped job passes its check.
 #
 # The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
 # before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
@@ -31,13 +33,17 @@ on:
     types: [checks_requested]
     branches: [dev]
   workflow_dispatch:
+  # Every night on dev (02:17 KST), the full sweep of a manual run, the macOS jobs included.
+  schedule:
+    - cron: "17 17 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  # One group per pull request, per queue entry (merge_group head_ref) and per pushed ref.
-  group: ci-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.ref }}
+  # One group per pull request, per queue entry (merge_group head_ref) and per pushed ref, and one for the nightly run,
+  # which a push to dev must not replace while it waits.
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event.merge_group.head_ref || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -386,7 +392,7 @@ jobs:
     # (Linux) and the engine contract jobs of pull requests and queue entries read it. Rust tests (Linux arm64), on the
     # same push, saves the arm64 copy.
     name: Test image cache (x64)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -401,7 +407,7 @@ jobs:
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -570,11 +576,11 @@ jobs:
         run: npm test
 
   rust-macos:
-    # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,
-    # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
+    # Required check: the core's Rust tests on macOS. Runs every night on dev and on a manual run,
+    # and in a merge-queue entry (or a dev-red-fix pull request) when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -875,7 +881,7 @@ jobs:
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (x64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (x64)') && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -907,7 +913,7 @@ jobs:
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (arm64)') && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -986,7 +992,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -1011,7 +1017,7 @@ jobs:
             echo "$version"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           name: lina-darwin-arm64
           path: lina-darwin-arm64.tar.gz

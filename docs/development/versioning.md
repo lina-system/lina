@@ -34,6 +34,8 @@ The Release workflow fails a tag (`scripts/release/milestone_closed.py`):
   `v0.0.1-alpha.4.K`, always.
 - `v0.0.1-alpha.5.K` while `v0.0.1-alpha.5` is not tagged.
 - Any release tag when the milestones cannot be read or are not a list of milestones.
+- Any release tag while `dev`'s last nightly CI run is red, or whose commit has no nightly or manual CI run that
+  passed (`scripts/release/ci_passed.py`, [Nightly run](ci.md#nightly-run)).
 
 The owner decides when the alpha ends and what version follows it.
 
