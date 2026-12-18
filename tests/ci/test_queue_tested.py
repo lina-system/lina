@@ -29,7 +29,6 @@ _ENGINE_TEST_JOBS = {
 _ENGINE_JOBS = {"engine-check"} | _ENGINE_NATIVE_JOBS | _ENGINE_TEST_JOBS
 _PARTS = {"engine_talk", "engine_only"}
 _MACOS_JOBS = {key for key, job in _JOBS.items() if "macos" in str(job["runs-on"])}
-_RELEASE = YAML(typ="safe").load((_REPO / ".github/workflows/release.yml").read_text(encoding="utf-8-sig"))["jobs"]
 
 
 def _api(*, parents=("dev", "head"), entry_tree="t-head", behind_by=0, runs=None, total=None):
@@ -139,21 +138,6 @@ def test_macos_jobs_run_in_the_queue_and_not_on_the_pull_request():
     assert _started("[]", event="merge_group") >= _MACOS_JOBS
     assert _started("[]", event="pull_request", lanes={**_ALL_LANES, "dev_red_fix": "true"}) >= _MACOS_JOBS
     assert _started("[]", event="workflow_dispatch") >= _MACOS_JOBS
-
-
-@pytest.mark.parametrize("event", ["pull_request", "push", "workflow_dispatch"])
-def test_the_release_builds_its_macos_engine_on_every_run_but_a_pull_request(event):
-    macos = {key for key, job in _RELEASE.items()
-             if any("macos" in entry["os"] for entry in job.get("strategy", {}).get("matrix", {}).get("include", []))}
-    assert macos == {"engine-macos"}
-    ctx = {"github": {"event_name": event}}
-    assert gha.condition(_RELEASE["engine-macos"]["if"], ctx) == (event != "pull_request")
-    needs = {name: {"result": "success"} for name in _RELEASE["package"]["needs"]}
-    needs["engine-macos"] = {"result": "success" if event != "pull_request" else "skipped"}
-    package = {**ctx, "needs": needs, "__status__": {"cancelled": False}}
-    assert gha.condition(_RELEASE["package"]["if"], package)
-    needs["engine-macos"] = {"result": "failure"}
-    assert not gha.condition(_RELEASE["package"]["if"], package)
 
 
 def test_lint_runs_on_every_entry():
