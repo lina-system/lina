@@ -7,13 +7,13 @@ chain skips it. A pull request skips the macOS engine, so the jobs a pull reques
 import re
 from pathlib import Path
 
-import yaml
+from ruamel.yaml import YAML
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
 
 
 def _jobs():
-    return yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    return YAML(typ="safe").load(WORKFLOW.read_text())["jobs"]
 
 
 def _needs(job):
