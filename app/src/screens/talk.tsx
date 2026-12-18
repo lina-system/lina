@@ -1140,7 +1140,13 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       result = await store.source.talk(sent.goal, sent.request);
     }
     if (!result.ok) {
-      if (result.status === 0) { sent.state = "unsent"; redrawGoals(); return; }
+      // A gateway can lose the receipt after the core accepted this id.
+      if (result.status === 0 || result.status >= 500) {
+        sent.state = "unsent";
+        redrawGoals();
+        outbox(store.source, agent).window?.reread();
+        return;
+      }
       // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent,
       // through the chat open now, or kept in the outbox for the next one when the chat was left meanwhile.
       const outboxNow = outbox(store.source, agent), line = talkError(result);

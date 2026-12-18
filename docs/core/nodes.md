@@ -38,7 +38,9 @@ The proposal holds fixed limits only, never a slot count or a slot size.
 | Host reserve | 2 CPUs and 4 GiB |
 | Extra reserve (`extra_reserve_mib`) | 0 |
 | Cap on concurrent runs | None |
-| GPUs offered | Every detected GPU, each reserving its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) |
+| GPUs offered | Every detected GPU. Each reserves up to 4 CPUs. A discrete GPU also reserves 8 GiB of host memory or the GPU's memory, whichever is larger. |
+
+The host and GPU reserves together leave at least one CPU for runs that need no GPU whenever the node has a CPU. Running work can use that last CPU. On Apple Silicon, the integrated GPU remains available for GPU runs as device `0`. It shares host memory, so the node reserves no separate memory for it.
 
 After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode and limits. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks, GPU selection and the limits in both modes, and the load and exclusivity rules for a whole device. Disable **Confirm** if the reserves leave no room for one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. A changed limit applies from the next poll. Runs already going keep their slots.
 
@@ -126,6 +128,10 @@ After losing its local store, the same authenticated node can call `GET /api/lin
 For a plain SSH command, the joined node waits on `POST /api/lina/node/snapshots/next` with its node token (lina#720). The core sends literal paths for a simple `rm`, `cp`, `mv` or redirected `echo` or `printf`. The node resolves relative paths from its home directory and keeps the files under `kept` in its own node folder. It reports the snapshot ID before the command runs and fingerprints when the command ends. Only that node receives a request to undo the snapshot. This exchange carries neither file contents nor shell commands.
 
 If the core missed the command-end fingerprints, undo requests them from the same node with `read_finish`. The node returns only the fingerprints it saved at command completion. If those are missing, undo stops without changing the files.
+
+Before sending an undo request, the core marks the decision as pending so offline expiry cannot record a removal while the outcome is unknown. After restoring the files, the node keeps a receipt and reports its snapshot ID in `restored` on the next retention check. The core links the original decision to one `undone` row even if the reply or commit failed. A `fit` response lets the node discard the reported receipts. Replaying a receipt never touches the restored files.
+
+If a removal depends on a copy with a pending undo, the core returns `recheck` with the pending attempt IDs. The node reads the store again and echoes those IDs in `rechecked`. This prevents an inventory sent before the undo from authorizing a removal afterward.
 
 The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
 

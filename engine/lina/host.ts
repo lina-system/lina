@@ -465,6 +465,7 @@ export class Engine {
 			this.#queuing.add(queued);
 			return;
 		}
+		this.#subagents.newTurn();
 		const id = this.#start();
 		this.#session
 			.prompt(text, { images: frame.images, acceptTerminalEmptyStop: frame.may_end_empty })
@@ -523,7 +524,6 @@ export class Engine {
 	#start(): number {
 		const id = ++this.#turnCount;
 		this.#turn = { phase: "running", id, pending: [] };
-		this.#subagents.newTurn();
 		this.#agentStarted = false;
 		this.#lastAnswer = undefined;
 		this.#failure = undefined;

@@ -10,6 +10,8 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 
 ## Intended behavior
 
+- An open tool reads its records and access again on the live stream, including after a full resync. Unsaved text keeps the version it started from until a conflict is shown.
+
 - A direct link opens the folders that contain the file. Closing the preview leaves those folders open.
 - Search finds file names, file contents and Brain pages. Each result includes its repository and path.
 - The file list: a head of sort words with no fill, then one row per file with its name, who changed it (a face and the name), the date, the size and the kind; a Desk 660 px wide or less folds each row into two lines.
@@ -32,6 +34,8 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 Choose Desk in the sidebar or follow a file link under `#/desk/`.
 
 ## Driving it with verify.mjs
+
+- Open Review queue from the Desk and type a draft. `tests/view-refresh.spec.ts` also opens it from chat and a goal, saves from a second browser page, reconnects after a 501-position gap and releases an older read last.
 
 Preconditions: `verify.mjs doctor` reports a healthy synthetic instance.
 

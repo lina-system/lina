@@ -1315,16 +1315,26 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
 
 async fn retain_snapshots(core: &Core, folder: &Path) -> bool {
     use lina_core::permissions::keep::remote::{Inventory, Retention, remove};
+    let mut rechecked = Vec::new();
     loop {
         let dir = folder.to_owned();
-        let Ok(inventory) = tokio::task::spawn_blocking(move || Inventory::read(&dir)).await else {
+        let Ok(mut inventory) = tokio::task::spawn_blocking(move || Inventory::read(&dir)).await
+        else {
             return false;
         };
-        if inventory.snapshots.is_empty() {
+        inventory.rechecked = std::mem::take(&mut rechecked);
+        if inventory.snapshots.is_empty() && inventory.restored.is_empty() {
             return true;
         }
         match core.retention(&inventory).await {
-            Ok(Retention::Fit) => return true,
+            Ok(Retention::Recheck(ids)) if inventory.rechecked.is_empty() => rechecked = ids,
+            Ok(Retention::Fit) => {
+                let dir = folder.to_owned();
+                return matches!(
+                    tokio::task::spawn_blocking(move || inventory.acknowledge(&dir)).await,
+                    Ok(Ok(()))
+                );
+            }
             Ok(Retention::Remove(id)) if inventory.snapshots.contains(&id) => {
                 let dir = folder.to_owned();
                 if !tokio::task::spawn_blocking(move || remove(&dir, id))

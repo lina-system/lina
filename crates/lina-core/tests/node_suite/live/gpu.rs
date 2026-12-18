@@ -1,5 +1,44 @@
 use super::{Harness, TaskOpts, capacity, json, prepare};
 
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+#[tokio::test]
+async fn a_small_gpu_node_takes_a_run_without_a_gpu() {
+    let (h, _gate) = super::gated("smallgpu", &["--lease", "6"]).await;
+    // Linux probes the stand-in. Apple Silicon reports its integrated GPU.
+    h.install("nvidia-smi", "#!/bin/sh\necho '0, 8192'\n");
+    let _node = super::super::spawn_joined(
+        &h,
+        "worker",
+        &h.dir("home"),
+        &[
+            "--disk-floor",
+            "0",
+            "--host-memory",
+            "0",
+            "--host-cpus",
+            &u32::MAX.to_string(),
+            "--gpu",
+            "0",
+        ],
+    );
+    super::super::eventually("GPU was not offered", async || {
+        let (_, view) = super::api(&h, super::Method::GET, "/nodes", None).await;
+        (view["nodes"][0]["live"]["free_gpus"] == json!([0])).then_some(())
+    })
+    .await;
+    let opts = TaskOpts {
+        needs: super::super::Needs {
+            memory: Some(128),
+            ..Default::default()
+        },
+        done_when: r#"{"file":{"path":"ready.json","json":{"field":"ready","value":true}}}"#,
+        brief: "echo '{\"ready\":true}' > ready.json\nprintf 'result: done\\nstands: Ready.\\nnext: Review it.\\n' > RESULT.md\n",
+        ..Default::default()
+    };
+    let (_, _, run) = h.queue_one("Build", opts).await;
+    h.reaches(run, "proven").await;
+}
+
 #[tokio::test]
 async fn smallest_gpu_that_also_fits_host_memory_is_granted() {
     let h = Harness::new("livecards").await;
