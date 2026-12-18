@@ -42,11 +42,17 @@ fn build_version() -> String {
         .chain(git(&["symbolic-ref", "-q", "HEAD"]))
     {
         // Cargo reruns a build script on every build while a watched path is missing, recompiling lina-core and all
-        // that depends on it; a fresh or shallow clone has no `packed-refs`. Packing refs later still touches `refs/tags`.
-        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", &name])
-            .filter(|path| Path::new(path).exists())
-        {
-            println!("cargo:rerun-if-changed={path}");
+        // that depends on it. A fresh clone has no `packed-refs`, and creating it only moves refs without changing them.
+        // A packed branch has no loose ref until the next commit writes one, so its nearest existing directory is watched.
+        let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", &name]) else {
+            continue;
+        };
+        let watched = Path::new(&path)
+            .ancestors()
+            .find(|path| path.exists())
+            .filter(|existing| name != "packed-refs" || *existing == Path::new(&path));
+        if let Some(watched) = watched {
+            println!("cargo:rerun-if-changed={}", watched.display());
         }
     }
     let Some(commit) = git(&["rev-parse", "--short=10", "HEAD"]) else {
