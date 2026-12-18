@@ -1,4 +1,8 @@
 version: 2
+# One pull request per group: every update takes a merge-queue place and a full CI run (lina#2004).
+# A grouped pull request lists each dependency with the versions it moves from and to, so a major
+# bump stays visible. Majors of cargo and npm get their own group, because they more often need
+# code changes than the minor and patch batch.
 updates:
   - package-ecosystem: npm
     directories:
@@ -9,6 +13,8 @@ updates:
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+      npm-major:
+        update-types: [major]
 
   - package-ecosystem: cargo
     directory: /
@@ -17,11 +23,15 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
 
+  # An action and its sub-actions (actions/cache, actions/cache/save, actions/cache/restore) are
+  # separate dependencies to Dependabot; one group of every update, majors included, moves them together.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     groups:
-      actions-minor-patch:
-        update-types: [minor, patch]
+      actions:
+        patterns: ["*"]
