@@ -50,6 +50,9 @@ test.each([
   ["Changed a file with 15 lines added and 0 removed.", "파일 1개 변경, 15줄 추가, 0줄 삭제"],
   ["A command finished successfully.", "명령 실행 완료"],
   ["A command failed.", "명령 실행 실패"],
+  ["Proof 12 is missing.", "12번 증거 누락"],
+  ["Proof 2 was not confirmed.", "2번 증거 미확인"],
+  ["The report names a proof the task does not have.", "보고서에 작업에서 요구하지 않은 증거가 있음"],
   ["A command failed. Retrying on another machine.", "A command failed. Retrying on another machine."],
 ])("the task status and history show the same localized run line for %s", async (line, expected) => {
   const { source, task, run } = scene();

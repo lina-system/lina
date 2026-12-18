@@ -154,6 +154,9 @@ run_lines! {
     working => "Working.",
     quiet => "No activity for five minutes.",
     last_activity => ", last activity {} minutes ago.",
+    stray_proof => "The report names a proof the task does not have.",
+    missing_proof => "Proof {} is missing.",
+    unconfirmed_proof => "Proof {} was not confirmed.",
 }
 
 pub(super) use run_line;
