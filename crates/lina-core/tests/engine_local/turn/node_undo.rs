@@ -335,6 +335,61 @@ async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
 }
 
 #[tokio::test]
+async fn idle_cleanup_retries_object_deletion_after_restart() {
+    use lina_core::permissions::keep::{
+        self,
+        remote::{Operation, Outcome},
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    let c = TurnCtx::with_server("retry_object", &[], crate::server::owner_args).await;
+    let (node, _store, _) = joined(&c).await;
+    let folder = node.join(".lina-node");
+    let kept = folder.join(keep::FOLDER);
+    let file = node.join("original");
+    fs::write(&file, "old").unwrap();
+    let Outcome::Kept { id, .. } = (Operation::Take {
+        user: None,
+        paths: vec![file.display().to_string()],
+        files: 8,
+        bytes: 64,
+    })
+    .run(&folder) else {
+        panic!("take failed")
+    };
+    let saved = keep::stored(&kept, id);
+    fs::File::open(&saved)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let bucket = fs::read_dir(kept.join("objects"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|d| d.file_name() != "tmp")
+        .unwrap()
+        .path();
+    let mode = fs::metadata(&bucket).unwrap().permissions();
+    fs::set_permissions(&bucket, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut process = start_node(&node, 64);
+    wait_until("expired manifest removed", async || {
+        (!saved.exists()).then_some(())
+    })
+    .await;
+    process.kill().await.unwrap();
+    fs::set_permissions(&bucket, mode).unwrap();
+    assert_eq!(keep::store_size(&kept), 3);
+    let mut restarted = start_node(&node, 64);
+    wait_until("unreferenced bytes reclaimed", async || {
+        (keep::store_size(&kept) == 0).then_some(())
+    })
+    .await;
+    restarted.kill().await.unwrap();
+    let removed = "SELECT count(*) FROM permissions.decisions WHERE kind='removed' AND evidence->>'snapshot'=$1";
+    assert_eq!(c.scalar::<i64>(removed, &[&id.to_string()]).await, 1);
+    fs::remove_dir_all(node).unwrap();
+}
+
+#[tokio::test]
 async fn expired_ssh_copy_after_take_timeout_releases_space() {
     abandoned_copy("late_take", true, "30", "30").await;
     abandoned_copy("late_node", true, "30", "1").await;

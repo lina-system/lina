@@ -1599,6 +1599,9 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+mod retention_tests;
+
+#[cfg(test)]
 #[rustfmt::skip]
 mod tests {
     use std::iter;
