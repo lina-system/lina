@@ -5,7 +5,7 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), Core talk (browser) and macOS Rust tests when macOS paths change. A push to dev skips those merge-queue
+# (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to dev skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
 # Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
 # It also saves the core tests' Postgres
