@@ -17,7 +17,7 @@ def passed_on_this_tree(api: Api, repo: str, base_sha: str, head_sha: str) -> li
     pr_head = parents[1]
     if api(f"repos/{repo}/git/commits/{pr_head}")["tree"]["sha"] != entry["tree"]["sha"]:
         return []
-    # Check today's dev head: dev only moves forward.
+    # Check the trunk head: the trunk only moves forward.
     if api(f"repos/{repo}/compare/{base_sha}...{pr_head}")["behind_by"] != 0:
         return []
     runs, page = [], 1

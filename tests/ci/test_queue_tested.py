@@ -130,8 +130,8 @@ def test_engine_contract_verdict(event, detect, lane, tested, skip):
         assert result.returncode == (0 if expected else 1), (talk, extra)
 
 
-# macOS runners are few (lina#2003): a pull request skips its macOS jobs and its queue entry, the gate before dev,
-# runs them. A dev-red-fix pull request still runs them, so it can show that it fixes dev's red.
+# macOS runners are few (lina#2003): a pull request skips its macOS jobs and its queue entry, the gate before main,
+# runs them. A dev-red-fix pull request still runs them, so it can show that it fixes main's red.
 def test_macos_jobs_run_in_the_queue_and_not_on_the_pull_request():
     assert {"rust-macos", "helper-macos", "engine-native-darwin-arm64"} <= _MACOS_JOBS
     assert not _started("[]", event="pull_request") & _MACOS_JOBS

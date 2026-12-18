@@ -13,8 +13,8 @@ and store migration rules live in [docs/store.md](../../../docs/store.md).
 
 ### 1. Migration immutability and hygiene
 
-The baseline is the previous release tag, not `origin/dev`: the candidate is already on `dev`, so
-`origin/dev` compares it with itself and sees no new migrations. `check_release_migrations.py`
+The baseline is the previous release tag, not `origin/main`: the candidate is already on `main`, so
+`origin/main` compares it with itself and sees no new migrations. `check_release_migrations.py`
 picks the newest `v*` tag that is not on the candidate commit. Against that tag it fails when a
 released migration was modified, deleted, or renamed, and runs the numbering and data-removal
 checks on every migration added in the release interval. Check that the tag it names is the

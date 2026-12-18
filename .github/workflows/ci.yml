@@ -5,15 +5,15 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to dev skips those merge-queue
+# (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to main skips those merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
 # Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
 # It also saves the core tests' Postgres
-# image to dev's cache (Test image cache (x64)). A manual run
+# image to main's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
 # The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
-# before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
+# before main: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
 #
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
@@ -23,7 +23,7 @@ on:
   push:
     branches: [dev, main]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
-  # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
+  # pull request never merges. A queue run is the last gate before main. Its lanes follow the
   # entry's diff, as on a pull request. A skip passes a check.
   # An entry with the tree of its pull request head skips the jobs that head already passed
   # (scripts/ci/queue_tested.py).
@@ -96,7 +96,7 @@ jobs:
 
   lint:
     # Required check. Runs on every pull request, merge-queue entry and manual run (never waits on
-    # detect). Skipped on push to dev because merge_group just ran it on the exact same commit.
+    # detect). Skipped on push to main because merge_group just ran it on the exact same commit.
     name: Lint
     if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-24.04
@@ -382,7 +382,7 @@ jobs:
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
 
   test-image:
-    # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests
+    # Saves the core tests' Postgres image into main's Actions cache on a push to main (lina#708), where Rust tests
     # (Linux) and the engine contract jobs of pull requests and queue entries read it. Rust tests (Linux arm64), on the
     # same push, saves the arm64 copy.
     name: Test image cache (x64)
@@ -395,7 +395,7 @@ jobs:
         uses: ./.github/actions/test-image
 
   rust-arm64:
-    # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
+    # Post-merge Clippy and tests on arm64 Linux (push to main, workflow_dispatch, or a dev-red-fix
     # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
     # Linux gate. No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
@@ -570,7 +570,7 @@ jobs:
         run: npm test
 
   rust-macos:
-    # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,
+    # Required check: the core's Rust tests on macOS. Runs on every push to main and manual run,
     # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
@@ -870,7 +870,7 @@ jobs:
           if-no-files-found: error
 
   binaries-x64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `main`, manual
     # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
@@ -902,7 +902,7 @@ jobs:
           if-no-files-found: error
 
   binaries-arm64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
+    # The Linux binaries LINA ships, built natively (no emulation) on every push to `main`, manual
     # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (arm64)
@@ -958,7 +958,7 @@ jobs:
 
   engine-native-linux-x64:
     # Static job name (not a matrix) so a skipped run still reports this exact name for required
-    # checks. Also runs on push to dev when the engine lane is on, warming the dev add-on cache.
+    # checks. Also runs on push to main when the engine lane is on, warming the main add-on cache.
     name: Engine add-on and binary (linux-x64)
     needs: detect
     if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (linux-x64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}

@@ -198,7 +198,7 @@ def _latest_posted(repo: str, sha: str) -> dict[str, Status]:
     }
 
 def post_status(repo: str, sha: str, context: str, status: Status, target_url: str) -> None:
-    # One try: a retry would overwrite after dev may have changed.
+    # One try: a retry would overwrite after main may have changed.
     _call_gh("api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", f"state={status.state}",
              "-f", f"context={context}", "-f", f"description={status.description}", "-f", f"target_url={target_url}")
 

@@ -206,7 +206,7 @@ def _check(name: str, conclusion: str | None = "success", status: str = "complet
 FIX = frozenset({"dev-red-fix"})
 DEV = {
     "dev green": (DEV_GREEN, frozenset(), frozenset(), [], "success"),
-    "dev red, not a fix: wait": (DEV_RED, RED_JOBS, frozenset({"bug"}), [_check("Lint")], "pending"),
+    "main red, not a fix: wait": (DEV_RED, RED_JOBS, frozenset({"bug"}), [_check("Lint")], "pending"),
     "main fix removes a red": (DEV_RED, RED_JOBS, frozenset({"main-red-fix"}), [_check("Prune check")], "success"),
     "fix removes a red, adds none": (DEV_RED, RED_JOBS, FIX, [
         _check("Prune check"), _check("Python tests (macOS)", "failure"), _check("Lint"),
@@ -215,9 +215,9 @@ DEV = {
     "fix removes nothing": (DEV_RED, RED_JOBS, FIX, [
         _check("Prune check", "failure"), _check("Python tests (macOS)", "failure")], "failure"),
     "fix still running": (DEV_RED, RED_JOBS, FIX, [_check("Prune check", None, "in_progress")], "pending"),
-    "fix only skips dev's red": (DEV_RED, RED_JOBS, FIX, [
+    "fix only skips main's red": (DEV_RED, RED_JOBS, FIX, [
         _check("Prune check", "skipped"), _check("Python tests (macOS)", "skipped"), _check("Lint")], "failure"),
-    "no completed dev run": (None, frozenset(), frozenset(), [], "pending"),
+    "no completed main run": (None, frozenset(), frozenset(), [], "pending"),
 }
 
 
@@ -230,7 +230,7 @@ def test_owner_approval_is_the_only_way_over_a_red_dev():
 
 @pytest.mark.parametrize("run,red,labels,checks,expected", DEV.values(), ids=DEV.keys())
 def test_dev_green_status(run, red, labels, checks, expected):
-    status = gate.dev_green_status(run, red, labels, checks, trunk="dev")
+    status = gate.dev_green_status(run, red, labels, checks, trunk="main")
     assert status.state == expected
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
 
@@ -255,7 +255,7 @@ def _run(conclusion: str | None, status: str = "completed", sha: str = "a" * 40)
 
 def test_dev_state_skips_runs_cancelled_by_a_newer_push():
     # Pushes that land seconds apart cancel each other's CI in one concurrency group; the
-    # cancelled run is no verdict on dev, so the newest finished run with one decides.
+    # cancelled run is no verdict on main, so the newest finished run with one decides.
     runs = [_run("cancelled", sha="c" * 40), _run("cancelled", sha="b" * 40), _run("success")]
     assert gate.pick_dev_run(runs)["head_sha"] == "a" * 40
     assert gate.pick_dev_run([_run("cancelled"), _run("failure", sha="f" * 40)])["conclusion"] == "failure"
@@ -351,7 +351,7 @@ def _listed(number: int, sha: str, labels: tuple[str, ...] = ()) -> dict[str, An
     ("failure", ("main-red-fix",), {"status", "ci.yml/runs", "/jobs", "/check-runs"}),
 ])
 def test_a_sweep_posts_only_trunk_statuses_from_the_listed_pull_requests(monkeypatch, capsys, conclusion, labels, reads):
-    """Regression for #451: a finished dev push sets both trunk statuses. It reads no pull request,
+    """Regression for #451: a finished main push sets both trunk statuses. It reads no pull request,
     review, comment, file or closing issue: their own events judge the other three statuses."""
     posted: list[tuple[str, ...]] = []
     seen: set[str] = set()
@@ -382,7 +382,7 @@ def test_a_sweep_posts_only_trunk_statuses_from_the_listed_pull_requests(monkeyp
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all"]) == 0
+    assert gate.main(["--repo", REPO, "--trunk", "main", "--all"]) == 0
     assert seen == reads
     assert [arg for args in posted for arg in args if arg.startswith("context=")] == ["context=dev green", "context=main green"]
     assert tuple("context=main green" if arg == "context=dev green" else arg for arg in posted[0]) == posted[1]
@@ -467,7 +467,7 @@ def test_queue_backfills_only_the_missing_status(monkeypatch):
 
 
 def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
-    """Regression for #1677. The posted ``dev green`` is the later read of dev, not the first."""
+    """Regression for #1677. The posted ``dev green`` is the later read of main, not the first."""
     green = "b507bc1" + "a" * 33
     red = "091b026" + "b" * 33
     queue = "c" * 40
@@ -502,20 +502,20 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
-    assert gate.main(["--repo", REPO, "--trunk", "dev", "--merge-group", ref, "--sha", queue]) == 0
+    ref = f"gh-readonly-queue/main/pr-1677-{queue[:8]}"
+    assert gate.main(["--repo", REPO, "--trunk", "main", "--merge-group", ref, "--sha", queue]) == 0
     dev_posts = [args for args in posted if "context=dev green" in args or "context=main green" in args]
     assert posted[0] == dev_posts[0]
     assert dev_posts == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{queue}",
         "-f", "state=pending", "-f", f"context={context}",
-        "-f", f"description=dev is red at {red[:7]} (Lint); only a 'dev-red-fix' PR merges",
+        "-f", f"description=main is red at {red[:7]} (Lint); only a 'main-red-fix' PR merges",
         "-f", f"target_url={pull['html_url']}",
     ) for context in ("dev green", "main green")]
 
 
 def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
-    """The dev read that is written happens before any status post. A failure posts none."""
+    """The final trunk read happens before any status post. A failure posts none."""
     posted: list[tuple[str, ...]] = []
     calls = {"n": 0}
     pull = {"number": 11, "state": "open", "merged": False,
@@ -1037,7 +1037,7 @@ def _group(workflow_run: dict[str, Any], run_id: int) -> str:
 
 
 def test_a_ci_run_that_judges_nothing_never_shares_a_group_with_a_sweep_or_a_pull_request():
-    """A pending run is replaced by a newer one of its group. A dev sweep and a pull request's run
+    """A pending run is replaced by a newer one of its group. A trunk sweep and a pull request's run
     must only be replaced by a run that does the same work (#451)."""
     def ci(event: str, branch: str, pulls: list[dict[str, Any]]) -> dict[str, Any]:
         return {"name": "CI", "event": event, "head_branch": branch, "pull_requests": pulls}

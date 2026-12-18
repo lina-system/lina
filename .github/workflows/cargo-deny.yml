@@ -4,7 +4,7 @@ name: Rust dependency policy
 # `Rust dependency policy` check: bans and sources when a Cargo.toml, Cargo.lock, deny.toml
 # or this file changed, advisories too when Cargo.lock or deny.toml changed. Advisories do not
 # run on every pull request: a newly published one would turn every open pull request red.
-# Once a day on dev they run alone and open one issue per hit.
+# Once a day on main they run alone and open one issue per hit.
 
 on:
   pull_request:
@@ -75,7 +75,7 @@ jobs:
         run: cargo-deny --locked check advisories
 
   daily:
-    name: Rust dependency advisories (dev)
+    name: Rust dependency advisories (main)
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -116,7 +116,7 @@ jobs:
             open=$(gh issue list --state open --search "\"$id\" in:title" --json number --jq length)
             if [ "$open" = 0 ]; then
               gh issue create --title "cargo-deny: $id in $crate" \
-                --body "$title. https://rustsec.org/advisories/$id.html, found on dev by $RUN_URL. Fix it, or ignore it in deny.toml with a dated reason."
+                --body "$title. https://rustsec.org/advisories/$id.html, found on main by $RUN_URL. Fix it, or ignore it in deny.toml with a dated reason."
             fi
           done
           echo "::group::cargo-deny output"; cat "$RUNNER_TEMP/deny.jsonl"; echo "::endgroup::"

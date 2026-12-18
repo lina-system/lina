@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lina-system/lina/actions/workflows/ci.yml"><img src="https://github.com/lina-system/lina/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
+  <a href="https://github.com/lina-system/lina/actions/workflows/ci.yml"><img src="https://github.com/lina-system/lina/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Sustainable%20Use-blue.svg" alt="License: Sustainable Use 1.0"></a>
   <a href="https://github.com/lina-system/lina/issues/1"><img src="https://img.shields.io/badge/status-alpha-amber.svg" alt="Status: Alpha"></a>
 </p>
@@ -66,7 +66,7 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 
 ## Repository
 
-`dev` is the default branch; `main` holds releases. Every component of `lina-server` and its clients lives in this
+`main` is the default branch and the trunk. Releases are `v*` tags on it. Every component of `lina-server` and its clients lives in this
 repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the install command (`services/server/`), the web
 and glasses client (`app/`), macOS helper (`helper/macos/`), the built-in library (`library/`), and docs (`docs/`).
 
