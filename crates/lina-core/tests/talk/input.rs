@@ -978,7 +978,7 @@ async fn forwarded_text_that_is_an_options_whole_text_does_not_answer_the_card()
     let ask = call1(
         "call_ask",
         "clarify",
-        json!({"question": DAY, "choices": ["Monday", "Friday"], "recommend": "Friday"}),
+        json!({"question": DAY, "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The room is free on Friday."}),
     );
     let (db, _m, core) = start_alpha(
         "input_forwarded_card",

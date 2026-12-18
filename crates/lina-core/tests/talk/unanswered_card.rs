@@ -15,7 +15,7 @@ fn ran(core: &Core) -> usize {
 }
 
 fn clarifies() -> Vec<Reply> {
-    rs! { call1("call_clarify", "clarify", json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"})), says("I asked."), says("Friday it is.") }
+    rs! { call1("call_clarify", "clarify", json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The room is free on Friday."})), says("I asked."), says("Friday it is.") }
 }
 
 async fn card_msg(core: &Core) -> Value {
@@ -136,7 +136,7 @@ async fn unanswered_cards_and_clarify_flows() {
     // 3. Clarify options, recommend, limits, stop withdrawal, and multi-sentence refusal.
     for (db, args_str, rec) in [(
         "talk_clarify_recommend",
-        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}"#,
+        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The room is free on Friday."}"#,
         Some("Friday"),
     )] {
         let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", args_str)]), says("I asked."), says("Friday it is.") };
@@ -178,7 +178,7 @@ async fn unanswered_cards_and_clarify_flows() {
         assert!(on_person(&core).await.is_empty());
     }
     {
-        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?", "recommend": "Friday"}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
+        let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", r#"{"question": "Which day?", "recommend": "Friday", "reason": "The room is free on Friday."}"#)]), Reply::Hold(vec!["I asked.".into()]), says("Noted.") };
         let (_db, m, core) = start_alpha("talk_clarify_stop", r);
         let (mut stream, mut body) = (
             send(&core, "alpha", "Book the meeting.").await,
@@ -208,7 +208,7 @@ async fn unanswered_cards_and_clarify_flows() {
     }
     {
         let q1 = r#"{"question": "Keep the old backups after the move? If there is no answer, I will delete them in a week.", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week"}"#;
-        let q2 = r#"{"question": "Keep the old backups after the move?", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week"}"#;
+        let q2 = r#"{"question": "Keep the old backups after the move?", "choices": ["Delete after a week", "Keep them all"], "recommend": "Delete after a week", "reason": "The new backups are verified after a week."}"#;
         let r = rs! { Reply::Said(vec![], vec![raw_call("call_clarify", "clarify", q1)]), Reply::Said(vec![], vec![raw_call("call_clarify_again", "clarify", q2)]), says("I asked."), says("Keeping them.") };
         let (_db, m, core) = start_alpha("talk_clarify_sole_sentence", r);
         ev_end(&say(&core, "Move the backups.").await, "run.completed done");
@@ -304,7 +304,7 @@ async fn approvals_yes_persistence_summary_and_agent_todos() {
     }
     {
         let cmd = asking();
-        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?", "recommend": "Monday"})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
+        let r = rs! { call1("call_run", "bash", cmd.clone()), says("I asked."), call1("call_clarify", "clarify", json!({"question": "Which day?", "recommend": "Monday", "reason": "Everyone is free on Monday."})), says("I asked."), call1("call_third", "bash", cmd), says("Sent.") };
         let (_db, m, core) = start_alpha("unanswered_card_kept", r);
         say(&core, "Send the report.").await;
         let app = opened(&core).await;

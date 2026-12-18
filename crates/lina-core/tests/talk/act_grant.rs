@@ -99,6 +99,7 @@ fn guard() -> String {
 fn replies(command: &str, other: &str) -> Vec<Reply> {
     let ask = json!({
         "question": "May I run it?", "choices": ["Yes, run it", "No"], "recommend": "Yes, run it",
+        "reason": "The requested task needs this command.",
         "act": {"command": command}, "yes": "Yes, run it",
     });
     rs! {
@@ -169,7 +170,7 @@ async fn a_yes_to_a_question_grants_its_act_once_and_nothing_else() {
 #[tokio::test]
 async fn a_yes_does_not_carry_to_an_act_on_the_approval_floor() {
     let mail = "printf 'done' | mail -s report ops@example.com";
-    let (_db, m, core, fakes) = answered("act_grant_floor", mail, "true").await;
+    let (db, m, core, fakes) = answered("act_grant_floor", mail, "true").await;
     assert_eq!(result(&m, "call_act"), CARD_FULL);
     let cards = on_person(&core).await;
     assert!(
@@ -177,4 +178,6 @@ async fn a_yes_does_not_carry_to_an_act_on_the_approval_floor() {
         "{cards:?}"
     );
     assert_eq!(fakes.calls(), "", "the floor let the fake mail run");
+    let gate = "SELECT recommend = '' AND auto_at IS NULL FROM goals.todos WHERE state = 'open'";
+    assert!(q1::<bool>(&db, gate, &[]).await);
 }

@@ -63,6 +63,7 @@ async fn an_approval_given_24_hours_ago_asks_again_and_runs_nothing() {
 async fn a_yes_to_a_named_act_still_works_once_after_a_day() {
     let question = json!({
         "question": "May I run this command?", "act": asking(),
+        "reason": "The command changes permissions.",
         "choices": ["Yes", "No"], "yes": "Yes", "recommend": "No"
     });
     let replies = rs! {

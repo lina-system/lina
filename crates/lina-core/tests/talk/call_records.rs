@@ -41,7 +41,7 @@ fn row(call: &str, tool: &str, turn: i64, asked: bool, answer: Option<&str>) -> 
 async fn call_records_clarify_bash_and_secrets() {
     // 1. Clarify card in history before and after answer.
     {
-        let args = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"});
+        let args = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The room is free on Friday."});
         let r = rs! { call1("call_clarify", "clarify", args), says("I will wait."), says("Friday it is.") };
         let (db, m, core) = start_alpha("engine_records_clarify", r);
         say(&core, "Book the meeting.").await;
