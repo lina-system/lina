@@ -81,6 +81,7 @@ export const W = {
   talkBusy: "에이전트가 바쁨", talkDown: "에이전트 연결 안 됨", talkNoAgent: "맡은 에이전트 없음",
   assignedBot: (name: string) => `맡은 에이전트${SEP}${name}`, forwardedFrom: (from: string) => `전달됨${SEP}${from}`, talkTooLong: "글은 4000자까지", talkFailed: "답을 받지 못함", talkUnsent: "보내지 못함", talkUnsentTurn: "보내지 못한 메시지", talkResend: "다시 보내기",
   sourcePick: "데스크 출처 선택", sourceLoading: "출처 확인 중", sourceFailed: "출처 확인 실패 · 다시 선택", sourceHidden: "출처를 열 수 없음", sourceAttached: "첨부", sourceSent: "워커에게 전달", sourceCited: "워커가 인용", sourceClear: "출처 해제", sourceOpen: "출처 열기",
+  talkReply: "답장", cancelReply: "답장 취소",
   quote: "인용", quoteGoal: (title: string) => `${title} 인용`, sendTo: "보낼 곳", clearTalkTarget: "목표 지정 해제", goal: "목표",
   goalDelivery: { queued: "대기 중", delivered: "전달됨", read: "읽음", stopped: "중단됨", superseded: "새 요청으로 대체됨", applied: "반영됨" },
   talkPicturesTooLarge: "사진은 20MB까지", talkAttachPicture: "사진 붙이기", talkAttached: "붙인 것", talkReferenceList: "파일과 주소",
