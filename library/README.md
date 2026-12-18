@@ -44,7 +44,7 @@ Review one action at a time. Include the following evidence in the pull request 
 
 ### Everyday examples from K-Skill
 
-The following links pin each candidate to [one source revision](https://github.com/NomaDamas/k-skill/tree/4e3bb066c8bce18d88e414d8606b8b24077e172d). The repository defaults to [MIT](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/LICENSE). The [proxy](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/packages/k-skill-proxy/LICENSE) and [dashboard](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/infra/k-skill-proxy-dashboard/LICENSE) use AGPL-3.0-only. Review those components separately from the client procedures. A service can use a different approved connection.
+The following links pin each candidate to [one source revision](https://github.com/NomaDamas/k-skill/tree/4e3bb066c8bce18d88e414d8606b8b24077e172d). The repository defaults to [MIT](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/LICENSE). The [proxy](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/packages/k-skill-proxy/LICENSE) and [dashboard](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/infra/k-skill-proxy-dashboard/LICENSE) use the GNU Affero General Public License v3.0 only. Review those components separately from the client procedures. A service can use a different approved connection.
 
 | Intent and source | Candidate step | Limit to test |
 |---|---|---|

@@ -1,10 +1,10 @@
 # Licences and notices of inherited sources
 
-LINA is licensed under AGPL-3.0-only ([LICENSE](../LICENSE)). Some parts of the tree came from another project. This
-page has one row for each such part (a slice): where it is, where it came from, its licence, the notice files LINA
-keeps for it, and which release archive must carry them. `scripts/ci/check_ported_notices.py` reads this page and
-[`LICENSES/release-notices.txt`](../LICENSES/release-notices.txt) in the Lint job and fails when they and the tree
-disagree.
+LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](../LICENSE)). Some parts of the tree came from
+another project. This page has one row for each such part (a slice): where it is, where it came from, its licence, the
+notice files LINA keeps for it, and which release archive must carry them. `scripts/ci/check_ported_notices.py` reads
+this page and [`LICENSES/release-notices.txt`](../LICENSES/release-notices.txt) in the Lint job and fails when they
+and the tree disagree.
 
 This page is a record of what the tree holds and what LINA does about it. It is not legal advice.
 
@@ -13,8 +13,8 @@ This page is a record of what the tree holds and what LINA does about it. It is 
 | Slice | Paths | Source | Licence | Notice files | Source offer | Ships in | Decision |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Hermes Agent | `crates/lina-core/src/permissions/policy/command/` | [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). LINA began as a fork of it. The Rust core is written new; the command rules are ported from its Python approval-detection module, and the CI lanes follow its workflows. | MIT, Copyright (c) 2025 Nous Research | `LICENSES/Hermes-MIT.txt` | None | `lina-server` | Keep the notice for the whole repository and in the archive of the core, not only for the paths named here. |
-| Engine | `engine/` | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi), forked at `e8c09171198f8efaff4aefd54c8ce892a529b742` (19.4.6), changed by LINA (`docs/core/engine.md`). | MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. Code it adapts or vendors keeps its own licence (MIT, Unlicense, Apache-2.0 and others), named in the notice files. | `engine/LICENSE`, `engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt`, `engine/packages/natives/THIRD-PARTY-NOTICES.txt`, `engine/crates/shell/NOTICE`, `engine/packages/coding-agent/src/markit/NOTICE` | None | `lina-server`, `lina-engine` | Keep every licence and notice file where upstream has it. Each archive that holds `lina-engine` carries the five files named here. LINA's changes are AGPL-3.0-only. |
-| Work-instruction skills | `library/` | [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin) (`1306ea4a`, v1.0.0) and [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) (`eb55343a`, v0.15.50), adapted in `library/skills/` and translated into conversation workflow parts in `library/workflows/`. | MIT for what comes from the two sources; LINA's text is AGPL-3.0-only | `library/NOTICES.md`, `LICENSES/Paperthin-MIT.txt`, `LICENSES/pstack-MIT.txt` | None | `lina-server` | `lina-core` compiles in `library/` texts, so the `lina-server` archive carries `library/NOTICES.md` and both MIT licence files. The credit for `mattpocock/skills` is not carried: none of the three files it covers is in `library/`. |
+| Engine | `engine/` | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi), forked at `e8c09171198f8efaff4aefd54c8ce892a529b742` (19.4.6), changed by LINA (`docs/core/engine.md`). | MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. Code it adapts or vendors keeps its own licence (MIT, Unlicense, Apache-2.0 and others), named in the notice files. | `engine/LICENSE`, `engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt`, `engine/packages/natives/THIRD-PARTY-NOTICES.txt`, `engine/crates/shell/NOTICE`, `engine/packages/coding-agent/src/markit/NOTICE` | None | `lina-server`, `lina-engine` | Keep every licence and notice file where upstream has it. Each archive that holds `lina-engine` carries the five files named here. LINA's changes are under the Sustainable Use License 1.0. |
+| Work-instruction skills | `library/` | [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin) (`1306ea4a`, v1.0.0) and [cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack) (`eb55343a`, v0.15.50), adapted in `library/skills/` and translated into conversation workflow parts in `library/workflows/`. | MIT for what comes from the two sources; LINA's text is under the Sustainable Use License 1.0 | `library/NOTICES.md`, `LICENSES/Paperthin-MIT.txt`, `LICENSES/pstack-MIT.txt` | None | `lina-server` | `lina-core` compiles in `library/` texts, so the `lina-server` archive carries `library/NOTICES.md` and both MIT licence files. The credit for `mattpocock/skills` is not carried: none of the three files it covers is in `library/`. |
 | Chat parts | `app/src/kit/` | Adapted for the chat window (`docs/design/chat.md`): the tool steps and shimmer from [ibelick/prompt-kit](https://github.com/ibelick/prompt-kit), the tool and code block from [vercel/ai-elements](https://github.com/vercel/ai-elements), the scroll follower ported from [stackblitz-labs/use-stick-to-bottom](https://github.com/stackblitz-labs/use-stick-to-bottom), and the glass of the composer and the docked card from [shuding/liquid-glass](https://github.com/shuding/liquid-glass) (the refraction) and [rdev/liquid-glass-react](https://github.com/rdev/liquid-glass-react) (the rim and the highlight). Tailwind, Radix and icon packages are replaced by the app's own CSS and markup. | MIT, Copyright (c) 2025 Julien Thibeaut (prompt-kit); Apache-2.0, Copyright 2023 Vercel, Inc. (AI Elements); MIT, Copyright (c) 2024 StackBlitz (use-stick-to-bottom); MIT, Copyright (c) 2025 Shu Ding (liquid-glass); MIT, Copyright 2025 Max Rovensky (liquid-glass-react) | `LICENSES/prompt-kit-MIT.txt`, `LICENSES/ai-elements-NOTICE.txt`, `LICENSES/use-stick-to-bottom-MIT.txt`, `LICENSES/liquid-glass-shuding-MIT.txt`, `LICENSES/liquid-glass-react-MIT.txt` | None | `lina-server` | Each file in the folder names its source at the top. The `lina-server` archive carries the five notice files and `LICENSES/Apache-2.0.txt`. |
 
 How to read the columns:
@@ -22,7 +22,7 @@ How to read the columns:
 - **Paths** are the files of the slice. A path that ends in `/` is a folder and everything below it.
 - **Notice files** are the files that hold the licence text or the credit. Each must exist.
 - **Source offer** says whether the source's licence makes LINA offer source code to those who get a binary. No
-  slice does. LINA's own AGPL-3.0 does, for the whole work, and the public repository is that offer.
+  slice does, and LINA's own licence asks for no source offer either; the public repository holds the source.
 - **Ships in** names the release archives that hold code of the slice: `lina-server`, `lina-engine`, or
   `repository only`.
 
@@ -30,7 +30,7 @@ How to read the columns:
 
 | Path | What it is |
 | --- | --- |
-| `LICENSE` | The AGPL-3.0 text, for the whole repository. |
+| `LICENSE` | The Sustainable Use License 1.0 text with the licensor named, for the whole repository. |
 | `app/LICENSE` | The same text, kept with the app. |
 | `LICENSES/` | The licence texts the slices above name, and the release list. |
 | `README.md` | Names the inherited sources for a reader of the repository. |
@@ -77,7 +77,7 @@ When code, text or data comes in from another project:
 2. Add a row to **Slices**.
 3. If an archive holds it, add its notice files to `LICENSES/release-notices.txt`.
 
-The check fails on a licence, notice or source-record file outside every row, on a file outside every row that says
-it was vendored, adapted or ported from somewhere or carries an SPDX line other than `AGPL-3.0-only`, on a row with
-an empty cell or a path that does not exist, on a file in `LICENSES/` that no row names, and on a notice file of a
-shipped slice that the release list leaves out.
+The check fails on a licence, notice or source-record file outside every row, on a file outside every row that says it
+was vendored, adapted or ported from somewhere or carries an SPDX line other than `LicenseRef-Sustainable-Use-1.0`, on
+a row with an empty cell or a path that does not exist, on a file in `LICENSES/` that no row names, and on a notice
+file of a shipped slice that the release list leaves out.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 name: App native
 
 # Build, test and lint the app's Rust workspace in app/native/ (lina-app#76) on macOS, for a

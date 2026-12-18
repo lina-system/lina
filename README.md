@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/lina-system/lina/actions/workflows/ci.yml"><img src="https://github.com/lina-system/lina/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Sustainable%20Use-blue.svg" alt="License: Sustainable Use 1.0"></a>
   <a href="https://github.com/lina-system/lina/issues/1"><img src="https://img.shields.io/badge/status-alpha-amber.svg" alt="Status: Alpha"></a>
 </p>
 
@@ -72,6 +72,6 @@ and glasses client (`app/`), macOS helper (`helper/macos/`), the built-in librar
 
 ## License and contributions
 
-LINA is licensed under AGPL-3.0 ([LICENSE](LICENSE)). Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [library/NOTICES.md](library/NOTICES.md).
+LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](LICENSE)). You may use and modify it for your own internal business, non-commercial or personal use; you may not sell it or offer it as a service to others. Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [library/NOTICES.md](library/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.

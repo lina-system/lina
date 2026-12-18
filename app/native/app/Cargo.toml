@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 [package]
 name = "lina-native-app"
 description = "Skeleton native app entry points for macOS (M10 #35) and iOS (M11)."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
