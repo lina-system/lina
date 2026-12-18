@@ -168,14 +168,17 @@ cannot enforce the sandbox, it does not start the command.
    Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
-   lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>] [--agent <name>]...
+   lina-node join <url> <code> [--cap <n>] [--gpu <indexes>|none] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>] [--agent <name>]...
    lina-node run [<folder>] [--os-only]
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
 
+New joins use [live placement](machines.md#live-capacity-and-placement). `--cap` optionally bounds simultaneous runs. `--host-memory` (2048 MiB), `--host-cpus` (2), `--role-memory` and `--extra-reserve` (both 0 MiB) set the reserves. `--disk-floor` leaves 20480 MiB free on the work volume by default. Existing state files without `capacity` and explicit `--room` joins retain the previous placement and slot limits.
+
 Every `POST /api/lina/node/poll` reports:
+- `live` on a capacity-based node. The core keeps this report in memory. A missing memory reading, an unavailable disk gate or a failed space check closes admission, including GPUs, while leases continue to renew. The next healthy report reopens admission.
 - `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (Linux NVIDIA via `nvidia-smi` and AMD ROCm via `amd-smi`, `rocm-smi`, or `/sys/class/drm`, or Apple silicon index 0; each entry reports `index`, `memory`, and `vendor`), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself), and optional `os_only` (default `false`; set to `true` by `lina-node join --os-only`, `state.json`, or `lina-node run --os-only`). Changes update `public.nodes.facts` and emit a `machine` event.
 - `free_gpus`: node-wide GPU indexes with no active batch run or lingering process group. On mixed-vendor Linux hosts, each probed GPU gets a unique node-wide `index` while retaining its vendor-local device index so claimed runs inject `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES` for NVIDIA GPUs and `ROCR_VISIBLE_DEVICES=<device_index>` with `HIP_VISIBLE_DEVICES=0` (relative to the single ROCR-filtered device) for AMD GPUs.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.

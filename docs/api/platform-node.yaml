@@ -422,6 +422,11 @@ components:
                 claim: {type: string, format: uuid}
                 observed: {$ref: '#/components/schemas/StartedRuntime'}
         - type: object
+          required: [disk_refused]
+          description: Requeue a current, unstarted claim when the work volume no longer has space.
+          properties:
+            disk_refused: {$ref: '#/components/schemas/Held'}
+        - type: object
           required: [checkout_failed]
           description: A fresh repository checkout failed before start. Send the run for review without releasing input.
           properties:
@@ -459,7 +464,7 @@ components:
               claim_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: Lowercase SHA-256 of the 16 claim UUID bytes in network order.}
     Live:
       type: object
-      description: The latest authenticated capacity report stays in core memory. With live the core renews held claims and makes no room-based placement. Report zero available memory and CPUs under backpressure or drain.
+      description: The core keeps the latest authenticated report in memory and grants at most one matching reservation per poll. Report zero available memory and CPUs under backpressure or drain.
       required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
       properties:
         avail_memory_mib: {type: integer, minimum: 0}
@@ -468,6 +473,9 @@ components:
         pressure: {type: string, enum: [ok, backpressure, drain]}
         build_runs: {type: integer, minimum: 0}
         unrealized_memory_mib: {type: integer, minimum: 0}
+        disk_mib: {type: integer, minimum: 0, description: Unreserved space above the work volume floor and within the managed budget. Zero on probe failure.}
+        cap: {type: integer, minimum: 0, description: Optional owner limit on concurrent runs.}
+        idle_memory_mib: {type: integer, minimum: 0, description: Build budget before current runs.}
     Facts:
       type: object
       required: [os, arch, cpus, memory, slots, steady, fast_link]
@@ -501,6 +509,14 @@ components:
       description: Check the local runtime before requesting input. Release the claim if preparation fails.
       required: [run, claim, task, goal, setup]
       properties:
+        reservation:
+          type: object
+          required: [memory_mib, parallelism, limit_mib, disk_mib]
+          properties:
+            memory_mib: {type: integer, minimum: 0}
+            parallelism: {type: number, minimum: 0}
+            limit_mib: {type: integer, minimum: 4096}
+            disk_mib: {type: integer, minimum: 0}
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
         task: {type: string, format: uuid}

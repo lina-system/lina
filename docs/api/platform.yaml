@@ -371,6 +371,20 @@ components:
         keeper: {type: string}
         joined: {type: boolean}
         seenAt: {type: integer, nullable: true}
+        live:
+          type: object
+          description: Latest authenticated capacity report. Absent for legacy nodes and until the first report after restart.
+          required: [avail_memory_mib, avail_cpus, free_gpus, pressure, build_runs, unrealized_memory_mib]
+          properties:
+            avail_memory_mib: {type: integer, minimum: 0}
+            avail_cpus: {type: number, minimum: 0}
+            free_gpus: {type: array, items: {type: integer, minimum: 0}}
+            pressure: {type: string, enum: [ok, backpressure, drain]}
+            build_runs: {type: integer, minimum: 0}
+            unrealized_memory_mib: {type: integer, minimum: 0}
+            disk_mib: {type: integer, minimum: 0}
+            idle_memory_mib: {type: integer, minimum: 0}
+            cap: {type: integer, minimum: 0}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
         tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, missing: {type: boolean, description: 'The last sign-in failed and the node no longer reports the tool. This row is for display only.'}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}

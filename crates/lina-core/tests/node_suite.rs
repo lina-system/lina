@@ -655,7 +655,8 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
 
     let home = h.dir("home");
     let started = Instant::now();
-    let machine = spawn_joined(&h, "box", &home, &[]);
+    // Exercise the legacy two-slot contract, including its durable poll timestamp.
+    let machine = spawn_joined(&h, "box", &home, &["--room", "2"]);
     let folder = home.join(".lina-node");
     let tasks = folder.join("tasks");
     while !fs::read_dir(&tasks)

@@ -930,6 +930,8 @@ async fn event(tx: &Transaction<'_>, id: Uuid) -> Result<(), StoreError> {
 
 #[derive(Debug, Serialize)]
 pub struct Machine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<Value>,
     pub name: String,
     pub keeper: String,
     pub joined: bool,
@@ -1012,7 +1014,8 @@ const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT N
         CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
                           WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
             THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END,
-        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false))
+        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false)),
+        CASE WHEN m.token_sha256 IS NOT NULL THEN $3::jsonb->'live'->m.node_id::text END
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name");
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -1063,9 +1066,14 @@ pub(crate) async fn machines_with_contacts(
             gpus: r.get(15),
             proven_at: r.get(16),
             os_only: r.get(17),
+            live: r.get(18),
         })
         .collect())
 }
+
+/// Registry projection for matching authenticated offers with eligible tasks.
+pub(crate) const ACTIVE_OFFERS: &str = "(SELECT node_id, facts, tools, os_only
+    FROM public.nodes WHERE removed_at IS NULL AND token_sha256 IS NOT NULL)";
 
 /// SQL predicate: whether `node_id_expr` refers to an active (joined, not removed) node
 /// satisfying `predicate` on the `pinned` table alias.
