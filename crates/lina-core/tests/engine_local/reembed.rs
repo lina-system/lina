@@ -131,6 +131,58 @@ fn launch(db: &Database, gateway: &Magpie, engine: &StandIn, model: &str) -> Cor
     )
 }
 
+#[tokio::test]
+async fn losing_core_lock_during_the_probe_stops_startup_before_any_record_or_listener() {
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let db = support::database("startup_lock");
+    let owner = owner_client(&db).await;
+    let first = Magpie::start(vec![]);
+    let (release, held) = std::sync::mpsc::channel();
+    first.embedding_usage(json!({"prompt_tokens": 1, "total_tokens": 1}));
+    first.embeddings(move |_| held.recv().ok().map(|()| vec![1.0; 2048]));
+    let child = tokio::process::Command::from(crate::server::command(&db, &first))
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("first probe", async || first.embedding_requests().pop()).await;
+    let lock = "SELECT pid FROM pg_locks JOIN pg_database ON pg_database.oid = database
+        WHERE datname = current_database() AND locktype = 'advisory' AND granted";
+    let pid: i32 = owner.query_one(lock, &[]).await.unwrap().get(0);
+    assert!(
+        owner
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    let output = timeout(Duration::from_secs(3), child.wait_with_output())
+        .await
+        .expect("core stayed alive waiting for the probe after losing its lock")
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && error.contains("core lock"),
+        "{error}"
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("listening"));
+
+    let second = Magpie::start(vec![]);
+    let usage = json!({"prompt_tokens": 2, "total_tokens": 2});
+    second.embedding_usage(usage.clone());
+    second.embeddings(|_| Some(vec![1.0; 2048]));
+    let _replacement = Core::start(&db, &second);
+    release.send(()).unwrap();
+    assert_eq!(second.embedding_requests().len(), 1);
+    let probe = "SELECT usage FROM public.model_calls WHERE purpose = 'probe'";
+    let row = owner.query_one(probe, &[]).await.unwrap();
+    assert_eq!(row.get::<_, Value>(0), usage);
+}
+
 async fn say(core: &Core, text: &str) {
     client()
         .post(format!("{}/alpha/talk", core.agents))

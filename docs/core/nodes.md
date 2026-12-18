@@ -168,7 +168,7 @@ cannot enforce the sandbox, it does not start the command.
    Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
-   lina-node join <url> <code> [--cap <n>] [--gpu <indexes>|none] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
+   lina-node join <url> <code> [--cap <n>] [--gpu <indexes>|none] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>] [--agent <name>]...
    lina-node run [<folder>] [--os-only]
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
@@ -264,6 +264,8 @@ Mask sensitive values before sending rows. Omit raw frames. Send `null` for the 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
 A tool row with a `pin` (`crates/lina-core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
+
+A pinned row is an external agent, and a node checks, runs and offers it only when its owner enabled it there (lina#1824): `lina-node join --agent <name>`, once per agent, or the `agents` list in `state.json`. A join that names something other than a pinned row is refused. On any other node the agent is never started, not even for its version, whatever is on `PATH`. An enabled agent that is not on `PATH` shows in `failing` with kind `no_start` and the tail `not installed`, instead of being left out as a missing tool is.
 
 ## Worker package
 

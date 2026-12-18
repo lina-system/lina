@@ -63,7 +63,8 @@ const HELD: &str = concat!(
     ")"
 );
 /// The engine's id for one HTTP request, and who in the run made it (engine/lina/host.ts). They end here: the gateway
-/// is sent neither. An engine that names no id sends neither.
+/// is sent neither. A caller that names no id (an external agent, lina#1825) sends neither, and the core names the
+/// request itself, so it is kept and counted all the same.
 const REQUEST: &str = "x-lina-request";
 const REQUEST_BY: &str = "x-lina-request-by";
 const RESUMES: &str = "SELECT resume_revision IS NOT NULL FROM goals.runs WHERE run_id = $1";
@@ -459,15 +460,13 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
             "the run has the most model requests it may have open",
         ));
     };
-    let reserved = match request {
-        Some((id, by)) => {
-            app.shared(async |tx| requests::reserve(tx, run, claim, id, &model, by).await)
-                .await?
-        }
-        None => holds(&app, run, claim).await?,
-    };
+    let named = request.is_some();
+    let (id, by) = request.unwrap_or_else(|| (Uuid::new_v4(), WorkerCall::Own));
+    let reserved = app
+        .shared(async |tx| requests::reserve(tx, run, claim, id, &model, by).await)
+        .await?;
     if !reserved {
-        if request.is_some() && holds(&app, run, claim).await? {
+        if named && holds(&app, run, claim).await? {
             return Err(Refusal::conflict(
                 "request_repeated",
                 "a request with this id is on its way",
@@ -475,35 +474,26 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
         }
         return Err(super::stale_claim());
     }
-    let mut sent = request.map(|(id, _)| {
-        live().insert((run, id));
-        Sent {
-            store: app.services.store.clone(),
-            run,
-            id,
-            began: Instant::now(),
-            out: Arc::default(),
-            answer: Answer::default(),
-            status: None,
-        }
-    });
-    let going_out = sent.as_ref().map(Sent::going_out);
+    live().insert((run, id));
+    let mut sent = Sent {
+        store: app.services.store.clone(),
+        run,
+        id,
+        began: Instant::now(),
+        out: Arc::default(),
+        answer: Answer::default(),
+        status: None,
+    };
+    let going_out = sent.going_out();
     let relayed = app
         .services
         .model
-        .relay(body, &run.to_string(), async move {
-            match going_out {
-                Some(going_out) => going_out.await,
-                None => Ok(()),
-            }
-        })
+        .relay(body, &run.to_string(), going_out)
         .await;
     let upstream = match relayed {
         Ok(upstream) => upstream,
         Err(e) => {
-            if let Some(sent) = &mut sent {
-                sent.status = e.gateway.map(|g| g.status);
-            }
+            sent.status = e.gateway.map(|g| g.status);
             return Ok(refused(e));
         }
     };
@@ -586,7 +576,7 @@ struct Watch {
     claim: Uuid,
     done: bool,
     _slot: Slot,
-    sent: Option<Sent>,
+    sent: Sent,
 }
 
 fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
@@ -599,9 +589,7 @@ fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
                 chunk = w.upstream.chunk() => {
                     return match chunk {
                         Ok(Some(bytes)) => {
-                            if let Some(sent) = &mut w.sent {
-                                sent.answer.passed(&bytes);
-                            }
+                            w.sent.answer.passed(&bytes);
                             Some((Ok(bytes), w))
                         }
                         Ok(None) => None,
