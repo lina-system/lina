@@ -3,7 +3,7 @@ import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../api/client";
 import type { Source, WriteResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
-import { capOf, devicesOf, joinCommand, nodeLine, nodeMeasure } from "../model/settings";
+import { capOf, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure } from "../model/settings";
 import { href, navigate } from "../router";
 import { span } from "../time";
 import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
@@ -18,7 +18,7 @@ type JoinStep = { readonly kind: "naming" } | { readonly kind: "invited"; readon
 export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]): JoinStep {
   if (!invite) return { kind: "naming" };
   // A node holds its token a moment before its first report, which is what carries the machine it measured.
-  const node = nodes.find((e) => e.name === invite.name && e.joined && e.seenAt !== null);
+  const node = nodes.find((e) => e.name === invite.name && hasReport(e) && e.seenAt !== null);
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
@@ -80,7 +80,7 @@ function NodeRow({ name, load, assigned = "", state, alert = false }: { name: st
 export function NodesScreen() {
   const { store } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
   if (!devices) return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;
-  const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !n.joined);
+  const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
   const join = (look: string) => <button type="button" class={look} onClick={() => setJoining(true)} data-testid="node-join">{W.nodeJoin}</button>;
   return (
     <div class="list settings nodes" data-testid="screen-nodes">

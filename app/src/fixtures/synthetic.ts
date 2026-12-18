@@ -48,7 +48,7 @@ const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: st
 type Machine = Scene["devices"]["nodes"][number];
 type Failure = NonNullable<Machine["tools"][number]["failure"]>;
 export const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, tools: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
-  name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [], provenAt: null, osOnly: false,
+  name, keeper, joined: seenAt !== null, reported: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [], provenAt: null, osOnly: false,
   tools: tools.map((name) => ({
     name, state: failing[name] ? "failing" : "passing", failure: failing[name] ?? null, signingIn: false,
     signIn: failing[name]?.kind === "no_token" ? "needs_person" : "signed_in",

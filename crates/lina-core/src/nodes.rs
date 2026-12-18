@@ -48,10 +48,12 @@ const INVITE: &str =
 const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM public.nodes
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL)";
 const JOIN: &str = "UPDATE public.nodes
-    SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
+    SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8')),
+        seen_current = false
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
     RETURNING node_id";
-const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() ELSE m.seen_at END, tools = report.tools
+const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() ELSE m.seen_at END,
+        seen_current = $3 OR m.seen_current, tools = report.tools
     FROM (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') AS tools
           FROM unnest($2::text[]) AS tool) AS report
     WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
@@ -75,7 +77,7 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET token_sha256 = NULL, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+    SET token_sha256 = NULL, seen_current = false, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
         join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
         removed_at = CASE WHEN $2 IS NULL THEN now() END
     WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
@@ -364,7 +366,8 @@ pub(crate) async fn last_polls(
         reported: vec![],
         revoked: vec![],
     };
-    let sql = "SELECT node_id, seen_at, token_sha256 IS NOT NULL AND removed_at IS NULL FROM public.nodes";
+    let sql = "SELECT node_id, CASE WHEN seen_current THEN seen_at END,
+        token_sha256 IS NOT NULL AND removed_at IS NULL FROM public.nodes";
     for row in tx.query(sql, &[]).await? {
         let id = row.get(0);
         if let Some(all) = contacts
@@ -933,6 +936,7 @@ pub struct Machine {
     pub name: String,
     pub keeper: String,
     pub joined: bool,
+    pub reported: bool,
     #[serde(rename = "seenAt")]
     pub seen_at: Option<i64>,
     pub cap: i32,
@@ -957,18 +961,34 @@ pub struct Machine {
     pub os_only: bool,
 }
 
+// A room poll survives a restart. A live report belongs only to the running core.
 macro_rules! contact_time {
     ($contacts:literal) => {
-        concat!("CASE WHEN ", $contacts, "::jsonb IS NULL THEN floor(extract(epoch FROM m.seen_at))::bigint
-            WHEN m.token_sha256 IS NOT NULL AND ", $contacts, " ? m.node_id::text THEN (", $contacts, "->>m.node_id::text)::bigint
-            WHEN m.seen_at >= to_timestamp((", $contacts, "->>'recorded_since')::double precision) THEN floor(extract(epoch FROM m.seen_at))::bigint END")
+        $crate::nodes::contact_time!($contacts, "m.seen_current")
+    };
+    ($contacts:literal, $stored:literal) => {
+        concat!(
+            "CASE WHEN m.token_sha256 IS NOT NULL AND ",
+            $contacts,
+            "::jsonb ? m.node_id::text THEN (",
+            $contacts,
+            "->>m.node_id::text)::bigint
+            WHEN ",
+            $stored,
+            " AND (",
+            $contacts,
+            "::jsonb IS NULL OR m.seen_at >= to_timestamp((",
+            $contacts,
+            "->>'recorded_since')::double precision))
+            THEN floor(extract(epoch FROM m.seen_at))::bigint END"
+        )
     };
 }
 pub(crate) use contact_time;
 
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
 /// name the node and the GPU of each running run (`goals::runs_running`).
-const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL, ", contact_time!("$3"), ",
+const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL, ", contact_time!("$3", "true"), ",
         coalesce((m.facts->>'slots')::int, 0),
         (SELECT count(*) FROM unnest($1::uuid[]) AS r(node) WHERE r.node = m.node_id),
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
@@ -1012,7 +1032,9 @@ const MACHINES: &str = concat!("SELECT m.name, m.keeper, m.token_sha256 IS NOT N
         CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
                           WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
             THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END,
-        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false))
+        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false)),
+        m.token_sha256 IS NOT NULL AND ((m.seen_current AND m.seen_at IS NOT NULL)
+            OR coalesce($3::jsonb ? m.node_id::text, false))
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name");
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -1048,6 +1070,7 @@ pub(crate) async fn machines_with_contacts(
             name: r.get(0),
             keeper: r.get(1),
             joined: r.get(2),
+            reported: r.get(18),
             seen_at: r.get(3),
             cap: r.get(4),
             running: r.get(5),

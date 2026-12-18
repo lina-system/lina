@@ -1424,6 +1424,15 @@ const drivers = {
       check(COMMAND.test(command), "the command reads " + command);
       return "renamed to 다른 노드; " + command;
     });
+    await step("renewed token waits for a fresh report before showing measurements", async () => {
+      await page.waitForFunction(() => window.__linaScene.devices.nodes.some(
+        (n) => n.name === "다른 노드" && n.joined && !n.reported && n.seenAt !== null,
+      ));
+      await page.getByTestId("node-waiting").waitFor();
+      check(await page.getByTestId("node-measured").count() === 0, "previous measurements shown");
+      await page.getByTestId("node-joined").waitFor({ timeout: 10_000 });
+      return page.getByTestId("node-measured").innerText();
+    });
     await step("removal waits for the node's name and goes back to the list without the node", async () => {
       await page.getByTestId("node-close").click();
       await page.getByTestId("node-remove").click();

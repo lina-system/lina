@@ -50,6 +50,7 @@ Preconditions:
 - **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
 - **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.
 - **Change.** `닫기`, the `새 노드` row, `node-rename`, the name `다른 노드`, `node-save`: the address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
+- **Rejoin.** After the renewed node takes its token, its previous poll time remains visible in the record. The sheet stays on `참여 대기` without measurements until the first new report, then shows `참여함` and the measurements.
 - **Remove.** `닫기`, `node-remove`, the name typed, `node-confirm`: the address is `#/nodes` and no row reads `다른 노드`.
 - **Footer.** The sidebar feature's footer step opens the screen from the sidebar's footer.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`; the last screenshot shows the joined sheet.
@@ -59,7 +60,7 @@ Preconditions:
 - The synthetic join takes 2.5 seconds after the invite; a step that reads the joined state waits for `data-step` `joined` instead of a fixed time.
 - A page load starts the scene again: the invited node is gone after a reload.
 - On a phone the sheet rises from the bottom; on a wide window it stands in the middle of the screen. Its open animation is still running for a moment, so a screenshot taken at once can show it half drawn.
-- The core lists the node with `joined: false` the moment the invite is made and `joined: true` when the node takes its token. The sheet turns joined on the node's first report after that (`seenAt`), which carries what it measured.
+- The core lists the node with `joined: false` the moment the invite is made and `joined: true` when the node takes its token. The sheet waits for `reported: true` because `seenAt` can belong to the previous registration.
 
 ## Not goals
 

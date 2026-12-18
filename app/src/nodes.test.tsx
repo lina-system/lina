@@ -28,6 +28,12 @@ const invite = async (view: Awaited<ReturnType<typeof openSheet>>["view"], name:
 };
 
 describe("nodes screen", () => {
+  test("a renewed node with old measurements waits for a report from its new registration", () => {
+    const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 };
+    const renewed = { ...machineRow(invite.name, "ag-1", 1_700_000_000, 1, 0, []), reported: false };
+    expect(joinStep(invite, [renewed]).kind).toBe("invited");
+    expect(joinStep(invite, [{ ...renewed, reported: true }]).kind).toBe("joined");
+  });
   test("a node that took its token but has not reported its machine yet keeps the sheet waiting", () => {
     const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 }, reported = machineRow("새 노드", "ag-1", 1_700_000_000, 1, 0, []);
     expect([joinStep(invite, [{ ...reported, seenAt: null, os: null, arch: null, cpus: null, memory: null }]).kind, joinStep(invite, [reported]).kind]).toEqual(["invited", "joined"]);
