@@ -1,5 +1,8 @@
 # CI
 
+CI gates each step of the road from a pull request through the merge queue and the nightly run to a release tag;
+[versioning](versioning.md#from-a-change-to-the-core) shows the whole road and what happens after the tag.
+
 ## Stages and budgets
 
 Every job of `ci.yml` belongs to stages, and each stage has a time budget:

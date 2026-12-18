@@ -6,9 +6,10 @@ name: Release
 # licence and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a
 # SHA256SUMS file and a build provenance attestation per archive. Before the release page exists, the Install job
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
-# A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
-# `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
-# manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
+# A release tag (`v0.1.0-alpha.N`, then `v0.M.P`; scripts/release/milestone_closed.py) gets a draft release with every
+# archive attached, which the owner publishes; any other tag fails. A pull request that changes the release, or a manual
+# run, builds the same archives as a workflow artifact with the build's `dev` version and makes no release; after the
+# alpha, a manual run on the trunk (or on `release/0.M` for a fix release) with `candidate: K` builds `<version>-rc.K`.
 
 on:
   push:
@@ -24,6 +25,11 @@ on:
       - services/store/compose.yaml
       - services/store/initdb/**
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: "Candidate number K after the alpha, on the trunk or release/0.M: the archives report <version>-rc.K"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -36,6 +42,8 @@ env:
   # ci.yml's pin
   BUN_VERSION: 1.4.5
   CARGO_INCREMENTAL: "0"
+  # Read by crates/lina-core/build.rs and app/scripts/version.ts: `<version>-rc.K` instead of a development build's.
+  LINA_PRERELEASE: ${{ inputs.candidate && format('rc.{0}', inputs.candidate) || '' }}
 
 jobs:
   version:
@@ -56,6 +64,30 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+      # An alpha follows a newly closed epic of milestone 0.1.0, a release its closed milestone, each with its evidence in
+      # the notes; a fix release is tagged on release/0.M after the one before it (docs/development/versioning.md).
+      - name: The release may be made
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" > "$RUNNER_TEMP/milestones.json"
+          git branch --remotes --contains "$GITHUB_SHA" --format '%(refname:lstrip=3)' > "$RUNNER_TEMP/branches.txt"
+          git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
+          for epic in $(python3 scripts/release/milestone_closed.py --epics-of "docs/releases/$version.md"); do
+            gh api "repos/$GITHUB_REPOSITORY/issues/$epic"
+          done | jq -s . > "$RUNNER_TEMP/issues.json"
+          python3 scripts/release/milestone_closed.py "$version" --notes "docs/releases/$version.md" \
+            --branches "$RUNNER_TEMP/branches.txt" --tags "$RUNNER_TEMP/tags.txt" --issues "$RUNNER_TEMP/issues.json" \
+            < "$RUNNER_TEMP/milestones.json"
+      - name: A candidate is built from the trunk
+        if: env.LINA_PRERELEASE != ''
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^(main|dev|release/0\.[1-9][0-9]*)$ || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
+            echo "::error::a candidate is a manual run on main or release/0.M with a candidate number of 1 or more"
+            exit 1
+          fi
       # The rule the core and the app report by; it also fails when app/package.json and Cargo.toml disagree.
       - name: The version this commit builds
         id: version
@@ -67,18 +99,6 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
-      # alpha.N waits for MN to have no open issue; alpha.5 for M2, M3, M4 and M5 closed with their exit checks in the
-      # notes; no alpha.2, alpha.3 or alpha.4; alpha.5.K follows alpha.5 (docs/development/versioning.md).
-      - name: The release may be made
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" > "$RUNNER_TEMP/milestones.json"
-          git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
-          python3 scripts/release/milestone_closed.py "$VERSION" --tags "$RUNNER_TEMP/tags.txt" \
-            --notes "docs/releases/$VERSION.md" < "$RUNNER_TEMP/milestones.json"
       # The macOS checks run only in CI's nightly and manual runs (docs/development/ci.md#nightly-run).
       - name: Dev's nightly CI is green and a full CI run passed on the tagged commit
         if: github.ref_type == 'tag'
@@ -373,8 +393,9 @@ jobs:
             awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$notes"
             test -s "$notes" || { echo "::error::CHANGELOG.md has no section ## [$VERSION]"; exit 1; }
           fi
-          # alpha.N closes a milestone: a draft the owner publishes. alpha.N.K: published as it is built.
-          draft=()
-          if [[ "$VERSION" =~ ^0\.0\.1-alpha\.[0-9]+$ ]]; then draft=(--draft); fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease "${draft[@]}" \
+          # A draft the owner publishes; releases are immutable, so every asset goes on before. An alpha release is
+          # marked a pre-release.
+          pre=()
+          if [[ "$VERSION" =~ -alpha\. ]]; then pre=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${pre[@]}" --draft \
             --title "LINA $VERSION" --notes-file "$notes" out/*.tar.gz out/SHA256SUMS

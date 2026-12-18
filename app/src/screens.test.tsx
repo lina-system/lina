@@ -212,11 +212,11 @@ describe("agent talk", () => {
       source: new (class extends SyntheticSource {
         override async read<N extends RouteName>(n: N, id?: string): Promise<ReadResult<Routes[N]>> {
           const r = await super.read(n, id);
-          return n === "status" && r.kind === "data" ? { ...r, data: { ...r.data, core_version: "0.0.1-alpha.1+dev.3.abc1234567" } as Routes[N] } : r;
+          return n === "status" && r.kind === "data" ? { ...r, data: { ...r.data, core_version: "0.1.0-alpha.0.dev.4310+abc1234567" } as Routes[N] } : r;
         }
       })({ now: Math.floor(Date.now() / 1000) }),
     });
-    await waitFor(() => expect(vCore.getByTestId("version-core").textContent).toContain("0.0.1-alpha.1+dev.3.abc1234567"));
+    await waitFor(() => expect(vCore.getByTestId("version-core").textContent).toContain("0.1.0-alpha.0.dev.4310+abc1234567"));
     expect(vCore.getByTestId("version-app").textContent).toContain(APP_VERSION);
     vCore.unmount();
 
