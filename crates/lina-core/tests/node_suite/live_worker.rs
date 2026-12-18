@@ -20,6 +20,8 @@ use super::{Harness, Store, TaskOpts, support};
 
 #[path = "hand_back.rs"]
 mod hand_back;
+#[path = "read_cycles.rs"]
+mod read_cycles;
 #[path = "resume.rs"]
 mod resume;
 
@@ -516,6 +518,56 @@ async fn a_live_worker_asks_with_its_brief_prompt_and_kit_and_none_of_the_machin
     })
     .await;
     assert_eq!(asks(&h).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_worker_takes_a_goal_note_before_its_next_model_request() {
+    use lina_core::goals::{self, Noted};
+    let (first, release) = held(Reply::Asked(
+        vec![call("c1", "bash", json!({"command": WRITE_REPORT}))],
+        usage(120, 30),
+    ));
+    let done = at_once(Reply::Stream(vec!["Done.".into()], Some(usage(150, 4))));
+    let (h, _gate) = start("live_worker_notes", vec![first, done]).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("no first model request", async || {
+        (!asks(&h).is_empty()).then_some(())
+    })
+    .await;
+    let words = "Include the fallen lemons.";
+    assert_eq!(
+        h.shared(async |tx| goals::run_note(tx, run, words).await)
+            .await,
+        Noted::Left
+    );
+    wait("the engine did not acknowledge the note", async || {
+        activity(&h, run)
+            .await
+            .iter()
+            .any(|row| {
+                row["data"]["message"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("run_note:"))
+                    && row["data"]["text"] == "taken"
+            })
+            .then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+    let next = wait("no request after the note", async || {
+        asks(&h).into_iter().nth(1)
+    })
+    .await;
+    assert!(next.body["messages"].to_string().contains(words));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

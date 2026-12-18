@@ -310,6 +310,17 @@ fn runners_named(settings: &Value, faults: &mut Vec<(String, String)>) {
         .enumerate()
         .filter_map(|(i, rule)| Some((format!("worker.routing[{i}].runner"), rule.get("runner")?)));
     for (path, name) in default.into_iter().chain(rules) {
+        // An external agent is never a default or a fallback (lina-legacy#973): only a goal names it, on a task.
+        if let Some(name) = name
+            .as_str()
+            .filter(|n| crate::goals::node_tools::is_agent(n))
+        {
+            faults.push((
+                path,
+                format!("{name} is an external agent: a goal names it on a task, never here"),
+            ));
+            continue;
+        }
         if let Some(name) = name.as_str().filter(|n| !known(n)) {
             faults.push((
                 path,

@@ -6,8 +6,8 @@ import { HttpSource } from "./data/http-source";
 import type { WriteResult } from "./data/source";
 import { Store } from "./data/store";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
-import { changesLine, WORK_KINDS, workKinds } from "./model/settings";
-import { revisionOf } from "./data/synthetic-settings";
+import { changesLine, parseModel, WORK_KINDS, workKinds } from "./model/settings";
+import { currentSettings, modelsView, revisionOf } from "./data/synthetic-settings";
 import { setWide, typeText } from "./test/helpers";
 import { clock } from "./time";
 import { KIND_TITLE, W } from "./words";
@@ -132,6 +132,25 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(vComp.view.getByTestId("device-page").textContent).toContain(W.statusOnly);
   });
 
+  test("each thinking choice keeps the same usable model, including legacy off", async () => {
+    const { view, synthetic } = await openSet("#/settings/runner/claude/effort");
+    const settings = synthetic.scene.settings;
+    const model = { provider: "anthropic", id: "model-a" };
+    for (const suffix of ["none", "off"]) {
+      expect(parseModel(`anthropic/model-a:${suffix}`, {})).toEqual({ ...model, effort: "none" });
+    }
+    for (const [effort, name] of Object.entries(W.effortWord)) {
+      const radio = view.getByRole("radio", { name });
+      fireEvent.click(radio);
+      await waitFor(() => expect(radio.getAttribute("aria-checked")).toBe("true"));
+      await waitFor(() => {
+        const saved = currentSettings(settings);
+        expect(parseModel(saved.worker?.runners?.claude.model, saved)).toEqual({ ...model, effort });
+      });
+      expect(modelsView(settings, 0).runners.find((r) => r.name === "claude")).toMatchObject({ usable: true, warning: null });
+    }
+  });
+
   test("pickers (model, effort, access, fallback, default-runner) and opaque runner title", async () => {
     const vPick = await openSet("#/settings/runner/codex/model");
     expect(vPick.view.getAllByTestId("model-group").map((g) => g.querySelector("h2")?.textContent)).toEqual(["Claude", "ChatGPT"]);
@@ -145,7 +164,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vPick.view.unmount();
 
     const vEff = await openSet("#/settings/runner/claude/effort", { source: again(vPick.synthetic) });
-    expect(vEff.view.getAllByRole("radio").map((c) => c.textContent)).toEqual(["없음", "최소", "낮음", "보통", "높음", "매우 높음"]);
+    expect(vEff.view.getAllByRole("radio").map((c) => c.textContent)).toEqual(["없음", "최소", "낮음", "보통", "높음", "매우 높음", "최대"]);
     const pEff = vi.spyOn(vEff.synthetic, "patchSettings");
     fireEvent.click(vEff.view.getByRole("radio", { name: "낮음" }));
     await waitFor(() => expect(pEff).toHaveBeenLastCalledWith({ worker: { runners: { claude: { model: "anthropic/model-a:low" } } } }, expect.any(String)));

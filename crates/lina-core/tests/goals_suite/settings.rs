@@ -187,6 +187,28 @@ fn refused(a: &Ans, st: u16, code: &str) {
 }
 
 #[tokio::test]
+async fn thinking_levels_match_the_store_frames_and_settings_contracts() {
+    use lina_core::wire::frame::{EFFORTS, Effort};
+
+    let app = App::new("thinking_levels").await;
+    let stored: Vec<String> = q1! {
+        &app.s,
+        "SELECT ARRAY(SELECT m[1] FROM regexp_matches(pg_get_expr(conbin, conrelid), '''([^'']+)''', 'g') m)
+         FROM pg_constraint WHERE conrelid = 'world.agents'::regclass AND conname = 'agents_reasoning_effort_check'"
+    };
+    assert_eq!(stored, EFFORTS);
+    for word in EFFORTS {
+        assert_eq!(json!(word.parse::<Effort>().unwrap()), *word);
+    }
+    let platform: Value =
+        serde_norway::from_str(include_str!("../../../../docs/api/platform.yaml")).unwrap();
+    for name in ["ModelChoice", "IntakeSettings"] {
+        let field = &platform["components"]["schemas"][name]["properties"]["reasoning_effort"];
+        assert_eq!(field["enum"], json!(EFFORTS), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edit() {
     let app = App::new("settings_model_uses").await;
     app.gateway
@@ -340,6 +362,12 @@ async fn patch_and_rollback_require_newest_etag_and_reject_invalid_patches() {
     let msg = bad.body["error"]["message"].as_str().unwrap();
     ok! { msg.starts_with("worker.runners.codex.env: ") && msg.ends_with(" (+1 more)"), "{msg}" };
     app.state(3, &before, &[]).await;
+    // lina#1826: an external agent is never the default; only a goal names it, on a task.
+    let as_default = json!({"worker": {"default_runner": "omo"}});
+    let bad = app.patch(read.etag.as_deref(), &as_default).await;
+    refused(&bad, 422, "invalid_settings");
+    let msg = bad.body["error"]["message"].as_str().unwrap();
+    ok! { msg.starts_with("worker.default_runner: omo is an external agent"), "{msg}" };
 }
 
 #[tokio::test]

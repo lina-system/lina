@@ -19,6 +19,9 @@ use crate::permissions::{secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
+mod placement;
+use placement::Fleet;
+
 pub(super) const CORE: &str = "core";
 
 const LIMIT: &str = "usage limit";
@@ -81,8 +84,8 @@ fn claim_sql() -> &'static str {
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = stamp.claimed_at + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = stamp.claimed_at,
-        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
-        gpu = {gpu_for},
+        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN '{working}' ELSE r.line END,
+        gpu = {gpu_for}, reservation = $8,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
     WHERE r.run_id = (
@@ -94,7 +97,8 @@ fn claim_sql() -> &'static str {
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END"
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END",
+            working = super::activity::run_line!(working)
         )
     });
     SQL.as_str()
@@ -103,7 +107,9 @@ fn claim_sql() -> &'static str {
 /// Queued runs, oldest first. The claim statement checks the machine; `task_held` decides which one starts, so a
 /// held task does not hide a later run.
 fn claim_candidates_sql() -> &'static str {
-    "SELECT q.run_id, t.task_id,
+    "SELECT q.run_id, t.task_id, t.needs, q.tool, t.brief AS task_brief, q.brief,
+            (q.started_by='person' OR coalesce(q.tool='shell',false)) AS ops,
+            q.state_at <= now() - interval '20 seconds' AS aged,
             q.started_runtime IS NULL AND q.limit_waited > interval '0' AS legacy_wait
         FROM goals.runs q JOIN goals.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
@@ -111,7 +117,7 @@ fn claim_candidates_sql() -> &'static str {
           AND ($1::uuid IS NULL OR q.run_id = $1)
           AND ($2 OR cardinality(t.skills) = 0)
           AND (q.started_runtime->>'node' = $3 OR (q.started_runtime IS NULL AND $4))
-        ORDER BY q.state_at"
+        ORDER BY CASE WHEN $5 THEN (q.started_by='person' OR coalesce(q.tool='shell',false)) END DESC, q.state_at"
 }
 
 fn queued_match(fit: &str, pin: &str) -> String {
@@ -119,12 +125,12 @@ fn queued_match(fit: &str, pin: &str) -> String {
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
-          AND NOT EXISTS (
+          AND ($8::jsonb IS NOT NULL OR NOT EXISTS (
               SELECT FROM goals.runs occupied WHERE occupied.node_id = f.node_id
                 AND (occupied.state = 'running' OR occupied.exit_claim_hash IS NOT NULL)
               HAVING bool_or(occupied.exit_claim_hash IS NOT NULL)
                  AND sum(CASE WHEN occupied.gpu IS NULL THEN 1 ELSE (f.facts->>'gpu_slots')::bigint END)
-                     >= (f.facts->>'slots')::bigint)
+                     >= (f.facts->>'slots')::bigint))
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND {pin}
@@ -218,9 +224,14 @@ fn node_has_gpu_sql(facts: &str, needs: &str) -> String {
 }
 
 fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
+    let cards = gpu_candidates_sql(node, needs, free, run);
+    format!("({cards} LIMIT 1)")
+}
+
+fn gpu_candidates_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
     let facts = format!("{node}.facts");
     format!(
-        "(SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
+        "SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
              CASE WHEN jsonb_typeof({facts}->'gpus') = 'array' THEN {facts}->'gpus' ELSE '[]'::jsonb END\
          ) g \
          WHERE ({needs}->>'gpu_memory' IS NOT NULL OR {needs}->>'gpu_vendor' IS NOT NULL) \
@@ -230,8 +241,7 @@ fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
                  AND busy.gpu = (g->>'index')::bigint AND busy.run_id <> {run}.run_id) \
            AND ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
            AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor') \
-         ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint \
-         LIMIT 1)"
+         ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint"
     )
 }
 
@@ -293,7 +303,11 @@ pub(crate) fn machine_can_take(
 fn explicit_only_tools() -> Vec<&'static str> {
     node_tools::TOOLS
         .iter()
-        .filter(|t| t.kind == node_tools::Kind::Machine || !t.needs.is_empty())
+        // An external agent is never a default either (lina#1826): a node offering only one takes no unnamed run.
+        .filter(|t| {
+            matches!(t.kind, node_tools::Kind::Machine | node_tools::Kind::Agent)
+                || !t.needs.is_empty()
+        })
         .map(|t| t.name)
         .collect()
 }
@@ -349,6 +363,7 @@ const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = now()
             THEN encode(sha256(uuid_send(r.claim)), 'hex') END,
         exit_confirmed = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND ", super::runtime::started!(), "
             THEN coalesce(r.runtime_offer ? 'exited', false) END,
+        unverified_cause = CASE WHEN $3 = 'unverified' THEN coalesce($4, r.cause) ELSE r.unverified_cause END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)
@@ -372,13 +387,13 @@ const LIMIT_SPENT: &str = "UPDATE goals.runs SET limit_until = $3, limit_spent =
         limit_waited = limit_waited + greatest($3::timestamptz - now(), make_interval(secs => $4))
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 const TASK_DONE: &str = "UPDATE goals.tasks SET state = 'done', state_at = now() WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
-const NOTE_RUNNING: &str = "SELECT tool FROM goals.runs WHERE run_id = $1 AND state = 'running'";
-const NOTE_LEAVE: &str =
-    "INSERT INTO goals.run_notes (note_id, run_id, words) VALUES (gen_random_uuid(), $1, $2)";
+const NOTE_RUNNING: &str =
+    "SELECT tool FROM goals.runs WHERE run_id = $1 AND state = 'running' FOR UPDATE";
+const NOTE_LEAVE: &str = "INSERT INTO goals.run_notes (note_id, run_id, words) VALUES ($3, $1, $2)";
 const NOTE_HAND: &str = "WITH handed AS (
-        UPDATE goals.run_notes SET handed_at = now() WHERE run_id = ANY ($1) AND handed_at IS NULL
-        RETURNING run_id, words, at)
-    SELECT run_id, words FROM handed ORDER BY at";
+        UPDATE goals.run_notes SET handed_at = now() WHERE run_id = ANY ($1) AND handed_at IS NULL AND outcome IS NULL
+        RETURNING run_id, words, at, note_id)
+    SELECT run_id, words, note_id FROM handed ORDER BY at, note_id";
 
 str_enum!(enum State [Clone, Copy, PartialEq] {
     Queued => "queued", Running => "running", Checking => "checking", Unverified => "unverified",
@@ -484,6 +499,7 @@ pub enum Noted {
 /// gave, with the receipt of that version of the answer in `answer` (lina#1058).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunNote {
+    pub note_id: Option<Uuid>,
     pub run: Uuid,
     pub words: String,
     /// The receipt of the answer the note hands, and the answer, which the node writes to the run's answers file.
@@ -841,6 +857,7 @@ pub async fn run_claim(
         lease,
         None,
         Availability {
+            fleet: None,
             skills: true,
             build: crate::VERSION,
         },
@@ -864,6 +881,7 @@ pub async fn run_claim_without_skills(
         lease,
         None,
         Availability {
+            fleet: None,
             skills: false,
             build: crate::VERSION,
         },
@@ -889,11 +907,11 @@ pub(crate) async fn take_with_contacts(
     free_gpus: &[u32],
     hold: Duration,
     lease: Duration,
-    contacts: Option<&nodes::Contacts>,
+    reports: Option<(&nodes::Contacts, Option<&Fleet>)>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
-    let times = nodes::last_polls(tx, contacts).await?;
+    let times = nodes::last_polls(tx, reports.map(|(contacts, _)| contacts)).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
@@ -927,6 +945,7 @@ pub(crate) async fn take_with_contacts(
         lease,
         Some(next),
         Availability {
+            fleet: reports.and_then(|(_, fleet)| fleet),
             skills: true,
             build: crate::VERSION,
         },
@@ -935,6 +954,7 @@ pub(crate) async fn take_with_contacts(
 }
 
 pub(crate) struct Availability<'a> {
+    pub fleet: Option<&'a Fleet>,
     pub skills: bool,
     pub build: &'a str,
 }
@@ -946,7 +966,11 @@ pub(crate) async fn claim_queued(
     free_gpus: &[u32],
     lease: Duration,
     only: Option<RunId>,
-    Availability { skills, build }: Availability<'_>,
+    Availability {
+        skills,
+        build,
+        fleet,
+    }: Availability<'_>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
@@ -955,9 +979,21 @@ pub(crate) async fn claim_queued(
     let candidates = tx
         .query(
             claim_candidates_sql(),
-            &[&only, &skills, &build, &(build == crate::VERSION)],
+            &[
+                &only,
+                &skills,
+                &build,
+                &(build == crate::VERSION),
+                &fleet.is_some(),
+            ],
         )
         .await?;
+    let mut placement = match fleet {
+        Some(fleet) if !candidates.is_empty() => {
+            Some(placement::Queue::new(tx, machine, fleet, &candidates).await?)
+        }
+        _ => None,
+    };
     for candidate in candidates {
         let run: Uuid = candidate.get(0);
         if candidate.get("legacy_wait") {
@@ -968,10 +1004,30 @@ pub(crate) async fn claim_queued(
         if super::drive::task_held(tx, task).await? {
             continue;
         }
+        let selected;
+        let (reservation, cards) = if let Some(queue) = &mut placement {
+            let Some((size, gpu)) = queue.choose(tx, &candidate, tool).await? else {
+                continue;
+            };
+            // Revalidate only the card whose host share funded this reservation.
+            selected = gpu.map(i64::from);
+            (Some(json!(size)), selected.as_slice())
+        } else {
+            (None, free.as_slice())
+        };
         let row = tx
             .query_opt(
                 claim_sql(),
-                &[&machine.0, &tools, &secs, &Some(run), &skills, &free, &tool],
+                &[
+                    &machine.0,
+                    &tools,
+                    &secs,
+                    &Some(run),
+                    &skills,
+                    &cards,
+                    &tool,
+                    &reservation,
+                ],
             )
             .await?;
         if row.is_some() {
@@ -1461,6 +1517,15 @@ pub async fn run_verdict(
 
 /// Leaves `words` for a running run (no event, as lease renewals emit none).
 pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<Noted, StoreError> {
+    leave_note(tx, run, words, Uuid::new_v4()).await
+}
+
+pub(crate) async fn leave_note(
+    tx: &Transaction<'_>,
+    run: RunId,
+    words: &str,
+    id: Uuid,
+) -> Result<Noted, StoreError> {
     lock(tx).await?;
     let Some(tool) = query_opt_col::<Option<String>>(tx, NOTE_RUNNING, &[&run.0]).await? else {
         return Ok(Noted::NotRunning);
@@ -1469,7 +1534,7 @@ pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<N
     if !node_tools::takes_notes(&tool) {
         return Ok(Noted::NoNotes(tool));
     }
-    exec(tx, NOTE_LEAVE, &[&run.0, &words]).await?;
+    exec(tx, NOTE_LEAVE, &[&run.0, &words, &id]).await?;
     Ok(Noted::Left)
 }
 
@@ -1481,6 +1546,7 @@ pub async fn run_notes_hand(
 ) -> Result<Vec<RunNote>, StoreError> {
     lock(tx).await?;
     let mut notes = query_map(tx, NOTE_HAND, &[&runs], |row| RunNote {
+        note_id: Some(row.get(2)),
         run: row.get(0),
         words: row.get(1),
         answer: None,
@@ -1491,6 +1557,7 @@ pub async fn run_notes_hand(
             .await?
             .into_iter()
             .map(|a| RunNote {
+                note_id: None,
                 run: a.run.0,
                 words: super::answers::NOTE_WORDS.to_owned(),
                 answer: Some((a.receipt, a.answer)),

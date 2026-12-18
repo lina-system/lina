@@ -1456,7 +1456,7 @@ export interface components {
             /** Format: uuid */
             run: string;
             silent_since: number | null;
-            /** @description Versions recorded at the first accepted start, or null if unavailable. */
+            /** @description Versions recorded at the first accepted start, or null if unavailable. `tool_version` is the version line of a tool other than the engine; a run with none has an unknown tool version. */
             started_runtime?: components["schemas"]["StartedRuntime"] | null;
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
@@ -1513,6 +1513,7 @@ export interface components {
             node: string;
             protocol?: number | null;
             setup: string;
+            tool_version?: string;
         };
         TaskItem: {
             agent: string;

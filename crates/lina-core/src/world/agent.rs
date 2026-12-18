@@ -77,7 +77,7 @@ impl Levels {
     }
 }
 
-pub(crate) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub(crate) use crate::wire::frame::EFFORTS;
 
 #[derive(Default)]
 pub struct Settings<'a> {
@@ -157,7 +157,7 @@ pub enum Fault {
         effort: String,
         levels: String,
     },
-    #[error("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max")]
+    #[error("reasoning_effort must be one of {}", EFFORTS.join(", "))]
     EffortWord,
     #[error("no agent has this id")]
     Missing,

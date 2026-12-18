@@ -492,21 +492,20 @@ fn core_skills(home: &Path, names: &[&str]) {
     }
 }
 
-/// One `lina-engine` run of a task other than code that names `skills`: it uploads `uploads`, names each of them in
-/// RESULT.md and is verified. Returns the state, cause and verifier stored for it.
-async fn verified_run(
+/// Leave an engine run with its named uploads ready for the core's verification pass.
+async fn checking_run(
     s: &Store,
     home: &Path,
     machine: MachineId,
     skills: &[&str],
     done_when: &str,
     uploads: Vec<(&str, Vec<u8>)>,
-) -> (String, String, Option<String>) {
+) -> (GoalId, RunId) {
     let mut spec = new_task("Do the work", other());
     spec.done_when = done_when.into();
     spec.skills = skills.iter().map(|s| (*s).to_owned()).collect();
     spec.tool = Some("lina-engine".into());
-    let (_, _, tasks) = open_goal(s, "alpha", "Work", "Do it", &[spec]).await;
+    let (goal, _, tasks) = open_goal(s, "alpha", "Work", "Do it", &[spec]).await;
     let nr = NewRun {
         brief: "do the work",
         started_by: StartedBy::Plan,
@@ -518,6 +517,11 @@ async fn verified_run(
     .await;
     let cl = try_claim(s, machine, "lina-engine").await.unwrap();
     assert_eq!(cl.run, run);
+    // These direct claims predate checker snapshots but still pin the installed kit.
+    let folder = goals::run_skills::Folder::read(&home.join("skills")).unwrap();
+    let pin = "UPDATE goals.runs SET started_runtime=started_runtime ||
+        jsonb_build_object('kit', $2::text) WHERE run_id=$1";
+    assert_eq!(exec(s, pin, &[&run.0, &folder.version]).await, 1);
     let names: Vec<&str> = uploads.iter().map(|(name, _)| *name).collect();
     let named = format!("artifacts: {}\n{RUN_RESULT}", names.join(", "));
     for (name, bytes) in uploads {
@@ -528,6 +532,18 @@ async fn verified_run(
         );
     }
     end(s, &cl, &named).await;
+    (goal, run)
+}
+
+async fn verified_run(
+    s: &Store,
+    home: &Path,
+    machine: MachineId,
+    skills: &[&str],
+    done_when: &str,
+    uploads: Vec<(&str, Vec<u8>)>,
+) -> (String, String, Option<String>) {
+    let (_, run) = checking_run(s, home, machine, skills, done_when, uploads).await;
     verify::one(s, home, run, None).await.unwrap();
     shared(s, async |tx| {
         let sql = "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1";
@@ -535,6 +551,56 @@ async fn verified_run(
         Ok((r.get(0), r.get(1), r.get(2)))
     })
     .await
+}
+
+#[tokio::test]
+async fn research_review_keeps_the_unavailable_source_check_after_reopening() {
+    for (decision, state) in [("reject", "rejected"), ("accept", "accepted")] {
+        let name = format!("research_review_{decision}");
+        let (db, s) = store(&name).await;
+        let home = temp_dir(&name);
+        core_skills(&home, &["sourcechk"]);
+        fs::write(
+            home.join("skills/sourcechk/scripts/check.mjs"),
+            "process.exit(7)",
+        )
+        .unwrap();
+        let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+        let (goal, run) = checking_run(
+            &s,
+            &home,
+            machine,
+            &["research-report"],
+            r#"{"nonempty_files":["report.md","sources.json"]}"#,
+            research_uploads("1,240").to_vec(),
+        )
+        .await;
+        verify::one(&s, &home, run, None).await.unwrap();
+        let sql = "SELECT to_jsonb(r) FROM goals.runs r WHERE run_id=$1";
+        let before: Value = q1(&s, sql, &[&run.0]).await;
+        assert_eq!(before["state"], "unverified");
+        assert_eq!(
+            before["cause"],
+            "exit: sourcechk/scripts/check.mjs did not run: the check exited 7 with no result that agrees"
+        );
+        let note = format!("I {decision} the rainfall report after reading the page.");
+        let m = keyed(vec![
+            ("goal", ver(1, decision, &note)),
+            ("goal", text("Reviewed.")),
+        ]);
+        let core = driver_home(&db, &m, &home);
+        wait_run_state(&s, run, state).await;
+        assert_eq!(counts(&core, goal.0).await, (Some(0), Some(1)));
+        drop(core);
+        drop(s);
+        let reopened = Store::connect(&db.app_dsn(), 2).await.unwrap();
+        verify::one(&reopened, &home, run, None).await.unwrap();
+        let after: Value = q1(&reopened, sql, &[&run.0]).await;
+        assert_eq!(after["state"], state);
+        assert_eq!(after["verified_by"], "alpha");
+        assert_eq!(after["cause"], note);
+        assert_eq!(after["unverified_cause"], before["cause"]);
+    }
 }
 
 #[tokio::test]

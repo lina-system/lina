@@ -24,6 +24,10 @@ pub struct Runtime {
     pub checkout: Option<String>,
     pub setup: String,
     pub image: Option<String>,
+    /// The `--version` line of the tool the run started on, when it is not the engine (lina#1827). A run started by a
+    /// node that sends none has none: unknown, never read as the version the node offers now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_version: Option<String>,
 }
 #[derive(Deserialize)]
 pub struct Start {
@@ -105,7 +109,7 @@ pub(crate) async fn reserve(
     let row = tx
         .query_one(
             "UPDATE goals.runs SET runtime_offer=$3
-        WHERE run_id=$1 AND claim=$2 RETURNING started_runtime,
+        WHERE run_id=$1 AND claim=$2 RETURNING started_runtime, reservation,
         (SELECT pair->>'workspace_head' FROM goals.resume_points p WHERE p.run_id=$1
          AND p.revision=goals.runs.resume_revision AND p.state='committed') AS workspace_head",
             &[&claim.run.0, &claim.claim.0, &offer],
@@ -123,9 +127,40 @@ pub(crate) async fn reserve(
         release(tx, claim.run.0, claim.claim.0, machine).await?;
         return Ok(None);
     }
-    Ok(Some(
-        json!({"run":claim.run.0,"claim":claim.claim.0,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")}),
-    ))
+    let mut prepare = json!({"run":claim.run.0,"claim":claim.claim.0,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")});
+    if let Some(size) = row.get::<_, Option<Value>>("reservation") {
+        prepare["reservation"] = size;
+    }
+    Ok(Some(prepare))
+}
+
+pub(crate) async fn disk_refused(
+    tx: &Transaction<'_>,
+    machine: Uuid,
+    run: Uuid,
+    claim: Uuid,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    if tx
+        .query_opt(
+            "SELECT FROM goals.runs WHERE run_id=$1 AND claim=$2 AND node_id=$3
+        AND state='running' AND NOT start_accepted AND reservation IS NOT NULL
+        AND lease_until>clock_timestamp() FOR UPDATE",
+            &[&run, &claim, &machine],
+        )
+        .await?
+        .is_some()
+    {
+        super::run_waits(
+            tx,
+            RunId(run),
+            super::Claim(claim),
+            std::time::SystemTime::now(),
+            super::Wait::Unstarted("disk space unavailable"),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub(crate) const KIT_CHANGED: &str =
@@ -299,4 +334,20 @@ pub(crate) async fn authorized(
         )
         .await?
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+    use serde_json::json;
+
+    // lina#1827: a start recorded before runs kept the tool's version reads as unknown, and reads back unchanged, so a
+    // resume compared against it is not refused for a field the old node never sent.
+    #[test]
+    fn a_start_recorded_without_a_tool_version_reads_as_unknown_and_unchanged() {
+        let old = json!({"node": "1.0.0", "engine": null, "protocol": null, "kit": null, "checkout": null, "setup": "s", "image": null});
+        let read: Runtime = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read.tool_version, None);
+        assert_eq!(json!(&read), old);
+    }
 }

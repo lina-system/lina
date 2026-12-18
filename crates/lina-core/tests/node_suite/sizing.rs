@@ -65,3 +65,33 @@ async fn a_class_uses_joined_needs_until_twenty_reports_and_only_the_latest_hund
         );
     }
 }
+
+#[tokio::test]
+async fn wrapped_commands_use_the_recorded_inner_class_at_claim_time() {
+    let h = Harness::new("wrapped_size").await;
+    let node = h.scripted(&h.join("worker").await.1);
+    for _ in 0..20 {
+        record(&h, &node, "cargo test", 5).await;
+    }
+    let (_, _, run) = h
+        .queue_one(
+            "Test",
+            TaskOpts {
+                tool: Some("shell"),
+                brief: "sh -c 'cargo test -p demo'",
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut body = json!({"tools":["shell"],"facts":super::facts(),"claims":[],
+        "live":{"pressure":"ok","avail_cpus":1,"avail_memory_mib":3583,"disk_mib":65536,
+            "free_gpus":[],"unrealized_memory_mib":0,"build_runs":0}});
+    assert!(node.poll_and_start(body.clone()).await["prepare"].is_null());
+    body["live"]["avail_memory_mib"] = json!(3584);
+    let poll = node.poll_and_start(body).await;
+    assert_eq!(poll["prepare"]["run"], json!(run.0));
+    let reservation = &poll["prepare"]["reservation"];
+    assert_eq!(reservation["memory_mib"], 3584);
+    assert_eq!(reservation["limit_mib"], 7168);
+    assert_eq!(reservation["parallelism"], 5.0);
+}

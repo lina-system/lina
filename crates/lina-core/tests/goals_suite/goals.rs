@@ -754,6 +754,21 @@ async fn a_silent_run_is_taken_only_by_a_machine_that_has_the_task_s_needs() {
     ne! { taken.run, run };
 }
 
+// lina#1826: an external agent runs only where a goal names it, so a node offering only omo takes no run that names
+// no tool, while a node with a plain tool takes it.
+#[tokio::test]
+async fn a_run_that_names_no_tool_is_never_taken_by_a_node_offering_only_omo() {
+    let r = Rec::new("work_take_agent", 2).await;
+    let omo = r.see("omo-box", Os::Linux, "omo", vec![]).await;
+    let plain = r.see("plain-box", Os::Linux, "fixture", vec![]).await;
+    let goal = r.goal("unnamed").await;
+    let task = r.add(goal, &[new_task("one", &[])]).await[0];
+    let run = r.q0(task).await;
+    ex! { &r.s, "UPDATE goals.runs SET tool = NULL WHERE run_id = $1", run.0 };
+    eq! { (r.c_opt(omo, "omo", &[], LEASE).await, r.rst(run).await), (None, "queued".into()) };
+    eq! { r.c(plain, "fixture").await.run, run };
+}
+
 #[tokio::test]
 async fn a_quiet_node_moves_only_live_work_once_even_when_stop_races_recovery() {
     let r = Rec::new("work_quiet_node", 2).await;

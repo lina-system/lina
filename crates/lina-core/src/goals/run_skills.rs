@@ -67,6 +67,17 @@ pub struct Folder {
 }
 
 impl Folder {
+    pub(super) fn from_snapshot(saved: Skills) -> Self {
+        Self {
+            version: saved.version,
+            all: saved
+                .skills
+                .into_iter()
+                .map(|s| (s.name, s.files))
+                .collect(),
+        }
+    }
+
     pub fn read(folder: &Path) -> Result<Self, GatherError> {
         let mut all = BTreeMap::new();
         if folder.try_exists()? {
