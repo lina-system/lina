@@ -161,7 +161,7 @@ class Catalog:
         self.definitions: dict[Key, Definition] = {}
 
     def lookup(self, kind: str, search: SearchPath, name: str, args: tuple[str, ...] | None) -> Key | None:
-        kinds = {"routine": {"function", "procedure"}, "table": {"table", "view"}}.get(kind, {kind})
+        kinds = {"routine": {"function", "procedure"}, "relation": {"table", "view"}}.get(kind, {kind})
         for schema in search:
             matches = [key for key in self.definitions if key[0] in kinds and key[1:3] == (schema, name)
                        and (args is None or key[3] == args)]
@@ -175,7 +175,8 @@ class Catalog:
             action = words[0]
             if action not in {"create", "alter", "drop"}:
                 continue
-            i = 3 if words[1:3] == ["or", "replace"] else 1
+            replace = words[1:3] == ["or", "replace"]
+            i = 3 if replace else 1
             if words[i:i + 1] in (["materialized"], ["unlogged"], ["recursive"]):
                 i += 1
             if i >= len(words) or words[i] not in {"function", "procedure", "routine", "view", "table"}:
@@ -203,12 +204,19 @@ class Catalog:
                         args = None
                 if action == "create":
                     owner = next((s for s in homes if s not in {"public", "pg_catalog", "pg_temp"}), "public")
+                    key = kind, owner, name, args or ()
+                    # Tables and views share a namespace. Only OR REPLACE can change a live definition.
+                    namespace = "relation" if kind in {"table", "view"} else "routine"
+                    existing = self.lookup(namespace, (owner,), name, args)
+                    if existing is not None and not (replace and existing == key):
+                        break
                     self.names.add((owner, name))
                     body = [] if kind == "table" else definition_body(tokens[i:])
                     override = routine_path(tokens[i:], search) if kind in {"function", "procedure"} else None
-                    self.definitions[kind, owner, name, args or ()] = Definition(path, body, search, override)
+                    self.definitions[key] = Definition(path, body, search, override)
                     break
-                key = self.lookup(kind, homes, name, args)
+                lookup_kind = "relation" if action == "alter" and kind == "table" else kind
+                key = self.lookup(lookup_kind, homes, name, args)
                 if action == "alter":
                     if key is not None:
                         self.alter(key, tokens[i:], search)

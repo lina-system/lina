@@ -195,6 +195,47 @@ def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Pat
     assert run(repo)[0] == 0
 
 
+def test_conditional_creation_preserves_live_relations_and_their_source(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={
+        "0001_a.sql": MIGRATION + """
+            CREATE MATERIALIZED VIEW memory.v AS SELECT * FROM talk.messages;
+            CREATE TABLE memory.t (id int);
+            CREATE MATERIALIZED VIEW memory.clean AS SELECT 1 AS id;
+        """,
+        "0002_b.sql": """
+            SET search_path TO memory, public;
+            CREATE MATERIALIZED VIEW IF NOT EXISTS v AS SELECT 1 AS id;
+            CREATE MATERIALIZED VIEW IF NOT EXISTS t AS SELECT * FROM talk.messages;
+            CREATE MATERIALIZED VIEW IF NOT EXISTS clean AS SELECT * FROM talk.messages;
+            CREATE MATERIALIZED VIEW IF NOT EXISTS fresh AS SELECT * FROM talk.messages;
+        """,
+    })
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:memory.v read talk.messages",
+        "services/store/migrations/0002_b.sql:memory.fresh read talk.messages",
+    ], out
+
+
+def test_only_explicit_replacement_changes_an_existing_definition(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
+        CREATE VIEW memory.v AS SELECT * FROM talk.messages;
+        CREATE VIEW memory.v AS SELECT 1 AS id;
+        CREATE VIEW memory.w AS SELECT * FROM talk.messages;
+        CREATE OR REPLACE VIEW memory.w AS SELECT 1 AS id;
+        DROP VIEW IF EXISTS memory.absent;
+        ALTER VIEW IF EXISTS memory.absent RENAME TO v;
+        CREATE VIEW memory.recreated AS SELECT 1 AS id;
+        DROP VIEW IF EXISTS memory.recreated;
+        CREATE VIEW memory.recreated AS SELECT * FROM goals.todos;
+    """})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:memory.recreated read goals.todos",
+        "services/store/migrations/0001_a.sql:memory.v read talk.messages",
+    ], out
+
+
 def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> None:
     repo = tree(tmp_path, {}, migrations={
         "0001_a.sql": MIGRATION + """
