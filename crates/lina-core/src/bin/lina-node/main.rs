@@ -12,6 +12,7 @@ mod drive;
 mod fetch;
 mod folder;
 pub mod mac_slot;
+mod measure;
 mod outbound;
 mod outbox;
 pub mod owner;

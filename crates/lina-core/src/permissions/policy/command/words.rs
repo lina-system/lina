@@ -165,6 +165,26 @@ impl WrapperWalk {
     }
 }
 
+/// Resolve the first executable and its arguments without evaluating shell input.
+pub(crate) fn inner_command(text: &str) -> Option<(String, Vec<String>)> {
+    let mut script = text.to_owned();
+    for _ in 0..16 {
+        let segment = top_level_segments(&script)
+            .into_iter()
+            .find(|s| !s.trim().is_empty())?;
+        let (start, end) = command_words(segment)
+            .into_iter()
+            .find(|&(s, e)| !WRAPPERS.contains(&command_name(&segment[s..e]).as_str()))?;
+        let name = command_name(&segment[start..end]);
+        let args = shlex_split(&segment[end..])?;
+        if !SHELLS.contains(&name.as_str()) {
+            return Some((name, args));
+        }
+        script = bash_payload(&args)?.to_owned();
+    }
+    None
+}
+
 pub(super) fn has_shell_carrier(text: &str) -> bool {
     command_words(text)
         .into_iter()
