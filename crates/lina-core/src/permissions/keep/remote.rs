@@ -145,6 +145,14 @@ impl Inventory {
     }
 }
 
+/// A previous discard may have removed the last record before all its objects could be unlinked.
+pub fn collect_unused(folder: &Path) {
+    let kept = folder.join(super::FOLDER);
+    if kept.join(super::OBJECTS).is_dir() {
+        super::collect(&kept);
+    }
+}
+
 pub fn remove(folder: &Path, id: Uuid) -> bool {
     let kept = folder.join(super::FOLDER);
     let Some(handle) = load(&kept, id) else {

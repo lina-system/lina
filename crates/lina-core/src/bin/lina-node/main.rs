@@ -1314,6 +1314,18 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
 }
 
 async fn retain_snapshots(core: &Core, folder: &Path) -> bool {
+    use lina_core::permissions::keep::remote::collect_unused;
+    let dir = folder.to_owned();
+    if tokio::task::spawn_blocking(move || collect_unused(&dir))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    fit_snapshots(core, folder).await
+}
+
+async fn fit_snapshots(core: &Core, folder: &Path) -> bool {
     use lina_core::permissions::keep::remote::{Inventory, Retention, remove};
     let mut rechecked = Vec::new();
     loop {
@@ -1366,7 +1378,7 @@ async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time
                     .await
                     .unwrap_or(Outcome::Unavailable);
                 if let Outcome::Kept { id, .. } = outcome
-                    && !retain_snapshots(&core, &folder).await
+                    && !fit_snapshots(&core, &folder).await
                 {
                     let dir = folder.clone();
                     let _ = tokio::task::spawn_blocking(move || remove(&dir, id)).await;
@@ -1615,6 +1627,9 @@ pub(crate) mod test_support {
         cmd
     }
 }
+
+#[cfg(test)]
+mod retention_tests;
 
 #[cfg(test)]
 #[rustfmt::skip]
