@@ -50,6 +50,7 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    pub queue_epoch: Option<Uuid>,
     #[serde(default)]
     pub reclaim_check: bool,
     pub prepare: Option<Given>,
@@ -447,6 +448,12 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn wait(&self, epoch: Uuid, interval: Duration) -> Result<Option<Uuid>, CallError> {
+        let url = Url::parse(&format!("{}/wait", self.base))?;
+        let req = self.req(Method::POST, url).timeout(interval).json(&epoch);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn poll(
         &self,
         facts: &Facts,
@@ -459,6 +466,7 @@ impl Core {
         let (free_gpus, live) = capacity;
         let mut body = json!({
             "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
         });

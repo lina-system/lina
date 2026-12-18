@@ -64,6 +64,7 @@ pub mod worker;
 pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
+pub(crate) use run::wake;
 
 use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, ToSql};
@@ -199,6 +200,16 @@ async fn emit(
     goal: Option<Uuid>,
 ) -> Result<(), StoreError> {
     event(tx, kind, id).await?;
+    // Include every queue transition that emits a run event, even when a
+    // different writer displaces an assignment. PostgreSQL signals on commit.
+    if matches!(kind, Kind::Run) {
+        tx.execute(
+            "SELECT pg_notify('lina_run_queued', '') FROM goals.runs
+             WHERE run_id=$1 AND state='queued'",
+            &[&id],
+        )
+        .await?;
+    }
     if let Some(goal) = goal {
         touch(tx, GoalId(goal)).await?;
     }

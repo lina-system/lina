@@ -54,7 +54,7 @@ async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
         .take()
 }
 
-fn capacity(memory: u64) -> Value {
+pub(super) fn capacity(memory: u64) -> Value {
     let mut body = report();
     body["live"]["avail_memory_mib"] = json!(memory);
     body["live"]["avail_cpus"] = json!(8);
@@ -107,6 +107,33 @@ async fn fresh_join_reports_live_capacity_and_runs_without_a_room_setting() {
         })
         .await;
     assert_eq!(reservation["memory_mib"], 128);
+}
+
+#[tokio::test]
+async fn matching_generation_beats_a_larger_node_without_run_history() {
+    let h = Harness::new("generation").await;
+    let warm = h.scripted(&h.join("warm").await.1);
+    let cold = h.scripted(&h.join("cold").await.1);
+    let mut small = capacity(8192);
+    let mut large = capacity(32000);
+    let repo = "example/project";
+    small["live"]["warm"] = json!([{"repo":repo,"base":"dev","commit":"a".repeat(40)}]);
+    large["live"]["warm"] = json!([{"repo":repo,"base":"other","commit":"b".repeat(40)}]);
+    assert!(prepare(&warm, &small).await.is_null());
+    let (_, _, run) = h
+        .queue_one(
+            "Build",
+            TaskOpts {
+                kind: super::TaskKind::Code {
+                    repo: repo.into(),
+                    base: Some("dev".into()),
+                },
+                ..TaskOpts::default()
+            },
+        )
+        .await;
+    assert!(prepare(&cold, &large).await.is_null());
+    assert_eq!(prepare(&warm, &small).await["run"], json!(run.0));
 }
 
 #[tokio::test]

@@ -125,6 +125,8 @@ After losing its local store, the same authenticated node can call `GET /api/lin
 
 For a plain SSH command, the joined node waits on `POST /api/lina/node/snapshots/next` with its node token (lina#720). The core sends literal paths for a simple `rm`, `cp`, `mv` or redirected `echo` or `printf`. The node resolves relative paths from its home directory and keeps the files under `kept` in its own node folder. It reports the snapshot ID before the command runs and fingerprints when the command ends. Only that node receives a request to undo the snapshot. This exchange carries neither file contents nor shell commands.
 
+If the core missed the command-end fingerprints, undo requests them from the same node with `read_finish`. The node returns only the fingerprints it saved at command completion. If those are missing, undo stops without changing the files.
+
 The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
 
 The core records each removal before the node deletes the copy. Expired copies go first. If the store is still over its limit, the node removes the oldest completed copy and measures again. Files shared with a remaining copy stay available. Undo stops at expiry even if cleanup is pending. While the node is offline, the core can record expiry but the files remain on the node. On reconnect the node can retrieve the same removal decision even if a previous reply was lost.
@@ -174,6 +176,16 @@ cannot enforce the sandbox, it does not start the command.
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease while idle. With work on a live node the interval is capped at one second.
+
+### Early polls
+
+That schedule is the fallback. The node also polls when a run finishes and keeps polling while it receives work and has room.
+
+With room left, a node sets `accepts_wait` on its regular poll. An empty reply can include a `queue_epoch` for that node and poll. The node posts it once to `/api/lina/node/wait` alongside its renewal timer. The core checks the queue on subscription, on committed arrivals and requeues, and when a placement delay expires. A matching epoch invites an early regular poll with fresh capacity. Only that poll can claim work. A later regular poll invalidates the previous epoch.
+
+An absent epoch, a disconnected wait, a stale reply or an older peer leaves the timer in place (30 seconds with the default 90-second lease). A failed regular poll still backs off for five seconds. Waiting never renews a lease.
+
+### Capacity reports
 
 New joins use [live placement](machines.md#live-capacity-and-placement). `--cap` optionally bounds simultaneous runs. `--host-memory` (2048 MiB), `--host-cpus` (2), `--role-memory` and `--extra-reserve` (both 0 MiB) set the reserves. `--disk-floor` leaves 20480 MiB free on the work volume by default. Existing state files without `capacity` and explicit `--room` joins retain the previous placement and slot limits.
 
@@ -345,6 +357,16 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 - **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing; see [Runs at a usage limit](goals.md#runs-at-a-usage-limit)).
 - **Run measurements.** An end report can include `resources` with a command class (`class_key`), peak anonymous memory in MiB (`peak_anon_mib`), CPU seconds (`cpu_secs`) and elapsed seconds (`wall_secs`). The core stores them in `goals.run_usage` when the current claim moves from running to checking, even if verification later rejects the result. A retry cannot add or replace measurements. Omit the field when the node has no sample.
 - **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}`. With the built-in store the signed address is a path on the core, and `lina-node` sends the bytes to the core it polls ([storage.md](storage.md#built-in-transfers)). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
+
+## Prebuilt repository caches
+
+On a Linux Docker node, give `lina-node join` or `lina-node run` an empty, dedicated absolute directory with `--warm-root <path>` and optionally `--warm-cap <GiB>` (default 60). Join saves `warm.root` and `warm.cap` in `state.json`. `LINA_NODE_WARM` supplies a default path. Use a local filesystem that supports overlay upper and work directories. The slot image needs `/bin/sh` and `/bin/rm`.
+
+Commit `.lina/warm.json` on the base branch. For example, `{"version":1,"commands":[["cargo","build","--locked","--tests"]]}` runs one argument vector. A fresh checkout queues the remote base tip. When idle, the node clones locally and runs the commands in order in network-isolated slots with a read-only outbound gate, an empty home and no task secrets. A failed attempt waits at least an hour. A successful build publishes the cache by rename. The key includes the repository, base, commit, recipe digest, image ID and architecture.
+
+The live report lists the current generations. Matching runs keep their ordinary checkout and use `/lina-work` as their container working directory. Each gets a private overlay at `/lina-cache`. Cargo home and target, the Bun install cache and the npm cache point to `cargo`, `target`, `bun` and `npm` there. Without a match, enough space or a working overlay, the run starts cold.
+
+The node budgets 16 GiB of growth per build or layer and keeps 20 GiB free, respecting higher workspace floors on the same filesystem. The cap covers generations and private layers, separately from `--disk`. Actual writes can exceed estimates. The node evicts unused superseded generations first, then the least recently used unpinned generations. A layer pins its generation until the sweep removes the volume and cleans the layer through Docker, including kernel-owned overlay scratch files.
 
 ## Container images for runs
 

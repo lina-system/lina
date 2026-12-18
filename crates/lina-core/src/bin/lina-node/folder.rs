@@ -211,7 +211,7 @@ pub fn note(mut log: &File, line: impl Display) {
 }
 
 /// Git command isolated from prompts, hooks, replace objects, grafts, and background gc.
-fn command(dir: &Path) -> Command {
+pub(crate) fn command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.args([
         "--no-replace-objects",
@@ -467,6 +467,12 @@ fn write_after(work: &Path, files: &[AfterFile], checkout: bool, log: &File) -> 
     Ok(())
 }
 
+pub enum Location {
+    Host,
+    Container,
+    Warm,
+}
+
 impl Folder {
     /// Opens the task folder under the disk gate so any concurrent sweep sees it running.
     pub fn open(folder: &Path, task: Uuid) -> io::Result<Self> {
@@ -598,7 +604,7 @@ impl Folder {
         (continued, mut checkout): (bool, Option<Checkout>),
         tool: &Tool,
         disk: u64,
-        in_container: bool,
+        location: Location,
         answers: &Answers,
     ) -> Result<Prepared, SetUp> {
         // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
@@ -625,7 +631,13 @@ impl Folder {
                 )?);
             }
             brief.push_str(&secrets::brief_note(&given.secrets));
-            brief.push_str(&fetch::brief_note(disk, in_container)?);
+            brief.push_str(&fetch::brief_note(
+                disk,
+                !matches!(location, Location::Host),
+            )?);
+            if matches!(location, Location::Warm) {
+                brief.push_str("\nYour work folder is /lina-work.\n");
+            }
             brief.push_str(&answers.brief_note());
         }
         if let Some(checkout) = &mut checkout {

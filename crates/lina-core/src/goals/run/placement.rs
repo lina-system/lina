@@ -67,6 +67,8 @@ static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
     );
     format!(
         "SELECT f.node_id, ARRAY({gpu}) AS gpus, q.run_id,
+        ($3::jsonb->f.node_id::text) @> jsonb_build_array(
+          jsonb_build_object('repo',t.repo,'base',COALESCE(t.base,'HEAD'))) OR
         EXISTS (SELECT FROM goals.runs old JOIN goals.tasks prior USING(task_id)
           WHERE old.node_id=f.node_id AND old.started_runtime IS NOT NULL AND
           (prior.task_id=t.task_id OR (prior.repo=t.repo AND prior.base IS NOT DISTINCT FROM t.base
@@ -135,9 +137,13 @@ impl Queue {
             .iter()
             .map(|(id, node)| (id.to_string(), serde_json::json!(node.live.free_gpus)))
             .collect();
+        let generations: serde_json::Value = nodes
+            .iter()
+            .map(|(id, node)| (id.to_string(), serde_json::json!(node.live.warm)))
+            .collect();
         let runs: Vec<Uuid> = candidates.iter().map(|r| r.get("run_id")).collect();
         let mut eligible = HashMap::<Uuid, Vec<Row>>::new();
-        for row in tx.query(&*ELIGIBLE, &[&runs, &free]).await? {
+        for row in tx.query(&*ELIGIBLE, &[&runs, &free, &generations]).await? {
             eligible.entry(row.get("run_id")).or_default().push(row);
         }
         Ok(Self {

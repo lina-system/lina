@@ -33,6 +33,7 @@ use crate::slot::{FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, SlotMount};
 
 pub const FETCH_SOCKET_ENV: &str = "LINA_FETCH_SOCKET";
 pub const FETCH_TOKEN_ENV: &str = "LINA_FETCH_TOKEN";
+pub const FETCH_ROOT_ENV: &str = "LINA_FETCH_ROOT";
 const FETCH_IPC_MAX_LINE: u64 = 4096;
 const FETCH_IPC_IO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -313,7 +314,13 @@ async fn request_host_fetch(
     }
 }
 
-fn places(here: &Path) -> Option<(&Path, &Path)> {
+fn places<'a>(here: &'a Path, mounted_root: Option<&'a Path>) -> Option<(&'a Path, &'a Path)> {
+    let fixed = Path::new(crate::warm::WORK);
+    if let Some(root) = mounted_root
+        && here.starts_with(fixed)
+    {
+        return Some((fixed, root));
+    }
     here.ancestors().find_map(|work| {
         let tasks = work.parent()?.parent()?;
         (work.file_name()? == "work" && tasks.file_name()? == "tasks")
@@ -547,7 +554,10 @@ async fn fetch_in(
     socket: Option<&Path>,
     token: Option<String>,
 ) -> Result<(), FetchError> {
-    let (work, folder) = places(here).ok_or(FetchError::Outside)?;
+    let mounted_root = socket
+        .and_then(|_| env::var_os(FETCH_ROOT_ENV))
+        .map(PathBuf::from);
+    let (work, folder) = places(here, mounted_root.as_deref()).ok_or(FetchError::Outside)?;
     let (sha256, size, under) = wanted(here, work, target)?;
     let kept = folder.join("files").join(sha256.to_string());
     let at = work.join("large").join(under);
@@ -574,6 +584,16 @@ pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn warm_fetch_uses_the_original_cache_for_host_visible_links() {
+        let here = std::path::Path::new("/lina-work/clips");
+        let root = std::path::Path::new("/node");
+        assert_eq!(
+            super::places(here, Some(root)),
+            Some((std::path::Path::new("/lina-work"), root))
+        );
+        assert!(super::places(here, None).is_none());
+    }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

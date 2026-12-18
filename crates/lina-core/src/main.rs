@@ -480,9 +480,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             })?,
     );
     let lock = CoreLock::take(&dsn).await?;
+    let queue = lock.listen().await?;
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
-        let store = Store::connect(&dsn, pool).await?;
+        let store = Store::connect(&dsn, pool).await?.with_queue(queue);
         let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
         let model = {
             let client = owner_store.client().await?;

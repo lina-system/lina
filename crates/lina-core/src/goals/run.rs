@@ -20,6 +20,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
 mod placement;
+pub(crate) mod wake;
 use placement::Fleet;
 
 pub(super) const CORE: &str = "core";
@@ -70,15 +71,7 @@ const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, st
 // A running claim with no offer predates 0301. Mark new claims even before reserve fills the offer.
 fn claim_sql() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let fit = machine_can_take(
-            &tools_object("$2"),
-            "f.facts",
-            "f.os_only",
-            "q.tool",
-            "t.needs->'joined'",
-        );
-        let pin = pin_allows_claim("q", "t", "$1");
-        let where_queued = queued_match(&fit, &pin);
+        let where_queued = queued_match();
         let gpu_for = gpu_for_sql("m", "task.needs->'joined'", "$6", "r");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
@@ -122,7 +115,15 @@ fn claim_candidates_sql() -> &'static str {
         ORDER BY CASE WHEN $5 THEN (q.started_by='person' OR coalesce(q.tool='shell',false)) END DESC, q.state_at"
 }
 
-fn queued_match(fit: &str, pin: &str) -> String {
+fn queued_match() -> String {
+    let fit = machine_can_take(
+        &tools_object("$2"),
+        "f.facts",
+        "f.os_only",
+        "q.tool",
+        "t.needs->'joined'",
+    );
+    let pin = pin_allows_claim("q", "t", "$1");
     let write = write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
@@ -960,23 +961,17 @@ pub(crate) struct Availability<'a> {
     pub build: &'a str,
 }
 
-pub(crate) async fn claim_queued(
+async fn candidates(
     tx: &Transaction<'_>,
     machine: MachineId,
-    tools: &[String],
-    free_gpus: &[u32],
-    lease: Duration,
     only: Option<RunId>,
     Availability {
         skills,
         build,
         fleet,
     }: Availability<'_>,
-) -> Result<Option<Claimed>, StoreError> {
-    lock(tx).await?;
-    let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
-    let tool = node_tools::default_of(tools);
-    let secs = lease.as_secs_f64();
+) -> Result<(Vec<Row>, Option<placement::Queue>), StoreError> {
+    let only = only.map(|r| r.0);
     let candidates = tx
         .query(
             claim_candidates_sql(),
@@ -990,12 +985,30 @@ pub(crate) async fn claim_queued(
             ],
         )
         .await?;
-    let mut placement = match fleet {
+    let placement = match fleet {
         Some(fleet) if !candidates.is_empty() => {
             Some(placement::Queue::new(tx, machine, fleet, &candidates).await?)
         }
         _ => None,
     };
+    Ok((candidates, placement))
+}
+
+pub(crate) async fn claim_queued(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    tools: &[String],
+    free_gpus: &[u32],
+    lease: Duration,
+    only: Option<RunId>,
+    availability: Availability<'_>,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(tx).await?;
+    let free = indexes(free_gpus);
+    let tool = node_tools::default_of(tools);
+    let secs = lease.as_secs_f64();
+    let skills = availability.skills;
+    let (candidates, mut placement) = candidates(tx, machine, only, availability).await?;
     for candidate in candidates {
         let run: Uuid = candidate.get(0);
         if candidate.get("legacy_wait") {

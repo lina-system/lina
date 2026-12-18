@@ -181,6 +181,7 @@ impl Policy {
             && disk > 0
             && self.cap.is_none_or(|cap| charges.len() < cap as usize);
         Live {
+            warm: Vec::new(),
             avail_memory_mib: if open { budget.min(live) } else { 0 },
             avail_cpus: if open { cpus.max(0.0) } else { 0.0 },
             pressure: if open {
