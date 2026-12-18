@@ -5,6 +5,9 @@ use lina_core::goals::sizing::capacity::{Live, Pressure};
 use std::io::Write;
 use std::process::Stdio;
 
+#[path = "checks/repository.rs"]
+mod repository;
+
 const POLICY: &str =
     r#"{"checks":[{"name":"compile","platform":"linux-x64","command":"rustc main.rs"}]}"#;
 
