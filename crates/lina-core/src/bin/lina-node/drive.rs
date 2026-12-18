@@ -406,7 +406,7 @@ fn copy_output(
 
 enum Running {
     External(Box<Process>),
-    Engine(Box<engine::Session>),
+    Engine(Box<engine::Session>, mpsc::UnboundedReceiver<Noted>),
 }
 
 impl Running {
@@ -416,7 +416,7 @@ impl Running {
                 .slot
                 .as_ref()
                 .map(|s| (s.runtime().binary.clone(), s.name().to_owned())),
-            Self::Engine(s) => s.container_info(),
+            Self::Engine(s, _) => s.container_info(),
         }
     }
 }
@@ -1052,7 +1052,10 @@ async fn start(
         if let Some(group) = session.group() {
             let _ = ties.led.set(group);
         }
-        return Ok((Running::Engine(Box::new(session)), prepared.checkout));
+        return Ok((
+            Running::Engine(Box::new(session), ties.notes),
+            prepared.checkout,
+        ));
     }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
@@ -1483,7 +1486,7 @@ async fn watch(
             report.resources = usage;
             (report, None)
         }
-        Running::Engine(mut session) => {
+        Running::Engine(mut session, notes) => {
             let mut result = tokio::select! {
                 biased;
                 ending = interrupt => {
@@ -1495,7 +1498,7 @@ async fn watch(
                         Ending::Exit(_) => unreachable!(),
                     }
                 }
-                outcome = session.run(gate) => match outcome {
+                outcome = session.run(gate, notes) => match outcome {
                     Ok(report) => {
                         if report.leak.is_some() { session.stop().await; }
                         report

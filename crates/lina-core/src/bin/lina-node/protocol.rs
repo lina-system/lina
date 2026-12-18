@@ -81,6 +81,7 @@ pub struct ProbeReport {
 
 #[derive(Deserialize)]
 pub struct Noted {
+    pub note_id: Option<Uuid>,
     pub run: Uuid,
     pub words: String,
     /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the

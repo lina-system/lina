@@ -109,6 +109,10 @@ fn core_frame(kind: &str) -> ToEngine {
                 worker_commands: false, request_ids: false,
             }),
         },
+        "note" => ToEngine::Note {
+            note_id: "16d38cdc-50be-4cd8-b6bf-32768ca0e9a9".parse().unwrap(),
+            text: "Include the release build.".into(),
+        },
         "say" => ToEngine::Say {
             text: "Is the build green?".into(),
             images: vec!["data:image/png;base64,aGVsbG8=".into()],
@@ -169,6 +173,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
         FromEngine::Held => "held",
+        FromEngine::Noted { .. } => "noted",
         FromEngine::Subagent(_) => "subagent",
         FromEngine::SubagentProgress(_) => "subagent_progress",
         FromEngine::Retry(_) => "retry",
@@ -181,7 +186,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 17);
+    assert_eq!(engine.len(), 18);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -215,7 +220,7 @@ fn the_doc_examples_are_the_frames() {
             );
         }
     }
-    assert_eq!(core.len(), 9);
+    assert_eq!(core.len(), 10);
     for line in &core {
         let wanted: Value = serde_json::from_str(line).unwrap();
         let built = serde_json::to_value(core_frame(wanted["type"].as_str().unwrap())).unwrap();

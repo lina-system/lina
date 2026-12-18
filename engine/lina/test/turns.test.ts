@@ -11,6 +11,9 @@ const say = (text: string): SayFrame => ({ type: "say", text, when: "now" });
 
 class ScriptedSession {
 	readonly prompted: string[] = [];
+	readonly following: string[] = [];
+	async joinActiveTurn(): Promise<boolean> { return this.isRunActive; }
+	async followUp(text: string): Promise<void> { this.following.push(text); }
 	readonly accepted: Array<boolean | undefined> = [];
 	readonly prompts: Array<PromiseWithResolvers<boolean>> = [];
 	readonly aborts: Array<PromiseWithResolvers<void>> = [];
@@ -47,10 +50,25 @@ function setup() {
 		new SubagentGate({ depth: 1, at_once: 4, answers: 30, turn_requests: 120 }), f => frames.push(f));
 	const settled = () => frames.filter(f => f.type === "settled");
 	const until = async (done: () => boolean) => { while (!done()) await Bun.sleep(1); };
-	return { session, engine, settled, until };
+	return { session, engine, frames, settled, until };
 }
 
 describe("one settled for each turn, whatever order the frames and the awaits come in", () => {
+	test("a worker note after settlement starts the next turn and carries its receipt", async () => {
+		const { session, engine, frames, settled, until } = setup();
+		engine.handle(say("first"));
+		session.startRun();
+		session.endRun("stop");
+		await until(() => settled().length === 1);
+		engine.handle({ type: "note", note_id: "n", text: "check the appendix" });
+		await until(() => session.following.length === 1);
+		session.startRun();
+		session.endRun("stop");
+		await until(() => settled().length === 2);
+		expect(session.following).toEqual(["check the appendix"]);
+		expect(frames.filter(f => f.type === "noted")).toEqual([{ type: "noted", note_id: "n", outcome: "queued" }]);
+		expect(settled()[1]).toEqual({ type: "settled", says: 1, outcome: "completed" });
+	});
 	test("only a say that may end empty lets its turn end on an empty stop", async () => {
 		const { session, engine, settled, until } = setup();
 		engine.handle({ ...say("first"), may_end_empty: true });

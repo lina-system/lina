@@ -591,7 +591,11 @@ impl Session {
         Ok(())
     }
 
-    pub async fn run(&mut self, gate: Gate<'_>) -> Result<Report, Failure> {
+    pub async fn run(
+        &mut self,
+        gate: Gate<'_>,
+        mut notes: tokio::sync::mpsc::UnboundedReceiver<crate::protocol::Noted>,
+    ) -> Result<Report, Failure> {
         let mut settled = None;
         loop {
             let due = self.updates.outbox.due(&self.updates.reducer);
@@ -600,7 +604,14 @@ impl Session {
                 continue;
             }
             let frame = tokio::select! {
+                biased;
                 frame = self.worker.next() => frame?,
+                Some(note) = notes.recv(), if settled.is_none() => {
+                    if let Some(id) = note.note_id {
+                        self.worker.note(id, note.words)?;
+                    }
+                    continue;
+                }
                 () = async { if let Some(at) = due { time::sleep_until(at.into()).await; } }, if due.is_some() => continue,
             };
             let event = match frame {
@@ -634,7 +645,15 @@ impl Session {
                         self.worker.handle.counted(id);
                     }
                 }
-                Event::Settled { outcome, .. } => settled = Some(outcome),
+                Event::Settled { outcome, .. } => {
+                    notes.close();
+                    while let Ok(note) = notes.try_recv() {
+                        if let Some(id) = note.note_id {
+                            self.updates.reducer.note(id, "refused", now());
+                        }
+                    }
+                    settled = Some(outcome);
+                }
                 _ => {}
             }
         }
