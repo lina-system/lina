@@ -175,10 +175,14 @@ mod tests {
             .env("TMPDIR", root)
             .status()
             .unwrap();
-        let usage = samples.finish(start.elapsed()).unwrap();
+        let wall = start.elapsed();
+        let usage = samples.finish(wall).unwrap();
         assert_eq!(status.code(), Some(7));
         assert_eq!(usage.peak_anon_mib, 11);
         assert!((usage.cpu_secs - 1.25).abs() <= 0.125);
-        assert!((usage.wall_secs - 2.4).abs() <= 0.24);
+        // The run's wall time is the one the node measured. The script sleeps 2.4 s, so that is a floor; a busy runner
+        // may take longer, so there is no ceiling (lina#1860).
+        assert_eq!(usage.wall_secs, wall.as_secs_f64());
+        assert!(usage.wall_secs >= 2.4, "{}", usage.wall_secs);
     }
 }
