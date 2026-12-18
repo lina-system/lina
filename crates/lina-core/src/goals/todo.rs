@@ -122,7 +122,7 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END";
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END, once_key, what";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
@@ -592,7 +592,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
     crate::permissions::write_grant::reopened(tx, todo.0).await?;
     if let Some(keeper) = row.get::<_, Option<String>>(1) {
         crate::store::within(tx, &AgentId::new(keeper), async || {
-            crate::permissions::ask::grant::reopened(tx, todo.0).await
+            crate::permissions::ask::grant::reopened(tx, todo.0, row.get(2), row.get(3)).await
         })
         .await?;
     }
