@@ -17,6 +17,7 @@ pub(super) struct Services {
     reserve: u64,
     peak: u64,
     cpus: String,
+    affinity: cores::Affinity,
     last_cpu: Option<(std::time::Instant, u64)>,
 }
 
@@ -170,9 +171,12 @@ impl Services {
         if Path::new("/etc/systemd/system/linabuild.slice").is_file() {
             let (reserved, service, build) = cores::partition(policy.host_cpus)?;
             policy.host_cpus = reserved;
+            if let Some(server) = self.groups.first() {
+                self.affinity.apply(&service, server)?;
+            }
             if self.cpus != build || read(Path::new(SLICE), "cpuset.cpus")?.trim().is_empty() {
                 if !self.groups.is_empty() {
-                    cores::pin(&service, &self.groups[0])?;
+                    cores::pin_database(&service)?;
                 }
                 fs::write(Path::new(SLICE).join("cpuset.cpus"), &build).ok()?;
                 self.cpus = build;
