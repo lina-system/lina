@@ -1600,6 +1600,62 @@ async fn each_card_answer_survives_reopening_and_only_the_current_one_grants() {
 }
 
 #[tokio::test]
+async fn a_rejected_legacy_approval_stays_revoked_until_a_fresh_yes_after_restart() {
+    use lina_core::store::{AgentId, Store};
+    use lina_core::talk::take_approval;
+
+    let mut c = TurnCtx::new("legacy_approval").await;
+    c.core.terminate();
+    let args = crate::server::owner_args(&c.stand_in.home);
+    let flags = args.iter().map(String::as_str).collect::<Vec<_>>();
+    c.core = c.stand_in.core(&c.database, &c.magpie, &flags);
+    c.post(&awaiting(&json!([command(
+        "question",
+        "chmod 777 synthetic-path"
+    )])))
+    .await;
+    let card = &c.on_person().await[0];
+    let id = card["id"].as_str().unwrap();
+    let row = c.owner.query_one(
+        "WITH approved AS (
+            UPDATE goals.todos SET state='done', answer='approve', ended_by='person'
+            WHERE todo_id=$1 RETURNING keeper, once_key, what)
+         INSERT INTO permissions.call_grants(agent_id,conversation_id,content_version,summary)
+         SELECT keeper,split_part(once_key,':',2)::uuid,split_part(once_key,':',4),what FROM approved
+         RETURNING conversation_id,content_version,summary",
+        &[&Uuid::parse_str(id).unwrap()],
+    ).await.unwrap();
+    let (conv, version, summary): (Uuid, &str, &str) = (row.get(0), row.get(1), row.get(2));
+    for (i, choice) in ["reject", "approve"].into_iter().enumerate() {
+        let request = |action: &str| {
+            client()
+                .post(format!("{}/goals/items/{id}/{action}", api(&c.core)))
+                .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        };
+        assert_eq!(exchange(request("reopen")).await.0, 200);
+        c.stand_in
+            .next(&[answer_frame(&format!("reply-{i}"), None, "Noted.")]);
+        let answer = request("answer").json(&json!({"option":choice}));
+        assert_eq!(exchange(answer).await.0, 200);
+        c.settled(i + 2).await;
+        c.core.terminate();
+        c.core = c.stand_in.core(&c.database, &c.magpie, &flags);
+        let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+        store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                assert_eq!(
+                    take_approval(tx, conv, version, summary, None).await?,
+                    choice == "approve"
+                );
+                assert!(!take_approval(tx, conv, version, summary, None).await?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn approval_interruption_before_use_revokes_the_answer() {
     let mut c = TurnCtx::new("stop_before_use").await;
     c.core.terminate();
