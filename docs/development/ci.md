@@ -102,7 +102,7 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on `dev` as a manual run would: every job, including the macOS jobs a push to `dev` skips (`Rust tests (macOS)` and `Engine add-on and binary (darwin-arm64)`, the Apple Silicon worker and engine, whose archive it uploads). It has a concurrency group of its own, so a push to `dev` does not replace it while it waits.
 
 - **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run closes it.
-- **A release:** the Release workflow fails a tag while `dev`'s last finished nightly run is red, or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
+- **A release:** the Release workflow fails a tag while the trunk's last finished nightly run is red or none has finished yet (the trunk is the default branch, `dev` or `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
 
 ### macOS jobs run in the merge queue
 
