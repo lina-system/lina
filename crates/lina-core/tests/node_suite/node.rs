@@ -1292,6 +1292,131 @@ async fn engine_run(node: &ScriptedRunner) -> Value {
 }
 
 #[tokio::test]
+async fn engine_notes_taken_by_a_lost_node_stay_unknown_after_a_late_receipt() {
+    let h = Harness::new("engine_note_lost").await;
+    let (_, _, run) = h
+        .queue_one(
+            "ship",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, token) = h.join("notes").await;
+    let node = h.scripted(&token);
+    let given = engine_run(&node).await;
+    let id = text(&given["run"]);
+    let claim = text(&given["claim"]);
+    assert_eq!(
+        h.shared(async |tx| goals::run_note(tx, run, "Check totals").await)
+            .await,
+        Noted::Left
+    );
+    let poll = node.poll(0, &[(id, claim)]).await;
+    let note = text(&poll["notes"][0]["note_id"]);
+    assert!(
+        h.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET lease_until = now() - interval '1 second' WHERE run_id = $1",
+                &[&run.0],
+            )
+            .await?;
+            goals::run_lost(tx, run).await
+        })
+        .await
+    );
+    let late = node
+        .client
+        .post(format!("{}/runs/{id}/activity", node.base))
+        .bearer_auth(&node.token)
+        .json(
+            &json!({"claim":claim,"lines":[{"seq":1,"at":123,"kind":"text",
+            "data":{"message":format!("run_note:{note}"),"text":"taken"}}]}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), StatusCode::CONFLICT);
+    let outcome: String = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT outcome FROM goals.run_notes WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(outcome, "not_known");
+}
+
+#[tokio::test]
+async fn engine_notes_distinguish_acknowledgement_disconnect_and_end_before_poll() {
+    let h = Harness::with_args("engine_notes", &["--lease", LEASE]).await;
+    let (_, _, run) = h
+        .queue_one(
+            "ship",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, token) = h.join("notes").await;
+    let node = h.scripted(&token);
+    let given = engine_run(&node).await;
+    let id = given["run"].as_str().unwrap();
+    let claim = given["claim"].as_str().unwrap();
+    for words in ["first", "disconnected"] {
+        assert_eq!(
+            h.shared(async |tx| goals::run_note(tx, run, words).await)
+                .await,
+            goals::Noted::Left
+        );
+    }
+    let poll = node.poll(0, &[(id, claim)]).await;
+    let notes = poll["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2);
+    let first = notes[0]["note_id"].as_str().unwrap();
+    let receipt = json!({"claim":claim,"lines":[{"seq":1,"at":123,"kind":"text",
+        "data":{"message":format!("run_note:{first}"),"text":"taken"}}]});
+    for _ in 0..2 {
+        let posted = node
+            .client
+            .post(format!("{}/runs/{id}/activity", node.base))
+            .bearer_auth(&node.token)
+            .json(&receipt)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(posted.status(), StatusCode::NO_CONTENT);
+    }
+    assert_eq!(
+        h.shared(async |tx| goals::run_note(tx, run, "before end").await)
+            .await,
+        goals::Noted::Left
+    );
+    assert_eq!(node.end(id, claim, "done").await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        h.shared(async |tx| goals::run_note(tx, run, "too late").await)
+            .await,
+        goals::Noted::NotRunning
+    );
+    let outcomes: Vec<(String, String)> = h.shared(async |tx| {
+        Ok(tx.query("SELECT n.outcome, a.data->>'text' FROM goals.run_notes n
+            JOIN goals.run_activity a ON a.run_id = n.run_id AND a.data->>'message' = 'run_note:' || n.note_id
+            WHERE n.run_id = $1 ORDER BY n.at", &[&run.0]).await?.into_iter()
+            .map(|row| (row.get(0), row.get(1))).collect())
+    }).await;
+    assert_eq!(
+        outcomes,
+        ["taken", "not_known", "refused"].map(|s| (s.to_owned(), s.to_owned()))
+    );
+}
+
+#[tokio::test]
 async fn a_worker_resumed_after_a_usage_limit_holds_the_kit_version_it_started_on() {
     let home = Scratch::new("runner_limit_kit_home");
     let skill = home.0.join("skills/technical-writing/SKILL.md");
