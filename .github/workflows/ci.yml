@@ -260,7 +260,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -347,7 +347,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -742,7 +742,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
