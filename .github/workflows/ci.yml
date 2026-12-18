@@ -15,6 +15,9 @@ name: CI
 # Rust caches (Swatinem/rust-cache) are saved only on a push to dev, which every pull request and queue entry can
 # read; Rust cache (Linux) and Rust cache (engine contract) build there for the keys of the jobs that skip the push.
 #
+# The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
+# before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
+#
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
 on:
@@ -623,7 +626,7 @@ jobs:
     # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -670,7 +673,7 @@ jobs:
     # otherwise.
     name: LINA Helper (macOS)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -1039,7 +1042,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:

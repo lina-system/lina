@@ -91,5 +91,6 @@ def test_ci_gates_the_macos_job_on_an_output_detect_declares():
     action = yaml.load((_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
     job = ci["jobs"]["rust-macos"]
     assert "detect" in job["needs"]
-    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {"macos", "tested"}
-    assert {"macos", "tested"} <= set(ci["jobs"]["detect"]["outputs"]) and "macos" in action["outputs"]
+    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {"macos", "tested", "dev_red_fix"}
+    assert {"macos", "tested", "dev_red_fix"} <= set(ci["jobs"]["detect"]["outputs"])
+    assert {"macos", "dev_red_fix"} <= set(action["outputs"])

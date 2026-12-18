@@ -50,6 +50,7 @@ impl Workspace {
 }
 
 pub(crate) struct Budget<'a> {
+    warm_pending: HashMap<u64, u64>,
     folder: &'a Path,
     limit: u64,
     floor: u64,
@@ -64,6 +65,7 @@ struct Growth {
 impl<'a> Budget<'a> {
     pub fn load(folder: &'a Path, limit: u64, floor: u64) -> io::Result<Self> {
         let mut budget = Self {
+            warm_pending: HashMap::new(),
             folder,
             limit,
             floor,
@@ -91,7 +93,52 @@ impl<'a> Budget<'a> {
             budget.floor = budget.floor.max(grant.floor);
             budget.reserve(grant.task, grant.baseline, grant.bytes)?;
         }
+        // The warm volume keeps its floor even between builds, including
+        // when files/ shares the cache device but tasks/ does not.
+        if let Some(raw) = present(fs::read(folder.join("warm-root.json")))? {
+            let root: PathBuf = serde_json::from_slice(&raw)?;
+            budget.warm_pending.insert(fs::metadata(root)?.dev(), 0);
+        }
+        for entry in crate::owner::Ledger::in_folder(folder).read_all()? {
+            if entry.kind != crate::owner::ObjectKind::TempDir {
+                continue;
+            }
+            let dir = Path::new(&entry.id);
+            if !dir.ends_with(format!("warm-{}", entry.owner.run)) {
+                continue;
+            }
+            let Some(meta) = present(fs::symlink_metadata(dir))? else {
+                continue;
+            };
+            let used = super::layer_bytes(dir)?;
+            let pending = budget.warm_pending.entry(meta.dev()).or_default();
+            *pending = pending.saturating_add(super::bytes(16).saturating_sub(used));
+        }
         Ok(budget)
+    }
+
+    fn warm_charge(&self, dev: u64, floor: u64) -> u64 {
+        match self.warm_pending.get(&dev) {
+            Some(pending) => floor.max(super::bytes(20)).saturating_add(*pending),
+            None => floor,
+        }
+    }
+
+    pub fn warm(&self, root: &Path, incoming: u64, available: u64) -> io::Result<bool> {
+        let dev = fs::metadata(root)?.dev();
+        let shared = fs::metadata(self.folder.join("tasks"))?.dev() == dev;
+        let pending = if shared { self.pending() } else { 0 };
+        let floor = if shared { self.floor } else { 0 };
+        let protected = self
+            .warm_charge(dev, floor.max(super::bytes(20)))
+            .saturating_add(pending);
+        Ok(available.saturating_sub(protected) >= incoming)
+    }
+
+    fn pending(&self) -> u64 {
+        self.reserved
+            .values()
+            .fold(0u64, |sum, tree| sum.saturating_add(tree.pending))
     }
 
     pub fn reserve(&mut self, task: Uuid, baseline: u64, bytes: u64) -> io::Result<()> {
@@ -123,9 +170,20 @@ impl<'a> Budget<'a> {
         } else {
             self.folder
         };
-        let volume = rustix::fs::statvfs(target)?;
-        let physical = volume.f_bavail.saturating_mul(volume.f_frsize);
-        Ok((physical > incoming && free >= incoming).then(|| free.min(physical - 1)))
+        let dev = fs::metadata(target)?.dev();
+        let protected = if dev == fs::metadata(self.folder.join("tasks"))?.dev() {
+            0
+        } else {
+            self.warm_charge(dev, 0)
+        };
+        let required = protected.saturating_add(incoming);
+        if dev != fs::metadata(self.folder.join("tasks"))?.dev() && super::free(target)? <= required
+        {
+            crate::warm::reclaim_volume(self.folder, target, required.saturating_add(1))?;
+        }
+        let physical = super::free(target)?;
+        let left = physical.saturating_sub(protected);
+        Ok((left > incoming && free >= incoming).then(|| free.min(left - 1)))
     }
 
     pub fn workspace(&self, bytes: u64) -> io::Result<u64> {
@@ -140,17 +198,16 @@ impl<'a> Budget<'a> {
                 == present(fs::metadata(&files))?
                     .unwrap_or(fs::metadata(self.folder)?)
                     .dev();
-        let volume_free = || -> io::Result<u64> {
-            let volume = rustix::fs::statvfs(&tasks)?;
-            Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
-        };
-        let pending = self
-            .reserved
-            .values()
-            .fold(0u64, |sum, tree| sum.saturating_add(tree.pending));
+        let volume_free = || super::free(&tasks);
+        let pending = self.pending();
         let target = pending.saturating_add(incoming);
-        let protected = self.floor.saturating_add(pending);
+        let protected = self
+            .warm_charge(fs::metadata(&tasks)?.dev(), self.floor)
+            .saturating_add(pending);
         let required = protected.saturating_add(if shared { incoming } else { 0 });
+        if required > volume_free()? {
+            crate::warm::reclaim_volume(self.folder, &tasks, required)?;
+        }
         let shortfall = required.saturating_sub(volume_free()?);
         let used = sweep_usage(
             self.folder,

@@ -378,6 +378,7 @@ impl Ctx {
             memory: 4096,
             cpus: 2.0,
             live: Live {
+                warm: Vec::new(),
                 pressure: Pressure::Ok,
                 avail_memory_mib: 8192,
                 avail_cpus: 4.0,

@@ -6,6 +6,9 @@ use lina_core::{
 
 const NODE_TOKEN: &str = "test-only-node-undo";
 
+#[path = "node_undo/recovery.rs"]
+mod recovery;
+
 async fn joined(c: &TurnCtx) -> (std::path::PathBuf, Store, nodes::MachineId) {
     let node = fs::canonicalize(std::env::temp_dir())
         .unwrap()
