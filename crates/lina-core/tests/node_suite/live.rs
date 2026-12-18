@@ -1,6 +1,9 @@
 use super::{Harness, MachineId, ScriptedRunner, StatusCode, TaskOpts, facts};
 use serde_json::{Value, json};
 
+#[path = "live/gpu.rs"]
+mod gpu;
+
 async fn stored(h: &Harness, id: MachineId) -> (String, Value, i64) {
     h.shared(async |tx| {
         let row = tx
@@ -31,6 +34,244 @@ fn report() -> Value {
     json!({"build":lina_core::VERSION,"tools":["claude"],"claims":[],"facts":facts(),
         "live":{"avail_memory_mib":512,"avail_cpus":1.5,"free_gpus":[],"pressure":"ok",
             "build_runs":0,"unrealized_memory_mib":0}})
+}
+
+async fn prepare(node: &ScriptedRunner, body: &Value) -> Value {
+    node.client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["prepare"]
+        .take()
+}
+
+fn capacity(memory: u64) -> Value {
+    let mut body = report();
+    body["live"]["avail_memory_mib"] = json!(memory);
+    body["live"]["avail_cpus"] = json!(8);
+    body["live"]["disk_mib"] = json!(65536);
+    body
+}
+
+#[tokio::test]
+async fn fresh_join_reports_live_capacity_and_runs_without_a_room_setting() {
+    let (h, _gate) = gated("livejoin", &["--lease", "6"]).await;
+    let (_,_,run) = h.queue_one("Build", TaskOpts {
+        done_when: r#"{"file":{"path":"ready.json","json":{"field":"ready","value":true}}}"#,
+        brief: "echo '{\"ready\":true}' > ready.json\nprintf 'result: done\\nstands: Ready.\\nnext: Review it.\\n' > RESULT.md\n",
+        needs: super::Needs {memory:Some(128),..Default::default()},
+        ..Default::default()
+    }).await;
+    let _node = super::spawn_joined(
+        &h,
+        "worker",
+        &h.dir("home"),
+        &[
+            "--disk-floor",
+            "0",
+            "--host-memory",
+            "0",
+            "--host-cpus",
+            "0",
+        ],
+    );
+    let live = super::eventually("no authenticated live report", async || {
+        let (_, view) = api(&h, Method::GET, "/nodes", None).await;
+        let node = &view["nodes"][0];
+        (node["seenAt"].is_number() && node["live"].is_object()).then(|| node["live"].clone())
+    })
+    .await;
+    assert!(live.get("cap").is_none());
+    assert_eq!(live["pressure"], "ok");
+    h.reaches(run, "proven").await;
+    let reservation: Value = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT reservation FROM goals.runs WHERE run_id=$1",
+                    &[&run.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert_eq!(reservation["memory_mib"], 128);
+}
+
+#[tokio::test]
+async fn a_warm_retry_beats_balance_but_a_busy_tree_only_holds_it_for_twenty_seconds() {
+    let h = Harness::new("livewarm").await;
+    let warm = h.scripted(&h.join("warm").await.1);
+    let cold = h.scripted(&h.join("cold").await.1);
+    let (_, task, first) = h.queue_one("Build", TaskOpts::default()).await;
+    let small = capacity(8192);
+    let large = capacity(32000);
+    assert_eq!(
+        warm.poll_and_start(small.clone()).await["run"]["run"],
+        json!(first.0)
+    );
+    assert!(
+        h.shared(async |tx| super::goals::run_cancel(tx, first).await)
+            .await
+    );
+    let retry = h.queue_run(task, "retry", None).await;
+    assert!(prepare(&cold, &large).await.is_null());
+    assert_eq!(
+        warm.poll_and_start(small).await["run"]["run"],
+        json!(retry.0)
+    );
+    assert!(
+        h.shared(async |tx| super::goals::run_cancel(tx, retry).await)
+            .await
+    );
+    let mut busy = capacity(1024);
+    busy["live"]["build_runs"] = json!(1);
+    assert!(prepare(&warm, &busy).await.is_null());
+    let last = h.queue_run(task, "retry again", None).await;
+    assert!(prepare(&cold, &large).await.is_null());
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET state_at=now()-interval '21 seconds' WHERE run_id=$1",
+            &[&last.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert_eq!(prepare(&cold, &large).await["run"], json!(last.0));
+}
+
+#[tokio::test]
+async fn concurrent_polls_cannot_duplicate_a_run_or_a_whole_gpu() {
+    let h = Harness::new("livegpu").await;
+    let (_, a) = h.join("a").await;
+    let (_, b) = h.join("b").await;
+    let (a, b) = (h.scripted(&a), h.scripted(&b));
+    let mut body = capacity(0);
+    body["live"]["avail_cpus"] = json!(0);
+    body["live"]["free_gpus"] = json!([1]);
+    body["facts"]["gpus"] = json!([{"index":1,"memory":8192,"vendor":"amd"}]);
+    let gpu = || TaskOpts {
+        needs: super::Needs {
+            gpu_memory: Some(8192),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (_, _, run) = h.queue_one("Train", gpu()).await;
+    let (left, right) = tokio::join!(prepare(&a, &body), prepare(&b, &body));
+    assert_ne!(left.is_null(), right.is_null());
+    let (owner, grant) = if left.is_null() {
+        (&b, right)
+    } else {
+        (&a, left)
+    };
+    assert_eq!(grant["run"], json!(run.0));
+    assert_eq!(grant["gpu"], 1);
+    h.queue_one("Train again", gpu()).await;
+    let (one, two) = tokio::join!(prepare(owner, &body), prepare(owner, &body));
+    assert!(one.is_null() && two.is_null());
+}
+
+#[tokio::test]
+async fn one_better_offer_does_not_hold_the_entire_backlog() {
+    let h = Harness::new("livespread").await;
+    let best = h.scripted(&h.join("best").await.1);
+    let peer = h.scripted(&h.join("peer").await.1);
+    let mut better = capacity(8192);
+    better["live"]["avail_cpus"] = json!(5);
+    assert!(prepare(&best, &better).await.is_null());
+    let (_, _, first) = h.queue_one("One", TaskOpts::default()).await;
+    let (_, _, second) = h.queue_one("Two", TaskOpts::default()).await;
+    let mut next = capacity(6144);
+    next["live"]["avail_cpus"] = json!(4);
+    assert_eq!(prepare(&peer, &next).await["run"], json!(second.0));
+    assert_eq!(prepare(&best, &better).await["run"], json!(first.0));
+}
+
+#[tokio::test]
+async fn live_placement_prefers_balance_then_holds_an_aged_build_in_its_tier() {
+    let h = Harness::new("liveorder").await;
+    let (_, a) = h.join("busy").await;
+    let (_, b) = h.join("idle").await;
+    let (a, b) = (h.scripted(&a), h.scripted(&b));
+    let mut big = capacity(16384);
+    big["live"]["avail_cpus"] = json!(16);
+    let small = capacity(8192);
+    assert!(prepare(&b, &big).await.is_null());
+    let (_, _, batch) = h.queue_one("Batch", TaskOpts::default()).await;
+    let (_, _, ops) = h.queue_one("Ops", TaskOpts::default()).await;
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET started_by='person' WHERE run_id=$1",
+            &[&ops.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert!(prepare(&a, &small).await.is_null());
+    assert_eq!(prepare(&b, &big).await["run"], json!(ops.0));
+    // Remove the competing offer so it cannot mask a broken age hold.
+    assert_eq!(send(&a, &capacity(0)).await, StatusCode::OK);
+    let (_, _, little) = h
+        .queue_one(
+            "Small",
+            TaskOpts {
+                needs: super::Needs {
+                    memory: Some(512),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET state_at=now()-interval '1 minute' WHERE run_id=$1",
+            &[&batch.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    // The unacknowledged ops reservation leaves 1 GiB, enough only for Small.
+    assert!(prepare(&b, &capacity(5120)).await.is_null());
+    assert_eq!(h.run_state(little).await, "queued");
+    assert_eq!(prepare(&b, &big).await["run"], json!(batch.0));
+}
+
+#[tokio::test]
+async fn live_capacity_reserves_a_lost_reply_and_requeues_only_before_start() {
+    let h = Harness::new("livegrant").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (_, _, run) = h.queue_one("First", TaskOpts::default()).await;
+    let (_, _, next) = h.queue_one("Second", TaskOpts::default()).await;
+    let mut body = report();
+    body["live"]["avail_memory_mib"] = json!(4096);
+    body["live"]["disk_mib"] = json!(16384);
+    let first = prepare(&node, &body).await;
+    assert_eq!(first["run"], json!(run.0));
+    assert_eq!(first["reservation"]["limit_mib"], 8192);
+    assert!(prepare(&node, &body).await.is_null());
+    let refusal = json!({"disk_refused":first});
+    assert_eq!(send(&node, &refusal).await, StatusCode::OK);
+    assert_eq!(h.run_state(run).await, "queued");
+    let second = node.poll_and_start(body).await;
+    assert_eq!(second["run"]["run"], json!(next.0));
+    assert_eq!(
+        send(&node, &json!({"disk_refused":second["prepare"]})).await,
+        StatusCode::OK
+    );
+    assert_eq!(h.run_state(next).await, "running");
 }
 
 #[tokio::test]
@@ -241,6 +482,7 @@ async fn renewal_keeps_recent_history_but_waits_for_the_new_token_to_report() {
         let waiting = node().await;
         assert_eq!(waiting["seenAt"], history);
         assert_eq!(waiting["reported"], false);
+        assert!(waiting.get("live").is_none());
         let path = format!("/goals/items/{}", task.0);
         for (url, prefix) in [(path.as_str(), ""), ("/goals/items?kind=task", "/items/0")] {
             let (status, item) = api(&h, Method::GET, url, None).await;

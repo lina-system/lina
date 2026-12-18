@@ -1020,6 +1020,7 @@ export class SyntheticSource implements Source {
     if (at < 0) return fail(404, "no node has this name", "node_not_found");
     const node = nodes[at], recovered_runs = node.running;
     if (renew) {
+      delete node.live;
       Object.assign(node, { joined: false, reported: false, running: 0 });
       setTimeout(() => {
         if (!nodes.includes(node) || node.reported) return;

@@ -354,6 +354,7 @@ fn map_amd_drm_devices(drm_sysfs: &Path, dev_dri: &Path, device_index: u32) -> O
 /// Complete specification for creating one run's isolated container slot.
 #[derive(Clone, Debug)]
 pub struct SlotSpec {
+    pub reservation: Option<lina_core::goals::sizing::capacity::Reservation>,
     pub name: String,
     pub image: String,
     pub memory_mib: u64,
@@ -435,15 +436,23 @@ pub fn absolute_mount_path(path: &Path) -> PathBuf {
 impl SlotSpec {
     pub fn to_object_spec(&self) -> ObjectSpec {
         let workdir = absolute_mount_path(&self.workdir);
+        let (memory, cpu_option, cpu_value) = match self.reservation {
+            Some(size) => (
+                size.limit_mib,
+                "--cpu-shares",
+                format!("{:.0}", (size.parallelism * 1024.0).clamp(2.0, 262144.0)),
+            ),
+            None => (self.memory_mib, "--cpus", format_cpus(self.cpus)),
+        };
         let mut args = vec![
             "--init".to_owned(),
             "--interactive".to_owned(),
             "--network".to_owned(),
             "none".to_owned(),
             "--memory".to_owned(),
-            format!("{}m", self.memory_mib),
-            "--cpus".to_owned(),
-            format_cpus(self.cpus),
+            format!("{memory}m"),
+            cpu_option.to_owned(),
+            cpu_value,
             "--workdir".to_owned(),
             workdir.to_string_lossy().into_owned(),
         ];
@@ -1213,6 +1222,7 @@ esac
         let goal = Uuid::new_v4();
         let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
         let spec = SlotSpec {
+            reservation: None,
             name: container_name(run),
             image: "lina-slot:test".to_owned(),
             memory_mib: 8192,
@@ -1260,6 +1270,7 @@ esac
         let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
         let gpu = SlotGpu::nvidia(1);
         let spec = SlotSpec {
+            reservation: None,
             name: container_name(run),
             image: "lina-slot:test".to_owned(),
             memory_mib: 4096,
@@ -1354,6 +1365,7 @@ esac
         fs::write(&kfd_file, "").unwrap();
         let gpu = SlotGpu::amd_from_host(1, &sysfs, &dev_dri, &kfd_file);
         let spec = SlotSpec {
+            reservation: None,
             name: container_name(run),
             image: "lina-slot:test".to_owned(),
             memory_mib: 4096,
@@ -1479,6 +1491,7 @@ esac
         let rel_task = PathBuf::from("./rel-node/tasks/t1");
         let rel_work = rel_task.join("work");
         let spec = SlotSpec {
+            reservation: None,
             name: container_name(run),
             image: "lina-slot:test".to_owned(),
             memory_mib: 4096,
@@ -1569,6 +1582,7 @@ esac
             (expired_run, &expired_owner),
         ] {
             let spec = SlotSpec {
+                reservation: None,
                 name: container_name(run),
                 image: config.image.clone(),
                 memory_mib: config.memory_mib,
@@ -1726,6 +1740,7 @@ esac
 
         for (run, owner) in [(ended_run, &ended_owner), (newly_active_run, &new_owner)] {
             let spec = SlotSpec {
+                reservation: None,
                 name: container_name(run),
                 image: config.image.clone(),
                 memory_mib: config.memory_mib,

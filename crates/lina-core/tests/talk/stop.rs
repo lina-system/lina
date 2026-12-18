@@ -689,7 +689,7 @@ async fn stop_closes_open_cards_and_withdraws_them() {
             (
                 "call_ask",
                 "clarify",
-                json!({"question": "Which day?", "recommend": "Monday"}),
+                json!({"question": "Which day?", "recommend": "Monday", "reason": "Everyone is free on Monday."}),
             ),
             vec![],
         )
@@ -705,7 +705,7 @@ async fn stop_closes_open_cards_and_withdraws_them() {
             (
                 "call_ask",
                 "clarify",
-                json!({"question": "Which day?", "recommend": "Monday"}),
+                json!({"question": "Which day?", "recommend": "Monday", "reason": "Everyone is free on Monday."}),
             ),
             rs! { says("Noted."), says("Yes.") },
         )

@@ -383,7 +383,7 @@ fn arguments(tool: &str) -> Value {
         "cache_breaks" => json!({}),
         "calculate" => super::calculation_args(),
         "clarify" => {
-            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
@@ -814,8 +814,7 @@ async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_onl
 #[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let c = TurnCtx::new("clarify").await;
-    let q =
-        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+    let q = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."});
     let stream = c
         .post(&awaiting(&json!([tool_call("q-1", "clarify", q)])))
         .await;
