@@ -5,7 +5,8 @@ Usage: milestone_closed.py <version> --notes <file> --branches <file> < mileston
 milestones.json is the GitHub milestones API (state=all), --notes the release notes `docs/releases/<version>.md` of the
 tagged commit (it may be missing), and --branches the branches that contain the tagged commit, one per line.
 
-During the alpha only a milestone release `0.0.N` (N >= 3) is tagged, on a commit of `dev`:
+During the alpha only a milestone release `0.0.N` (N >= 3) is tagged, on a commit of the trunk (`main`, named `dev`
+before the switch):
 
 - It closes milestone MN and every MN.x (`M3`, `M3.5`, `M3.6`): each of them, and any other milestone the notes'
   `## Milestones` table names, exists once, is closed and has no open issue. MN and each MN.x have a row in that table
@@ -26,6 +27,8 @@ from pathlib import Path
 RELEASE = re.compile(r"^0\.0\.([1-9][0-9]*)$")
 # M0 and M1 shipped as 0.0.1-alpha.1; M2 ships in 0.0.3 with M3.
 FIRST = 3
+# The trunk is renamed from dev to main before 0.0.3; a release is a commit of either name.
+TRUNK = {"main", "dev"}
 STAGE = re.compile(r"^M([0-9]+(?:\.[0-9]+)?) ")
 ROW = re.compile(r"^\|\s*(?P<what>[^|]*?)\s*\|\s*(?P<state>[^|]*?)\s*\|\s*$")
 
@@ -82,8 +85,8 @@ def problem(version: str, milestones: object, notes: str | None, branches: set[s
     n = int(found.group(1))
     if n < FIRST:
         return f"{version}: the first alpha release of this scheme is 0.0.{FIRST}, which closes M2 and M{FIRST}"
-    if "dev" not in branches:
-        return f"v{version} is not on dev: an alpha release is a commit of dev"
+    if not TRUNK & branches:
+        return f"v{version} is not on main: an alpha release is a commit of the trunk"
     if not is_milestones(milestones):
         return "the milestones read from GitHub are not a list of milestones"
     own = sorted(

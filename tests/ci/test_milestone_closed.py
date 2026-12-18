@@ -75,9 +75,11 @@ def test_another_milestone_the_notes_name_must_be_closed_too() -> None:
     assert "'M2 Conversation', which still has 1 open issues" in problem("0.0.3", reopened_m2, DONE, ON_DEV)
 
 
-def test_an_alpha_release_is_a_commit_of_dev() -> None:
-    for branches in (set(), {"main"}, {"release/0.0"}):
-        assert "not on dev" in problem("0.0.3", m3(), DONE, branches)
+def test_an_alpha_release_is_a_commit_of_the_trunk_by_either_name() -> None:
+    for branches in ({"main"}, {"dev"}, {"main", "feat/1-x"}):
+        assert problem("0.0.3", m3(), DONE, branches) is None
+    for branches in (set(), {"release/0.0"}, {"feat/1-x"}, {"maint"}):
+        assert "not on main" in problem("0.0.3", m3(), DONE, branches)
 
 
 def test_0_0_4_closes_m4_and_its_m4_x() -> None:
@@ -123,4 +125,4 @@ def test_the_command_passes_a_good_release_and_fails_the_rest(tmp_path: Path) ->
     for version in ("0.0.4-rc.1", "0.0.4-nightly.20261220", "0.0.4-dev.5+abc"):
         failed = run(tmp_path, version, json.dumps(m3()))
         assert failed.returncode == 1 and failed.stdout.startswith("::error::") and "is not an alpha release" in failed.stdout
-    assert run(tmp_path, "0.0.3", json.dumps(m3()), branches="main\n").returncode == 1
+    assert run(tmp_path, "0.0.3", json.dumps(m3()), branches="feat/1-x\n").returncode == 1

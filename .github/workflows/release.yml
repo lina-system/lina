@@ -6,10 +6,11 @@ name: Release
 # licence and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a
 # SHA256SUMS file and a build provenance attestation per archive. Before the release page exists, the Install job
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
-# During the alpha a tag `v0.0.N` on a commit of `dev` gets a draft release with the release notes, which the owner
-# publishes; any other tag fails (scripts/release/milestone_closed.py). A pull request that changes the release, or a
-# manual run, builds the same archives as a workflow artifact with the build's `-dev` version and makes no release; a
-# manual run on `dev` with `candidate: K` builds the candidate `<version>-rc.K`.
+# During the alpha a tag `v0.0.N` on a commit of the trunk (`main`, named `dev` before the switch) gets a draft release
+# with the release notes, which the owner publishes; any other tag fails (scripts/release/milestone_closed.py). A pull
+# request that changes the release, or a manual run, builds the same archives as a workflow artifact with the build's
+# `-dev` version and makes no release; a manual run on the trunk with `candidate: K` builds the candidate
+# `<version>-rc.K`.
 
 on:
   push:
@@ -27,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: "Candidate number K, on dev: the archives report <version>-rc.K"
+        description: "Candidate number K, on the trunk: the archives report <version>-rc.K"
         required: false
         default: ""
 
@@ -63,8 +64,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # During the alpha only 0.0.N is tagged, on dev, once MN and every MN.x are closed with their evidence in the
-      # notes (docs/development/versioning.md).
+      # During the alpha only 0.0.N is tagged, on the trunk, once MN and every MN.x are closed with their evidence in
+      # the notes (docs/development/versioning.md).
       - name: The release may be made
         if: github.ref_type == 'tag'
         env:
@@ -75,11 +76,11 @@ jobs:
           git branch --remotes --contains "$GITHUB_SHA" --format '%(refname:lstrip=3)' > "$RUNNER_TEMP/branches.txt"
           python3 scripts/release/milestone_closed.py "$version" --notes "docs/releases/$version.md" \
             --branches "$RUNNER_TEMP/branches.txt" < "$RUNNER_TEMP/milestones.json"
-      - name: A candidate is built from dev
+      - name: A candidate is built from the trunk
         if: env.LINA_PRERELEASE != ''
         run: |
-          if [[ "$GITHUB_REF_NAME" != dev || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
-            echo "::error::a candidate is a manual run on dev with a candidate number of 1 or more"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^(main|dev)$ || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
+            echo "::error::a candidate is a manual run on main with a candidate number of 1 or more"
             exit 1
           fi
       # The rule the core and the app report by; it also fails when app/package.json and Cargo.toml disagree.

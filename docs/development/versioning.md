@@ -12,8 +12,8 @@ a milestone, nobody depends on it for daily use yet, and a fix waits for the nex
 | Version | What it is |
 | --- | --- |
 | `0.0.N` | The release that closes milestone MN together with every MN.x milestone (`0.0.3`: M3, M3.5 and M3.6) |
-| `0.0.N-rc.K` | Candidate K of `0.0.N`, built from `dev`; never tagged |
-| `0.0.N-nightly.YYYYMMDD` | The nightly build of `dev` on that date (UTC); never tagged |
+| `0.0.N-rc.K` | Candidate K of `0.0.N`, built from `main`; never tagged |
+| `0.0.N-nightly.YYYYMMDD` | The nightly build of `main` on that date (UTC); never tagged |
 | `0.0.N-dev.<count>+<commit>` | Any other build: `<count>` is `git rev-list --count HEAD`, `<commit>` the short commit |
 
 N is always the milestone of the next release.
@@ -31,7 +31,7 @@ Semantic Versioning orders every build of a milestone between the release before
 `0.0.4`
 
 Pre-release identifiers compare as text when they are words (`dev` < `nightly` < `rc`) and as numbers when they are
-digits. Build metadata (`+<commit>`) never orders: the commit count does, and it grows with every commit on `dev`.
+digits. Build metadata (`+<commit>`) never orders: the commit count does, and it grows with every commit on `main`.
 
 ## Builds that are not releases
 
@@ -46,11 +46,18 @@ separate test core.
 
 ## Branches and tags
 
-- `dev` is the trunk. Every change reaches it through a pull request and the merge queue
-  ([delivery](delivery.md)). During the alpha a release is a tag on a commit of `dev`; there is no release branch.
-- `main` has no role: nothing merges into it and no release is made from it. It stays until it is renamed or removed.
+LINA is developed on one trunk, `main`:
+
+- Every change is a short-lived branch that reaches `main` through a pull request and the merge queue
+  ([delivery](delivery.md)). A feature that is not finished ships behind a switch that keeps it off, rather than
+  waiting on a long-lived branch.
+- A release is a tag on a commit of `main`. During the alpha there is no other branch to release from.
 - A tag `v<version>` is made for a release only. Tags are never moved or deleted. The tags `v0.0.1-alpha.1` and
   `v0.0.1-alpha.1.1` stay as the record of the first alpha.
+
+Until the switch made before `0.0.3`, the trunk is named `dev`, and the branch then named `main` is an older line
+that nothing merges into. The switch keeps that older line as a tag, removes it and renames `dev` to `main`; the
+Release workflow and its check accept a release on either name.
 
 ## What the Release workflow checks
 
@@ -58,7 +65,7 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 
 - The tag is not an alpha release `v0.0.N` with N of 3 or more: a candidate, a nightly, a development build, a fix
   release, an old `0.0.1-alpha` form and a `0.M.P` are never tagged during the alpha.
-- The tagged commit is not on `dev`.
+- The tagged commit is not on the trunk (`main`, or `dev` before the switch).
 - MN or any MN.x milestone is missing, still has open issues or is not closed, or has no row in the `## Milestones`
   table of `docs/releases/0.0.N.md` whose state is `Done: <evidence>`. Another milestone the table names (M2 in
   `0.0.3`) must be closed too.
@@ -71,30 +78,30 @@ The tag must also equal the version the commit builds, and released store migrat
 
 Every release needs the owner's approval.
 
-1. When MN and every MN.x are closed, open the release pull request to `dev`. Run
+1. When MN and every MN.x are closed, open the release pull request to `main`. Run
    `python3 scripts/release/fold_changelog.py` from the repository root: it groups the
    [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]` in `CHANGELOG.md`
    and removes the fragment files. Insert `## [0.0.N] - <date>` between `## [Unreleased]` and the new entries. Add
    `docs/releases/0.0.N.md` with its `## Milestones` table (one row per milestone it closes, `Done: <evidence>`: where
    its exit check ran and what it showed) and a row in [docs/releases/README.md](../releases/README.md). The version in
    `Cargo.toml`, `Cargo.lock`, `app/package.json` and `app/package-lock.json` is already `0.0.N`.
-2. After it merges, build candidate K: run the Release workflow on `dev` with `candidate: K`. Run the pre-release audit
-   ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
-   archives, the upgrade from the previous release included. A fix found here merges into `dev` like any change, and
-   the next candidate is K + 1 on the new commit.
+2. After it merges, build candidate K: run the Release workflow on `main` with `candidate: K`. Run the pre-release
+   audit ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on
+   its archives, the upgrade from the previous release included. A fix found here merges into `main` like any change,
+   and the next candidate is K + 1 on the new commit.
 3. With the owner's approval, tag the audited commit `v0.0.N` and push the tag. The workflow builds the archives from
    the tag and makes a draft pre-release page with the notes, which the owner publishes.
-4. In a pull request to `dev`, move the version to `0.0.(N+1)`, so `dev` builds head for the next release.
+4. In a pull request to `main`, move the version to `0.0.(N+1)`, so its builds head for the next release.
 
 ## After the alpha
 
 When the owner declares the alpha over and LINA in daily use, versions become `0.M.P`: the minor M counts feature
-releases, the patch P fix releases of one. Each `0.M.0` cuts a branch `release/0.M` from `dev`; its candidates, `0.M.0`
-and every fix release `0.M.P` are built and tagged there only. A fix merges into `dev` first and is picked onto
-`release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M` with a matching change to
-`dev`. The first `0.M.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable release. The
-Release workflow's check, this document and `app/scripts/version.ts` change to these rules in the same pull request,
-before the first `0.M.0` is tagged.
+releases, the patch P fix releases of one. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a branch
+`release/0.M` cut from its tag; every `0.M.P` with P above 0 is built and tagged there. A fix merges into `main` first
+and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M` with a
+matching change to `main`. The first `0.M.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable
+release. The Release workflow's check, this document and `app/scripts/version.ts` change to these rules in the same
+pull request, before the first `0.M.0` is tagged.
 
 ## The upgrade promise
 
@@ -107,14 +114,14 @@ before the first `0.M.0` is tagged.
 
 ## Nightly builds
 
-Every night CI runs every check on `dev` ([CI](ci.md)). A nightly build reports `0.0.N-nightly.YYYYMMDD`. It is never
+Every night CI runs every check on `main` ([CI](ci.md)). A nightly build reports `0.0.N-nightly.YYYYMMDD`. It is never
 tagged and never deployed.
 
 ## Where the version lives
 
 | Place | What it holds |
 | --- | --- |
-| `Cargo.toml` `[workspace.package] version` | The release `dev` builds next; every crate takes it with `version.workspace = true` |
+| `Cargo.toml` `[workspace.package] version` | The release `main` builds next; every crate takes it with `version.workspace = true` |
 | `app/package.json` `version` (and `app/package-lock.json`) | The same version; the app build fails when the two differ |
 | Git tag | `v` + the release version, on the commit that release is built from |
 | `CHANGELOG.md` heading | `## [<version>] - <date>` |
