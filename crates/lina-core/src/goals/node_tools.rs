@@ -48,6 +48,9 @@ pub struct Tool {
     pub needs: Needs,
     pub proof: Option<Proof>,
     pub kind: Kind,
+    /// The exact line `--version` must print (lina#1823). The node offers a pinned tool at that version only and never
+    /// runs its vendor's updater, so nothing moves it but a change of this line.
+    pub pin: Option<&'static str>,
 }
 
 pub enum Proof {
@@ -102,6 +105,7 @@ const fn coding(
         needs: Needs::NONE,
         proof: None,
         kind: Kind::CodingApp,
+        pin: None,
     }
 }
 
@@ -134,6 +138,7 @@ const fn gpu(
         },
         proof: Some(Proof::Run { brief, file }),
         kind: Kind::Machine,
+        pin: None,
     }
 }
 
@@ -153,6 +158,7 @@ pub const TOOLS: &[Tool] = &[
         needs: Needs::NONE,
         proof: Some(Proof::Handshake),
         kind: Kind::Engine,
+        pin: None,
     },
     // --safe-mode skips user config while keeping OAuth (--bare skips OAuth); ultracode=false avoids 10m bg hangs.
     const {
@@ -278,6 +284,7 @@ pub const TOOLS: &[Tool] = &[
             file: "proof.txt",
         }),
         kind: Kind::Machine,
+        pin: None,
     },
     gpu(
         "transcribe",
@@ -292,6 +299,26 @@ pub const TOOLS: &[Tool] = &[
         "printf 'made\\n' > made.txt",
         "made.txt",
     ),
+    #[cfg(feature = "test-tools")]
+    Tool {
+        name: "pinned-stand-in",
+        binary: "lina-pinned-stand-in",
+        args: &[],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        notes: None,
+        needs: Needs::NONE,
+        proof: Some(Proof::Run {
+            brief: "printf 'ok\\n' > proof.txt\n",
+            file: "proof.txt",
+        }),
+        kind: Kind::Machine,
+        pin: Some("pinned-stand-in 1.0.0"),
+    },
 ];
 
 impl Tool {

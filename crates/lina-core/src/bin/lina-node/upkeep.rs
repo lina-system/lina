@@ -563,7 +563,11 @@ fn fail(kind: FailureKind, exit_code: Option<i32>, tail: impl Into<String>) -> F
 
 async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     let name = job.tool.name;
-    if job.update && job.tool.kind != Kind::Engine && job.tool.name != SHELL {
+    if job.update
+        && job.tool.pin.is_none()
+        && job.tool.kind != Kind::Engine
+        && job.tool.name != SHELL
+    {
         update(name, &job.binary).await;
     }
     let due = |ver: &str| {
@@ -576,7 +580,8 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let proof = match version(name, &job.binary, private_home(&job).as_deref()).await {
+    let found = version(name, &job.binary, private_home(&job).as_deref()).await;
+    let proof = match found.and_then(|ver| at_pin(job.tool, ver)) {
         Err(f)
             if job
                 .proof
@@ -626,6 +631,18 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
         }
     };
     let _ = notes.send((index, Note::Checked(proof)));
+}
+
+/// A pinned tool at any other version fails as a failed version check does, naming both (lina#1823).
+fn at_pin(tool: &Tool, ver: String) -> Result<String, Option<Failure>> {
+    match tool.pin {
+        Some(pin) if pin != ver => Err(Some(fail(
+            FailureKind::Version,
+            None,
+            format!("installed {ver}, pinned {pin}"),
+        ))),
+        _ => Ok(ver),
+    }
 }
 
 fn private_home(job: &Job) -> Option<PathBuf> {

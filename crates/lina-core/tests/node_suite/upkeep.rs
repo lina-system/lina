@@ -29,6 +29,14 @@ echo \"args: $*\"
 exec /bin/sh -e
 ";
 
+/// A pinned tool that writes down every first argument it is run with.
+const PINNED: &str = "#!/bin/sh
+here=$(dirname \"$0\")
+echo \"${1:-run}\" >> \"$here/pinned-calls\"
+[ \"$1\" = --version ] && { cat \"$here/pinned-version\"; exit 0; }
+exec /bin/sh -e
+";
+
 /// A tool a vendor can break behind the node's back: it runs like any tool until a `broken` file appears next to it.
 const BREAKS_WHEN_TOLD: &str = "#!/bin/sh
 here=$(dirname \"$0\")
@@ -292,6 +300,56 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
     .await;
     assert_eq!(passing["failure"], Value::Null);
     assert_eq!(tool_todos(&h.store).await, 0);
+}
+
+/// lina#1823: a pinned tool is offered at its pin only, and the node never runs its updater, which for an external
+/// agent would bring back the reinstall of lina-legacy#973.
+#[tokio::test]
+async fn a_pinned_tool_is_offered_only_at_its_pinned_version_and_never_updated() {
+    let (h, machine, bin, _runner) = setup_upkeep(
+        "pinned_upkeep",
+        "pinned",
+        &[("lina-pinned-stand-in", PINNED)],
+        &["--update-every", "2", "--retry-every", "1"],
+        false,
+    )
+    .await;
+    fs::write(bin.join("pinned-version"), "pinned-stand-in 0.9.0\n").unwrap();
+    let calls = || fs::read_to_string(bin.join("pinned-calls")).unwrap_or_default();
+
+    let failing = eventually("the other version was not refused", async || {
+        let r = tool_entry(&h.store, "pinned-stand-in").await?;
+        (r["state"] == "failing").then_some(r)
+    })
+    .await;
+    assert_eq!(
+        (&failing["failure"]["kind"], &failing["failure"]["tail"]),
+        (
+            &json!("version"),
+            &json!("installed pinned-stand-in 0.9.0, pinned pinned-stand-in 1.0.0")
+        )
+    );
+    assert!(
+        tools_map(&h.store, machine)
+            .await
+            .get("pinned-stand-in")
+            .is_none()
+    );
+    // Checks run each second while failing, so four of them span more than the two-second update period.
+    eventually("the node stopped checking", async || {
+        (calls().lines().filter(|l| *l == "--version").count() >= 4).then_some(())
+    })
+    .await;
+
+    fs::write(bin.join("pinned-version"), "pinned-stand-in 1.0.0\n").unwrap();
+    eventually("the pinned version was not offered", async || {
+        tools_map(&h.store, machine)
+            .await
+            .get("pinned-stand-in")
+            .map(|_| ())
+    })
+    .await;
+    assert!(!calls().lines().any(|l| l == "update"), "{}", calls());
 }
 
 /// The vendor's own updater breaks the tool while a run is on it: the run ends on the version it had, the node takes
