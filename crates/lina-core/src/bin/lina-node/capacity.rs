@@ -97,7 +97,12 @@ impl Host for WorkVolume<'_> {
         }
         let gate = disk::UnlockOnDrop(gate);
         let downloads = disk::downloads(self.folder)?;
-        let downloads = try_lock(&downloads)?.then(|| disk::UnlockOnDrop(downloads));
+        // Fetch releases the gate while streaming bytes already admitted by its sweep.
+        // Never wait here: the downloader needs the gate again to publish the file.
+        if !try_lock(&downloads)? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let _downloads = disk::UnlockOnDrop(downloads);
         let tasks = self.folder.join("tasks");
         let mut reserved = Vec::with_capacity(charges.len());
         let mut pending = 0u64;
@@ -130,7 +135,7 @@ impl Host for WorkVolume<'_> {
                 }
                 (self.limit - target).min(used - shortfall)
             },
-            downloads.is_some(),
+            true,
             &reserved,
         )?;
         // Sparse files and separate mounts can free fewer blocks than their logical size.

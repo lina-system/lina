@@ -105,6 +105,28 @@ fn idle_workspaces_make_room_for_the_next_claim_and_pending_growth() {
 }
 
 #[test]
+fn in_flight_download_closes_admission_until_its_bytes_are_visible() {
+    let dir = TempDir::new("pending-download");
+    let volume = WorkVolume {
+        folder: dir.path(),
+        limit: 8 * MIB,
+        floor: 0,
+    };
+    let downloads = disk::downloads(dir.path()).unwrap();
+    downloads.lock().unwrap();
+    let blocked = volume.disk(&[]);
+    assert_eq!(blocked.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    let files = dir.path().join("files");
+    fs::create_dir_all(&files).unwrap();
+    File::create(files.join("a".repeat(64)))
+        .unwrap()
+        .set_len(3 * MIB)
+        .unwrap();
+    downloads.unlock().unwrap();
+    assert_eq!(volume.disk(&[]).unwrap().1, 5);
+}
+
+#[test]
 fn physical_floor_reclaims_idle_space_even_with_a_large_managed_budget() {
     let dir = TempDir::new("physical-floor");
     let tasks = dir.path().join("tasks");
