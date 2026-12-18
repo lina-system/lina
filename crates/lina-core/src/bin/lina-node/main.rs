@@ -12,6 +12,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+mod forge_check;
 pub mod mac_slot;
 mod measure;
 mod outbound;
@@ -250,6 +251,7 @@ struct Holding {
 }
 
 struct Runner {
+    check: Option<forge_check::Active>,
     policy: Option<capacity::Policy>,
     live: Option<Live>,
     folder: PathBuf,
@@ -830,6 +832,9 @@ impl PollDriver for Runner {
             }
         }
         let claimed = if let Some(given) = answer.prepare {
+            if let Some(check) = self.check.take() {
+                check.preempt().await;
+            }
             self.start(given).await
         } else {
             if let Some(legacy) = answer.run {
@@ -884,6 +889,30 @@ impl PollDriver for Runner {
         if claimed {
             PollStep::Claimed(wait)
         } else {
+            if self
+                .check
+                .as_ref()
+                .is_some_and(forge_check::Active::finished)
+            {
+                self.check = None;
+            }
+            if (answer.reclaim_check
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| l.pressure != Pressure::Ok))
+                && let Some(check) = self.check.take()
+            {
+                check.preempt().await;
+                return PollStep::Idle(Duration::ZERO);
+            }
+            if avail > 0
+                && self.held.is_empty()
+                && self.check.is_none()
+                && let (Some(config), Some(live)) = (&self.container, &self.live)
+            {
+                self.check = forge_check::offer(self.core.clone(), config, live).await;
+            }
             PollStep::Idle(wait)
         }
     }
@@ -1339,6 +1368,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         folder: folder_path,
         policy: state.capacity,
         live: None,
+        check: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,

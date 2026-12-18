@@ -12,6 +12,9 @@ use crate::goals::verify::code;
 use crate::goals::{self, Checked, CodeRun, MergeReady, Merged, Opened, RunCheck, RunId};
 use crate::store::{Store, StoreError};
 
+mod external;
+mod required;
+
 /// The commits the checks look at, fetched from the forge into one scratch repository.
 struct Work {
     dir: PathBuf,
@@ -240,6 +243,8 @@ async fn hooks(
 
 #[derive(Debug, thiserror::Error)]
 enum Unsettled {
+    #[error("waiting for required checks")]
+    Waiting,
     #[error(transparent)]
     Forge(#[from] ForgeError),
     #[error(transparent)]
@@ -260,7 +265,13 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
     let (_scratch, work) =
         fetched(forge, repo, &listed, branch, &base, &run.head, &run.paths).await?;
     let base_tip = commit_at(&work.dir, BASE_REF).await;
-    let (checks, red) = hooks(&work, branch).await?;
+    let opened = Opened {
+        repo,
+        branch,
+        base: &base,
+        base_tip: base_tip.as_deref(),
+    };
+    let (mut checks, red) = hooks(&work, branch).await?;
     // The cause says what is red, so the goal session and the next run read it without opening the pull request.
     let red = red.map(
         |name| match checks.last().and_then(|c| c.detail.as_deref()) {
@@ -268,13 +279,37 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
             None => name.to_owned(),
         },
     );
+    let mut red = red;
+    if red.is_none()
+        && let Some(tip) = base_tip.as_deref()
+    {
+        let tree = line(&work.dir, &["rev-parse", &format!("{}^{{tree}}", run.head)]).await?;
+        let target = required::Target {
+            run: run.run,
+            tip,
+            tree: &tree,
+            candidate: false,
+            repo,
+        };
+        match target.check(store, forge, &work).await? {
+            required::ResultSet::Pending => {
+                store
+                    .shared(async |tx| goals::pending_pull(tx, run, opened).await)
+                    .await?;
+                return Ok(());
+            }
+            required::ResultSet::Failed(reason) => {
+                checks.push(Checked {
+                    name: "push checks".into(),
+                    passed: false,
+                    detail: Some(reason.clone()),
+                });
+                red = Some(reason);
+            }
+            required::ResultSet::Green => (),
+        }
+    }
     let found = code::checked_branch(run, red.as_deref());
-    let opened = Opened {
-        repo,
-        branch,
-        base: &base,
-        base_tip: base_tip.as_deref(),
-    };
     store
         .shared(async |tx| {
             goals::pull_request_record(tx, run.run, &run.head, opened, &checks, found.as_check())
@@ -403,6 +438,14 @@ async fn merged(
     if is_ancestor(&work.dir, &ready.head, BASE_REF).await? {
         return Ok(Some(Merged::Into(base_tip.to_owned())));
     }
+    // A prepared ticket stays visible for reconciliation even after cancellation.
+    // Once the receipt path has been checked, never recreate jobs for a stale ticket.
+    let (_, linked, _) = store
+        .shared(async |tx| goals::merge_gate(tx, ready, base_tip, &[]).await)
+        .await?;
+    if !linked {
+        return Ok(None);
+    }
     let (checks, red) = hooks(&work, &ready.branch).await?;
     if let Some(name) = red {
         let detail = checks.last().and_then(|c| c.detail.as_deref());
@@ -419,6 +462,22 @@ async fn merged(
             ))));
         }
     };
+    let target = required::Target {
+        run: ready.run,
+        tip: base_tip,
+        tree: &tree,
+        candidate: true,
+        repo: &ready.repo,
+    };
+    match target.check(store, forge, &work).await? {
+        required::ResultSet::Pending => return Err(Unsettled::Waiting),
+        required::ResultSet::Failed(reason) => {
+            return Ok(Some(Merged::Refused(format!(
+                "required check red: {reason}"
+            ))));
+        }
+        required::ResultSet::Green => (),
+    }
     // Check the destination independently of the candidate's hooks. External CI
     // observations for this exact tip are tracked separately (lina#1701).
     git(
@@ -533,6 +592,15 @@ fn report(
 /// and `failed` keeps what each run's last pass said so a message is told once.
 pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, String>) {
     let (runs, ready, areas) = shared_or(store, async |tx| {
+        super::jobs::discard_abandoned(tx).await?;
+        // The last node for a platform may never poll again. Release its
+        // expired claim before deciding whether the mirror can supply a pass.
+        tx.execute(
+            "UPDATE goals.forge_jobs SET status='waiting',node_id=NULL,claim=NULL,deadline=NULL
+            WHERE status='running' AND deadline<now()",
+            &[],
+        )
+        .await?;
         Ok((
             goals::code_checking(tx).await?,
             goals::merge_ready(tx).await?,
@@ -549,8 +617,19 @@ pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, Strin
         let settled = settle(store, forge, run, &repo).await;
         report(failed, run.run, "its pull request", settled);
     }
+    let mut waiting = std::collections::HashSet::new();
     for ready in ready.iter().filter(|m| areas.contains(&m.repo)) {
+        let key = (&ready.repo, &ready.base);
+        if waiting.contains(&key) {
+            continue;
+        }
         let done = merge(store, forge, ready).await;
+        if done.is_err() {
+            waiting.insert(key);
+        }
+        if matches!(done, Err(Unsettled::Waiting)) {
+            continue;
+        }
         report(failed, ready.run, "merging its pull request", done);
     }
 }
