@@ -239,7 +239,8 @@ async fn the_command_the_app_composes_joins_a_node_that_starts_the_waiting_run()
         &h,
         &["join", &origin, &code],
         &home,
-        &["--host-memory", "0", "--host-cpus", "0"],
+        // No GPU: a small Apple runner's GPU would hold every CPU it reports.
+        &["--host-memory", "0", "--host-cpus", "0", "--gpu", "none"],
     );
 
     let tasks = home.join(".lina-node/tasks");
