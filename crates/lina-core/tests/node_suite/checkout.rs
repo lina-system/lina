@@ -81,7 +81,8 @@ async fn checkout_rechecks_the_offer_and_limit_after_preparation() {
         act(&node, &run, concurrent.clone()),
         act(&node, &run, concurrent)
     );
-    assert_eq!([a.1, b.1].iter().filter(|v| v["answer"] == "go").count(), 1);
+    let attempts = [a.1, b.1];
+    assert_eq!(attempts.iter().filter(|v| v["answer"] == "go").count(), 1);
     let (_, reply) = act(&node, &run, offer.clone()).await;
     assert_eq!(
         (&expired["answer"], &reply["answer"]),
@@ -89,6 +90,23 @@ async fn checkout_rechecks_the_offer_and_limit_after_preparation() {
         "expired offer, then shared cap used"
     );
     assert_eq!(acts(&h, task).await, [("started".into(), None)]);
+    let key = &attempts.iter().find(|v| v["answer"] == "go").unwrap()["key"];
+    let end = json!({"call":"end","key":key,"result":"lost connection"});
+    assert_eq!(act(&node, &run, end).await.1["recorded"], "outcome_unknown");
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    answer_unknown(&h, task, WAS_DONE).await;
+    let balance: (i64, i64) = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT used::bigint, reserved::bigint FROM goals.goal_spend WHERE goal_id=$1",
+                    &[&goal.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(balance, (80_000_000, 0), "confirmed checkout must settle");
     h.shared(async |tx| goals::goal_stop(tx, goal, "person").await)
         .await;
     assert_eq!(act(&node, &run, offer).await.0, StatusCode::CONFLICT);

@@ -259,7 +259,12 @@ async fn settle_row(
     if !exec_hit(tx, sql, &[&act, &state.as_str(), &result, &attempt]).await? {
         return Ok(false);
     }
-    super::spend::settle_checkout(tx, act).await?;
+    // A person's answer runs as the keeper. Only the core can settle paid_calls.
+    let core = AgentId::new("");
+    crate::store::within(tx, &core, async || {
+        super::spend::settle_checkout(tx, act).await
+    })
+    .await?;
     event(tx, Kind::Act, act).await?;
     Ok(true)
 }
