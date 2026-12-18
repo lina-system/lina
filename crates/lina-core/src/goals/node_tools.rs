@@ -51,6 +51,9 @@ pub struct Tool {
     /// The exact line `--version` must print (lina#1823). The node offers a pinned tool at that version only and never
     /// runs its vendor's updater, so nothing moves it but a change of this line.
     pub pin: Option<&'static str>,
+    /// The tool reaches models only through the run's relay, which the node hands it as `OPENAI_BASE_URL`, the claim as
+    /// `OPENAI_API_KEY` and the model as `LINA_MODEL`, so its calls land in the run's ledger (lina#1825).
+    pub models: bool,
 }
 
 pub enum Proof {
@@ -106,6 +109,7 @@ const fn coding(
         proof: None,
         kind: Kind::CodingApp,
         pin: None,
+        models: false,
     }
 }
 
@@ -139,6 +143,7 @@ const fn gpu(
         proof: Some(Proof::Run { brief, file }),
         kind: Kind::Machine,
         pin: None,
+        models: false,
     }
 }
 
@@ -159,6 +164,7 @@ pub const TOOLS: &[Tool] = &[
         proof: Some(Proof::Handshake),
         kind: Kind::Engine,
         pin: None,
+        models: false,
     },
     // --safe-mode skips user config while keeping OAuth (--bare skips OAuth); ultracode=false avoids 10m bg hangs.
     const {
@@ -285,6 +291,7 @@ pub const TOOLS: &[Tool] = &[
         }),
         kind: Kind::Machine,
         pin: None,
+        models: false,
     },
     gpu(
         "transcribe",
@@ -318,6 +325,28 @@ pub const TOOLS: &[Tool] = &[
         }),
         kind: Kind::Machine,
         pin: Some("pinned-stand-in 1.0.0"),
+        models: false,
+    },
+    #[cfg(feature = "test-tools")]
+    Tool {
+        name: "routed-stand-in",
+        binary: "lina-routed-stand-in",
+        args: &[],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        notes: None,
+        needs: Needs::NONE,
+        proof: Some(Proof::Run {
+            brief: "printf 'ok\\n' > proof.txt\n",
+            file: "proof.txt",
+        }),
+        kind: Kind::Machine,
+        pin: None,
+        models: true,
     },
 ];
 
@@ -350,6 +379,19 @@ impl Tool {
 
 fn lookup(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
+}
+
+pub fn routes_models(name: &str) -> bool {
+    lookup(name).is_some_and(|t| t.models)
+}
+
+/// The tools whose runs ask models through the run's relay: the engine and every row that routes its models.
+pub fn asking() -> Vec<&'static str> {
+    TOOLS
+        .iter()
+        .filter(|t| t.kind == Kind::Engine || t.models)
+        .map(|t| t.name)
+        .collect()
 }
 
 pub fn takes_notes(name: &str) -> bool {
