@@ -5,13 +5,10 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to dev skips those merge-queue
-# checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (Linux arm64) and Linux binaries (x64 and arm64).
-# It also saves the core tests' Postgres
-# image to dev's cache (Test image cache (x64)). A manual run
-# (`workflow_dispatch`) has no diff and runs every job, and so does the nightly run of dev (`schedule`), which also runs
-# the macOS jobs a push skips: Rust tests (macOS) and the macOS worker pair. A red nightly run opens an issue
+# (simulator), Core talk (browser) smoke and Browser task suite on affected paths.
+# A push to dev warms the Linux engine and Postgres caches. Manual runs start every suite in full.
+# Nightly runs include the full talk suite, Linux binaries and macOS jobs, skipping the browser package self-tests.
+# A red nightly run opens an issue
 # (nightly-ci.yml) and blocks a release tag (scripts/release/ci_passed.py). A skipped job passes its check.
 #
 # The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
@@ -33,7 +30,7 @@ on:
     types: [checks_requested]
     branches: [dev]
   workflow_dispatch:
-  # Every night on dev (02:17 KST), the full sweep of a manual run, the macOS jobs included.
+  # Every night on dev (02:17 KST), including macOS and the full talk suite.
   schedule:
     - cron: "17 17 * * *"
 
@@ -67,13 +64,14 @@ jobs:
       core: ${{ steps.classify.outputs.core }}
       # The app's jobs: app/ and the schema files its types are generated from.
       app: ${{ steps.classify.outputs.app }}
+      glasses: ${{ steps.classify.outputs.glasses }}
       # The Engine contract jobs: any change outside app/ and plain docs.
       contract: ${{ steps.classify.outputs.contract }}
       # The Engine build, check and test jobs: engine/ and crates/lina-mock-magpie/.
       engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
-      # The browser task suite: tests/browser/.
+      # The browser task suite and its Chromium setup.
       browser: ${{ steps.classify.outputs.browser }}
       # The app's browser test against a real core: the app lane and the core's talk routes.
       talk: ${{ steps.classify.outputs.talk }}
@@ -389,8 +387,8 @@ jobs:
 
   test-image:
     # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests
-    # (Linux) and the engine contract jobs of pull requests and queue entries read it. Rust tests (Linux arm64), on the
-    # same push, saves the arm64 copy.
+    # (Linux) and the engine contract jobs of pull requests and queue entries read it.
+    # Rust tests (Linux arm64) saves the arm64 copy nightly.
     name: Test image cache (x64)
     if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
@@ -401,13 +399,12 @@ jobs:
         uses: ./.github/actions/test-image
 
   rust-arm64:
-    # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
-    # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
-    # Linux gate. No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
+    # Clippy and tests on arm64 Linux nightly, manually and for dev-red-fix repairs.
+    # No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -544,7 +541,7 @@ jobs:
     # (which passes) otherwise.
     name: Browser task suite
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && github.event_name != 'schedule' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -725,21 +722,17 @@ jobs:
 
   core-talk:
     # The app's browser test against a real core and the real engine, with a scripted model (app/tests/core-talk.spec.ts,
-    # scripts/mock-core.sh, docs/core/mock.md): a reload while a turn runs, a reload mid-reply, a picture and a file, a
-    # lost answer (the first waits on lina#1712). Each test has a core of its own, started from its script. Runs on the `talk` lane (the app, the core's
-    # talk routes, the mock gateway and the script) and when detect failed (fail open); skipped (which passes) otherwise.
-    # Not a required check.
+    # scripts/mock-core.sh, docs/core/mock.md). Each script starts its own core.
     name: Core talk (browser)
-    needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Core talk (browser)') && (needs.detect.result != 'success' || needs.detect.outputs.talk == 'true') }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
+    env: &talk_env
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # upstream's CI pin
       BUN_VERSION: 1.4.5
-    steps:
+    steps: &talk_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
@@ -818,6 +811,11 @@ jobs:
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
           }
+          if [[ "$GITHUB_JOB" == core-talk-smoke ]]; then
+            talk reload-steer.mock.json "a reload while a turn runs"
+            talk attach-reply.mock.json "a picture and a file"
+            exit 0
+          fi
           talk reload-steer.mock.json "a reload while a turn runs"
           talk reload-stream.mock.json "a reload mid-reply"
           talk attach-reply.mock.json "a picture and a file"
@@ -831,11 +829,21 @@ jobs:
           path: app/test-results/
           if-no-files-found: ignore
 
+  # A green smoke check can only be reused for smoke on the identical queue tree.
+  core-talk-smoke:
+    name: Core talk (browser smoke)
+    needs: detect
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Core talk (browser smoke)') && (needs.detect.result != 'success' || needs.detect.outputs.talk == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *talk_env
+    steps: *talk_steps
+
   app-glasses:
-    # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
+    # The glasses client on the maker's simulator, on the `glasses` lane.
     name: App glasses lens (simulator)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.glasses == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -876,12 +884,11 @@ jobs:
           if-no-files-found: error
 
   binaries-x64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
-    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # The Linux binaries LINA ships, built natively nightly and on demand,
+    # and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
-    needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (x64)') && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: &binary_run ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -908,12 +915,9 @@ jobs:
           if-no-files-found: error
 
   binaries-arm64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
-    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
-    # (a test fixture) and `lina-mock-magpie` (a mock model).
+    # Same artifacts and schedule as x64, built on arm64.
     name: Linux binaries (arm64)
-    needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (arm64)') && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: *binary_run
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:

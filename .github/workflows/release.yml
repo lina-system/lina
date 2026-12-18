@@ -8,7 +8,7 @@ name: Release
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
 # A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
 # `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
-# manual run, builds the same archives as a workflow artifact, with the build's `+dev` version, and makes no release.
+# nightly or manual run, builds the same archives as a workflow artifact and makes no release.
 
 on:
   push:
@@ -20,16 +20,20 @@ on:
       - .github/workflows/release.yml
       - scripts/release/**
       - LICENSES/release-notices.txt
-      - services/server/**
-      - services/store/compose.yaml
-      - services/store/initdb/**
+      - services/server/install.sh
+      - services/server/install-node.sh
+      - services/server/lina-server.service
+      - services/server/lina-node.apparmor
+  # Rehearse the whole archive and install chain after the nightly CI start.
+  schedule:
+    - cron: "37 18 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: false
 
 env:
