@@ -2,8 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentCard, AgentChange, AgentSettings } from "../api/client";
 import type { ReadResult } from "../data/source";
 import { PlusIcon } from "../ui/icons";
-import { effortWord } from "../model/settings";
-import { MODEL_USES } from "../model-uses-words";
+import { EFFORTS, effortWord } from "../model/settings";
 import { navigate } from "../router";
 import { AgentMark, useApp } from "../ui/parts";
 import { useSideNav } from "../ui/side-nav";
@@ -79,7 +78,6 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
   const field = (key: keyof AgentChange) => (
     <label>{FIELDS[key]}<input name={key} value={draft[key]} spellcheck={false} onInput={(event) => edit({ [key]: event.currentTarget.value })} /></label>
   );
-  const efforts = [...Object.keys(W.effortWord), "max"];
   return <form class="agent-settings" onSubmit={(event) => { event.preventDefault(); void submit(); }} autoComplete="off">
     <div class="agent-settings-head"><AgentMark id={card.id} /><strong class="one-line">{card.name}</strong>
       <button type="button" class="text-button" onClick={talk}>{W.byTalking}</button>
@@ -94,8 +92,8 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
       {field("specialty")}
       {field("model")}
       <label>{FIELDS.reasoning_effort}<select name="reasoning_effort" value={draft.reasoning_effort} onChange={(event) => edit({ reasoning_effort: event.currentTarget.value })}>
-        {!efforts.includes(draft.reasoning_effort) && <option value={draft.reasoning_effort}>{draft.reasoning_effort}</option>}
-        {efforts.map((value) => <option key={value} value={value}>{value === "max" ? MODEL_USES.max : effortWord(value)}</option>)}
+        {!EFFORTS.some((value) => value === draft.reasoning_effort) && <option value={draft.reasoning_effort}>{draft.reasoning_effort}</option>}
+        {EFFORTS.map((value) => <option key={value} value={value}>{effortWord(value)}</option>)}
       </select></label>
       {field("timezone")}
     </fieldset>

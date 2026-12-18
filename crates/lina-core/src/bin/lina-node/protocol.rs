@@ -50,6 +50,8 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    #[serde(default)]
+    pub reclaim_check: bool,
     pub prepare: Option<Given>,
     #[serde(default)]
     pub protected: lina_core::goals::runtime::ProtectedVersions,
@@ -81,6 +83,7 @@ pub struct ProbeReport {
 
 #[derive(Deserialize)]
 pub struct Noted {
+    pub note_id: Option<Uuid>,
     pub run: Uuid,
     pub words: String,
     /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the
@@ -420,6 +423,18 @@ impl Core {
     ) -> Result<lina_core::permissions::keep::remote::Retention, CallError> {
         let url = Url::parse(&format!("{}/snapshots/retention", self.base))?;
         let req = self.req(Method::POST, url).json(inventory);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn forge_check(
+        &self,
+        request: &lina_core::forge::jobs::Request,
+    ) -> Result<Option<lina_core::forge::jobs::Job>, CallError> {
+        let url = Url::parse(&format!("{}/forge/check", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(request);
         Ok(check_status(req, false).await?.json().await?)
     }
 

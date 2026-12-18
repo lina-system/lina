@@ -80,6 +80,8 @@ async fn fresh_join_reports_live_capacity_and_runs_without_a_room_setting() {
             "0",
             "--host-cpus",
             "0",
+            "--gpu",
+            "none",
         ],
     );
     let live = super::eventually("no authenticated live report", async || {

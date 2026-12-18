@@ -919,6 +919,7 @@ components:
         checkout: {type: string, nullable: true}
         setup: {type: string}
         image: {type: string, nullable: true}
+        tool_version: {type: string}
     Run:
       type: object
       additionalProperties: false
@@ -935,7 +936,7 @@ components:
           nullable: true
           description: False while a cancelled worker awaits exit confirmation, true after the node observes the whole process group exit. Null when no confirmation was requested or the record predates tracking.
         started_runtime:
-          description: Versions recorded at the first accepted start, or null if unavailable.
+          description: Versions recorded at the first accepted start, or null if unavailable. `tool_version` is the version line of a tool other than the engine; a run with none has an unknown tool version.
           oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}

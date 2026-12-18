@@ -84,7 +84,7 @@ fn claim_sql() -> &'static str {
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = stamp.claimed_at + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = stamp.claimed_at,
-        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
+        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN '{working}' ELSE r.line END,
         gpu = {gpu_for}, reservation = $8,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
@@ -97,7 +97,8 @@ fn claim_sql() -> &'static str {
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END"
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END",
+            working = super::activity::run_line!(working)
         )
     });
     SQL.as_str()
@@ -302,7 +303,11 @@ pub(crate) fn machine_can_take(
 fn explicit_only_tools() -> Vec<&'static str> {
     node_tools::TOOLS
         .iter()
-        .filter(|t| t.kind == node_tools::Kind::Machine || !t.needs.is_empty())
+        // An external agent is never a default either (lina#1826): a node offering only one takes no unnamed run.
+        .filter(|t| {
+            matches!(t.kind, node_tools::Kind::Machine | node_tools::Kind::Agent)
+                || !t.needs.is_empty()
+        })
         .map(|t| t.name)
         .collect()
 }
@@ -381,13 +386,13 @@ const LIMIT_SPENT: &str = "UPDATE goals.runs SET limit_until = $3, limit_spent =
         limit_waited = limit_waited + greatest($3::timestamptz - now(), make_interval(secs => $4))
     WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 const TASK_DONE: &str = "UPDATE goals.tasks SET state = 'done', state_at = now() WHERE task_id = $1 AND state = 'planned' RETURNING goal_id";
-const NOTE_RUNNING: &str = "SELECT tool FROM goals.runs WHERE run_id = $1 AND state = 'running'";
-const NOTE_LEAVE: &str =
-    "INSERT INTO goals.run_notes (note_id, run_id, words) VALUES (gen_random_uuid(), $1, $2)";
+const NOTE_RUNNING: &str =
+    "SELECT tool FROM goals.runs WHERE run_id = $1 AND state = 'running' FOR UPDATE";
+const NOTE_LEAVE: &str = "INSERT INTO goals.run_notes (note_id, run_id, words) VALUES ($3, $1, $2)";
 const NOTE_HAND: &str = "WITH handed AS (
-        UPDATE goals.run_notes SET handed_at = now() WHERE run_id = ANY ($1) AND handed_at IS NULL
-        RETURNING run_id, words, at)
-    SELECT run_id, words FROM handed ORDER BY at";
+        UPDATE goals.run_notes SET handed_at = now() WHERE run_id = ANY ($1) AND handed_at IS NULL AND outcome IS NULL
+        RETURNING run_id, words, at, note_id)
+    SELECT run_id, words, note_id FROM handed ORDER BY at, note_id";
 
 str_enum!(enum State [Clone, Copy, PartialEq] {
     Queued => "queued", Running => "running", Checking => "checking", Unverified => "unverified",
@@ -493,6 +498,7 @@ pub enum Noted {
 /// gave, with the receipt of that version of the answer in `answer` (lina#1058).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunNote {
+    pub note_id: Option<Uuid>,
     pub run: Uuid,
     pub words: String,
     /// The receipt of the answer the note hands, and the answer, which the node writes to the run's answers file.
@@ -1510,6 +1516,15 @@ pub async fn run_verdict(
 
 /// Leaves `words` for a running run (no event, as lease renewals emit none).
 pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<Noted, StoreError> {
+    leave_note(tx, run, words, Uuid::new_v4()).await
+}
+
+pub(crate) async fn leave_note(
+    tx: &Transaction<'_>,
+    run: RunId,
+    words: &str,
+    id: Uuid,
+) -> Result<Noted, StoreError> {
     lock(tx).await?;
     let Some(tool) = query_opt_col::<Option<String>>(tx, NOTE_RUNNING, &[&run.0]).await? else {
         return Ok(Noted::NotRunning);
@@ -1518,7 +1533,7 @@ pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<N
     if !node_tools::takes_notes(&tool) {
         return Ok(Noted::NoNotes(tool));
     }
-    exec(tx, NOTE_LEAVE, &[&run.0, &words]).await?;
+    exec(tx, NOTE_LEAVE, &[&run.0, &words, &id]).await?;
     Ok(Noted::Left)
 }
 
@@ -1530,6 +1545,7 @@ pub async fn run_notes_hand(
 ) -> Result<Vec<RunNote>, StoreError> {
     lock(tx).await?;
     let mut notes = query_map(tx, NOTE_HAND, &[&runs], |row| RunNote {
+        note_id: Some(row.get(2)),
         run: row.get(0),
         words: row.get(1),
         answer: None,
@@ -1540,6 +1556,7 @@ pub async fn run_notes_hand(
             .await?
             .into_iter()
             .map(|a| RunNote {
+                note_id: None,
                 run: a.run.0,
                 words: super::answers::NOTE_WORDS.to_owned(),
                 answer: Some((a.receipt, a.answer)),

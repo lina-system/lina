@@ -12,6 +12,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+mod forge_check;
 pub mod mac_slot;
 mod measure;
 mod outbound;
@@ -255,10 +256,11 @@ struct Holding {
 }
 
 struct Runner {
-    warm: Option<warm::Store>,
-    building: Option<JoinHandle<()>>,
+    check: Option<forge_check::Active>,
     policy: Option<capacity::Policy>,
     live: Option<Live>,
+    warm: Option<warm::Store>,
+    building: Option<JoinHandle<()>>,
     folder: PathBuf,
     core: Arc<Core>,
     facts: Facts,
@@ -845,6 +847,9 @@ impl PollDriver for Runner {
             }
         }
         let claimed = if let Some(given) = answer.prepare {
+            if let Some(check) = self.check.take() {
+                check.preempt().await;
+            }
             self.start(given).await
         } else {
             if let Some(legacy) = answer.run {
@@ -899,10 +904,37 @@ impl PollDriver for Runner {
         if claimed {
             PollStep::Claimed(wait)
         } else {
-            if avail > 0
-                && let Some((store, job)) = build
+            if self
+                .check
+                .as_ref()
+                .is_some_and(forge_check::Active::finished)
             {
-                store.start(self, job);
+                self.check = None;
+            }
+            if (answer.reclaim_check
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| l.pressure != Pressure::Ok))
+                && let Some(check) = self.check.take()
+            {
+                check.preempt().await;
+                return PollStep::Idle(Duration::ZERO);
+            }
+            if avail > 0
+                && self.held.is_empty()
+                && self.check.is_none()
+                && self.building.as_ref().is_none_or(JoinHandle::is_finished)
+            {
+                if let (Some(config), Some(live)) = (&self.container, &self.live) {
+                    self.check = forge_check::offer(self.core.clone(), config, live).await;
+                }
+                if self.check.is_none()
+                    && !answer.reclaim_check
+                    && let Some((store, job)) = build
+                {
+                    store.start(self, job);
+                }
             }
             PollStep::Idle(wait)
         }
@@ -1365,18 +1397,20 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         .await
         .map_err(io::Error::other)??
     };
+    let warm = warm::Store::open(
+        &folder_path,
+        options.warm,
+        state.warm,
+        container.as_ref(),
+        state.capacity,
+    )?;
     let runner = Runner {
-        warm: warm::Store::open(
-            &folder_path,
-            options.warm,
-            state.warm,
-            container.as_ref(),
-            state.capacity,
-        )?,
-        building: None,
         folder: folder_path,
         policy: state.capacity,
         live: None,
+        check: None,
+        warm,
+        building: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,

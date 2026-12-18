@@ -60,7 +60,7 @@ What you set out to do should not be tied to one folder on one computer.
 
 Where the work runs is LINA's job. Decisions, changes, and results are not bound to a single device. They endure in versions you can inspect and restore.
 
-Memory stays in one place too. The thinking brain, the model, can be swapped at any time. When a better model comes along, only that brain changes. Your memory stays.
+Memory stays in one place too. The model that does the thinking can be swapped at any time. When a better model comes along, only the model changes. Your memory stays.
 
 So switch devices or move to a new computer whenever you need to. Your work continues without interruption.
 
