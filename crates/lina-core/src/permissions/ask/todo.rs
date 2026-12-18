@@ -312,7 +312,7 @@ pub async fn answered(
 }
 
 /// The person's earlier answer to this question in this conversation, when it is asked again (lina#766). A question
-/// at the gate is always asked: a judgement, a question about an act (its yes grants the act only from the card), and
+/// at the gate is always asked: a judgement, a question about an act (its grant needs a fresh yes), and
 /// a secret.
 pub async fn answered_before(
     tx: &Transaction<'_>,
@@ -400,8 +400,23 @@ pub(crate) fn clarification(key: &str) -> bool {
     )
 }
 
-const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what
+const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what, keeper
     FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
+
+async fn chat_answer(
+    tx: &Transaction<'_>,
+    row: &tokio_postgres::Row,
+    answer: &str,
+) -> Result<(), StoreError> {
+    let todo = goals::TodoId(row.get(0));
+    // A concurrent answer or timeout may have won since OPEN_HERE.
+    if goals::todo_close(tx, todo, Some(answer), EndedBy::Person, None).await? {
+        let keeper = AgentId::new(row.get::<_, &str>("keeper"));
+        let key = Key::parse(row.get("once_key"));
+        super::grant::grant_act(tx, &keeper, key.as_ref(), answer).await?;
+    }
+    Ok(())
+}
 
 /// A question that went ahead on its recommendation when the person's next message did not answer it.
 pub struct WentAhead {
@@ -442,7 +457,7 @@ pub async fn heard(
             .find(|r| shown_clarify(r) && r.get::<_, Uuid>(0) == id)
     {
         let answer = matches(row).unwrap_or_else(|| words.to_owned());
-        goals::todo_close(tx, goals::TodoId(id), Some(&answer), EndedBy::Person, None).await?;
+        chat_answer(tx, row, &answer).await?;
         return Ok(Vec::new());
     }
     let labelled = rows
@@ -453,7 +468,7 @@ pub async fn heard(
     for r in rows.iter().filter(|r| shown_clarify(r)) {
         let todo = goals::TodoId(r.get(0));
         if let Some(answer) = matches(r).filter(|_| labelled == 1) {
-            goals::todo_close(tx, todo, Some(&answer), EndedBy::Person, None).await?;
+            chat_answer(tx, r, &answer).await?;
         } else if goals::todo_default(tx, todo, goals::Ending::Heard)
             .await?
             .is_some()
