@@ -43,7 +43,10 @@ fn is_prerelease(word: &str) -> bool {
 fn build_version() -> String {
     let release = env::var("CARGO_PKG_VERSION").unwrap();
     println!("cargo:rerun-if-env-changed=LINA_PRERELEASE");
-    if let Some(word) = env::var("LINA_PRERELEASE").ok().filter(|word| !word.is_empty()) {
+    if let Some(word) = env::var("LINA_PRERELEASE")
+        .ok()
+        .filter(|word| !word.is_empty())
+    {
         assert!(
             is_prerelease(&word),
             "LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got {word}"
