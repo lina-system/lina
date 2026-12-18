@@ -97,6 +97,10 @@ paths:
                   type: array
                   items: {type: string, format: uuid}
                 expired: {type: array, items: {type: string, format: uuid}}
+                age_seconds:
+                  type: object
+                  description: Elapsed seconds by snapshot UUID, for copies without a decision timestamp.
+                  additionalProperties: {type: integer, minimum: 0}
                 bytes: {type: integer, minimum: 0}
                 limit: {type: integer, minimum: 1}
       responses:

@@ -370,7 +370,13 @@ pub(crate) async fn retain_on_node(
     }
     let (age, limit) = keep::retention();
     let limit = limit.min(inventory.limit);
-    let keeper = if inventory.expired.is_empty() {
+    let past_core_limit = inventory
+        .age_seconds
+        .iter()
+        .filter_map(|(id, &seconds)| (seconds >= age.as_secs()).then_some(id));
+    let mut candidates = inventory.expired.clone();
+    candidates.extend(past_core_limit);
+    let keeper = if candidates.is_empty() {
         None
     } else {
         let Some(keeper) = nodes::try_lock_snapshot_cleanup(tx, MachineId(node)).await? else {
@@ -391,11 +397,9 @@ pub(crate) async fn retain_on_node(
     if let Some(keeper) = keeper {
         let registered: std::collections::HashSet<Uuid> =
             rows.iter().map(|row| row.get(1)).collect();
-        if let Some(id) = inventory
-            .expired
-            .iter()
-            .copied()
-            .find(|id| inventory.snapshots.contains(id) && !registered.contains(id))
+        if let Some(id) = candidates
+            .into_iter()
+            .find(|id| !registered.contains(id) && inventory.snapshots.contains(id))
         {
             let evidence = json!({"node":node,"snapshot":id,"abandoned":true});
             tx.execute("INSERT INTO permissions.decisions (agent_id,kind,what,choice,evidence)
