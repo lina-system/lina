@@ -232,6 +232,9 @@ pub(crate) async fn prepare_merge(
     protected: &[String],
     commit: &str,
 ) -> Result<bool, StoreError> {
+    if !crate::kits::code_write(crate::kits::Write::Merge) {
+        return Ok(false);
+    }
     let (review, linked, freeze) = gate(tx, ready, tip, protected).await?;
     // Called only after the target tree and all local hooks have passed on this tip.
     tx.execute("INSERT INTO goals.forge_decisions
@@ -372,6 +375,9 @@ pub(crate) async fn pending_pull(
     run: &CodeRun,
     pr: Opened<'_>,
 ) -> Result<(), StoreError> {
+    if !crate::kits::code_write(crate::kits::Write::PullRequest) {
+        return Ok(());
+    }
     lock(tx).await?;
     if let Some(row) = tx
         .query_opt(STILL_CHECKING, &[&run.run.0, &run.head])
@@ -397,6 +403,9 @@ pub async fn pull_request_record(
     checks: &[Checked],
     check: Check<'_>,
 ) -> Result<bool, StoreError> {
+    if !crate::kits::code_write(crate::kits::Write::PullRequest) {
+        return Ok(false);
+    }
     lock(tx).await?;
     let Some(row) = tx.query_opt(STILL_CHECKING, &[&run.0, &head]).await? else {
         return Ok(false);
