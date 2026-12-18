@@ -54,8 +54,9 @@ pub(super) const TICK: Duration = Duration::from_secs(10);
 
 const AGENT: &str = "SELECT goals.agent, (tasks.needs->>'review_of')::integer FROM goals.runs AS runs
     JOIN goals.tasks USING (task_id) JOIN goals.goals AS goals USING (goal_id) WHERE runs.run_id = $1";
-const KIND: &str =
-    "SELECT t.kind FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+const KIND: &str = "SELECT coalesce(r.fingerprint->>'kit', t.kind)
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE r.run_id = $1";
 use goals::runtime::KIT_CHANGED;
 /// Whether a run that waited at a usage limit read its kit at another version than `$2` before it stopped.
 const KIT_MOVED: &str = "SELECT EXISTS (SELECT FROM memory.reads m JOIN goals.runs r USING (run_id)
@@ -1375,6 +1376,12 @@ async fn poll(
         None => None,
     };
     let mut run = run;
+    // Older nodes treat a host alone as permission for every write.
+    if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
+        && let Some(given) = &mut run
+    {
+        given.outbound.hosts.clear();
+    }
     if let Some(given) = &mut run
         && given.tool.as_deref() != Some(goals::node_tools::SHELL)
     {
@@ -1545,9 +1552,7 @@ async fn send(
             {
                 return Ok(None);
             }
-            let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
-            let agent = AgentId::new(agent);
-            permissions::send::decide(tx, &agent, run, &to.to_string(), asked.size)
+            goals::blocked_send(tx, RunId(run), claim, &to.to_string(), asked.size)
                 .await
                 .map(Some)
         })

@@ -23,6 +23,7 @@ pub struct Manifest {
     pub machine: Needs,
     /// Candidates for where a run may send, besides the core and the model gateway. Reading is not declared here.
     pub outbound: Vec<Host>,
+    pub writes: Vec<Write>,
     pub secrets: Vec<Name>,
     pub spend_limit: SpendLimit,
     /// The paid tools in the spend gate's own form. A declared tool is only priced: whether a call runs is the gate's
@@ -33,6 +34,25 @@ pub struct Manifest {
     pub checks: Checks,
     pub result: ResultShape,
     pub origin: Origin,
+}
+
+/// Operations implemented by trusted adapters. A worker cannot supply an operation label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Write {
+    GitPush,
+    PullRequest,
+    Merge,
+    Upload,
+    MailSend,
+    MessageSend,
+    OrderPlace,
+}
+
+pub(crate) fn code_write(operation: Write) -> bool {
+    bundled()
+        .iter()
+        .any(|kit| kit.kind.as_str() == "code" && kit.writes.contains(&operation))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -347,6 +367,8 @@ struct Declared {
     tools: Vec<Name>,
     machine: Needs,
     outbound: Vec<Host>,
+    #[serde(default)]
+    writes: Vec<Write>,
     secrets: Vec<Name>,
     spend_limit: SpendLimit,
     #[serde(deserialize_with = "paid_tools")]
@@ -422,6 +444,7 @@ pub fn parse(kind: &str, manifest: &str) -> Result<Manifest, Error> {
         tools: declared.tools,
         machine: declared.machine,
         outbound: declared.outbound,
+        writes: declared.writes,
         secrets: declared.secrets,
         spend_limit: declared.spend_limit,
         paid_tools: declared.paid_tools,
