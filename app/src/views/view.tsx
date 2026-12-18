@@ -44,13 +44,15 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
   const [notices, setNotices] = useState<Readonly<Record<string, Notice | null>>>({});
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [, redraw] = useState(0);
-  const sequence = useRef(0);
+  const sequence = useRef(0), reading = useRef(false);
   // A background refresh must not silently rebase a form the person is still editing.
   const bases = useRef(new Map<string, string>());
   async function refresh(initial = false): Promise<ViewRead | null> {
     const ticket = ++sequence.current;
+    reading.current = true;
     const result = await io.open(id).catch(() => null);
     if (ticket !== sequence.current) return null;
+    reading.current = false;
     if (!result?.ok) {
       if (initial || (result && result.code !== "failed")) setGone(result?.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
       return null;
@@ -61,13 +63,11 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
   }
   useEffect(() => {
     void refresh(true);
-    let next = 0, reading: Promise<ViewRead | null> | null = null;
+    let next = 0;
     const stop = io.watch?.(urgent => {
-      if (!urgent && (reading || Date.now() < next)) return;
+      if (!urgent && (reading.current || Date.now() < next)) return;
       next = Date.now() + 3000;
-      const pending = refresh();
-      reading = pending;
-      void pending.finally(() => { if (reading === pending) reading = null; });
+      void refresh();
     });
     return () => { sequence.current++; stop?.(); };
   }, [id, io]);
@@ -92,11 +92,13 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     const request: ViewEdit = again ? lost : { id, source, base: version, request_id: newRequest(), change };
     PENDING.set(pending, request);
     setBusy((b) => new Set(b).add(slot));
-    const before = sequence.current;
+    const before = sequence.current, startedDuringRead = reading.current;
     const r = await io.edit(request).catch(() => ({ ok: false as const, code: "failed" as const }));
-    const overlapped = before !== sequence.current;
-    if (r.ok || r.code === "conflict") sequence.current++;
-    if (r.ok || r.code === "conflict") bases.current.delete(slot);
+    const overlapped = startedDuringRead || before !== sequence.current;
+    if (r.ok || r.code === "conflict") {
+      sequence.current++;
+      bases.current.delete(slot);
+    }
     setBusy((b) => { const n = new Set(b); n.delete(slot); return n; });
     if (r.ok) {
       PENDING.delete(pending);
