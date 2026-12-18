@@ -1837,6 +1837,25 @@ const drivers = {
       }, null, { timeout: 5_000 });
       return "the first message is in view above the composer";
     });
+    await step("reply to one agent message and cancel without losing text", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const answer = box().getByTestId("talk-reply").first();
+      const reply = answer.getByRole("button", { name: "답장", exact: true });
+      const field = box().getByRole("textbox", { name: "메시지" });
+      const cancel = box().getByRole("button", { name: "답장 취소" });
+      await reply.click();
+      await field.fill("1 done");
+      await cancel.click();
+      check(await field.inputValue() === "1 done", "cancelling a reply lost the draft");
+      await reply.click();
+      check((await text(box().locator(".talk-target"))).includes("변경 목록"), "wrong reply target");
+      await settled(page);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `reply-${page.viewportSize().width}.png`) });
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      await box().getByTestId("talk-mine").filter({ hasText: "1 done" }).waitFor();
+      await cancel.waitFor({ state: "detached" });
+      return "cancel kept 1 done, send cleared the reply target";
+    });
     await step("open an agent: the sidebar stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
       await agentsList.locator('a[href="#/talk/ag-4"]').click();
