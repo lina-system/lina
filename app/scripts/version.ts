@@ -3,8 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-/** `0.0.1-alpha.N` closes milestone N; `0.0.1-alpha.N.K` is the K-th release after it (docs/development/versioning.md). */
-export const VERSION_PATTERN = /^0\.0\.1-alpha\.[1-9]\d*(?:\.[1-9]\d*)?$/;
+/** An alpha release: `0.0.N` closes milestone MN (docs/development/versioning.md). */
+export const VERSION_PATTERN = /^0\.0\.[1-9]\d*$/;
+
+/** `LINA_PRERELEASE` of a candidate (`rc.K`) or a nightly (`nightly.YYYYMMDD`) build. */
+export const PRERELEASE_PATTERN = /^(?:rc\.[1-9]\d*|nightly\.\d{8})$/;
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,7 +21,7 @@ export function cargoVersion(toml: string): string | undefined {
 export function readVersion(): string {
   const version = JSON.parse(readFileSync(path.join(APP, "package.json"), "utf8")).version as unknown;
   if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
-    throw new Error(`App version must be 0.0.1-alpha.N or 0.0.1-alpha.N.K, got ${String(version)}`);
+    throw new Error(`App version must be an alpha release 0.0.N, got ${String(version)}`);
   }
   const cargo = cargoVersion(readFileSync(path.join(APP, "..", "Cargo.toml"), "utf8"));
   if (cargo !== version) {
@@ -27,16 +30,29 @@ export function readVersion(): string {
   return version;
 }
 
+/** What Git says about the commit a build is made from. */
+export interface Checkout {
+  /** The tag `v<release>` points at it. */
+  tagged: boolean;
+  /** `git rev-list --count HEAD`; undefined in a shallow clone, whose count would be wrong. */
+  count?: string;
+  /** `git rev-parse --short=10 HEAD`. */
+  commit: string;
+}
+
 /**
- * The version a build reports, by the core's rule (crates/lina-core/build.rs): the release on its own tag's commit,
- * else the last release tag with `+dev.<commits since it>.<commit>`. `described` is
- * `git describe --tags --long --match 'v[0-9]*'` (`v0.0.1-alpha.1-3-g<commit>`), or undefined with no tag.
+ * The version a build reports, by the core's rule (crates/lina-core/build.rs): `<release>-<prerelease>` for a candidate
+ * or a nightly, the release on its own tag's commit, else `<release>-dev.<commit count>+<commit>`, which sorts below
+ * the release it leads to and above the one before. `checkout` is undefined outside a Git checkout.
  */
-export function buildVersion(release: string, commit: string, described?: string): string {
-  const found = described?.match(/^v(.+)-(\d+)-g[0-9a-f]+$/);
-  if (!found) return `${release}+dev.${commit}`;
-  const [, tag, since] = found;
-  return since === "0" && tag === release ? release : `${tag}+dev.${since}.${commit}`;
+export function buildVersion(release: string, checkout?: Checkout, prerelease?: string): string {
+  if (prerelease) {
+    if (!PRERELEASE_PATTERN.test(prerelease)) throw new Error(`LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got ${prerelease}`);
+    return `${release}-${prerelease}`;
+  }
+  if (!checkout) return `${release}-dev`;
+  if (checkout.tagged) return release;
+  return checkout.count ? `${release}-dev.${checkout.count}+${checkout.commit}` : `${release}-dev+${checkout.commit}`;
 }
 
 function git(args: string[]): string | undefined {
@@ -47,12 +63,15 @@ function git(args: string[]): string | undefined {
   }
 }
 
-/** This checkout's build version; `<release>+dev` outside a Git checkout of this repository. */
+/** This checkout's build version; `<release>-dev` outside a Git checkout of this repository. */
 export function readBuildVersion(): string {
   const release = readVersion();
+  const prerelease = process.env.LINA_PRERELEASE || undefined;
   const commit = existsSync(path.join(APP, "..", ".git")) ? git(["rev-parse", "--short=10", "HEAD"]) : undefined;
-  if (!commit) return `${release}+dev`;
-  return buildVersion(release, commit, git(["describe", "--tags", "--long", "--match", "v[0-9]*"]));
+  if (!commit) return buildVersion(release, undefined, prerelease);
+  const tagged = git(["tag", "--points-at", "HEAD", "--list", `v${release}`]) !== undefined;
+  const count = git(["rev-parse", "--is-shallow-repository"]) === "true" ? undefined : git(["rev-list", "--count", "HEAD"]);
+  return buildVersion(release, { tagged, count, commit }, prerelease);
 }
 
 /** The commit this build is made from: a build's own id, which the release version alone is not (lina-app#420). */
