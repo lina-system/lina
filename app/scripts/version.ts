@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-/** An alpha release: `0.0.N` closes milestone MN (docs/development/versioning.md). */
-export const VERSION_PATTERN = /^0\.0\.[1-9]\d*$/;
+/** A release: `0.0.N` of the alpha, then `0.M.P` from `0.1.0` (docs/development/versioning.md). */
+export const VERSION_PATTERN = /^0\.(?:0\.[1-9]\d*|[1-9]\d*\.(?:0|[1-9]\d*))$/;
 
 /** `LINA_PRERELEASE` of a candidate (`rc.K`) or a nightly (`nightly.YYYYMMDD`) build. */
 export const PRERELEASE_PATTERN = /^(?:rc\.[1-9]\d*|nightly\.\d{8})$/;
@@ -21,7 +21,7 @@ export function cargoVersion(toml: string): string | undefined {
 export function readVersion(): string {
   const version = JSON.parse(readFileSync(path.join(APP, "package.json"), "utf8")).version as unknown;
   if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
-    throw new Error(`App version must be an alpha release 0.0.N, got ${String(version)}`);
+    throw new Error(`App version must be a release 0.0.N or 0.M.P, got ${String(version)}`);
   }
   const cargo = cargoVersion(readFileSync(path.join(APP, "..", "Cargo.toml"), "utf8"));
   if (cargo !== version) {

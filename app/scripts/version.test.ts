@@ -20,9 +20,9 @@ describe("the version a build reports (docs/development/versioning.md)", () => {
     for (const bad of ["rc.0", "beta.1", "nightly.2026122", "dev.1"]) expect(() => buildVersion("0.0.4", undefined, bad)).toThrow(/LINA_PRERELEASE/);
   });
 
-  test("the alpha release form is 0.0.N, nothing else", () => {
-    for (const good of ["0.0.3", "0.0.4", "0.0.10"]) expect(good).toMatch(VERSION_PATTERN);
-    for (const bad of ["0.0.1-alpha.1", "0.0.1-alpha.1.1", "0.0.4-rc.1", "0.0.4-dev.5+abc", "0.0.3.1", "0.3.0", "1.0.0", "0.0.03", "0.0"]) expect(bad).not.toMatch(VERSION_PATTERN);
+  test("the release forms are 0.0.N and 0.M.P, nothing else", () => {
+    for (const good of ["0.0.3", "0.0.4", "0.1.0", "0.1.1", "0.2.0", "0.10.12"]) expect(good).toMatch(VERSION_PATTERN);
+    for (const bad of ["0.0.1-alpha.1", "0.0.1-alpha.1.1", "0.0.4-rc.1", "0.0.4-dev.5+abc", "0.0.3.1", "1.0.0", "0.0.03", "0.01.0", "0.1.01", "0.0"]) expect(bad).not.toMatch(VERSION_PATTERN);
     for (const good of ["rc.1", "rc.12", "nightly.20261220"]) expect(good).toMatch(PRERELEASE_PATTERN);
   });
 

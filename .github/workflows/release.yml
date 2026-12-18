@@ -6,10 +6,10 @@ name: Release
 # licence and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a
 # SHA256SUMS file and a build provenance attestation per archive. Before the release page exists, the Install job
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
-# During the alpha a tag `v0.0.N` on a commit of the trunk (`main`, named `dev` before the switch) gets a draft release
-# with the release notes, which the owner publishes; any other tag fails (scripts/release/milestone_closed.py). A pull
-# request that changes the release, or a manual run, builds the same archives as a workflow artifact with the build's
-# `-dev` version and makes no release; a manual run on the trunk with `candidate: K` builds the candidate
+# A release tag (`v0.0.3`, `v0.0.4`, then `v0.1.0` and `v0.M.P`; scripts/release/milestone_closed.py) gets a draft
+# release with every archive attached, which the owner publishes; any other tag fails. A pull request that changes the
+# release, or a manual run, builds the same archives as a workflow artifact with the build's `-dev` version and makes no
+# release; a manual run on the trunk (or on `release/0.M` for a fix release) with `candidate: K` builds the candidate
 # `<version>-rc.K`.
 
 on:
@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: "Candidate number K, on the trunk: the archives report <version>-rc.K"
+        description: "Candidate number K, on the trunk or release/0.M: the archives report <version>-rc.K"
         required: false
         default: ""
 
@@ -64,8 +64,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      # During the alpha only 0.0.N is tagged, on the trunk, once MN and every MN.x are closed with their evidence in
-      # the notes (docs/development/versioning.md).
+      # A release that closes milestones is tagged on the trunk once they are closed with their evidence in the notes; a
+      # fix release on release/0.M after the one before it (docs/development/versioning.md).
       - name: The release may be made
         if: github.ref_type == 'tag'
         env:
@@ -74,13 +74,14 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" > "$RUNNER_TEMP/milestones.json"
           git branch --remotes --contains "$GITHUB_SHA" --format '%(refname:lstrip=3)' > "$RUNNER_TEMP/branches.txt"
+          git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
           python3 scripts/release/milestone_closed.py "$version" --notes "docs/releases/$version.md" \
-            --branches "$RUNNER_TEMP/branches.txt" < "$RUNNER_TEMP/milestones.json"
+            --branches "$RUNNER_TEMP/branches.txt" --tags "$RUNNER_TEMP/tags.txt" < "$RUNNER_TEMP/milestones.json"
       - name: A candidate is built from the trunk
         if: env.LINA_PRERELEASE != ''
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^(main|dev)$ || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
-            echo "::error::a candidate is a manual run on main with a candidate number of 1 or more"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^(main|dev|release/0\.[1-9][0-9]*)$ || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
+            echo "::error::a candidate is a manual run on main or release/0.M with a candidate number of 1 or more"
             exit 1
           fi
       # The rule the core and the app report by; it also fails when app/package.json and Cargo.toml disagree.
@@ -376,6 +377,9 @@ jobs:
             awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$notes"
             test -s "$notes" || { echo "::error::CHANGELOG.md has no section ## [$VERSION]"; exit 1; }
           fi
-          # An alpha release closes a milestone: a draft pre-release the owner publishes.
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --draft \
+          # A draft the owner publishes; releases are immutable, so every asset goes on before. An alpha release is
+          # marked a pre-release.
+          pre=()
+          if [[ "$VERSION" =~ ^0\.0\. ]]; then pre=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${pre[@]}" --draft \
             --title "LINA $VERSION" --notes-file "$notes" out/*.tar.gz out/SHA256SUMS
