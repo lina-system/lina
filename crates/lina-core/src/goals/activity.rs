@@ -115,34 +115,82 @@ pub enum Activity {
     },
 }
 
+// These sentences are also stored on older runs. Keep the app's translation keys
+// tied to the literals used by both the activity writer and the live SQL view.
+macro_rules! run_lines {
+    ($($name:ident => $text:literal),+ $(,)?) => {
+        macro_rules! run_line {
+            $(($name) => { $text };)+
+        }
+
+        #[test]
+        fn every_fixed_run_line_has_app_words_and_keeps_its_numbers() {
+            let words: Value = serde_json::from_str(include_str!(
+                "../../../../app/src/model/run-lines.json"
+            )).unwrap();
+            for text in [$($text),+] {
+                let translated = words[text].as_str().unwrap_or_else(|| panic!("missing {text}"));
+                assert!(!translated.is_empty());
+                assert_eq!(text.matches("{}").count(), translated.matches("{}").count(), "{text}");
+            }
+        }
+    };
+}
+
+run_lines! {
+    file => "Changed a file with {} lines added and {} removed.",
+    tests => "{} tests passed and {} failed.",
+    success => "A command finished successfully.",
+    failure => "A command failed.",
+    command => "Running a command.",
+    source => "Read a source.",
+    retry => "Trying again with another model.",
+    failed_step => "A step failed.",
+    finished_step => "Finished a step.",
+    limit => "Waiting for the usage limit to reset.",
+    pressure => "Requeued because the machine was under pressure.",
+    drain => "Requeued because the machine is draining.",
+    answer => "Waiting for your answer.",
+    stalled => "Stalled.",
+    long_command => "Waiting for a long command to finish.",
+    working => "Working.",
+    quiet => "No activity for five minutes.",
+    last_activity => ", last activity {} minutes ago.",
+    stray_proof => "The report names a proof the task does not have.",
+    missing_proof => "Proof {} is missing.",
+    unconfirmed_proof => "Proof {} was not confirmed.",
+}
+
+pub(super) use run_line;
+
 impl Activity {
     fn progress(&self) -> Option<String> {
         Some(match self {
             Self::File { added, removed, .. } => {
-                format!("Changed a file with {added} lines added and {removed} removed.")
+                format!(run_line!(file), added, removed)
             }
-            Self::Test { passed, failed } => format!("{passed} tests passed and {failed} failed."),
+            Self::Test { passed, failed } => format!(run_line!(tests), passed, failed),
             Self::Command {
                 exit_code: Some(0), ..
-            } => "A command finished successfully.".into(),
+            } => run_line!(success).into(),
             Self::Command {
                 exit_code: Some(_), ..
-            } => "A command failed.".into(),
-            Self::Command { .. } => "Running a command.".into(),
-            Self::Source { .. } => "Read a source.".into(),
-            Self::Retry { .. } => "Trying again with another model.".into(),
+            } => run_line!(failure).into(),
+            Self::Command { .. } => run_line!(command).into(),
+            Self::Source { .. } => run_line!(source).into(),
+            Self::Retry { .. } => run_line!(retry).into(),
             Self::Step {
                 name,
                 phase: Phase::End,
                 failed: Some(true),
                 ..
-            } if name == "bash" => "A command failed.".into(),
+            } if name == "bash" => run_line!(failure).into(),
             Self::Step {
                 failed: Some(true), ..
-            } => "A step failed.".into(),
+            } => run_line!(failed_step).into(),
             Self::Step {
                 phase: Phase::End, ..
-            } => "Finished a step.".into(),
+            } => run_line!(finished_step).into(),
             Self::Step { .. }
             | Self::Text { .. }
             | Self::Usage { .. }
@@ -298,9 +346,13 @@ pub(crate) async fn append(
     }
     exec(tx, INSERT, &[&run.0, &rows]).await?;
     let progress = fresh.iter().rev().find_map(|line| line.activity.progress());
-    exec(tx, "UPDATE goals.runs SET activity_at = clock_timestamp(),
-        line = coalesce($2, nullif(line, 'No activity for five minutes.'), 'Working.') WHERE run_id = $1",
-        &[&run.0, &progress]).await?;
+    exec(
+        tx,
+        "UPDATE goals.runs SET activity_at = clock_timestamp(),
+        line = coalesce($2, nullif(line, $3), $4) WHERE run_id = $1",
+        &[&run.0, &progress, &run_line!(quiet), &run_line!(working)],
+    )
+    .await?;
     Ok(Append::Accepted)
 }
 
@@ -337,21 +389,21 @@ macro_rules! open_commands {
 
 /// The one line of run `r` of task `t`. Silence alone never reads as a stall: only the core's standing mark does.
 pub(super) const RUN_LINE: &str = concat!("CASE
-    WHEN r.state = 'queued' AND r.requeue_reason = 'pressure' THEN 'Requeued because the machine was under pressure.'
-    WHEN r.state = 'queued' AND r.requeue_reason = 'drain' THEN 'Requeued because the machine is draining.'
-    WHEN r.state = 'queued' AND r.limit_until > now() THEN 'Waiting for the usage limit to reset.'
+    WHEN r.state = 'queued' AND r.requeue_reason = 'pressure' THEN '", run_line!(pressure), "'
+    WHEN r.state = 'queued' AND r.requeue_reason = 'drain' THEN '", run_line!(drain), "'
+    WHEN r.state = 'queued' AND r.limit_until > now() THEN '", run_line!(limit), "'
     WHEN r.state <> 'running' THEN r.line
     WHEN EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
-        AND NOT goals.went_ahead(w.todo_id)) THEN 'Waiting for your answer.'
+        AND NOT goals.went_ahead(w.todo_id)) THEN '", run_line!(answer), "'
     WHEN r.activity_at IS NULL AND r.tool IS DISTINCT FROM 'lina-engine' THEN r.line
-    ELSE (SELECT CASE WHEN minutes >= 5 THEN rtrim(summary, '.') || ', last activity ' || minutes || ' minutes ago.'
+    ELSE (SELECT CASE WHEN minutes >= 5 THEN rtrim(summary, '.') || replace('", run_line!(last_activity), "', '{}', minutes::text)
             ELSE summary END
         FROM (SELECT floor(extract(epoch FROM now() - greatest(r.activity_at, r.state_at)) / 60)::bigint AS minutes,
-            CASE WHEN EXISTS (SELECT FROM goals.decisions d WHERE ", super::stall::stalled!(), ") THEN 'Stalled.'
+            CASE WHEN EXISTS (SELECT FROM goals.decisions d WHERE ", super::stall::stalled!(), ") THEN '", run_line!(stalled), "'
                 WHEN bool_or((s.data->>'command_until')::bigint > extract(epoch FROM now()))
-                    THEN 'Waiting for a long command to finish.'
-                WHEN bool_or(NOT (s.data ? 'command_until')) THEN 'Running a command.'
-                ELSE coalesce(nullif(r.line, 'No activity for five minutes.'), 'Working.') END AS summary",
+                    THEN '", run_line!(long_command), "'
+                WHEN bool_or(NOT (s.data ? 'command_until')) THEN '", run_line!(command), "'
+                ELSE coalesce(nullif(r.line, '", run_line!(quiet), "'), '", run_line!(working), "') END AS summary",
     open_commands!(),
     ") progress) END"
 );

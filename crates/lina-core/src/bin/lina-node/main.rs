@@ -12,6 +12,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+mod forge_check;
 pub mod mac_slot;
 mod measure;
 mod outbound;
@@ -27,13 +28,14 @@ mod secrets;
 mod sign_in;
 pub mod skills;
 pub mod slot;
+mod state;
 mod upkeep;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
-use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -93,8 +95,16 @@ enum Error {
     Usage,
     #[error("could not read state.json: {0}")]
     Read(#[from] io::Error),
-    #[error("state.json is not valid: {0}")]
+    #[error("state.json is not valid: {0}. Ask the owner to renew the node")]
     State(#[from] serde_json::Error),
+    #[error("state.json is missing. If the code was redeemed, ask the owner to renew the node")]
+    MissingState,
+    #[error("could not save the new token: {0}. Ask the owner to renew the node")]
+    Save(io::Error),
+    #[error(
+        "state.json was installed but its directory could not be synced: {0}. Use lina-node run to restart"
+    )]
+    Sync(io::Error),
     #[error(transparent)]
     Client(#[from] reqwest::Error),
     #[error("the join failed: {0}")]
@@ -251,6 +261,7 @@ struct Holding {
 }
 
 struct Runner {
+    check: Option<forge_check::Active>,
     pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
     live: Option<Live>,
@@ -816,6 +827,10 @@ impl PollDriver for Runner {
             .await
         {
             Ok(answer) => answer,
+            Err(CallError::Status(reqwest::StatusCode::UNAUTHORIZED)) => {
+                eprintln!("lina-node: token rejected. Ask the owner to renew the node");
+                return PollStep::Error;
+            }
             Err(error) => {
                 eprintln!("lina-node: {error}");
                 return PollStep::Error;
@@ -843,6 +858,9 @@ impl PollDriver for Runner {
             }
         }
         let claimed = if let Some(given) = answer.prepare {
+            if let Some(check) = self.check.take() {
+                check.preempt().await;
+            }
             self.start(given).await
         } else {
             if let Some(legacy) = answer.run {
@@ -902,6 +920,30 @@ impl PollDriver for Runner {
         if claimed {
             PollStep::Claimed(wait)
         } else {
+            if self
+                .check
+                .as_ref()
+                .is_some_and(forge_check::Active::finished)
+            {
+                self.check = None;
+            }
+            if (answer.reclaim_check
+                || self
+                    .live
+                    .as_ref()
+                    .is_some_and(|l| l.pressure != Pressure::Ok))
+                && let Some(check) = self.check.take()
+            {
+                check.preempt().await;
+                return PollStep::Idle(Duration::ZERO);
+            }
+            if avail > 0
+                && self.held.is_empty()
+                && self.check.is_none()
+                && let (Some(config), Some(live)) = (&self.container, &self.live)
+            {
+                self.check = forge_check::offer(self.core.clone(), config, live).await;
+            }
             PollStep::Idle(wait)
         }
     }
@@ -1198,32 +1240,15 @@ fn relink(dir: &Path, former: &Path, folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Opens state.json mode 0600 before calling join so an unwritable folder fails while the code is
-/// still valid.
 async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(), Error> {
     let folder = match folder {
         Some(f) => f,
         None => home_folder()?,
     };
-    let mut file = (|| {
-        fs::create_dir_all(&folder)?;
-        let f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(folder.join("state.json"))?;
-        f.set_permissions(Permissions::from_mode(0o600))?;
-        Ok(f)
-    })()
-    .map_err(Error::Write)?;
+    let pending = state::Pending::create(&folder).map_err(Error::Write)?;
     let joined = protocol::join(&state.core, code).await?;
     state.token = joined.token;
-    let bytes = serde_json::to_vec(&state)?;
-    file.set_len(0)
-        .and_then(|()| file.write_all(&bytes))
-        .map_err(Error::Write)?;
-    drop(file);
+    pending.install(&state)?;
     eprintln!(
         "lina-node: joined as node {}; its folder is {}",
         joined.node,
@@ -1304,7 +1329,11 @@ async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time
 }
 
 async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
-    let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
+    let file = state::open(folder).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => Error::MissingState,
+        _ => Error::Read(error),
+    })?;
+    let state: State = serde_json::from_reader(io::BufReader::new(file))?;
     let container = options
         .container
         .into_config(state.container)
@@ -1358,6 +1387,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         folder: folder_path,
         policy: state.capacity,
         live: None,
+        check: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,

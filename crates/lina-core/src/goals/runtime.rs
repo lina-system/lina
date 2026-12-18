@@ -24,6 +24,10 @@ pub struct Runtime {
     pub checkout: Option<String>,
     pub setup: String,
     pub image: Option<String>,
+    /// The `--version` line of the tool the run started on, when it is not the engine (lina#1827). A run started by a
+    /// node that sends none has none: unknown, never read as the version the node offers now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_version: Option<String>,
 }
 #[derive(Deserialize)]
 pub struct Start {
@@ -370,4 +374,20 @@ pub(crate) async fn authorized(
         )
         .await?
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+    use serde_json::json;
+
+    // lina#1827: a start recorded before runs kept the tool's version reads as unknown, and reads back unchanged, so a
+    // resume compared against it is not refused for a field the old node never sent.
+    #[test]
+    fn a_start_recorded_without_a_tool_version_reads_as_unknown_and_unchanged() {
+        let old = json!({"node": "1.0.0", "engine": null, "protocol": null, "kit": null, "checkout": null, "setup": "s", "image": null});
+        let read: Runtime = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read.tool_version, None);
+        assert_eq!(json!(&read), old);
+    }
 }

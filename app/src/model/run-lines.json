@@ -1,0 +1,23 @@
+{
+  "Changed a file with {} lines added and {} removed.": "파일 1개 변경, {}줄 추가, {}줄 삭제",
+  "{} tests passed and {} failed.": "테스트 {}개 통과, {}개 실패",
+  "A command finished successfully.": "명령 실행 완료",
+  "A command failed.": "명령 실행 실패",
+  "Running a command.": "명령 실행 중",
+  "Read a source.": "자료 확인 완료",
+  "Trying again with another model.": "다른 모델로 다시 시도 중",
+  "A step failed.": "단계 실행 실패",
+  "Finished a step.": "단계 실행 완료",
+  "Waiting for the usage limit to reset.": "사용 한도 초기화 대기 중",
+  "Requeued because the machine was under pressure.": "기기 부하로 다시 대기 중",
+  "Requeued because the machine is draining.": "기기가 작업을 정리하고 있어 다시 대기 중",
+  "Waiting for your answer.": "답변 대기 중",
+  "Stalled.": "응답 없음",
+  "Waiting for a long command to finish.": "오래 걸리는 명령이 끝나기를 기다리는 중",
+  "Working.": "작업 중",
+  "No activity for five minutes.": "5분 동안 활동 없음",
+  ", last activity {} minutes ago.": "마지막 활동 {}분 전",
+  "The report names a proof the task does not have.": "보고서에 작업에서 요구하지 않은 증거가 있음",
+  "Proof {} is missing.": "{}번 증거 누락",
+  "Proof {} was not confirmed.": "{}번 증거 미확인"
+}

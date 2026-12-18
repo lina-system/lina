@@ -84,7 +84,7 @@ fn claim_sql() -> &'static str {
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = stamp.claimed_at + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = stamp.claimed_at,
-        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
+        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN '{working}' ELSE r.line END,
         gpu = {gpu_for}, reservation = $8, requeue_reason = NULL, delivered_rules = NULL,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
@@ -97,7 +97,8 @@ fn claim_sql() -> &'static str {
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END"
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END",
+            working = super::activity::run_line!(working)
         )
     });
     SQL.as_str()
@@ -363,6 +364,7 @@ const MOVE: &str = concat!("UPDATE goals.runs r SET state = $3, state_at = now()
             THEN encode(sha256(uuid_send(r.claim)), 'hex') END,
         exit_confirmed = CASE WHEN $3 = 'cancelled' AND r.state = 'running' AND ", super::runtime::started!(), "
             THEN coalesce(r.runtime_offer ? 'exited', false) END,
+        unverified_cause = CASE WHEN $3 = 'unverified' THEN coalesce($4, r.cause) ELSE r.unverified_cause END,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
         failure_kind = coalesce(r.failure_kind, $11),
         exit_code = coalesce($6, r.exit_code), result = coalesce($7, r.result), head = coalesce($8, r.head)

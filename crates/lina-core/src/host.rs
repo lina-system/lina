@@ -491,15 +491,11 @@ impl Host<'_> {
                 return Verdict::Block { reason };
             }
             Rule::Card(question) => Some(question),
+            // Commands share the snapshot and unkept approval path below.
+            Rule::Keep(_) if text.is_some() => None,
             Rule::Keep(question) => {
-                let kept = match text {
-                    Some(text) => self.keep(&ask.call, text).await,
-                    None => {
-                        let targets = ask.targets.as_deref().unwrap_or_default();
-                        self.keep_files(&ask.call, &ask.tool, targets).await
-                    }
-                };
-                if kept.is_ok() {
+                let targets = ask.targets.as_deref().unwrap_or_default();
+                if self.keep_files(&ask.call, &ask.tool, targets).await.is_ok() {
                     return Verdict::Allow;
                 }
                 Some(question)

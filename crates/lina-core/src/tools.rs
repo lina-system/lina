@@ -327,7 +327,7 @@ impl Tools {
         }
     }
 
-    pub fn host(needs: &Needs<'_>) -> Self {
+    pub(crate) fn host(needs: &Needs<'_>) -> Self {
         let mut t = Self::new(needs.services.home.clone(), needs.services.tool_limit);
         reg!(t, needs; calculate, open, search, todo_open);
         if needs.kind == Kind::Goal
@@ -359,7 +359,7 @@ impl Tools {
 
     /// Every tool the core offers in either kind of turn, to name the step and preview of calls already made
     /// (crate::talk::history). Nothing runs them.
-    pub fn described(services: &Services, agent: &AgentId) -> Self {
+    pub(crate) fn described(services: &Services, agent: &AgentId) -> Self {
         let (frames, _) = tokio::sync::mpsc::unbounded_channel();
         let turn = Turn {
             agent: agent.clone(),

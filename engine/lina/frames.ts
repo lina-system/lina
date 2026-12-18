@@ -3,8 +3,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
+import type { Effort as CatalogEffort } from "@lina-engine/catalog/effort";
 import type { TokenField } from "@lina-engine/catalog/types";
 import { stringifyJsonLine } from "@lina-engine/utils";
+import levels from "../../crates/lina-core/efforts.json" with { type: "json" };
 import type { FailureKind } from "./failure";
 
 export const PROTOCOL_VERSION = 1;
@@ -37,8 +39,8 @@ export interface ModelSpec {
 	images: boolean;
 }
 
-export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type Effort = (typeof EFFORTS)[number];
+export type Effort = "none" | `${CatalogEffort}`;
+export const EFFORTS = levels as readonly Effort[];
 
 export type McpServerSpec = {
 	name: string;

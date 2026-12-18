@@ -96,6 +96,52 @@ paths:
                       remove: {type: string, format: uuid}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /forge/check:
+    post:
+      operationId: nodeForgeCheck
+      description: Offer an idle container or finish its claim. A null passed value returns a preempted job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              oneOf:
+                - required: [offer]
+                  properties:
+                    offer:
+                      type: object
+                      required: [platform, live, memory, cpus]
+                      properties:
+                        platform: {type: string}
+                        live: {$ref: '#/components/schemas/Live'}
+                        memory: {type: integer, minimum: 1}
+                        cpus: {type: number}
+                - required: [end]
+                  properties:
+                    end:
+                      type: object
+                      required: [claim, passed, log]
+                      properties:
+                        claim: {type: string, format: uuid}
+                        passed: {type: boolean, nullable: true}
+                        log: {type: string}
+      responses:
+        '200':
+          description: A leased check with its Git object pack, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                nullable: true
+                required: [claim, tree, pack, command]
+                properties:
+                  claim: {type: string, format: uuid}
+                  tree: {type: string}
+                  pack: {type: string, format: byte}
+                  command: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /snapshots/next:
     post:
       operationId: nodeNextSnapshot
@@ -408,6 +454,7 @@ components:
         checkout: {type: string, nullable: true}
         setup: {type: string}
         image: {type: string, nullable: true}
+        tool_version: {type: string, description: 'The `--version` line of the tool the run started on, when it is not the engine. Absent when the node did not read it.'}
     PollRequest:
       oneOf:
         - {$ref: '#/components/schemas/RegularPoll'}
@@ -542,6 +589,10 @@ components:
             complete: {type: array, items: {$ref: '#/components/schemas/StartedRuntime'}}
     PollAnswer:
       type: object
+      allOf:
+        - type: object
+          properties:
+            reclaim_check: {type: boolean, description: Release the running Forge check and report capacity again for queued agent work.}
       required: [run, stop, notes, lease]
       properties: {prepare: {oneOf: [{$ref: '#/components/schemas/Preparation'}, {enum: [null]}]}, protected: {$ref: '#/components/schemas/ProtectedVersions'}, active_sign_ins: {type: array, items: {type: string, format: uuid}, description: 'Dispatched requests still active on this node. When present, stop other login commands and use checked outcomes.'}, sign_in: {$ref: '#/components/schemas/SignIn'}, run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, note_id: {type: string, format: uuid, description: 'Goal note receipt. Post a text activity with message run_note:<note_id> and text taken or queued on engine acknowledgement, or refused if the worker ended before delivery. The core records not_known on claim loss without a receipt.'}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
     RunAnswer:

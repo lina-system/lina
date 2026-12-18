@@ -394,6 +394,130 @@ async fn poll_worker(holder: &ScriptedRunner) -> Value {
 }
 
 #[tokio::test]
+async fn upload_checks_use_the_revision_that_started_each_worker() {
+    use lina_core::{artifacts, goals};
+
+    for (entry, checker, files) in [
+        (
+            "research-report",
+            "sourcechk",
+            &["report.md", "sources.json"][..],
+        ),
+        (
+            "operations-change",
+            "operations-health",
+            &["change.md", "health-before.json", "health-after.json"][..],
+        ),
+    ] {
+        let c = SkillCtx::new(&format!("pin_{}", checker.replace('-', "_")), None).await;
+        for name in [
+            entry,
+            checker,
+            "factchk",
+            "blast-radius",
+            "principle-make-operations-idempotent",
+            "principle-prove-it-works",
+        ] {
+            c.skill(
+                &format!("{name}/SKILL.md"),
+                &format!("---\nname: {name}\n---\nCheck.\n"),
+            );
+        }
+        let node = c.scripted(&c.join("worker").await);
+        let marker = c.home.join("executed");
+        let script = format!("{checker}/scripts/check.mjs");
+        let fixture = |label: &str, pass: bool| {
+            let code = u8::from(!pass);
+            let outcome = if pass { "passed" } else { "failed" };
+            format!(
+                r#"import {{appendFileSync}} from 'node:fs';
+                appendFileSync({}, '{label}');
+                const code = {code}, out = {{result:'{outcome}'}};
+                export function main() {{return {{code, out}}}}
+                if (process.argv[1].endsWith('check.mjs')) {{
+                    console.log(JSON.stringify(out)); process.exitCode = code;
+                }}"#,
+                json!(marker)
+            )
+        };
+        let checking = async || {
+            let condition = json!({"nonempty_files":files}).to_string();
+            let opts = TaskOpts {
+                tool: Some("lina-engine"),
+                skills: &[entry],
+                done_when: &condition,
+                ..Default::default()
+            };
+            let (_, _, run) = queue_one(&c.store, entry, opts).await;
+            let given = &poll_worker(&node).await["run"];
+            assert_eq!(given["run"], json!(run.0));
+            let claim = goals::Claim(serde_json::from_value(given["claim"].clone()).unwrap());
+            let upload = async |name: &str, content| {
+                assert!(
+                    artifacts::keep(&c.store, &c.home, run, claim, name, content)
+                        .await
+                        .unwrap()
+                );
+            };
+            for name in files {
+                upload(name, b"{}".to_vec()).await;
+            }
+            upload(&script, fixture("upload", true).into_bytes()).await;
+            let result = format!(
+                "result: done\nstands: Ready.\nnext: Read.\nartifacts: {}",
+                files.join(", ")
+            );
+            let end = goals::End {
+                cause: "exit",
+                exit_code: Some(0),
+                result: Some(&result),
+                head: None,
+            };
+            let ended = shared(&c.store, async |tx| {
+                goals::run_end(tx, run, claim, end).await
+            })
+            .await;
+            assert!(ended);
+            assert_eq!(run_state(&c.store, run).await, "checking");
+            let version = given["worker"]["kit"]["version"].as_str().unwrap();
+            (run, version.to_owned())
+        };
+        let verify = async |(run, revision): (RunId, String), expected: &str, markers: &str| {
+            goals::verify::one(&c.store, &c.home, run, None)
+                .await
+                .unwrap();
+            let (state, cause, ..) = super::run_info(&c.store, run).await;
+            assert_eq!(state, expected, "{entry}: {cause}");
+            assert_eq!(fs::read_to_string(&marker).unwrap(), markers);
+            let pinned: String = shared(&c.store, async |tx| {
+                let sql = "SELECT started_runtime->>'kit' FROM goals.runs WHERE run_id=$1";
+                Ok(tx.query_one(sql, &[&run.0]).await?.get(0))
+            })
+            .await;
+            assert_eq!(pinned, revision);
+            if expected == "unverified" {
+                assert!(
+                    cause.contains(&revision) && cause.contains(checker),
+                    "{cause}"
+                );
+            }
+        };
+        for (pass, old, fresh) in [(true, "proven", "rejected"), (false, "rejected", "proven")] {
+            fs::write(&marker, "").unwrap();
+            c.skill(&script, &fixture("A", pass));
+            let first = checking().await;
+            c.skill(&script, &fixture("B", !pass));
+            verify(first, old, "A").await;
+            verify(checking().await, fresh, "AB").await;
+        }
+        fs::remove_file(c.home.join("skills").join(&script)).unwrap();
+        let missing = checking().await;
+        c.skill(&script, &fixture("B", true));
+        verify(missing, "unverified", "AB").await;
+    }
+}
+
+#[tokio::test]
 async fn worker_opens_only_retained_passages_with_their_text_and_grade() {
     let c = SkillCtx::new("worker_spans", None).await;
     let (owner, connection) = tokio_postgres::connect(&c._db.owner_dsn(), tokio_postgres::NoTls)

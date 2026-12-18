@@ -112,6 +112,10 @@ pub struct Reducer {
 }
 
 impl Reducer {
+    pub fn alone(&self, call: &str) -> bool {
+        self.parts.is_empty() && self.calls.keys().all(|id| id == call)
+    }
+
     pub fn for_run(given: &Given, wall: Instant) -> Self {
         let secrets = given
             .secrets

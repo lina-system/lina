@@ -89,7 +89,7 @@ async fn record_end(
             .await?
             .map(|r| r.get::<_, String>(0))
             .unwrap_or_default();
-        let stored = recorded_cause(&kind, &report);
+        let stored = recorded_cause(&kind, engine, &report);
         let end = End {
             cause: &stored,
             exit_code: report.exit_code,

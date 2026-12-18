@@ -142,6 +142,7 @@ async fn recover_then_retry_and_reject_after_stop() {
         checkout: None,
         setup: prepare.setup.unwrap(),
         image: None,
+        tool_version: None,
     };
     let given = client.accept(held, &observed).await.unwrap().unwrap();
     assert_eq!(given.run, run.0);

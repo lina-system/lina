@@ -50,6 +50,8 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    #[serde(default)]
+    pub reclaim_check: bool,
     pub prepare: Option<Given>,
     #[serde(default)]
     pub protected: lina_core::goals::runtime::ProtectedVersions,
@@ -421,6 +423,18 @@ impl Core {
     ) -> Result<lina_core::permissions::keep::remote::Retention, CallError> {
         let url = Url::parse(&format!("{}/snapshots/retention", self.base))?;
         let req = self.req(Method::POST, url).json(inventory);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn forge_check(
+        &self,
+        request: &lina_core::forge::jobs::Request,
+    ) -> Result<Option<lina_core::forge::jobs::Job>, CallError> {
+        let url = Url::parse(&format!("{}/forge/check", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(request);
         Ok(check_status(req, false).await?.json().await?)
     }
 

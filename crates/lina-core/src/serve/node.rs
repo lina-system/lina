@@ -129,6 +129,8 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reclaim_check: Option<bool>,
     prepare: Option<serde_json::Value>,
     protected: goals::runtime::ProtectedVersions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,6 +465,11 @@ async fn give(
             goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
             return Ok(None);
         }
+        if task == guidance::Task::Other
+            && let Some(folder) = folder
+        {
+            goals::verify::pin_checker(tx, claimed.run, &claimed.skills, folder).await?;
+        }
     }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
     let delivered: Vec<_> = rule_receipts
@@ -792,7 +799,7 @@ async fn read_after(
     Ok(files)
 }
 
-fn recorded_cause(kind: &str, report: &Report) -> String {
+fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     if kind == "code"
         && report.incomplete_checkout
         && matches!(report.cause, Cause::Exit | Cause::Stopped)
@@ -806,6 +813,12 @@ fn recorded_cause(kind: &str, report: &Report) -> String {
         return report.cause.as_str().to_owned();
     }
     // A node's last line can contain arbitrary output. Only carry known step verdicts.
+    if engine
+        && report.cause == Cause::Stopped
+        && report.line.as_deref() == Some(goals::recovery::REPEATED_READ)
+    {
+        return format!("stopped: {}", goals::recovery::REPEATED_READ);
+    }
     if kind == "code"
         && report.cause == Cause::Stopped
         && let Some(reason @ ("invalid playbook skip" | "missing Steps")) = report.line.as_deref()
@@ -861,6 +874,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/forge/check", post(forge_check))
         .merge(kept::routes())
         .route("/snapshots/next", post(next_snapshot))
         .route("/snapshots/retention", post(snapshot_retention))
@@ -922,6 +936,29 @@ async fn snapshot_retention(
     })
     .await
     .map(Json)
+}
+
+async fn forge_check(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(request): Json<crate::forge::jobs::Request>,
+) -> JsonRes<Option<crate::forge::jobs::Job>> {
+    let token = bearer(&headers)?;
+    if let crate::forge::jobs::Request::Offer { live, .. } = &request {
+        live.validate()?;
+    }
+    app.shared(async |tx| {
+        if !nodes::poll_authorized(tx, machine, token).await? {
+            return Ok(None);
+        }
+        Ok(Some(
+            crate::forge::jobs::exchange(tx, machine, &request).await?,
+        ))
+    })
+    .await?
+    .map(Json)
+    .ok_or_else(unauthorized)
 }
 
 async fn next_snapshot(
@@ -1081,6 +1118,7 @@ async fn poll(
     }
     let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
     let mut selection = None;
+    let mut reclaim_check = None;
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
     let offer = match &request {
@@ -1247,6 +1285,12 @@ async fn poll(
                     },
                 )
                 .await?;
+                if claimed.is_none()
+                    && poll.live.is_some()
+                    && crate::forge::jobs::reclaim(tx, machine, build, allows_take).await?
+                {
+                    reclaim_check = Some(true);
+                }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
                 if build == crate::VERSION
@@ -1426,6 +1470,7 @@ async fn poll(
         None => sign_in,
     };
     Ok(Json(Answer {
+        reclaim_check,
         prepare,
         protected,
         run,

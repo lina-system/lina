@@ -269,6 +269,8 @@ A tool that fails its proof (after a vendor update or any other change) moves fr
 
 A tool row with a `pin` (`crates/lina-core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
 
+Every run on a tool other than the engine records the version it started on (lina#1827): when the node starts the run it runs the tool's `--version` once more and sends that line with the run's other versions, and the core keeps it as `tool_version` in the run's `started_runtime`, which the goals API shows on the run. A run whose node sent none, such as one started before this or on an image's own copy of the tool in a container slot, has no `tool_version`: its tool version is unknown, never the one the node offers now.
+
 A pinned row is an external agent, and a node checks, runs and offers it only when its owner enabled it there (lina#1824): `lina-node join --agent <name>`, once per agent, or the `agents` list in `state.json`. A join that names something other than a pinned row is refused. On any other node the agent is never started, not even for its version, whatever is on `PATH`. An enabled agent that is not on `PATH` shows in `failing` with kind `no_start` and the tail `not installed`, instead of being left out as a missing tool is.
 
 ## Worker package
