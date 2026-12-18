@@ -29,6 +29,26 @@ pub fn system(
     briefing: &Briefing,
     others: &[Other],
 ) -> String {
+    assemble(
+        BASE,
+        agent,
+        display_name,
+        specialty,
+        persona,
+        briefing,
+        others,
+    )
+}
+
+fn assemble(
+    base: [&str; 3],
+    agent: &str,
+    display_name: &str,
+    specialty: &str,
+    persona: &str,
+    briefing: &Briefing,
+    others: &[Other],
+) -> String {
     let name = if display_name.is_empty() {
         agent
     } else {
@@ -41,7 +61,7 @@ pub fn system(
     };
     let identity = format!("You are {name}, a LINA agent.{domain}");
     let others = listed(others);
-    BASE.iter()
+    base.iter()
         .map(|p| p.trim())
         .chain(briefing.sections())
         .chain([identity.as_str(), others.as_str(), persona.trim()])
@@ -58,9 +78,24 @@ pub fn goal_system(
     briefing: &Briefing,
     others: &[Other],
 ) -> String {
+    // Only a conversation has the owner message that remember requires.
+    let [how, talking, cards] = BASE;
+    let goal_rules = talking
+        .lines()
+        .filter(|line| !line.starts_with("- report-16:") && !line.starts_with("- know-6:"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "{}\n\n{}",
-        system(agent, display_name, specialty, persona, briefing, others),
+        assemble(
+            [how, &goal_rules, cards],
+            agent,
+            display_name,
+            specialty,
+            persona,
+            briefing,
+            others,
+        ),
         GOAL.trim()
     )
 }
