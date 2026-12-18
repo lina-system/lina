@@ -132,12 +132,21 @@ async fn interrupted_ssh_take_expires_once_and_preserves_shared_bytes() {
     process.kill().await.unwrap();
     assert_eq!(report().await, (200, json!("fit")));
     assert_eq!(c.scalar::<i64>(removed, &[&key]).await, 1);
+    let manifest = keep::stored(&kept, valid);
+    let contents = fs::read(&manifest).unwrap();
     assert!(matches!(
         (Operation::Undo { id: valid }).run(&folder),
         Outcome::Restored
     ));
     assert_eq!(fs::read(&shared).unwrap(), b"shared");
     assert_eq!(keep::store_size(&kept), 0);
+    // A stop after publishing the undo receipt can leave the manifest behind.
+    fs::write(&manifest, contents).unwrap();
+    let inventory = Inventory::read(&folder);
+    assert_eq!(inventory.restored, [valid]);
+    assert!(inventory.snapshots.is_empty());
+    inventory.acknowledge(&folder).unwrap();
+    assert!(!manifest.exists());
     fs::remove_dir_all(node).unwrap();
 }
 

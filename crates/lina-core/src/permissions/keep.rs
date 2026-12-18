@@ -279,6 +279,10 @@ enum Target<'a> {
 fn within(target: Target, place: &Place, caps: Caps) -> Result<Option<Handle>, Unkept> {
     // Until its manifest is written, nothing names the files a snapshot stores: collection waits for it.
     let _held = hold(place.kept, false).map_err(failed(place.kept))?;
+    within_locked(target, place, caps)
+}
+
+fn within_locked(target: Target, place: &Place, caps: Caps) -> Result<Option<Handle>, Unkept> {
     let id = Uuid::new_v4();
     // A symlink in a scope that leads out of every scope lets a write through it change what lies there: what it
     // leads to is kept as a named path would be, until no link leads anywhere new.
@@ -1681,11 +1685,15 @@ fn put_back(kept: &Path, file: &File, path: &Path) -> Result<(), Unrestored> {
 /// Removes a snapshot for good: its manifest, the refs that held its git changes, and the stored files no other
 /// snapshot needs.
 pub fn discard(kept: &Path, handle: &Handle) {
-    if let Some(snapshot) = read_snapshot(kept, handle.id) {
+    discard_id(kept, handle.id);
+}
+
+fn discard_id(kept: &Path, id: Uuid) {
+    if let Some(snapshot) = read_snapshot(kept, id) {
         drop_refs(&snapshot.scopes);
     }
-    let _ = fs::remove_file(stored(kept, handle.id));
-    let _ = fs::remove_file(after_path(kept, handle.id));
+    let _ = fs::remove_file(stored(kept, id));
+    let _ = fs::remove_file(after_path(kept, id));
     collect(kept);
 }
 
