@@ -73,6 +73,27 @@ fn host_reserves_only_reduce_the_budget_and_missing_readings_close_admission() {
 }
 
 #[test]
+fn a_small_gpu_node_keeps_one_cpu_until_a_build_uses_it() {
+    let mut facts = crate::read_facts(2, 1, true, true, false);
+    facts.cpus = 3;
+    facts.memory = 32768;
+    facts.gpus = vec![crate::Gpu {
+        index: 0,
+        memory: facts.memory,
+        vendor: Some(lina_core::nodes::GpuVendor::Apple),
+    }];
+    let host = Reading(Some(facts.memory), Some(65536));
+    for host_cpus in [2, 0] {
+        let policy = Policy {
+            host_cpus,
+            ..Policy::default()
+        };
+        assert_eq!(policy.report(&host, &facts, &[]).avail_cpus, 1.0);
+        assert_eq!(policy.report(&host, &facts, &[charge()]).avail_cpus, 0.0);
+    }
+}
+
+#[test]
 fn gpu_host_share_only_charges_the_excess_to_build_capacity() {
     let mut facts = crate::read_facts(2, 1, true, true, false);
     facts.memory = 32768;
