@@ -377,6 +377,8 @@ jobs:
     # The archives of this run, installed on a clean machine, answer a first message, and a second run changes nothing.
     name: Install (${{ matrix.target }})
     needs: [version, package, core]
+    # A skipped engine-macos (a pull request) would otherwise skip this job through package.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.package.result == 'success' && needs.core.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
