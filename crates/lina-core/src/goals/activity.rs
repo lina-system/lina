@@ -230,8 +230,29 @@ pub(crate) async fn append(
     let mut rows = serde_json::to_value(fresh).expect("activity rows serialize");
     mask(&mut rows);
     let mut starts_command = false;
-    for line in fresh {
+    let mut receipts = std::collections::BTreeMap::new();
+    for (index, line) in fresh.iter().enumerate() {
         match &line.activity {
+            Activity::Text { message, text } if message.starts_with("run_note:") => {
+                let Ok(id) = Uuid::parse_str(&message["run_note:".len()..]) else {
+                    return Ok(Append::Invalid);
+                };
+                if *message != format!("run_note:{id}")
+                    || !matches!(text.as_str(), "taken" | "queued" | "refused")
+                    || receipts.insert(id, text).is_some()
+                    || !exists(
+                        tx,
+                        "SELECT FROM goals.run_notes WHERE run_id = $1 AND note_id = $2
+                        AND handed_at IS NOT NULL AND outcome IS NULL",
+                        &[&run.0, &id],
+                    )
+                    .await?
+                {
+                    return Ok(Append::Invalid);
+                }
+                // A receipt is a canonical UUID, even when its digits resemble a card number.
+                rows[index]["data"]["message"] = Value::String(message.clone());
+            }
             Activity::Step {
                 name,
                 phase: Phase::Start,
@@ -266,6 +287,14 @@ pub(crate) async fn append(
     }
     if starts_command && exists(tx, RESTART, &[&run.0, &rows]).await? {
         return Ok(Append::Invalid);
+    }
+    for (id, outcome) in receipts {
+        exec(
+            tx,
+            "UPDATE goals.run_notes SET outcome = $2 WHERE note_id = $1",
+            &[&id, outcome],
+        )
+        .await?;
     }
     exec(tx, INSERT, &[&run.0, &rows]).await?;
     let progress = fresh.iter().rev().find_map(|line| line.activity.progress());

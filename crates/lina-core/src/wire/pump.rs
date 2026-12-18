@@ -239,6 +239,7 @@ pub enum Stop {
 
 #[rustfmt::skip]
 enum Order {
+    Note(uuid::Uuid, String),
     Say(Words, When, Option<String>), MayEndEmpty, Stop, Retry(Option<bool>), Hold, Counted(String),
     ToolResult(String, String, bool, Option<String>), Verdict(String, Verdict, Option<String>), End(End),
 }
@@ -252,6 +253,9 @@ pub struct Handle {
 
 #[rustfmt::skip]
 impl Handle {
+    pub(super) fn note(&self, id: uuid::Uuid, text: String) -> bool {
+        self.commands.send(Order::Note(id, text)).is_ok()
+    }
     pub fn say(&self, words: impl Into<Words>, when: When, notes: Option<String>) {
         let _ = self.commands.send(Order::Say(words.into(), when, notes));
     }
@@ -648,6 +652,7 @@ async fn run_pump(
             () = reports.closed() => session.hang_up(),
             cmd = commands.recv() => match cmd {
                 Some(Order::Say(w, when, notes)) => session.say(w, when, notes),
+                Some(Order::Note(note_id, text)) => session.turn(super::frame::ToEngine::Note { note_id, text }),
                 Some(Order::MayEndEmpty) => session.may_end_empty(),
                 Some(Order::Stop) => session.stop(),
                 Some(Order::Retry(images)) => session.retry(images),

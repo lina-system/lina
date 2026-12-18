@@ -132,6 +132,12 @@ Before a retry, the core reads the installed skills and their dependencies again
 
 The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. While the person holds a code task's branch no attempt is compared or asked about: only their hand-back queues a run, on their new branch, so it never matches an attempt on an earlier one. A note sent to the running worker stays on its run and skips this check.
 
+### Notes to a running worker
+
+`run_note` returns a `note_id` when the goal session leaves words for a running task. The next poll holding the claim carries the words and that ID once. The task's run details show the ID and its outcome. An engine worker reports `taken` when it admits the words to the active turn or `queued` when it puts them on the next turn. Neither promises the worker followed the instruction.
+
+The activity record uses a text row with message `run_note:<note_id>` and the outcome as its text. Closing the claim marks an unhanded note `refused` and a handed note without a receipt `not_known`. This includes tools that accept input but cannot acknowledge it. An ended run accepts no new note.
+
 ### The person's answers and the runs they reach
 
 The core records which of the person's answers on a task reached each run and which the run read (`goals.run_answers`, `crates/lina-core/src/goals/answers.rs`, lina#1058). An answer here is a to-do of the task that the person answered with words; an approval card (an outward act, a write outside the task's folder) is held to what it approves and is not one.

@@ -146,6 +146,8 @@ struct Answer {
 
 #[derive(Serialize)]
 struct Note {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_id: Option<Uuid>,
     run: Uuid,
     words: String,
     /// The receipt of the version of the person's answer this note carries (lina#1058); the end report gives it back
@@ -1193,6 +1195,7 @@ async fn poll(
                 .map(|n| {
                     let (answer, answered) = n.answer.unzip();
                     Note {
+                        note_id: n.note_id,
                         run: n.run,
                         words: n.words,
                         answer,
