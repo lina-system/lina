@@ -9,8 +9,29 @@ ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
 - use: domain imports follow ARROWS, with memory also allowed to use talk::records. The node binary uses lina_core only through NODE_API.
 - read / write / call: production SQL anywhere under lina-core/src may name domain objects only from the
   owning module. Only the platform owner may name its listed public tables.
-- In migrations, check the latest definition of each domain function or view. Other domains' functions
+- In migrations, check the latest definition of each domain function, procedure or view. Other domains' functions
   and public objects are allowed. Identify the definition by migration path and qualified name.
+
+Migration coverage (static SQL, in filename and statement order):
+
+- CREATE [OR REPLACE] FUNCTION and PROCEDURE, including trigger and event-trigger functions, SQL RETURN,
+  BEGIN ATOMIC and quoted SQL/PLpgSQL bodies. CREATE TRIGGER attaches a function and does not define its body.
+  CREATE [OR REPLACE] [RECURSIVE] VIEW and CREATE MATERIALIZED VIEW [IF NOT EXISTS] use their AS query.
+- ALTER FUNCTION, PROCEDURE, ROUTINE, VIEW, MATERIALIZED VIEW and the ALTER TABLE form for views replay
+  RENAME TO and SET SCHEMA. DROP accepts IF EXISTS, lists and routine input signatures. Attributes such
+  as OWNER, trigger attachment, column renames and REFRESH do not change the checked body or identity.
+- Each file starts at public. SET [LOCAL|SESSION], literal set_config and RESET change search_path.
+  For unqualified creation, prefer the first non-public user schema. ALTER and DROP look up existing names
+  in path order. Body table lookups use live relations and the path at declaration unless a routine SET
+  overrides it (including FROM CURRENT and later ALTER settings). Rust queries still require qualified names.
+- DO blocks expose direct DDL and literal EXECUTE/format text. No execution of branches, loops, substitutions,
+  generated identifiers, runtime SQL, non-SQL languages or external code. No session/role defaults, temporary
+  objects, caller-dependent paths, transaction rollback, savepoints or runtime path changes inside bodies.
+- Outside scope: nested CREATE SCHEMA elements, whole-schema rename/drop, extensions, rules, aggregates,
+  dependency cascades (including DROP OWNED), psql includes and catalog changes outside these files.
+  Signature matching uses written input types and common aliases, without catalog type or %TYPE resolution.
+  Relation matching covers ordinary query and DML positions, not full SQL scope, nested CTE shadowing,
+  historical object bindings after table moves, or names encoded in strings such as regclass values.
 
 Where tables end up once every migration has run is held by a test on a migrated store, not here: only Postgres knows
 which statements of a migration ran.
@@ -30,7 +51,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from domain_sql import DOMAINS, IDENT, inventory, migration_findings, sql_references, sql_tokens
+from domain_sql import DOMAINS, IDENT, inventory, migration_findings, sql_references
+from domain_sql_tokens import sql_tokens
 
 ARROWS = {
     "talk": {"goals", "memory", "world", "permissions", "channels"},
@@ -214,8 +236,8 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
 
 
 def findings(repo: Path) -> Counter:
-    objects = inventory(repo)
-    return rust_findings(repo, objects) + migration_findings(repo, objects)
+    catalog = inventory(repo)
+    return rust_findings(repo, catalog.names) + migration_findings(catalog)
 
 
 def read_allowlist(path: Path) -> tuple[Counter, Counter]:

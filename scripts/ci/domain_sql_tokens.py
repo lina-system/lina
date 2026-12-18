@@ -75,7 +75,7 @@ def statements(tokens: list[tuple[str, str]]) -> Iterator[list[tuple[str, str]]]
 def do_commands(command: list[tuple[str, str]]) -> Iterator[list[tuple[str, str]]]:
     """Skip a PL/pgSQL prefix such as BEGIN or IF ... THEN before a definition."""
     for i, token in enumerate(command):
-        if token in {("name", "create"), ("name", "alter"), ("name", "drop")}:
+        if token[0] == "name" and token[1] in {"create", "alter", "drop", "set", "reset", "perform"}:
             yield command[i:]
             return
         if token == ("name", "execute"):

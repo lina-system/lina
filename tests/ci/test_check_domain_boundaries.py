@@ -260,6 +260,85 @@ def test_atomic_body_stops_before_replacement_and_ignores_quoted_ddl(tmp_path: P
     assert run(repo)[0] == 0
 
 
+def test_search_path_tracks_unqualified_definitions_in_statement_order(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={
+        "0001_a.sql": MIGRATION + """
+            CREATE TABLE talk.turns (id int);
+            SET LOCAL search_path TO memory, public;
+            CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT id FROM talk.turns $$;
+            CREATE VIEW v AS SELECT * FROM talk.messages;
+            CREATE VIEW obsolete AS SELECT * FROM talk.messages;
+            CREATE PROCEDURE p() LANGUAGE sql AS $$ DELETE FROM talk.messages $$;
+            SET search_path = world, memory, public;
+            ALTER VIEW v RENAME TO history;
+            ALTER PROCEDURE p() SET SCHEMA goals;
+            DROP VIEW obsolete;
+            SELECT pg_catalog.set_config('search_path', 'public, memory', false);
+            CREATE OR REPLACE VIEW history AS SELECT * FROM goals.todos;
+            RESET search_path;
+            CREATE VIEW outside AS SELECT * FROM talk.messages;
+            SET search_path TO talk;
+        """,
+        "0002_b.sql": "CREATE VIEW separate AS SELECT * FROM goals.todos;",
+    })
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:goals.p write talk.messages",
+        "services/store/migrations/0001_a.sql:memory.f read talk.turns",
+        "services/store/migrations/0001_a.sql:memory.history read goals.todos",
+    ], out
+
+
+def test_search_path_resolves_body_relations_and_routine_overrides(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
+        SELECT set_config('search_path', 'talk, public', true);
+        CREATE TABLE turns (id int);
+        SET SESSION search_path TO "$user", memory, talk, goals;
+        CREATE TABLE messages (id int);
+        CREATE VIEW v AS SELECT * FROM messages JOIN turns USING (id);
+        CREATE FUNCTION f() RETURNS int SET search_path = 'talk', 'memory' LANGUAGE sql
+            AS $$ SELECT id FROM messages $$;
+        CREATE FUNCTION g() RETURNS int LANGUAGE sql AS $$ SELECT id FROM messages $$;
+        ALTER FUNCTION g() SET search_path TO talk, public;
+        CREATE PROCEDURE p() LANGUAGE sql SET search_path TO goals, public
+            BEGIN ATOMIC INSERT INTO todos(id) VALUES (1); END;
+        CREATE VIEW clean AS WITH turns(id) AS (SELECT 1) SELECT * FROM turns;
+        CREATE VIEW clean2 AS WITH turns AS (SELECT 1 AS id) SELECT * FROM turns;
+        RESET ALL;
+    """})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
+        "services/store/migrations/0001_a.sql:memory.g read talk.messages",
+        "services/store/migrations/0001_a.sql:memory.p write goals.todos",
+        "services/store/migrations/0001_a.sql:memory.v read talk.turns",
+    ], out
+
+
+def test_local_paths_and_routine_reset_preserve_the_original_lookup(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
+        SET search_path TO memory, talk;
+        CREATE FUNCTION f() RETURNS int LANGUAGE sql SET search_path TO public AS $$ SELECT id FROM messages $$;
+        CREATE FUNCTION obsolete(x integer) RETURNS int LANGUAGE sql RETURN (SELECT id FROM messages);
+        DROP ROUTINE obsolete(int);
+        BEGIN;
+        DO $$ BEGIN
+            PERFORM set_config('search_path', 'world, talk', true);
+            IF NOT EXISTS (SELECT 1 FROM public.events) THEN
+                CREATE VIEW old_name AS TABLE messages;
+            END IF;
+        END $$;
+        ALTER TABLE old_name RENAME TO history;
+        COMMIT;
+        ALTER ROUTINE f() RESET search_path;
+    """})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
+        "services/store/migrations/0001_a.sql:world.history read talk.messages",
+    ], out
+
+
 def test_multiword_overloads_keep_independent_bodies(tmp_path: Path) -> None:
     repo = tree(tmp_path, {}, migrations={"0001_a.sql": MIGRATION + """
         CREATE TABLE talk.turns (id int);

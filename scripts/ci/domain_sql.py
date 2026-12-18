@@ -6,13 +6,13 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from domain_sql_tokens import migration_statements, sql_tokens, unquote
+from domain_sql_catalog import Catalog, SearchPath, Tokens
 
 DOMAINS = ("talk", "goals", "memory", "world", "permissions", "channels")
 MIGRATIONS = "services/store/migrations"
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 SQL_WORDS = {"select", "insert", "update", "delete", "merge", "truncate", "copy", "from", "join", "into", "returning", "with",
-             "values", "where", "exists"}
+             "values", "where", "exists", "table"}
 
 
 def copies_in(tokens: list[tuple[str, str]], k: int) -> bool:
@@ -63,8 +63,7 @@ NAMING = re.compile(
     rf"TYPE|DOMAIN)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<created>{NAME})"
     rf"|\bALTER\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION|PROCEDURE|SEQUENCE|TYPE|DOMAIN)\s+(?:IF\s+EXISTS\s+)?"
     rf"(?:ONLY\s+)?(?P<altered>{NAME})\s*(?:\([^)]*\))?\s+"
-    rf"(?:SET\s+SCHEMA\s+\"?(?P<schema>{IDENT})\"?|RENAME\s+TO\s+\"?(?P<renamed>{IDENT})\"?)"
-    rf"|\bSET\s+(?:(?:SESSION|LOCAL)\s+)?search_path\s*(?:TO|=)\s*(?P<path>[^;$]+)",
+    rf"(?:SET\s+SCHEMA\s+\"?(?P<schema>{IDENT})\"?|RENAME\s+TO\s+\"?(?P<renamed>{IDENT})\"?)",
     re.I,
 )
 
@@ -73,131 +72,68 @@ def split_name(name: str) -> list[str]:
     return [part.strip().strip('"').lower() for part in name.split(".")]
 
 
-def inventory(repo: Path) -> set[tuple[str, str]]:
-    """Every (schema, name) a domain schema may have held after any migration: what tells an SQL reference such as
-    `talk.messages` from prose such as `talk.md`. An unqualified name counts in every schema of the file's search
-    paths, since the file may have set one before it."""
-    objects: set[tuple[str, str]] = set()
+def inventory(repo: Path) -> Catalog:
+    """Replay unqualified names in order. Also collect explicit names inside conditional or quoted SQL."""
+    catalog = Catalog()
     for path in sorted((repo / MIGRATIONS).glob("*.sql")):
         sql = path.read_text(encoding="utf-8")
-        schemas = {"public"} | {part.strip(" '\"").lower() for m in NAMING.finditer(sql) if m["path"]
-                                 for part in m["path"].split(",")}
+        catalog.replay(path.relative_to(repo).as_posix(), sql)
         for m in NAMING.finditer(sql):
-            if m["path"]:
-                continue
             parts = split_name(m["created"] or m["altered"])
-            homes = [parts[0]] if len(parts) == 2 else sorted(schemas)
-            name = parts[-1]
-            if m["schema"]:
-                homes = [m["schema"].lower()]
-            elif m["renamed"]:
-                name = m["renamed"].lower()
-            objects.update((home, name) for home in homes)
-    return {o for o in objects if o[0] in DOMAINS}
+            if len(parts) == 2:
+                catalog.names.add(((m["schema"] or parts[0]).lower(), (m["renamed"] or parts[1]).lower()))
+    catalog.names = {o for o in catalog.names if o[0] in DOMAINS}
+    return catalog
 
 
-def input_type(argument: list[str]) -> str:
-    """Keep the full type whether the declaration includes a parameter name or just a type."""
-    if argument[0] in {"in", "inout", "variadic"}:
-        argument = argument[1:]
-    compound = {("double", "precision"), ("character", "varying"), ("char", "varying"), ("bit", "varying"),
-                ("national", "char"), ("national", "character"), ("timestamp", "with"), ("timestamp", "without"),
-                ("time", "with"), ("time", "without")}
-    if len(argument) > 1 and argument[1] not in {".", "[", "(", "%", "array"} and tuple(argument[:2]) not in compound:
-        argument = argument[1:]
-    name = " ".join(argument).removesuffix(" array").replace(" [ ]", "")
-    normalized = {
-        "timestamptz": "timestamp with time zone",
-        "timestamp": "timestamp without time zone",
-        "timetz": "time with time zone",
-        "time": "time without time zone",
-    }.get(name, name)
-    return normalized + ("[]" if argument[-1] in {"]", "array"} else "")
-
-
-def signature(words: list[str], start: int) -> tuple[tuple[str, ...], int]:
-    """Return the input types and the position after the closing parenthesis."""
-    types = []
-    argument: list[str] = []
+def qualify_relations(body: Tokens, search: SearchPath, relations: set[tuple[str, str]]) -> Tokens:
+    """Qualify table positions only. A column, alias or set-returning function isn't a table."""
+    words = [word for _, word in body]
+    qualified: Tokens = []
+    ctes: set[str] = set()
+    from_depths: set[int] = set()
     depth = 0
-    for i in range(start + 1, len(words)):
-        word = words[i]
-        if not depth and word in {",", ")"}:
-            if argument and argument[0] != "out":
-                for marker in ("default", "="):
-                    if marker in argument:
-                        argument = argument[:argument.index(marker)]
-                types.append(input_type(argument))
-            if word == ")":
-                return tuple(types), i + 1
-            argument = []
-        else:
-            depth += word in {"(", "["}
-            depth -= word in {")", "]"}
-            argument.append(word)
-    return tuple(types), len(words)
+    for i, (kind, word) in enumerate(body):
+        if word == ";":
+            ctes.clear()
+            from_depths.clear()
+        elif word == "(":
+            depth += 1
+        elif word == ")":
+            from_depths.discard(depth)
+            depth -= 1
+        if kind == "name" and i:
+            prev = words[i - 1]
+            if prev in {"with", "recursive", ","}:
+                j = i + 1
+                if words[j:j + 1] == ["("] and ")" in words[j:]:
+                    j = words.index(")", j) + 1
+                if words[j:j + 1] == ["as"]:
+                    ctes.add(word)
+            if word == "from":
+                from_depths.add(depth)
+            elif word in {"where", "group", "order", "limit", "returning", "union", "on", "having"}:
+                from_depths.discard(depth)
+            if i > 1 and (prev in {"only", "lateral"} or words[i - 2:i] == ["truncate", "table"]):
+                prev = words[i - 2]
+            source = prev in {"from", "join", "using", "table"} or (prev == "," and depth in from_depths)
+            target = prev in {"update", "truncate", "copy"} or (prev == "into" and words[i - 2] in {"insert", "merge"})
+            if (target or (source and word not in ctes and words[i + 1:i + 2] != ["("])) and words[i + 1:i + 2] != ["."]:
+                schema = next((s for s in search if (s, word) in relations), None)
+                if schema:
+                    qualified.extend([("name", schema), ("other", ".")])
+        qualified.append((kind, word))
+    return qualified
 
 
-def definition_body(tokens: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Find the body before any AS aliases inside a query."""
-    for i, token in enumerate(tokens):
-        if token == ("name", "as"):
-            if i + 1 < len(tokens) and tokens[i + 1][0] == "value":
-                return sql_tokens(unquote(tokens[i + 1][1]))
-            return tokens[i + 1:]
-        if token == ("name", "return") or tokens[i:i + 2] == [("name", "begin"), ("name", "atomic")]:
-            return tokens[i:]
-    return []
-
-
-def migration_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
-    """Replay functions, procedures and views in migration order."""
-    latest = {}
-    for path in sorted((repo / MIGRATIONS).glob("*.sql")):
-        for statement in migration_statements(sql_tokens(path.read_text(encoding="utf-8"))):
-            words = [word for _, word in statement]
-            if words[0] not in {"create", "alter", "drop"}:
-                continue
-            i = 3 if words[1:3] == ["or", "replace"] else 1
-            if words[i:i + 1] == ["materialized"]:
-                i += 1
-            if words[i:i + 1] not in (["function"], ["procedure"], ["view"]):
-                continue
-            kind = words[i]
-            i += 3 if words[i + 1:i + 3] == ["if", "exists"] else 1
-            while i + 2 < len(words) and words[i + 1] == ".":
-                owner, name = words[i], words[i + 2]
-                i += 3
-                args = ()
-                if kind != "view" and words[i:i + 1] == ["("]:
-                    args, i = signature(words, i)
-                elif kind != "view":
-                    # Without a parameter list PostgreSQL requires an unambiguous function name.
-                    matches = [k[3] for k in latest if k[:3] == (kind, owner, name)]
-                    if len(matches) != 1:
-                        break
-                    args = matches[0]
-                key = kind, owner, name, args
-                if words[0] == "alter":
-                    if key in latest and words[i:i + 2] == ["set", "schema"]:
-                        latest[kind, words[i + 2], name, args] = latest.pop(key)
-                    elif key in latest and words[i:i + 2] == ["rename", "to"]:
-                        latest[kind, owner, words[i + 2], args] = latest.pop(key)
-                    break
-                if words[0] == "drop":
-                    latest.pop(key, None)
-                    if words[i:i + 1] != [","]:
-                        break
-                    i += 1
-                    continue
-                latest[key] = path.relative_to(repo).as_posix(), definition_body(statement[i:])
-                break
-
+def migration_findings(catalog: Catalog) -> Counter:
+    relations = {(owner, name) for kind, owner, name, _ in catalog.definitions if kind in {"view", "table"}}
     found: Counter = Counter()
-    for (_, owner, name, _), (path, body) in latest.items():
-        if owner not in DOMAINS:
+    for (_, owner, name, _), definition in catalog.definitions.items():
+        if owner not in DOMAINS or not definition.body:
             continue
-        for rule, target in sql_references(body, owner, objects):
+        body = qualify_relations(definition.body, definition.search, relations)
+        for rule, target in sql_references(body, owner, catalog.names):
             if rule != "call":
-                found[(f"{path}:{owner}.{name}", rule, target)] += 1
+                found[(f"{definition.path}:{owner}.{name}", rule, target)] += 1
     return found
