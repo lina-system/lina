@@ -375,7 +375,10 @@ components:
             - type: object
               required: [action, id]
               properties:
-                action: {type: string, enum: [finish, undo]}
+                action:
+                  type: string
+                  enum: [finish, read_finish, undo]
+                  description: Only finish may record command-end fingerprints. read_finish returns the stored result or unavailable.
                 id: {type: string, format: uuid}
     SnapshotReply:
       type: object
