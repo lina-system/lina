@@ -7,6 +7,24 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// The last line is the repository wrapper's total across all test programs.
+/// A command exit alone says nothing about how many tests actually ran.
+pub(super) fn test_report(log: &str) -> (bool, String) {
+    let counts = log.lines().next_back().and_then(|line| {
+        let mut words = line.strip_prefix("LINA_TEST_COUNTS ")?.split_whitespace();
+        let passed = words.next()?.parse::<u64>().ok()?;
+        let failed = words.next()?.parse::<u64>().ok()?;
+        words.next().is_none().then_some((passed, failed))
+    });
+    match counts {
+        Some((passed, failed)) => (
+            passed > 0 && failed == 0,
+            format!("passed {passed}, failed {failed}"),
+        ),
+        None => (false, "missing or invalid test counts".into()),
+    }
+}
+
 const ELIGIBLE: &str = "r.head=j.head AND
     ((NOT j.candidate AND r.state='checking') OR
      (j.candidate AND r.state IN ('accepted','proven')
@@ -150,6 +168,21 @@ pub async fn exchange(
             }))
         }
         Request::End { claim, passed, log } => {
+            let mut passed = *passed;
+            let report;
+            let log = if let Some(success) = passed
+                && tx.query_opt("SELECT FROM goals.forge_jobs WHERE node_id=$1 AND claim=$2 AND name='tests'",
+                    &[&machine.0,claim]).await?.is_some()
+            {
+                let (green, summary) = test_report(log);
+                passed = Some(success && green);
+                // Preserve the totals when the database caps each log at 16 KiB.
+                let start = log.ceil_char_boundary(log.len().saturating_sub(16384-summary.len()-1));
+                report = format!("{summary}\n{}", &log[start..]);
+                &report
+            } else {
+                log
+            };
             // A lost slot or preemption spends no attempt. A second run can
             // classify the first failure, but cannot authorize publication.
             tx.execute(
@@ -168,7 +201,7 @@ pub async fn exchange(
                  SELECT gen_random_uuid(),g.agent,g.goal_id,t.task_id,'Investigate flaky check '||e.name,'agent','open'
                  FROM ended e JOIN goals.runs r USING(run_id) JOIN goals.tasks t USING(task_id)
                  JOIN goals.goals g USING(goal_id) WHERE e.status='flaky'",
-                &[&machine.0,claim,passed,log],
+                &[&machine.0,claim,&passed,log],
             ).await?;
             Ok(None)
         }

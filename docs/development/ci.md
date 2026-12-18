@@ -8,6 +8,7 @@ GitHub Actions workflows live in `.github/workflows/`.
 - `codeql-swift.yml` ("Swift static analysis"): static Swift analysis for `helper/macos/` (non-required).
 - `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml` ("Merge gate signal"): set the `Automated review`, `Linked issue`, `dev green`, and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
 - `ui-qa.yml` ("UI QA"): runs browser QA against `app/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
+- `cancel-dequeued-runs.yml` ("Cancel dequeued runs", not required): when the merge queue deletes a group's `gh-readonly-queue/` branch, `scripts/ci/cancel_dequeued.py` cancels the `merge_group` runs still going on it. The queue rebuilds the groups behind a failed entry and leaves their old runs going on a tree nobody will merge.
 
 ## Required checks on `dev` and `main`
 

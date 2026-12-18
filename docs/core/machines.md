@@ -172,7 +172,7 @@ The queue has two tiers. **Ops** runs are work a person is waiting on: a convers
 
 The core places one run per poll and records its reservation at once. The claim locks the queued row (`FOR UPDATE SKIP LOCKED`), so two nodes that poll together never take the same run. The node subtracts the new run as `unrealized_memory_mib` until the run reaches its measured size, so one node never takes the same free memory twice.
 
-The core compares reports received within one poll interval. A previous attempt on the same task or work on the same repository and base in the last 24 hours counts as warm. A build waiting 20 seconds holds its place within its tier. Until a class has enough measurements, a missing memory request defaults to 4096 MiB and parallelism defaults to four.
+The core compares reports received within one poll interval. A matching repository and base in `live.warm`, a previous attempt on the same task or work on the same repository and base in the last 24 hours counts as warm. A build waiting 20 seconds holds its place within its tier. Until a class has enough measurements, a missing memory request defaults to 4096 MiB and parallelism defaults to four.
 
 Each preparation reserves 16 GiB for workspace growth. The node rechecks the budget under the disk gate before writing. If space has disappeared, `disk_refused` returns that same claim to the queue only while it is current and unstarted. A missing reply leaves the reservation in force until lease recovery.
 
@@ -184,7 +184,7 @@ Evidence, from one installation (2026-12-14):
 ### GPUs
 
 - **One physical GPU per run.** A run that needs a GPU holds one whole card until its processes exit. Consumer cards offer no hardware partitioning. Sharing by time or by a multi-process service gives weak memory and fault isolation, and consumer AMD cards have no enforced memory partition on a standard kernel. A machine with cards from two vendors reports each card, and each card takes one run.
-- **Host share first.** Each GPU reserves its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) whether or not a GPU run is going. Build capacity is what remains, so a GPU run never waits for CPU work.
+- **Host share first.** Each GPU reserves up to 4 CPUs even when idle. The host and GPU reserves together leave the last CPU for builds. Each discrete GPU also reserves 8 GiB of host memory or the GPU's memory, whichever is larger.
 - **Separate order.** GPU runs and build runs each keep their own order, so a stream of GPU runs cannot hold back the oldest build run, and the reverse.
 - **Any vendor.** The node reads NVIDIA, AMD and Apple GPUs. On Apple Silicon, GPU and host memory are one pool, and a GPU run is charged against the same `avail_memory_mib`.
 

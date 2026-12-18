@@ -1,6 +1,6 @@
 //! The node retains its own manifest. A later request can name only its snapshot id, never replacement paths.
 use super::{
-    Caps, Handle, Place, Target, Unrestored, discard, hold, prints, resolve, restore, within,
+    Caps, Handle, Place, Target, Unrestored, discard, hold, prints, resolve, restore_files, within,
     write_json,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,9 @@ pub enum Operation {
     Finish {
         id: Uuid,
     },
+    ReadFinish {
+        id: Uuid,
+    },
     Undo {
         id: Uuid,
     },
@@ -41,6 +44,10 @@ fn record(kept: &Path, id: Uuid) -> PathBuf {
     kept.join("remote").join(format!("{id}.json"))
 }
 
+fn receipt(kept: &Path, id: Uuid) -> PathBuf {
+    record(kept, id).with_extension("restored")
+}
+
 fn load(kept: &Path, id: Uuid) -> Option<Handle> {
     let bytes = fs::read(record(kept, id)).ok()?;
     let handle: Handle = serde_json::from_slice(&bytes).ok()?;
@@ -50,6 +57,10 @@ fn load(kept: &Path, id: Uuid) -> Option<Handle> {
 #[derive(Serialize, Deserialize)]
 pub struct Inventory {
     pub snapshots: Vec<Uuid>,
+    #[serde(default)]
+    pub restored: Vec<Uuid>,
+    #[serde(default)]
+    pub rechecked: Vec<Uuid>,
     pub expired: Vec<Uuid>,
     pub bytes: u64,
     pub limit: u64,
@@ -59,6 +70,7 @@ pub struct Inventory {
 #[serde(rename_all = "snake_case")]
 pub enum Retention {
     Remove(Uuid),
+    Recheck(Vec<Uuid>),
     Fit,
     Retry,
 }
@@ -71,18 +83,27 @@ fn expired(kept: &Path, id: Uuid) -> Option<bool> {
 impl Inventory {
     pub fn read(folder: &Path) -> Self {
         let kept = folder.join(super::FOLDER);
-        let snapshots: Vec<_> = fs::read_dir(kept.join("remote"))
+        let mut snapshots = Vec::new();
+        let mut restored = Vec::new();
+        for entry in fs::read_dir(kept.join("remote"))
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| {
-                let path = e.path();
-                if path.extension()? != "json" {
-                    return None;
-                }
-                Uuid::parse_str(path.file_stem()?.to_str()?).ok()
-            })
-            .collect();
+        {
+            let path = entry.path();
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            match path.extension().and_then(|s| s.to_str()) {
+                Some("json") => snapshots.push(id),
+                Some("restored") => restored.push(id),
+                _ => {}
+            }
+        }
         let expired = snapshots
             .iter()
             .copied()
@@ -90,10 +111,25 @@ impl Inventory {
             .collect();
         Self {
             snapshots,
+            restored,
+            rechecked: Vec::new(),
             expired,
             bytes: super::store_size(&kept),
             limit: super::retention().1,
         }
+    }
+
+    pub fn acknowledge(&self, folder: &Path) -> std::io::Result<()> {
+        let kept = folder.join(super::FOLDER);
+        for id in &self.restored {
+            let path = receipt(&kept, *id);
+            if super::stored(&kept, *id).try_exists()? {
+                let handle: Handle = serde_json::from_slice(&fs::read(&path)?)?;
+                discard(&kept, &handle);
+            }
+            fs::remove_file(path)?;
+        }
+        Ok(())
     }
 }
 
@@ -168,14 +204,26 @@ impl Operation {
                     after: handle.after?,
                 })
             }
+            // Replaying Finish here could capture a later edit as the command's result.
+            Self::ReadFinish { id } => Some(Outcome::Finished {
+                after: load(kept, id)?.after?,
+            }),
             Self::Undo { id } => {
+                let lock = hold(kept, true).ok()?;
+                if receipt(kept, id).is_file() {
+                    return Some(Outcome::Restored);
+                }
                 if expired(kept, id)? {
                     return None;
                 }
                 let handle = load(kept, id)?;
-                match restore(kept, &handle) {
+                match restore_files(kept, &handle) {
                     Ok(()) => {
-                        let _ = fs::remove_file(record(kept, id));
+                        // Publish the outcome before dropping the only copy. A retry reads it
+                        // without inspecting or writing the person's files.
+                        fs::rename(record(kept, id), receipt(kept, id)).ok()?;
+                        drop(lock);
+                        discard(kept, &handle);
                         Some(Outcome::Restored)
                     }
                     Err(Unrestored::Changed(paths)) => Some(Outcome::Changed { paths }),

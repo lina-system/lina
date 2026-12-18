@@ -60,9 +60,10 @@ pub(super) async fn observe(
     {
         return None;
     }
-    Some(format!(
-        "{} check {} on {sha}",
-        producer,
-        run["id"].as_u64()?
-    ))
+    let receipt = format!("{} check {} on {sha}", producer, run["id"].as_u64()?);
+    if name == "tests" {
+        let (green, summary) = crate::forge::jobs::test_report(run["output"]["summary"].as_str()?);
+        return green.then(|| format!("{summary}\n{receipt}"));
+    }
+    Some(receipt)
 }

@@ -35,6 +35,46 @@ pub(super) enum ResultSet {
 }
 
 impl Target<'_> {
+    /// Reuse only this run's counted node result. A moved tip may still
+    /// produce exactly the tested tree, but a changed policy needs a new job.
+    async fn tested(&self, store: &Store, work: &Work, policy: &str) -> Result<bool, Unsettled> {
+        let prior = store
+            .shared(async |tx| {
+                Ok(tx
+                    .query_opt(
+                        "SELECT j.tip,j.logs[1] FROM goals.forge_jobs j JOIN goals.pull_request_checks p
+                 ON p.run_id=j.run_id AND p.head=j.head AND p.base_tip=j.tip
+                 WHERE j.run_id=$1 AND j.head=$2 AND j.tree=$3 AND j.name='tests'
+                   AND NOT j.candidate AND j.status='passed' AND j.node_id IS NOT NULL
+                   AND cardinality(j.logs)=1 AND p.name='pushed' AND p.passed",
+                        &[&self.run.0, &work.head, &self.tree],
+                    )
+                    .await?)
+            })
+            .await?;
+        let Some(row) = prior else { return Ok(false) };
+        let previous: &str = row.get(0);
+        if !crate::forge::jobs::test_report(row.get(1)).0 {
+            return Ok(false);
+        }
+        if previous != self.tip
+            && (super::commit_at(&work.dir, previous).await.is_none()
+                || line(&work.dir, &["ls-tree", previous, "--", "forge-checks.json"]).await?
+                    != policy)
+        {
+            return Ok(false);
+        }
+        let reused = store.shared(async |tx| {
+            Ok(tx.execute("INSERT INTO goals.forge_jobs
+                (run_id,tip,head,tree,candidate,name,platform,command,status,finished_at,logs,node_id)
+                SELECT run_id,$4,head,tree,true,name,platform,command,status,finished_at,logs,node_id
+                FROM goals.forge_jobs WHERE run_id=$1 AND head=$2 AND tree=$3 AND tip=$5
+                  AND NOT candidate AND name='tests' AND status='passed' ON CONFLICT DO NOTHING",
+                &[&self.run.0,&work.head,&self.tree,&self.tip,&previous]).await?)
+        }).await?;
+        Ok(reused == 1)
+    }
+
     async fn external_pass(
         &self,
         store: &Store,
@@ -134,7 +174,11 @@ impl Target<'_> {
                 .await?;
         let mut pending = false;
         let mut pack = None;
-        for c in policy.checks.iter().filter(|c| self.candidate || c.fast) {
+        for c in policy
+            .checks
+            .iter()
+            .filter(|c| self.candidate || c.fast || c.name == "tests")
+        {
             let existing = store
                 .shared(async |tx| {
                     Ok(tx
@@ -172,6 +216,12 @@ impl Target<'_> {
                 if row.get::<_, &str>(0) != "obsolete" {
                     continue;
                 }
+            } else if self.candidate
+                && local
+                && c.name == "tests"
+                && self.tested(store, work, &listed).await?
+            {
+                continue;
             }
             if local && pack.is_none() {
                 pack = Some(

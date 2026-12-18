@@ -44,6 +44,18 @@ async function open(script: readonly AgentTalkResult[] = [], source = new Synthe
 }
 
 describe("a message carries an id the client made, and a send again reuses it", () => {
+  test("a reply keeps its agent message on retry and leaves the next send unaddressed", async () => {
+    const { root, box, bodies, flush, resend } = await open([NO_ANSWER, answered("1", "확인했어요"), answered("2", "네")]);
+    const reply = () => fireEvent.click(within(box.getAllByTestId("talk-reply")[0]).getByRole("button", { name: "답장" }));
+    reply();
+    sendTalk(root, "1 완료"); await flush();
+    expect(bodies[0].reply_to).toBe("seed-ag-1-assistant");
+    resend(); await flush(3_000);
+    expect(bodies[1]).toEqual(bodies[0]);
+    sendTalk(root, "다음 글"); await flush();
+    expect(bodies[2].reply_to).toBeUndefined();
+  });
+
   test("every send posts a UUID, a new one for each message, also when the same words are sent twice", async () => {
     const { root, bodies, flush } = await open([answered("1", "첫 답"), answered("2", "둘째 답")]);
     sendTalk(root, "같은 말"); await flush(3_000);
