@@ -1,3 +1,4 @@
+-- Retain the same attempt and the last confirmed input revision across displacement.
 ALTER TABLE goals.runs
     ADD COLUMN requeue_reason text CHECK (requeue_reason IN ('pressure', 'drain')),
     ADD COLUMN requeue_count integer NOT NULL DEFAULT 0,

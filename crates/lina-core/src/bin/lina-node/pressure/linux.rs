@@ -37,6 +37,52 @@ fn psi(path: &Path, file: &str) -> Option<f64> {
     (0.0..=100.0).contains(&value).then_some(value)
 }
 
+fn build_pressure(root: &Path, slice: Option<&Path>) -> Option<(f64, f64)> {
+    // CPU stalls are local to the protected workload. Host-wide CPU PSI also
+    // counts unrelated processes that never ran in this node's partition.
+    let cpu = match slice {
+        Some(group) => psi(group, "cpu.pressure")?,
+        None => 0.0,
+    };
+    let memory = psi(root, "memory")?;
+    Some((cpu, memory))
+}
+
+#[cfg(test)]
+#[test]
+fn unrelated_cpu_work_does_not_close_a_fresh_build_node() {
+    let dir = crate::test_support::TempDir::new("build-psi");
+    let root = dir.path();
+    fs::write(
+        root.join("cpu"),
+        "some avg10=72.14 avg60=12.40 avg300=6.10 total=7500000\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("memory"),
+        "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    )
+    .unwrap();
+    let (cpu, memory) = build_pressure(root, None).unwrap();
+    assert!(matches!(
+        linux_signal(12288, 4096, cpu, memory, 0),
+        Signal::Clear
+    ));
+    assert!(build_pressure(root, Some(root)).is_none());
+    fs::write(
+        root.join("cpu.pressure"),
+        "some avg10=70.00 avg60=60.00 avg300=50.00 total=10000000\n",
+    )
+    .unwrap();
+    let (cpu, memory) = build_pressure(root, Some(root)).unwrap();
+    assert!(matches!(
+        linux_signal(12288, 4096, cpu, memory, 0),
+        Signal::Severe
+    ));
+    fs::remove_file(root.join("memory")).unwrap();
+    assert!(build_pressure(root, None).is_none());
+}
+
 fn group(pid: &str) -> Option<PathBuf> {
     let path = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
     let name = path.lines().find_map(|line| line.strip_prefix("0::/"))?;
@@ -129,13 +175,15 @@ impl Services {
                 self.groups = groups;
             }
         }
+        let slice = Path::new("/etc/systemd/system/linabuild.slice")
+            .is_file()
+            .then_some(Path::new(SLICE));
         let (mut cpu, mut memory) = (0.0_f64, 0.0_f64);
         let mut latency = 0;
         if self.groups.is_empty() {
             self.minute = Some(minute);
             let root = Path::new("/proc/pressure");
-            cpu = psi(root, "cpu")?;
-            memory = psi(root, "memory")?;
+            (cpu, memory) = build_pressure(root, slice)?;
         } else {
             let mut bytes = 0u64;
             let mut usec = 0u64;
@@ -168,17 +216,17 @@ impl Services {
             probes.sort_unstable();
             latency = *probes.get(probes.len() / 2)?;
         }
-        if Path::new("/etc/systemd/system/linabuild.slice").is_file() {
+        if let Some(slice) = slice {
             let (reserved, service, build) = cores::partition(policy.host_cpus)?;
             policy.host_cpus = reserved;
             if let Some(server) = self.groups.first() {
                 self.affinity.apply(&service, server)?;
             }
-            if self.cpus != build || read(Path::new(SLICE), "cpuset.cpus")?.trim().is_empty() {
+            if self.cpus != build || read(slice, "cpuset.cpus")?.trim().is_empty() {
                 if !self.groups.is_empty() {
                     cores::pin_database(&service)?;
                 }
-                fs::write(Path::new(SLICE).join("cpuset.cpus"), &build).ok()?;
+                fs::write(slice.join("cpuset.cpus"), &build).ok()?;
                 self.cpus = build;
             }
         }
