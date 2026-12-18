@@ -12,6 +12,9 @@ name: CI
 # image to dev's cache (Test image cache (x64)). A manual run
 # (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
 #
+# Rust caches (Swatinem/rust-cache) are saved only on a push to dev, which every pull request and queue entry can
+# read; Rust cache (Linux) and Rust cache (engine contract) build there for the keys of the jobs that skip the push.
+#
 # The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
 # before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
 #
@@ -230,6 +233,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-linux
+          save-if: ${{ github.event_name == 'push' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
@@ -285,6 +289,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the contract test
@@ -372,6 +377,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the goal, voice, to-do and API contract tests
@@ -394,6 +400,51 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 
+  rust-cache-linux:
+    # Builds what Rust tests (Linux) builds, with its environment, on a push to dev, so dev's cache under that key exists
+    # and pull requests and queue entries start warm (lina#2003: they found no cache). Not a check of anything.
+    name: Rust cache (Linux)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux
+      - name: Build Clippy's and the tests' dependencies
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features
+          cargo test --locked --workspace --no-run
+
+  rust-cache-contract:
+    # The same for the engine contract jobs and Core talk (browser), which share their key and environment.
+    name: Rust cache (engine contract)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      BUN_VERSION: 1.4.5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: engine-contract
+      - name: Build the contract tests' dependencies
+        run: |
+          cargo test --locked --package lina-core --features engine --no-run
+          cargo test --locked --workspace --no-run
+
   rust-arm64:
     # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
     # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
@@ -415,6 +466,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-arm64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
@@ -586,6 +638,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-macos
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
@@ -770,6 +823,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
       # of services/store/compose.yaml (the distribution's package is older), built from its release tarball.
       - name: Build pgvector for the runner's Postgres
@@ -891,6 +945,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: binaries-x64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
@@ -923,6 +978,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: binaries-arm64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
