@@ -152,11 +152,8 @@ def ledger(api: Api, repo: str) -> dict:
     return _open_once(api, repo, {"title": LEDGER_TITLE, "body": body}, "open")[0]
 
 
-def failed_counterparts(api: Api, repo: str, run: dict) -> list[tuple[dict, list[dict]]]:
-    found = []
-    for attempt in range(1, int(run["run_attempt"])):
-        jobs = _paged(api, f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")
-        found.append(({**run, "run_attempt": attempt}, jobs))
+def failed_counterparts(api: Api, repo: str, run: dict, attempts: list[list[dict]]) -> list[tuple[dict, list[dict]]]:
+    found = [({**run, "run_attempt": attempt}, jobs) for attempt, jobs in enumerate(attempts[:-1], 1)]
     since = (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - LOOKBACK).date().isoformat()
     for other in _paged(api, f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status=failure&created=%3E%3D{since}",
                         "workflow_runs", limit=500):
@@ -179,8 +176,11 @@ def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: dat
     run = api(f"repos/{repo}/actions/runs/{run_id}")
     if run.get("conclusion") != "success":
         return []
-    passed = _paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs", "jobs")
-    pairs = [(failed_run, job) for failed_run, jobs in failed_counterparts(api, repo, run)
+    attempts = [_paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+                for attempt in range(1, int(run["run_attempt"]) + 1)]
+    # A rerun of failed jobs lists only those jobs, so a check's result is its latest one across the attempts.
+    passed = list({job["name"]: job for jobs in attempts for job in jobs}.values())
+    pairs = [(failed_run, job) for failed_run, jobs in failed_counterparts(api, repo, run, attempts)
              for job in flaky_jobs(passed, jobs)]
     if not pairs:
         return []

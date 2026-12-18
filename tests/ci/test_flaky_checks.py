@@ -214,3 +214,13 @@ def test_every_attempt_of_a_failed_run_of_the_same_tree_is_compared():
     repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
     wrote = _record(repo, 4)
     assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Rust tests (Linux)"]
+
+
+def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded():
+    repo = Repo()
+    # Attempt 1 fails Rust tests and Lint, attempt 2 passes Rust tests but fails Lint, attempt 3 reruns only Lint.
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure"), (12, "Lint", "failure")],
+                                      [(14, "Rust tests (Linux)", "success"), (21, "Lint", "failure")],
+                                      [(16, "Lint", "success")]])
+    wrote = _record(repo, 1)
+    assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Lint", "ledger: Rust tests (Linux)"]
