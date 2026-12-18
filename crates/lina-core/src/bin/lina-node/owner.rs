@@ -385,11 +385,15 @@ pub fn prepare_run_temp_with_hook(
     })?;
     crash_seam("owner_file");
 
-    fs::create_dir_all(&tmp).map_err(|source| OwnerError::Create {
-        kind: ObjectKind::TempDir,
-        id: id.clone(),
-        source,
-    })?;
+    // The run's TMPDIR. A node's umask (0002 under a user service) would leave it group-writable, which omo refuses
+    // and which lets the group hand the run files (lina#2085).
+    fs::create_dir_all(&tmp)
+        .and_then(|()| fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700)))
+        .map_err(|source| OwnerError::Create {
+            kind: ObjectKind::TempDir,
+            id: id.clone(),
+            source,
+        })?;
     sync_dir(&root).map_err(|source| OwnerError::Create {
         kind: ObjectKind::TempDir,
         id,
