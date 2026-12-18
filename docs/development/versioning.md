@@ -83,8 +83,9 @@ A change travels one road, and each step has a gate:
 2. **Merge queue.** The queue tests each merge commit before it lands on the trunk, so the trunk only takes commits
    that passed ([merge queue](ci.md#merge-queue-and-dev-push-split)). A push to the trunk runs the post-merge checks.
 3. **Nightly run.** Every night CI runs every check on the trunk, the slow ones a pull request skips included
-   ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in). Nothing
-   is released over a red night.
+   ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in), and the
+   Release workflow builds and installs that night's installers ([Nightly builds](#nightly-builds)). Nothing is
+   released over a red night.
 4. **Release tag.** With the owner's approval, a commit whose nightly or manual CI run passed is tagged: an alpha after an epic
    closes, later a release when its milestone closes ([Making a release](#making-a-release)). The Release workflow
    checks the tag ([below](#what-the-release-workflow-checks)) and makes a draft the owner publishes.
@@ -168,8 +169,11 @@ newer release of `main`.
 
 ## Nightly builds
 
-Every night CI runs every check on `main` ([CI](ci.md), from #2014). A nightly build reports `0.1.0-alpha.N.nightly.YYYYMMDD`
-during the alpha and `<next>-nightly.YYYYMMDD` after it. It is never tagged and never deployed.
+Every night CI runs every check on `main` ([CI](ci.md), from #2014), and at the same time the Release workflow
+builds the installers: the `lina-server` archives, the macOS engine and `SHA256SUMS`, reporting
+`0.1.0-alpha.N.nightly.YYYYMMDD` during the alpha and `<next>-nightly.YYYYMMDD` after it (the UTC date). It installs
+them on a clean machine as it does a release's and keeps them 7 days as the run's artifact `release-<that version>`. A
+nightly is never tagged, gets no release page and is never deployed.
 
 ## Where the version lives
 

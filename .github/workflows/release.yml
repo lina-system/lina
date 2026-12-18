@@ -10,6 +10,8 @@ name: Release
 # archive attached, which the owner publishes; any other tag fails. A pull request that changes the release, or a manual
 # run, builds the same archives as a workflow artifact with the build's `dev` version and makes no release; after the
 # alpha, a manual run on the trunk (or on `release/0.M` for a fix release) with `candidate: K` builds `<version>-rc.K`.
+# Every night it builds the trunk's archives as a nightly build, installs them on a clean machine and keeps them 7 days
+# as a workflow artifact: no tag, no release page, no deployment.
 
 on:
   push:
@@ -30,6 +32,9 @@ on:
         description: "Candidate number K after the alpha, on the trunk or release/0.M: the archives report <version>-rc.K"
         required: false
         default: ""
+  # The nightly archives of the trunk, at the time of CI's nightly run.
+  schedule:
+    - cron: "17 17 * * *"
 
 permissions:
   contents: read
@@ -42,7 +47,8 @@ env:
   # ci.yml's pin
   BUN_VERSION: 1.4.5
   CARGO_INCREMENTAL: "0"
-  # Read by crates/lina-core/build.rs and app/scripts/version.ts: `<version>-rc.K` instead of a development build's.
+  # Read by crates/lina-core/build.rs and app/scripts/version.ts: `<version>-rc.K` instead of a development build's. The
+  # jobs that build take the Version job's value, which a nightly run sets once for every job.
   LINA_PRERELEASE: ${{ inputs.candidate && format('rc.{0}', inputs.candidate) || '' }}
 
 jobs:
@@ -55,6 +61,7 @@ jobs:
       issues: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -81,12 +88,16 @@ jobs:
             --branches "$RUNNER_TEMP/branches.txt" --tags "$RUNNER_TEMP/tags.txt" --issues "$RUNNER_TEMP/issues.json" \
             < "$RUNNER_TEMP/milestones.json"
       - name: A candidate is built from the trunk
-        if: env.LINA_PRERELEASE != ''
+        if: inputs.candidate != ''
         run: |
           if [[ ! "$GITHUB_REF_NAME" =~ ^(main|dev|release/0\.[1-9][0-9]*)$ || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
             echo "::error::a candidate is a manual run on main or release/0.M with a candidate number of 1 or more"
             exit 1
           fi
+      # One date for every job of the run, even one that starts after midnight.
+      - name: A nightly names itself by today's date
+        if: github.event_name == 'schedule'
+        run: echo "LINA_PRERELEASE=nightly.$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       # The rule the core and the app report by; it also fails when app/package.json and Cargo.toml disagree.
       - name: The version this commit builds
         id: version
@@ -97,6 +108,7 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$LINA_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
       - name: Released store migrations are immutable
         run: python3 scripts/ci/check_release_migrations.py
@@ -135,6 +147,8 @@ jobs:
           - { target: linux-arm64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      LINA_PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -245,6 +259,8 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      LINA_PRERELEASE: ${{ needs.version.outputs.prerelease }}
     defaults:
       run:
         working-directory: app
@@ -320,7 +336,8 @@ jobs:
         with:
           name: release-${{ needs.version.outputs.version }}
           path: out/
-          retention-days: 14
+          # A nightly's archives are kept 7 days (docs/development/versioning.md#nightly-builds).
+          retention-days: ${{ github.event_name == 'schedule' && 7 || 14 }}
           if-no-files-found: error
 
   install:
