@@ -315,18 +315,24 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
     });
   }
 
-  test("1280: the docked approval card is a flat panel with its words at the left and its two buttons at the right; on a phone the buttons split its width", async ({ page }) => {
-    const read = () => page.evaluate(() => {
+  function readApproval(page: Page) {
+    return page.evaluate(() => {
       const card = document.querySelector(".item-card.is-docked")!, [row, tiles] = [card.querySelector(".item-card-row")!.getBoundingClientRect(), card.querySelector(".item-card-tiles")!.getBoundingClientRect()];
       const buttons = [...card.querySelectorAll(".item-card-tile")].map((b) => b.getBoundingClientRect()), cs = getComputedStyle(card);
       return { beside: row.right <= tiles.left + 0.5 && tiles.top >= row.top && tiles.bottom <= row.bottom, under: tiles.top >= row.bottom - 0.5, split: Math.abs(buttons[0].width - buttons[1].width) <= 0.5 && buttons[0].width > card.getBoundingClientRect().width / 3, radius: cs.borderTopLeftRadius, shadow: cs.boxShadow, tall: Math.round(buttons[0].height) };
     });
+  }
+
+  test("1280: the docked approval card is a flat panel with its words at the left and its two buttons at the right", async ({ page }) => {
     await page.setViewportSize(SIZES[1].viewport);
     await openLayout(page, false);
-    expect(await read()).toEqual({ beside: true, under: false, split: false, radius: "16px", shadow: "none", tall: 36 });
+    expect(await readApproval(page)).toEqual({ beside: true, under: false, split: false, radius: "16px", shadow: "none", tall: 36 });
+  });
+
+  test("390: the docked approval card's buttons split its width", async ({ page }) => {
     await page.setViewportSize(SIZES[2].viewport);
     await openLayout(page, false);
-    const phone = await read();
+    const phone = await readApproval(page);
     expect(phone).toMatchObject({ beside: false, under: true, split: true, radius: "14px" });
     expect(phone.tall).toBeGreaterThanOrEqual(44);
   });
