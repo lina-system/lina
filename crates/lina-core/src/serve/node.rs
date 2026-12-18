@@ -458,6 +458,11 @@ async fn give(
             goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
             return Ok(None);
         }
+        if task == guidance::Task::Other
+            && let Some(folder) = folder
+        {
+            goals::verify::pin_checker(tx, claimed.run, &claimed.skills, folder).await?;
+        }
     }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
     if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
