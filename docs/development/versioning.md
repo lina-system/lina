@@ -96,13 +96,15 @@ Every release needs the owner's approval.
 
 ## After the alpha
 
-When the owner declares the alpha over and LINA in daily use, versions become `0.M.P`: the minor M counts feature
-releases, the patch P fix releases of one. `0.M.0` is still a tag on `main`. Only when `0.M.0` needs a fix is a branch
+When the owner declares the alpha over and LINA in daily use, the first release is `0.1.0`. Versions are then `0.M.P`:
+the minor M counts releases in order (`0.1.0`, `0.2.0`, ...) and is not tied to a milestone number, and the patch P
+counts the fix releases of one; the release notes name the milestones each release closes. `0.M.0` is still a tag on
+`main`. Only when `0.M.0` needs a fix is a branch
 `release/0.M` cut from its tag; every `0.M.P` with P above 0 is built and tagged there. A fix merges into `main` first
 and is picked onto `release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M` with a
-matching change to `main`. The first `0.M.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable
-release. The Release workflow's check, this document and `app/scripts/version.ts` change to these rules in the same
-pull request, before the first `0.M.0` is tagged; `scripts/ci/check_release_migrations.py` then takes its baseline
+matching change to `main`. `0.1.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable release.
+The Release workflow's check, this document and `app/scripts/version.ts` change to these rules in the same pull
+request, before `0.1.0` is tagged; `scripts/ci/check_release_migrations.py` then takes its baseline
 from the release line being fixed, not from a newer release of `main`.
 
 ## The upgrade promise
