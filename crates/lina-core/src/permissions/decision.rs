@@ -250,22 +250,24 @@ pub async fn undo(
                 let Ok(remote) = serde_json::from_value::<Remote>(undo) else {
                     return Ok(Err(Unundone::NoHandle));
                 };
-                if remote
-                    .after
-                    .is_none_or(|a| a.is_empty() || a.iter().any(Option::is_none))
-                {
+                let node = MachineId(remote.ssh_node);
+                let id = remote.snapshot;
+                let after = match remote.after {
+                    Some(after) => after,
+                    None => {
+                        let Some(Outcome::Finished { after }) =
+                            store.copies.call(node, Operation::ReadFinish { id }).await
+                        else {
+                            return Ok(Err(Unundone::Unrestored(Unrestored::Unsettled)));
+                        };
+                        settle(tx, decision, &after).await?;
+                        after
+                    }
+                };
+                if after.is_empty() || after.iter().any(Option::is_none) {
                     return Ok(Err(Unundone::Unrestored(Unrestored::Unsettled)));
                 }
-                match store
-                    .copies
-                    .call(
-                        MachineId(remote.ssh_node),
-                        Operation::Undo {
-                            id: remote.snapshot,
-                        },
-                    )
-                    .await
-                {
+                match store.copies.call(node, Operation::Undo { id }).await {
                     Some(Outcome::Restored) => Ok(()),
                     Some(Outcome::Changed { paths }) => Err(Unrestored::Changed(paths)),
                     _ => Err(Unrestored::Failed(
