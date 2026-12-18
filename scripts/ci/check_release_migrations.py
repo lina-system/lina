@@ -54,8 +54,7 @@ def blobs_at(repo: Path, rev: str) -> tuple[Blob, ...]:
 
 
 def latest_release_tag(repo: Path, head_commit: str) -> str | None:
-    # Only a tag the head descends from: on release/0.N a newer 0.(N+1).0 of dev is no baseline.
-    out = _git(repo, "-c", "versionsort.suffix=-", "tag", "--list", "v*", "--merged", head_commit, "--sort=-v:refname")
+    out = _git(repo, "-c", "versionsort.suffix=-", "tag", "--list", "v*", "--sort=-v:refname")
     for raw in out.splitlines():
         tag = raw.strip()
         if not tag:
