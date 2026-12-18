@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ModelUsesPatch, ModelUsesView } from "../api/client";
 import { SETTINGS_REVISED } from "../data/live";
-import { effortWord, modelGroups, modelName, pickModel } from "../model/settings";
+import { EFFORTS, effortWord, modelGroups, modelName, pickModel } from "../model/settings";
 import { MODEL_USES as M } from "../model-uses-words";
 import { clock } from "../time";
 import { useActions } from "../ui/actions";
@@ -15,7 +15,6 @@ type Uses = ModelUsesView["uses"];
 type Use = "goal" | keyof Uses["subagent"];
 type Choice = NonNullable<Uses["goal"]>;
 const rows: readonly Use[] = ["goal", "S", "M", "L"];
-const efforts: readonly Choice["reasoning_effort"][] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 type Edit = { model: string; effort: Choice["reasoning_effort"] | undefined };
 type Draft = { revision: string; edits: Partial<Record<Use, Edit>> };
 const savedIn = (uses: Uses, use: Use) => (use === "goal" ? uses.goal : uses.subagent[use]);
@@ -92,9 +91,9 @@ export function ModelUses() {
             </optgroup>)}
           </select></label>
           <label>{W.effort}<select aria-label={`${title} ${W.effort}`} value={current.effort ?? ""} disabled={disabled || !current.model || !connected}
-            onChange={({ currentTarget }) => edit(use, { ...current, effort: efforts.find((value) => value === currentTarget.value) })}>
+            onChange={({ currentTarget }) => edit(use, { ...current, effort: EFFORTS.find((value) => value === currentTarget.value) })}>
             <option disabled value="">{current.model ? W.effort : W.defaultValue}</option>
-            {efforts.map((value) => <option key={value} value={value}>{value === "max" ? M.max : effortWord(value)}</option>)}
+            {EFFORTS.map((value) => <option key={value} value={value}>{effortWord(value)}</option>)}
           </select></label>
         </div>
         <ErrorLine line={edited && conflict && !saving ? [M.conflict, saved?.model ?? inherit, saved && effortWord(saved.reasoning_effort)].filter(Boolean).join(SEP) : undefined} />

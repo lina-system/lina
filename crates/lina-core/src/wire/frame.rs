@@ -105,6 +105,8 @@ impl fmt::Debug for Model {
     }
 }
 
+pub const EFFORTS: &[&str] = &include!("../../efforts.json");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
@@ -117,13 +119,10 @@ pub struct UnknownEffort(pub String);
 impl std::str::FromStr for Effort {
     type Err = UnknownEffort;
 
-    #[rustfmt::skip]
     fn from_str(word: &str) -> Result<Self, Self::Err> {
-        Ok(match word {
-            "none" => Self::None, "minimal" => Self::Minimal, "low" => Self::Low,
-            "medium" => Self::Medium, "high" => Self::High, "xhigh" => Self::Xhigh, "max" => Self::Max,
-            _ => return Err(UnknownEffort(word.to_owned())),
-        })
+        use serde::de::value::{Error, StrDeserializer};
+        Self::deserialize(StrDeserializer::<Error>::new(word))
+            .map_err(|_| UnknownEffort(word.to_owned()))
     }
 }
 

@@ -1,3 +1,5 @@
+import levels from "../../../crates/lina-core/efforts.json" with { type: "json" };
+import type { Effort } from "../api/client";
 import type { AgentCard, MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
 import { serviceName, SEP, W } from "../words";
@@ -88,16 +90,22 @@ export const machineToolLine = (tool: MachineTool, now: number) => {
 export const capField = (role: DeviceRole): "cap" | "named_cap" => (role === "work" ? "cap" : "named_cap");
 export const capOf = (row: DeviceRow) => (row.role === "work" ? row.device.cap : (row.device.named_cap ?? row.device.cap)) ?? CAP_MIN;
 
+const isEffort = (word: string): word is Effort => Object.hasOwn(W.effortWord, word);
+export const EFFORTS = levels.filter(isEffort);
+const canonical = (word: string | undefined) => word === "off" ? "none" : word ?? null;
 export interface ModelRef { readonly provider: string; readonly id: string; readonly effort: string | null; }
 
 export function parseModel(value: string | undefined | null, settings: Settings): ModelRef | null {
   if (!value) return null;
   const alias = Object.entries(settings.worker?.models?.aliases ?? {}).find(([n]) => n.toLowerCase() === value.trim().toLowerCase())?.[1];
-  if (alias) return alias.provider && alias.id ? { provider: alias.provider, id: alias.id, effort: alias.thinking ?? null } : null;
-  const slash = value.indexOf("/");
+  if (alias) return alias.provider && alias.id ? { provider: alias.provider, id: alias.id, effort: canonical(alias.thinking) } : null;
+  const trimmed = value.trim(), slash = trimmed.indexOf("/");
   if (slash <= 0) return null;
-  const [id, effort] = value.slice(slash + 1).split(":");
-  return id ? { provider: value.slice(0, slash), id, effort: effort || null } : null;
+  const colon = trimmed.lastIndexOf(":");
+  const suffix = colon > slash ? canonical(trimmed.slice(colon + 1)) : null;
+  const effort = suffix && isEffort(suffix) ? suffix : null;
+  const id = trimmed.slice(slash + 1, effort ? colon : undefined);
+  return id ? { provider: trimmed.slice(0, slash), id, effort } : null;
 }
 
 export const modelValue = (model: Pick<SettingsModel, "provider" | "id">, effort: string | null) => `${model.provider}/${model.id}${effort ? `:${effort}` : ""}`;
@@ -118,8 +126,7 @@ export function warningLines(view: SettingsModels, settings: Settings): string[]
 }
 
 export const effortOf = (value: string | undefined | null, settings: Settings) => parseModel(value, settings)?.effort ?? null;
-export const EFFORTS: readonly string[] = Object.keys(W.effortWord);
-export const effortWord = (effort: string) => (Object.hasOwn(W.effortWord, effort) ? W.effortWord[effort] : effort);
+export const effortWord = (effort: string) => isEffort(effort) ? W.effortWord[effort] : effort;
 export const agentLine = (agent: Pick<AgentCard, "model" | "reasoning_effort">, settings: Settings, models: readonly SettingsModel[]) =>
   !agent.model ? W.empty : [modelLabel(agent.model, settings, models), agent.reasoning_effort ? effortWord(agent.reasoning_effort) : ""].filter(Boolean).join(SEP);
 export const pickModel = (model: SettingsModel) => modelValue(model, null);
