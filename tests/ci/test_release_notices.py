@@ -25,7 +25,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
         "LICENSE": "own\n",
         "vendor/LICENSE": "MIT\n",
         "vendor/code.rs": "// Vendored from example.org\n",
-        "src/own.rs": "// SPDX-License-Identifier: AGPL-3.0-only\n",
+        "src/own.rs": "// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0\n",
         cpn.TABLE: HEAD + ROW + "\n" + OWN,
         cpn.RELEASE_LIST: RELEASE,
     }
@@ -54,7 +54,7 @@ def test_a_tree_whose_table_and_release_list_match_it_passes(tmp_path):
         ({"other/LICENSE": "MIT\n"}, "other/LICENSE"),
         ({"other/UPSTREAM.md": "from elsewhere\n"}, "other/UPSTREAM.md"),
         ({"src/field.rs": "// Adapted from an example of another project\n"}, "src/field.rs:1"),
-        ({"src/lib.rs": "// SPDX-License-Identifier: AGPL-3.0-only AND Apache-2.0\n"}, "src/lib.rs:1"),
+        ({"src/lib.rs": "// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0 AND Apache-2.0\n"}, "src/lib.rs:1"),
         ({"LICENSES/Other-MIT.txt": "MIT\n"}, "LICENSES/Other-MIT.txt"),
     ],
 )

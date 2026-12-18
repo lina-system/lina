@@ -19,7 +19,7 @@ COLUMNS = ["Slice", "Paths", "Source", "Licence", "Notice files", "Source offer"
 NOTICE_NAME = re.compile(r"^(LICEN[SC]E|NOTICE|COPYING|UNLICENSE|THIRD-PARTY|UPSTREAM|PATENTS)")
 MARKER = re.compile(r"\b(vendored|adapted|ported) from\b", re.IGNORECASE)
 SPDX = re.compile(r"SPDX-License-Identifier:\s*([^\n]*?)\s*(?:-->|\*/)?\s*$")
-OWN = "AGPL-3.0-only"
+OWN = "LicenseRef-Sustainable-Use-1.0"
 
 def check(root: Path) -> list[str]:
     table = root / TABLE

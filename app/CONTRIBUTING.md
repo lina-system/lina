@@ -20,4 +20,4 @@ Dev skills live in `.agents/skills/`; `.claude/skills`, `.cursor/skills` and `.o
 
 ## License
 
-Contributions are licensed under the project's [AGPL-3.0 License](./LICENSE).
+Contributions are licensed under the project's [Sustainable Use License 1.0](./LICENSE).
