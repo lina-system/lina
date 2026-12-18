@@ -125,6 +125,31 @@ fn lock_blob(run: RunId, sha256: [u8; 32]) -> BlobSlot {
     }
 }
 
+/// Run after commit, sharing the upload lock in case the successor stages identical bytes.
+pub(crate) async fn release_displaced(
+    store: &Store,
+    home: &Path,
+    displaced: goals::requeue::Displaced,
+) {
+    let run = RunId(displaced.run);
+    for hash in displaced.staged {
+        let Ok(digest) = <[u8; 32]>::try_from(hash) else {
+            continue;
+        };
+        let slot = lock_blob(run, digest);
+        let Some(mutex) = &slot.mutex else { continue };
+        let _guard = mutex.lock().await;
+        match store
+            .shared(async |tx| goals::artifact_blob_used(tx, run, &digest).await)
+            .await
+        {
+            Ok(false) => remove_staged(&blob(home, run, &digest)),
+            Ok(true) => (),
+            Err(err) => eprintln!("lina-core: cannot check displaced output: {err:?}"),
+        }
+    }
+}
+
 /// Verifies `claim`, stages `bytes`, and records the artifact row under `claim`; unstages on lost claim if unreferenced.
 pub async fn keep(
     store: &Store,

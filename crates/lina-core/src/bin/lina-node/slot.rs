@@ -456,6 +456,9 @@ impl SlotSpec {
             "--workdir".to_owned(),
             workdir.to_string_lossy().into_owned(),
         ];
+        if self.gpu.is_none() && Path::new("/etc/systemd/system/linabuild.slice").is_file() {
+            args.extend(["--cgroup-parent".to_owned(), "linabuild.slice".to_owned()]);
+        }
         if let Some(user) = &self.user {
             args.push("--user".to_owned());
             args.push(user.clone());

@@ -308,6 +308,8 @@ macro_rules! open_commands {
 
 /// The one line of run `r` of task `t`. Silence alone never reads as a stall: only the core's standing mark does.
 pub(super) const RUN_LINE: &str = concat!("CASE
+    WHEN r.state = 'queued' AND r.requeue_reason = 'pressure' THEN 'Requeued because the machine was under pressure.'
+    WHEN r.state = 'queued' AND r.requeue_reason = 'drain' THEN 'Requeued because the machine is draining.'
     WHEN r.state = 'queued' AND r.limit_until > now() THEN 'Waiting for the usage limit to reset.'
     WHEN r.state <> 'running' THEN r.line
     WHEN EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'

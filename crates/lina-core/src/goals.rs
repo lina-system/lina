@@ -42,6 +42,7 @@ pub(crate) use pull_request::{Decision as ForgeDecision, decide, prepare_merge, 
 mod read;
 pub mod recovery;
 pub(crate) mod requests;
+pub mod requeue;
 pub mod resume;
 mod run;
 pub mod run_after;

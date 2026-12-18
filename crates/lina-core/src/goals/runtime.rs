@@ -311,6 +311,46 @@ pub(crate) async fn accept(
     Ok(Some(run::delivery(row, write, answers)))
 }
 
+/// Keep rule text in scoped memory receipts. Only the winning assignment's keys
+/// and the revision it inherited belong beside its result.
+pub(crate) async fn record_delivery(
+    tx: &Transaction<'_>,
+    run: RunId,
+    rules: &[(Uuid, i32)],
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE goals.runs SET delivered_rules=jsonb_build_object(
+        'generation',claim_generation,'revision',resume_revision,'rules',$2::jsonb)
+        WHERE run_id=$1 AND start_accepted AND delivered_rules IS NULL",
+        &[&run.0, &json!(rules)],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn renew(
+    tx: &Transaction<'_>,
+    machine: Option<crate::nodes::MachineId>,
+    run: RunId,
+    claim: super::Claim,
+    lease: std::time::Duration,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    Ok(tx
+        .execute(
+            "UPDATE goals.runs SET lease_until=now()+make_interval(secs=>$4)
+        WHERE run_id=$1 AND ($2::uuid IS NULL OR node_id=$2) AND claim=$3 AND state='running'",
+            &[
+                &run.0,
+                &machine.map(|m| m.0),
+                &claim.0,
+                &lease.as_secs_f64(),
+            ],
+        )
+        .await?
+        == 1)
+}
+
 pub(crate) async fn authorized(
     tx: &Transaction<'_>,
     machine: Uuid,

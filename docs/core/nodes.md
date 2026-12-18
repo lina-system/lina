@@ -52,7 +52,7 @@ The core filters by tool proof, needs and allowed mode. The work kit declares wh
 
 ### Long runs and stops
 
-Poll every third of the lease even when full. With the default 90-second lease, renew each claim every 30 seconds. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
+Poll at least every third of the lease even when full. A live node with work checks pressure every second between polls and renews with each report. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
 
 - If the node stops polling, the core recovers the run once more than `--hold` seconds have passed since both the last poll and lease expiry. The default is 1,800 seconds, regardless of how long the run lasted.
 - If the node keeps polling but omits a claim, another eligible node can take over after a wait measured from lease expiry. The wait is the longer of `--hold` and the time from claim to lease expiry, capped at 12 hours.
@@ -173,9 +173,13 @@ cannot enforce the sandbox, it does not start the command.
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
-A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
+A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease while idle. With work on a live node the interval is capped at one second.
 
 New joins use [live placement](machines.md#live-capacity-and-placement). `--cap` optionally bounds simultaneous runs. `--host-memory` (2048 MiB), `--host-cpus` (2), `--role-memory` and `--extra-reserve` (both 0 MiB) set the reserves. `--disk-floor` leaves 20480 MiB free on the work volume by default. Existing state files without `capacity` and explicit `--room` joins retain the previous placement and slot limits.
+
+On Linux with systemd and cgroup v2, the node installer creates `linabuild.slice` for CPU builds. The Docker group can size its joint memory limit and CPU set. On a standard local server installation the node reads `lina-server.service` and the database container, reserves 125% of the seven-day p99 of their combined minute peaks and assigns them whole cores. A local graphical session also reserves 2 GiB. Builds wait while the desktop is active. On a Mac with a local server folder, recent input has the same priority.
+
+A missing memory or pressure reading closes admission but keeps leases alive. Under sustained pressure the node stops one run per poll, starting with the newest batch run. The goal shows the reason while that run waits at least five seconds. A second displacement requires a continuous healthy reporting interval. See [pressure and recovery](machines.md#pressure-eviction-and-requeue).
 
 Every `POST /api/lina/node/poll` reports:
 - `live` on a capacity-based node. The core keeps this report in memory. A missing memory reading, an unavailable disk gate or a failed space check closes admission, including GPUs, while leases continue to renew. The next healthy report reopens admission.

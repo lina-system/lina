@@ -463,6 +463,11 @@ async fn give(
         }
     }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
+    let delivered: Vec<_> = rule_receipts
+        .iter()
+        .map(|rule| (rule.rule_id, rule.version))
+        .collect();
+    goals::runtime::record_delivery(tx, claimed.run, &delivered).await?;
     if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
@@ -1077,17 +1082,10 @@ async fn poll(
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
     let offer = match &request {
-        RequestPoll::Regular(poll) => {
-            poll.live
-                .as_ref()
-                .map(|live| goals::sizing::capacity::Offer {
-                    live: live.clone(),
-                    claims: poll.claims.iter().map(|c| c.claim).collect(),
-                    build: poll.build.clone().unwrap_or_default(),
-                })
-        }
+        RequestPoll::Regular(poll) => reports.offer(machine, received, app.lease, poll),
         _ => None,
     };
+    let mut displaced = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
@@ -1162,8 +1160,26 @@ async fn poll(
             nodes::machine_report(tx, machine, &poll.tools, &poll.facts, poll.live.is_none())
                 .await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
+            if let Some(report) = &offer
+                && report.live.pressure == goals::sizing::capacity::Pressure::Drain
+            {
+                displaced = goals::requeue::newest(
+                    tx,
+                    machine,
+                    goals::requeue::Reason::Pressure(&report.claims),
+                )
+                .await?;
+            }
             for held in &poll.claims {
-                if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
+                if goals::runtime::renew(
+                    tx,
+                    Some(machine),
+                    RunId(held.run),
+                    Claim(held.claim),
+                    app.lease,
+                )
+                .await?
+                {
                     if goals::runtime::authorized(tx, machine.0, held.run, held.claim).await? {
                         kept.push(held.run);
                     }
@@ -1306,6 +1322,12 @@ async fn poll(
         reports.record(machine, received, offer);
     }
     drop(reports);
+    if let Some(displaced) = displaced {
+        let app = app.clone();
+        tokio::spawn(async move {
+            artifacts::release_displaced(&app.services.store, &app.services.home, displaced).await;
+        });
+    }
     if !supports_device && let Some(selected) = selection.take() {
         app.prompts.remove(selected.id);
     }

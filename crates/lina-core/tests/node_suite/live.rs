@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 #[path = "live/gpu.rs"]
 mod gpu;
+#[path = "live/pressure.rs"]
+mod pressure;
 
 async fn stored(h: &Harness, id: MachineId) -> (String, Value, i64) {
     h.shared(async |tx| {

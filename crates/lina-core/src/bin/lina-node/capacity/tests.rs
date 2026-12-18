@@ -73,6 +73,40 @@ fn host_reserves_only_reduce_the_budget_and_missing_readings_close_admission() {
 }
 
 #[test]
+fn service_user_gpu_and_extra_reserves_only_reduce_the_physical_budget() {
+    let mut facts = crate::read_facts(1, 1, true, true, false);
+    facts.memory = 32768;
+    facts.gpus = vec![crate::Gpu {
+        index: 0,
+        memory: 12288,
+        vendor: None,
+    }];
+    let mut input = serde_json::to_value(Policy::default()).unwrap();
+    input.as_object_mut().unwrap().remove("extra_reserve_mib");
+    for (extra, expected) in [
+        (None, 11264),
+        (Some(0), 11264),
+        (Some(1024), 10240),
+        (Some(65536), 0),
+    ] {
+        if let Some(n) = extra {
+            input["extra_reserve_mib"] = serde_json::json!(n);
+        }
+        let mut policy: Policy = serde_json::from_value(input.clone()).unwrap();
+        policy.role_mib = 5120 + 2048;
+        let report = policy.report(&Reading(Some(32768), Some(65536)), &facts, &[]);
+        assert_eq!(report.avail_memory_mib, expected);
+        assert_eq!(facts.memory, 32768);
+        assert_eq!(
+            policy
+                .report(&Reading(Some(4096), Some(65536)), &facts, &[])
+                .avail_memory_mib,
+            expected.min(2048)
+        );
+    }
+}
+
+#[test]
 fn gpu_host_share_only_charges_the_excess_to_build_capacity() {
     let mut facts = crate::read_facts(2, 1, true, true, false);
     facts.memory = 32768;
