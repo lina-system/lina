@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { EFFORTS } from "../frames";
 import {
 	answerOf, answersOf, call, calledIn, type Frame, HOST_SEARCH, makeLayout,
 	modelSpec, openFrame, say, toolResult, useHarness, userTexts,
@@ -97,7 +98,7 @@ describe("the engine builds the model request from frames alone", () => {
 		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
 	}, 90_000);
 
-	test.each(["low", "medium", "none"])("a session opened at %s asks the model at %s", async effort => {
+	test.each([...EFFORTS])("a session opened at %s asks the model at %s", async effort => {
 		const engine = await h.open(await makeLayout(), { models: [modelSpec(h.recorder, { reasoning: true })], effort });
 		engine.send(say("ping"));
 		expect((await engine.untilSettled()).outcome).toBe("completed");

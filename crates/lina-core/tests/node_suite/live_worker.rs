@@ -20,6 +20,8 @@ use super::{Harness, Store, TaskOpts, support};
 
 #[path = "hand_back.rs"]
 mod hand_back;
+#[path = "read_cycles.rs"]
+mod read_cycles;
 #[path = "resume.rs"]
 mod resume;
 

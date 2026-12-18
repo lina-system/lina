@@ -510,7 +510,14 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         cors,
         engine: PathBuf::from(engine),
         engine_limit,
-        forge: forge.map(|u| Git::new(u, &home)),
+        forge: forge.map(|u| {
+            Git::new(u, &home).with_checks(
+                forge_sync
+                    .as_ref()
+                    .map(OutsideSync::checks)
+                    .unwrap_or_default(),
+            )
+        }),
         forge_sync,
         goal_driver,
         hold,

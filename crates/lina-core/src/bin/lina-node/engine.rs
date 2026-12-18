@@ -1,3 +1,6 @@
+#[path = "read_cycles.rs"]
+mod read_cycles;
+
 use std::fs;
 use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt;
@@ -58,7 +61,7 @@ pub(super) struct Session {
 
 /// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
 struct Progress {
-    path: PathBuf,
+    work: PathBuf,
     sent: Option<Sent>,
 }
 
@@ -486,7 +489,7 @@ impl Session {
                 outbox: Outbox::default(),
             },
             progress: Progress {
-                path: folder.work.join(progress::FILE),
+                work: slot::absolute_mount_path(&folder.work),
                 sent: None,
             },
         })
@@ -527,13 +530,13 @@ impl Session {
 
     /// Sends the progress file with the run's activity whenever a step left it changed, so a later run of the task on
     /// any node starts from it.
-    fn send_progress(&mut self) {
+    fn send_progress(&mut self) -> bool {
         let mut text = Vec::new();
         let most = progress::LIMIT as u64 + 1;
-        let read = fs::File::open(&self.progress.path)
+        let read = fs::File::open(self.progress.work.join(progress::FILE))
             .and_then(|file| file.take(most).read_to_end(&mut text));
         if read.is_err() {
-            return;
+            return false;
         }
         let sent = if text.len() > progress::LIMIT {
             Sent::Over
@@ -541,7 +544,7 @@ impl Session {
             Sent::Whole(text)
         };
         if self.progress.sent.as_ref() == Some(&sent) {
-            return;
+            return false;
         }
         match &sent {
             Sent::Whole(text) => self
@@ -554,6 +557,7 @@ impl Session {
             }
         }
         self.progress.sent = Some(sent);
+        true
     }
 
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
@@ -598,6 +602,7 @@ impl Session {
         mut notes: tokio::sync::mpsc::UnboundedReceiver<crate::protocol::Noted>,
     ) -> Result<Report, Failure> {
         let mut settled = None;
+        let mut cycles = read_cycles::Cycles::default();
         loop {
             let due = self.updates.outbox.due(&self.updates.reducer);
             if self.updates.reducer.full() || due.is_some_and(|at| at <= Instant::now()) {
@@ -609,6 +614,7 @@ impl Session {
                 frame = self.worker.next() => frame?,
                 Some(note) = notes.recv(), if settled.is_none() => {
                     if let Some(id) = note.note_id {
+                        cycles = Default::default();
                         self.worker.note(id, note.words)?;
                     }
                     continue;
@@ -621,8 +627,8 @@ impl Session {
                 Frame::End(end) => return Err(Failure::Engine(end.name())),
             };
             self.updates.reducer.event(&event, now());
-            if matches!(event, Event::Line(_)) {
-                self.send_progress();
+            if matches!(event, Event::Line(_)) && self.send_progress() {
+                cycles = Default::default();
             }
             if let Some(item) = self.updates.reducer.leaked() {
                 return Ok(Report {
@@ -631,6 +637,16 @@ impl Session {
                         file: "worker output".into(),
                     }),
                     ..failed(Cause::Exit)
+                });
+            }
+            if cycles.observe(&event, &self.progress.work, &self.updates.reducer)
+                && notes.is_empty()
+            {
+                // Stop at the unanswered ask. A refusal would let the engine ask the model again.
+                self.stop().await;
+                return Ok(Report {
+                    line: Some(lina_core::goals::recovery::REPEATED_READ.into()),
+                    ..failed(Cause::Stopped)
                 });
             }
             match event {

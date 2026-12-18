@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+pub const REPEATED_READ: &str = "repeated reads without new evidence";
+
 str_enum!(pub enum Cause [Clone, Copy, Debug, Eq, PartialEq] {
     Authentication => "authentication",
     Limit => "limit",

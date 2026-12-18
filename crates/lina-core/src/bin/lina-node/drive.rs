@@ -944,6 +944,9 @@ async fn observed(
 ) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
     use lina_core::goals::runtime::{Runtime, setup};
     let mut probe = None;
+    // The tool in a container is the host's binary mounted in, unless it is one of the image's own; that one's version
+    // is the image's, which the node does not read, so the run records none (lina#1827).
+    let mounted = container.is_none() || slot::container_binary(program).1.is_some();
     let image = if let Some((cfg, root, owner)) = container {
         pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
         if tool.name == ENGINE {
@@ -962,6 +965,15 @@ async fn observed(
         (Some(build), Some(protocol))
     } else {
         (None, None)
+    };
+    // A resumed run reports what its first start recorded, an unknown one included, so the core's exact comparison
+    // with that record holds (lina#1827).
+    let tool_version = match given.pinned.as_ref() {
+        Some(pin) => pin.tool_version.clone(),
+        None if tool.name != ENGINE && mounted => {
+            crate::upkeep::version(tool.name, program, None).await.ok()
+        }
+        None => None,
     };
     let checkout = if given.repo.is_some() {
         Some(
@@ -991,6 +1003,7 @@ async fn observed(
         checkout,
         setup,
         image,
+        tool_version,
     })
 }
 
@@ -1631,6 +1644,13 @@ async fn watch(
             (result, Some(session.updates))
         }
     };
+    // A stale result or branch in the work folder cannot complete a stopped read cycle.
+    if updates.is_some()
+        && report.cause == Cause::Stopped
+        && report.line.as_deref() == Some(lina_core::goals::recovery::REPEATED_READ)
+    {
+        return Some((report, updates));
+    }
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
@@ -2243,6 +2263,33 @@ esac
         assert!(!root.join("created").exists());
     }
 
+    // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
+    #[tokio::test]
+    async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
+        let temp = TempDir::new("tool_version_resume");
+        let root = temp.path();
+        let tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}),
+        )
+        .unwrap();
+        given.setup = Some(lina_core::goals::runtime::setup(Some(SHELL), None, None, None, None));
+        let folder = Folder::open(root, task).unwrap();
+        let program = Path::new("/bin/sh");
+        let first = observed(&given, &folder, tool, program, root, None).await.unwrap();
+        assert_eq!(first.tool_version.as_deref(), Some("posix-sh"));
+        given.pinned = Some(lina_core::goals::runtime::Runtime {
+            tool_version: None,
+            ..first
+        });
+        let resumed = observed(&given, &folder, tool, program, root, None).await.unwrap();
+        assert_eq!(resumed.tool_version, None);
+    }
+
     #[tokio::test]
     async fn runtime652_tag_and_branch_move_but_a_fresh_workspace_sees_the_pins() {
         let temp = TempDir::new("runtime652");
@@ -2316,6 +2363,7 @@ esac
             setup: "s".into(),
             checkout: Some(commit.clone()),
             image: Some(cfg.image.clone()),
+            tool_version: None,
         });
         update(&b, "after");
         let empty = TempDir::new("runtime652_empty");
