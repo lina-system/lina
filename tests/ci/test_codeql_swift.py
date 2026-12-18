@@ -46,6 +46,7 @@ def _step(action: str) -> dict:
     ("pull_request", "main", (_SWIFT,)),
     ("pull_request", "dev", ("README.md", _SWIFT)),
     ("push", "dev", (_SWIFT,)),
+    ("push", "main", (_SWIFT,)),
     ("schedule", "", ()),
 ])
 def test_a_run_starts_with_the_one_macos_job(event, branch, changed):
@@ -59,7 +60,7 @@ def test_a_run_starts_with_the_one_macos_job(event, branch, changed):
     ("pull_request", "dev", (".github/workflows/codeql-swift.yml",)),
     ("pull_request", "release", (_SWIFT,)),
     ("push", "dev", ("README.md",)),
-    ("push", "main", (_SWIFT,)),
+    ("push", "release", (_SWIFT,)),
     ("merge_group", "dev", (_SWIFT,)),
     ("workflow_dispatch", "dev", ()),
 ])
