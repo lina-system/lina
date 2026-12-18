@@ -137,6 +137,7 @@ fn queued_match(fit: &str, pin: &str) -> String {
 
 /// Eligibility comes before node preference (lina#1245): a run's `pin` holds it for `PIN_HOLD`
 /// only while the pinned node is active and eligible to take this run.
+/// A refused start advances `state_at`, but the resume window still starts at the quota reset.
 pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
     let pinned_fit = machine_can_take(
         "pinned.tools",
@@ -148,7 +149,7 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
     let pinned_eligible = nodes::active_node_exists_sql(&format!("{run}.pin"), &pinned_fit);
     format!(
         "({run}.pin IS NULL OR {run}.pin = {node}
-            OR greatest({run}.state_at, {run}.limit_until) <= now() - {PIN_HOLD}
+            OR coalesce({run}.limit_until, {run}.state_at) <= now() - {PIN_HOLD}
             OR NOT {pinned_eligible})"
     )
 }
