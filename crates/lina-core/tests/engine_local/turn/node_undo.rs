@@ -44,12 +44,17 @@ async fn joined(c: &TurnCtx) -> (std::path::PathBuf, Store, nodes::MachineId) {
 }
 
 fn start_node(node: &std::path::Path, limit: u64) -> tokio::process::Child {
+    start_with_days(node, limit, "30")
+}
+
+fn start_with_days(node: &Path, limit: u64, days: &str) -> tokio::process::Child {
     let folder = node.join(".lina-node");
     tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
         .arg("run")
         .arg(&folder)
         .arg("--os-only")
         .env("HOME", node)
+        .env("LINA_KEEP_DAYS", days)
         .env("PATH", "/usr/bin:/bin")
         .env("LINA_KEEP_MOST_BYTES", "16")
         .env("LINA_KEEP_STORE_BYTES", limit.to_string())
@@ -193,10 +198,20 @@ async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
         self,
         remote::{Inventory, Operation, Outcome},
     };
-    let c = TurnCtx::with_server("ssh_retention", &[], crate::server::owner_args).await;
+    let c = TurnCtx::with_env(
+        "ssh_retention",
+        &[],
+        crate::server::owner_args,
+        &[("LINA_KEEP_DAYS", "1")],
+    )
+    .await;
     let (node, _store, machine) = joined(&c).await;
     let folder = node.join(".lina-node");
     let kept = folder.join(keep::FOLDER);
+    let url = format!("{}/node/snapshots/retention", api(&c.core));
+    let check = async |inventory: &Inventory| {
+        exchange(client().post(&url).bearer_auth(NODE_TOKEN).json(inventory)).await
+    };
     let mut copies = Vec::new();
     for (name, text) in [
         ("first", "shared"),
@@ -220,13 +235,29 @@ async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
             panic!("finish {name}")
         };
         let undo = json!({"ssh_node":machine.0,"snapshot":id,"after":after});
+        if name == "first" {
+            fs::File::open(keep::stored(&kept, id))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 86_400))
+                .unwrap();
+            c.owner.batch_execute("BEGIN").await.unwrap();
+            c.owner
+                .query_one(
+                    "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
+                    &[&machine.0],
+                )
+                .await
+                .unwrap();
+        }
         let decision: i64 = c.scalar("INSERT INTO permissions.decisions(agent_id,kind,what,choice,undo) VALUES('alpha','kept',$1,'kept',$2) RETURNING decision_id", &[&name,&undo]).await;
+        if name == "first" {
+            let pending = Inventory::read(&folder);
+            assert_eq!(check(&pending).await, (200, json!("retry")));
+            c.owner.batch_execute("COMMIT").await.unwrap();
+            assert_eq!(check(&pending).await, (200, json!("fit")));
+        }
         copies.push((id, decision));
     }
-    let url = format!("{}/node/snapshots/retention", api(&c.core));
-    let check = async |inventory: &Inventory| {
-        exchange(client().post(&url).bearer_auth(NODE_TOKEN).json(inventory)).await
-    };
     let undo = async |decision: i64| {
         exchange(
             client()
@@ -305,17 +336,27 @@ async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
 
 #[tokio::test]
 async fn expired_ssh_copy_after_take_timeout_releases_space() {
-    abandoned_copy("late_take", true).await;
+    abandoned_copy("late_take", true, "30", "30").await;
+    abandoned_copy("late_node", true, "30", "1").await;
+    abandoned_copy("late_core", true, "1", "30").await;
 }
 
 #[tokio::test]
 async fn expired_ssh_copy_after_decision_rollback_releases_space() {
-    abandoned_copy("failed_keep", false).await;
+    abandoned_copy("failed_keep", false, "30", "30").await;
+    abandoned_copy("failed_node", false, "30", "1").await;
+    abandoned_copy("failed_core", false, "1", "30").await;
 }
 
-async fn abandoned_copy(case: &str, timeout: bool) {
+async fn abandoned_copy(case: &str, timeout: bool, core_days: &str, node_days: &str) {
     use lina_core::permissions::keep::{self, remote::Inventory};
-    let c = TurnCtx::with_server(case, &[], crate::server::owner_args).await;
+    let c = TurnCtx::with_env(
+        case,
+        &[],
+        crate::server::owner_args,
+        &[("LINA_KEEP_DAYS", core_days)],
+    )
+    .await;
     let (node, _store, machine) = joined(&c).await;
     let folder = node.join(".lina-node");
     let kept = folder.join(keep::FOLDER);
@@ -327,7 +368,8 @@ async fn abandoned_copy(case: &str, timeout: bool) {
         c.owner.batch_execute("CREATE FUNCTION fail_keep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
             CREATE CONSTRAINT TRIGGER fail_keep AFTER INSERT ON permissions.decisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind='kept') EXECUTE FUNCTION fail_keep()").await.unwrap();
     }
-    let mut process = start_node(&node, 8);
+    let start_node = || start_with_days(&node, 8, node_days);
+    let mut process = start_node();
     wait_until("joined node", async || {
         c.scalar::<bool>(
             "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
@@ -371,12 +413,6 @@ async fn abandoned_copy(case: &str, timeout: bool) {
         0
     );
     assert_eq!(keep::store_size(&kept), 8);
-    fs::File::open(&saved)
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH)
-        .unwrap();
-    let inventory = Inventory::read(&folder);
-    assert_eq!(inventory.expired, vec![id]);
     let report = async |inventory: &Inventory| {
         exchange(
             client()
@@ -386,6 +422,48 @@ async fn abandoned_copy(case: &str, timeout: bool) {
         )
         .await
     };
+    assert_eq!(report(&Inventory::read(&folder)).await, (200, json!("fit")));
+    if core_days != node_days {
+        process.kill().await.unwrap();
+        fs::File::open(&saved)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 86_400))
+            .unwrap();
+        let removed = "SELECT count(*) FROM permissions.decisions WHERE kind='removed' AND evidence->>'snapshot'=$1 AND evidence->>'abandoned'='true'";
+        let key = id.to_string();
+        if core_days == "1" {
+            let inventory = Inventory::read(&folder);
+            assert!(inventory.expired.is_empty());
+            c.owner.batch_execute("BEGIN").await.unwrap();
+            c.owner
+                .query_one(
+                    "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
+                    &[&machine.0],
+                )
+                .await
+                .unwrap();
+            assert_eq!(report(&inventory).await, (200, json!("retry")), "{case}");
+            c.owner.batch_execute("ROLLBACK").await.unwrap();
+            assert_eq!(report(&inventory).await, (200, json!({"remove":id})));
+            assert_eq!(c.scalar::<i64>(removed, &[&key]).await, 1);
+            assert_eq!(keep::store_size(&kept), 8);
+        }
+        let mut restarted = start_node();
+        wait_until("idle cleanup after reconnect", async || {
+            (!saved.exists() && keep::store_size(&kept) == 0).then_some(())
+        })
+        .await;
+        assert_eq!(c.scalar::<i64>(removed, &[&key]).await, 1);
+        restarted.kill().await.unwrap();
+        fs::remove_dir_all(node).unwrap();
+        return;
+    }
+    fs::File::open(&saved)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let inventory = Inventory::read(&folder);
+    assert_eq!(inventory.expired, vec![id]);
     c.owner.batch_execute("BEGIN").await.unwrap();
     c.owner
         .query_one(

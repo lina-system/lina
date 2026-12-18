@@ -5,8 +5,10 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -62,6 +64,8 @@ pub struct Inventory {
     #[serde(default)]
     pub rechecked: Vec<Uuid>,
     pub expired: Vec<Uuid>,
+    #[serde(default)]
+    pub age_seconds: HashMap<Uuid, u64>,
     pub bytes: u64,
     pub limit: u64,
 }
@@ -75,9 +79,9 @@ pub enum Retention {
     Retry,
 }
 
-fn expired(kept: &Path, id: Uuid) -> Option<bool> {
+fn age(kept: &Path, id: Uuid) -> Option<Duration> {
     let created = super::stored(kept, id).metadata().ok()?.modified().ok()?;
-    Some(created.elapsed().is_ok_and(|d| d > super::retention().0))
+    Some(created.elapsed().unwrap_or_default())
 }
 
 impl Inventory {
@@ -104,18 +108,26 @@ impl Inventory {
                 _ => {}
             }
         }
-        let expired = snapshots
+        let (period, limit) = super::retention();
+        let mut expired = Vec::new();
+        let age_seconds = snapshots
             .iter()
-            .copied()
-            .filter(|id| expired(&kept, *id) == Some(true))
+            .filter_map(|&id| {
+                let elapsed = age(&kept, id)?;
+                if elapsed > period {
+                    expired.push(id);
+                }
+                Some((id, elapsed.as_secs()))
+            })
             .collect();
         Self {
             snapshots,
             restored,
             rechecked: Vec::new(),
             expired,
+            age_seconds,
             bytes: super::store_size(&kept),
-            limit: super::retention().1,
+            limit,
         }
     }
 
@@ -213,7 +225,7 @@ impl Operation {
                 if receipt(kept, id).is_file() {
                     return Some(Outcome::Restored);
                 }
-                if expired(kept, id)? {
+                if age(kept, id)? > super::retention().0 {
                     return None;
                 }
                 let handle = load(kept, id)?;
