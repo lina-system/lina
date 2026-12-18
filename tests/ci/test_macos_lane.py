@@ -66,6 +66,29 @@ def test_a_node_or_goals_change_runs_the_lane(changed):
     assert _mod.macos_lane([changed])
 
 
+@pytest.mark.parametrize("changed", [
+    "crates/lina-core/tests/talk/secrets_file.rs",
+    "crates/lina-core/tests/talk/secrets.rs",
+    "crates/lina-core/src/model/parts.rs",
+    "crates/lina-core/src/tools/skill_view.rs",
+    "crates/lina-core/src/memory/pages/history.rs",
+    "crates/lina-core/src/serve/oauth.rs",
+    "crates/lina-core/src/memory/reembed.rs",
+    "crates/lina-core/tests/engine_local/reembed.rs",
+])
+def test_a_single_path_from_a_missed_queue_entry_runs_macos(changed):
+    assert _mod.macos_lane([changed])
+
+
+@pytest.mark.parametrize("changed", [
+    "crates/lina-core/tests/talk/compact.rs",
+    "crates/lina-core/src/memory/pages/page.rs",
+    "scripts/ci/codex_review_gate.py",
+])
+def test_other_talk_memory_and_review_changes_still_skip_macos(changed):
+    assert not _mod.macos_lane([changed])
+
+
 def test_the_red_fix_label_and_fail_open_run_the_lane():
     assert _mod.macos_lane(["README.md"], red_fix=True)
     assert _mod.macos_lane([])

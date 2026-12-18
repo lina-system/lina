@@ -30,6 +30,15 @@ _MACOS_CORE_PATHS = (
     "crates/lina-core/tests/goals_suite",
     "crates/lina-core/tests/goal_suite",
     "crates/lina-core/tests/lina_node/",
+    # Six skipped queue entries preceded macOS failures on dev. Keep these paths narrow:
+    # selecting all of tests/talk/ alone would start 148 extra jobs instead of 22 in the same replay.
+    "crates/lina-core/src/memory/pages/history.rs",
+    "crates/lina-core/src/memory/reembed.rs",
+    "crates/lina-core/src/model/parts.rs",
+    "crates/lina-core/src/serve/oauth.rs",
+    "crates/lina-core/src/tools/skill_view.rs",
+    "crates/lina-core/tests/engine_local/reembed.rs",
+    "crates/lina-core/tests/talk/secrets",
 )
 
 
