@@ -27,7 +27,7 @@ from pathlib import Path
 RELEASE = re.compile(r"^0\.0\.([1-9][0-9]*)$")
 # M0 and M1 shipped as 0.0.1-alpha.1; M2 ships in 0.0.3 with M3.
 FIRST = 3
-# The trunk is renamed from dev to main before 0.0.3; a release is a commit of either name.
+# The trunk is renamed from dev to main after M3.6 closes; a release is a commit of either name.
 TRUNK = {"main", "dev"}
 STAGE = re.compile(r"^M([0-9]+(?:\.[0-9]+)?) ")
 ROW = re.compile(r"^\|\s*(?P<what>[^|]*?)\s*\|\s*(?P<state>[^|]*?)\s*\|\s*$")

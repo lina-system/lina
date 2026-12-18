@@ -56,9 +56,10 @@ LINA is developed on one trunk, `main`:
   ruleset refuses to update or delete any `v*` tag, with no bypass. The tags `v0.0.1-alpha.1` and `v0.0.1-alpha.1.1`
   stay as the record of the first alpha.
 
-Until the switch made before `0.0.3`, the trunk is named `dev`, and the branch then named `main` is an older line
-that nothing merges into. The switch keeps that older line as a tag, removes it and renames `dev` to `main`; the
-Release workflow and its check accept a release on either name.
+Until the switch, the trunk is named `dev`, and the branch then named `main` is an older line that nothing merges
+into. The switch comes after M3.6 closes, on a day with no release and an empty merge queue: it keeps that older line
+as a tag, removes it and renames `dev` to `main`. `0.0.3` is released on a later day, once a nightly run on `main` is
+green. The Release workflow and its check accept a release on either name.
 
 ## What the Release workflow checks
 
