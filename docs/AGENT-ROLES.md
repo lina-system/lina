@@ -56,6 +56,8 @@ The agent the user chose can consult a colleague and continue the conversation. 
 
 Each goal has one agent responsible for checking the final outcome. The original agent stays responsible until the receiving agent confirms the scope and outstanding conditions and accepts the handoff. Delegating one part opens a linked goal for that part. Include verified facts, the latest change, open questions, and the next action. The user should never have to relay messages between agents.
 
+The user talks with agents and rarely needs to talk to a goal session directly. A goal session reaches the user only through cards, reports, and notices. Consultations, handoffs, and questions between goals and between agents run in the background and never appear as messages in the user's chat. The user sees the outcome: one complete answer, a changed card, a report, or a notice when responsibility changes hands. The exchange itself can be opened on request in the goal's details.
+
 For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker receives the material and completion criteria for the current run. An observer who spots a delay gains no authority to approve the result or change the original.
 
 ## Resolve the source of disagreement
