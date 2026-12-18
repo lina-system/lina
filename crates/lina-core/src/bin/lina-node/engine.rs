@@ -62,6 +62,7 @@ pub(super) struct Session {
 /// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
 struct Progress {
     work: PathBuf,
+    warm: bool,
     sent: Option<Sent>,
 }
 
@@ -160,8 +161,17 @@ impl Session {
                 .root
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
-        let mut system_prompt =
-            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?;
+        let warm = dirs.volume.is_some();
+        let mut system_prompt = if warm {
+            skills::worker_prompt_at(
+                &folder.work,
+                prepared.checkout.is_some(),
+                &package,
+                Some(Path::new(crate::warm::WORK)),
+            )?
+        } else {
+            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?
+        };
         if config.resume {
             system_prompt.push_str(&format!(
                 "\n\nRead the current answers file before continuing. This path replaces the one in the original brief.\nAnswers file: {}",
@@ -298,6 +308,7 @@ impl Session {
             }
             let argv = crate::measure::wrap(dirs.samples, vec![cmd_bin, "lina".to_owned()]);
             let command = outbound::bridge_command(argv);
+            let task_work = dirs.workdir(task_work, &mut mounts, &mut container_env);
             let spec = SlotSpec {
                 reservation: given.reservation,
                 name: slot::container_name(given.run),
@@ -315,8 +326,9 @@ impl Session {
             let node_root = dirs.node_root.to_path_buf();
             let cfg = container_cfg.clone();
             let owner = dirs.owner.clone();
+            let volume = dirs.volume;
             let slot = tokio::task::spawn_blocking(move || {
-                SlotContainer::create(&node_root, &cfg, &owner, &spec)
+                SlotContainer::create_with_cache(&node_root, &cfg, &owner, &spec, volume.as_deref())
             })
             .await
             .map_err(io::Error::other)?
@@ -490,6 +502,7 @@ impl Session {
             },
             progress: Progress {
                 work: slot::absolute_mount_path(&folder.work),
+                warm,
                 sent: None,
             },
         })
@@ -602,7 +615,7 @@ impl Session {
         mut notes: tokio::sync::mpsc::UnboundedReceiver<crate::protocol::Noted>,
     ) -> Result<Report, Failure> {
         let mut settled = None;
-        let mut cycles = read_cycles::Cycles::default();
+        let mut cycles = read_cycles::Cycles::new(self.progress.warm);
         loop {
             let due = self.updates.outbox.due(&self.updates.reducer);
             if self.updates.reducer.full() || due.is_some_and(|at| at <= Instant::now()) {
@@ -614,7 +627,7 @@ impl Session {
                 frame = self.worker.next() => frame?,
                 Some(note) = notes.recv(), if settled.is_none() => {
                     if let Some(id) = note.note_id {
-                        cycles = Default::default();
+                        cycles = read_cycles::Cycles::new(self.progress.warm);
                         self.worker.note(id, note.words)?;
                     }
                     continue;
@@ -628,7 +641,7 @@ impl Session {
             };
             self.updates.reducer.event(&event, now());
             if matches!(event, Event::Line(_)) && self.send_progress() {
-                cycles = Default::default();
+                cycles = read_cycles::Cycles::new(self.progress.warm);
             }
             if let Some(item) = self.updates.reducer.leaked() {
                 return Ok(Report {
@@ -811,6 +824,10 @@ fn mac_account_env(
     append_git_safe_directories(&mut account_env, safe_dirs);
     account_env
 }
+
+#[cfg(test)]
+#[path = "warm/engine_test.rs"]
+mod warm_engine;
 
 #[cfg(test)]
 mod tests {

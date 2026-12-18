@@ -29,6 +29,7 @@ pub mod skills;
 pub mod slot;
 mod state;
 mod upkeep;
+mod warm;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -67,12 +68,14 @@ usage: lina-node --version
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>] [--build-cache <path>] [--agent <name>]...
+                        [--warm-root <path>] [--warm-cap <GiB>]
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
                         [--os-only] [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>] [--build-cache <path>]
+                        [--warm-root <path>] [--warm-cap <GiB>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -122,6 +125,8 @@ enum Error {
 
 #[derive(Deserialize, Serialize)]
 struct State {
+    #[serde(default)]
+    warm: warm::Config,
     #[serde(default)]
     capacity: Option<capacity::Policy>,
     core: String,
@@ -263,6 +268,8 @@ struct Runner {
     check: Option<forge_check::Active>,
     policy: Option<capacity::Policy>,
     live: Option<Live>,
+    warm: Option<warm::Store>,
+    building: Option<JoinHandle<()>>,
     folder: PathBuf,
     core: Arc<Core>,
     facts: Facts,
@@ -576,6 +583,7 @@ impl Runner {
             self.mac_account.clone(),
             self.build_cache.clone(),
         );
+        let warm = self.warm.clone();
         let active_runs = Arc::clone(&self.active_runs);
         let sweep_gate = Arc::clone(&self.sweep_gate);
         {
@@ -602,6 +610,7 @@ impl Runner {
                 let _ = before.await;
             }
             let ties = drive::Ties {
+                warm: warm.as_ref(),
                 accepted: &accepted,
                 led: &led,
                 notes: noted,
@@ -772,6 +781,7 @@ impl PollDriver for Runner {
             .unwrap_or_else(|err| {
                 eprintln!("lina-node: capacity probe failed: {err}");
                 Live {
+                    warm: Vec::new(),
                     avail_memory_mib: 0,
                     avail_cpus: 0.0,
                     free_gpus: Vec::new(),
@@ -798,6 +808,11 @@ impl PollDriver for Runner {
     }
 
     async fn poll_once(&mut self, avail: u32) -> PollStep {
+        let build = if let Some(store) = self.warm.clone() {
+            store.poll(self).await.map(|job| (store, job))
+        } else {
+            None
+        };
         let gpus = if avail > 0 {
             self.free_gpus()
         } else {
@@ -935,9 +950,17 @@ impl PollDriver for Runner {
             if avail > 0
                 && self.held.is_empty()
                 && self.check.is_none()
-                && let (Some(config), Some(live)) = (&self.container, &self.live)
+                && self.building.as_ref().is_none_or(JoinHandle::is_finished)
             {
-                self.check = forge_check::offer(self.core.clone(), config, live).await;
+                if let (Some(config), Some(live)) = (&self.container, &self.live) {
+                    self.check = forge_check::offer(self.core.clone(), config, live).await;
+                }
+                if self.check.is_none()
+                    && !answer.reclaim_check
+                    && let Some((store, job)) = build
+                {
+                    store.start(self, job);
+                }
             }
             PollStep::Idle(wait, answer.queue_epoch)
         }
@@ -1040,6 +1063,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
     let mut mac_account = MacAccountFlags::default();
     let mut build_cache = None;
     let mut agents = Vec::new();
+    let mut warm = warm::Config::default();
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -1070,6 +1094,8 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
             "--unconfined" => unconfined = true,
             "--os-only" => os_only = true,
             "--folder" => folder = Some(PathBuf::from(it.next()?)),
+            "--warm-root" => warm.root = Some(it.next()?.into()),
+            "--warm-cap" => warm.cap = Some(gib(it.next()?)?),
             "--container-image" => container.image = Some(it.next()?.clone()),
             "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
             "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
@@ -1102,6 +1128,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         return None;
     }
     let state = State {
+        warm,
         capacity: (!legacy).then_some(policy),
         core: core.to_owned(),
         token: String::new(),
@@ -1121,6 +1148,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
 }
 
 struct RunOptions {
+    warm: warm::Config,
     limits: Limits,
     every: Every,
     container: ContainerFlags,
@@ -1130,6 +1158,7 @@ struct RunOptions {
 }
 
 fn parse_run(flags: &[String]) -> Option<RunOptions> {
+    let mut warm = warm::Config::default();
     let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
     let mut container = ContainerFlags::default();
     let mut mac_account = MacAccountFlags::default();
@@ -1139,6 +1168,8 @@ fn parse_run(flags: &[String]) -> Option<RunOptions> {
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--disk" => limits.disk = gib(it.next()?)?,
+            "--warm-root" => warm.root = Some(it.next()?.into()),
+            "--warm-cap" => warm.cap = Some(gib(it.next()?)?),
             "--push-every" => limits.push_every = seconds(it.next()?)?,
             "--wall" => limits.wall = seconds(it.next()?)?,
             "--update-every" => every.update = seconds(it.next()?)?,
@@ -1160,6 +1191,7 @@ fn parse_run(flags: &[String]) -> Option<RunOptions> {
         }
     }
     Some(RunOptions {
+        warm,
         limits,
         every,
         container,
@@ -1252,6 +1284,7 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
     run(
         &folder,
         RunOptions {
+            warm: warm::Config::default(),
             limits: DEFAULT_LIMITS,
             every: DEFAULT_EVERY,
             container: ContainerFlags::default(),
@@ -1377,11 +1410,20 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         .await
         .map_err(io::Error::other)??
     };
+    let warm = warm::Store::open(
+        &folder_path,
+        options.warm,
+        state.warm,
+        container.as_ref(),
+        state.capacity,
+    )?;
     let runner = Runner {
         folder: folder_path,
         policy: state.capacity,
         live: None,
         check: None,
+        warm,
+        building: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,

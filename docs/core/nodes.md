@@ -352,6 +352,16 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 - **Run measurements.** An end report can include `resources` with a command class (`class_key`), peak anonymous memory in MiB (`peak_anon_mib`), CPU seconds (`cpu_secs`) and elapsed seconds (`wall_secs`). The core stores them in `goals.run_usage` when the current claim moves from running to checking, even if verification later rejects the result. A retry cannot add or replace measurements. Omit the field when the node has no sample.
 - **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}`. With the built-in store the signed address is a path on the core, and `lina-node` sends the bytes to the core it polls ([storage.md](storage.md#built-in-transfers)). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
 
+## Prebuilt repository caches
+
+On a Linux Docker node, give `lina-node join` or `lina-node run` an empty, dedicated absolute directory with `--warm-root <path>` and optionally `--warm-cap <GiB>` (default 60). Join saves `warm.root` and `warm.cap` in `state.json`. `LINA_NODE_WARM` supplies a default path. Use a local filesystem that supports overlay upper and work directories. The slot image needs `/bin/sh` and `/bin/rm`.
+
+Commit `.lina/warm.json` on the base branch. For example, `{"version":1,"commands":[["cargo","build","--locked","--tests"]]}` runs one argument vector. A fresh checkout queues the remote base tip. When idle, the node clones locally and runs the commands in order in network-isolated slots with a read-only outbound gate, an empty home and no task secrets. A failed attempt waits at least an hour. A successful build publishes the cache by rename. The key includes the repository, base, commit, recipe digest, image ID and architecture.
+
+The live report lists the current generations. Matching runs keep their ordinary checkout and use `/lina-work` as their container working directory. Each gets a private overlay at `/lina-cache`. Cargo home and target, the Bun install cache and the npm cache point to `cargo`, `target`, `bun` and `npm` there. Without a match, enough space or a working overlay, the run starts cold.
+
+The node budgets 16 GiB of growth per build or layer and keeps 20 GiB free, respecting higher workspace floors on the same filesystem. The cap covers generations and private layers, separately from `--disk`. Actual writes can exceed estimates. The node evicts unused superseded generations first, then the least recently used unpinned generations. A layer pins its generation until the sweep removes the volume and cleans the layer through Docker, including kernel-owned overlay scratch files.
+
 ## Container images for runs
 
 A Linux run starts in a base image, and a task that needs more adds a thin layer on top. Both layers keep one contract, so every node runs the same bytes and a node can tell an image it keeps from one it reclaims. `library/skills/container-image/scripts/check.mjs` checks a Dockerfile against this contract, and the `container-image` skill is how a run uses it.

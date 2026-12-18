@@ -172,7 +172,7 @@ The queue has two tiers. **Ops** runs are work a person is waiting on: a convers
 
 The core places one run per poll and records its reservation at once. The claim locks the queued row (`FOR UPDATE SKIP LOCKED`), so two nodes that poll together never take the same run. The node subtracts the new run as `unrealized_memory_mib` until the run reaches its measured size, so one node never takes the same free memory twice.
 
-The core compares reports received within one poll interval. A previous attempt on the same task or work on the same repository and base in the last 24 hours counts as warm. A build waiting 20 seconds holds its place within its tier. Until a class has enough measurements, a missing memory request defaults to 4096 MiB and parallelism defaults to four.
+The core compares reports received within one poll interval. A matching repository and base in `live.warm`, a previous attempt on the same task or work on the same repository and base in the last 24 hours counts as warm. A build waiting 20 seconds holds its place within its tier. Until a class has enough measurements, a missing memory request defaults to 4096 MiB and parallelism defaults to four.
 
 Each preparation reserves 16 GiB for workspace growth. The node rechecks the budget under the disk gate before writing. If space has disappeared, `disk_refused` returns that same claim to the queue only while it is current and unstarted. A missing reply leaves the reservation in force until lease recovery.
 
