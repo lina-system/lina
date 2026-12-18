@@ -28,6 +28,35 @@ pub(in crate::serve) struct Reports {
 }
 
 impl Reports {
+    pub(super) fn offer(
+        &self,
+        machine: MachineId,
+        at: SystemTime,
+        lease: std::time::Duration,
+        poll: &super::Poll,
+    ) -> Option<Offer> {
+        let live = poll.live.as_ref()?;
+        let healthy_since = match self.current.get(&machine.0) {
+            Some((last, Some(prev)))
+                if live.pressure == Pressure::Ok
+                    && prev.live.pressure == Pressure::Ok
+                    && at.duration_since(*last).is_ok_and(|gap| gap <= lease) =>
+            {
+                prev.healthy_since
+            }
+            _ => at,
+        };
+        Some(Offer {
+            healthy_since,
+            stable: at
+                .duration_since(healthy_since)
+                .is_ok_and(|d| d.as_secs() >= 30),
+            live: live.clone(),
+            claims: poll.claims.iter().map(|c| c.claim).collect(),
+            build: poll.build.clone().unwrap_or_default(),
+        })
+    }
+
     pub(in crate::serve) fn new(hold: std::time::Duration) -> Self {
         let started = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)

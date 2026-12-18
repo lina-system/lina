@@ -10,8 +10,12 @@ import subprocess
 import sys
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-DEFAULT_BASE, DEFAULT_HEAD = "91afbd5e76", "origin/dev"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from trunk import default_ref
+
+DEFAULT_BASE = "91afbd5e76"
 MERGE_RE = re.compile(r"^Merge pull request #(\d+)\b")
 MergedPr = namedtuple("MergedPr", "number title labels closes")
 
@@ -39,13 +43,13 @@ def format_output(prs: list[MergedPr], fmt: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="List PRs merged between two git refs.")
     parser.add_argument("base", nargs="?", default=DEFAULT_BASE, help="Base git ref (exclusive).")
-    parser.add_argument("head", nargs="?", default=DEFAULT_HEAD, help="Head git ref (inclusive).")
+    parser.add_argument("head", nargs="?", help="Head git ref (inclusive, default: origin/HEAD).")
     parser.add_argument("--format", choices=("markdown", "tsv"), default="markdown", help="Output format (default: markdown).")
     parser.add_argument("--gh", default="gh", help="Path to the gh executable (default: gh).")
     parser.add_argument("--repo", default=None, help="GitHub repo (OWNER/REPO) for gh pr view.")
     parser.add_argument("--workers", type=int, default=8, help="Parallel gh pr view workers (default: 8).")
     args = parser.parse_args(argv)
-    if not (numbers := find_merged_pr_numbers(args.base, args.head)):
+    if not (numbers := find_merged_pr_numbers(args.base, args.head or default_ref(Path.cwd()))):
         return 0
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         prs = list(pool.map(lambda n: fetch_pr(n, args.gh, args.repo), numbers))

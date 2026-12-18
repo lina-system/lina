@@ -9,6 +9,8 @@
   "A step failed.": "단계 실행 실패",
   "Finished a step.": "단계 실행 완료",
   "Waiting for the usage limit to reset.": "사용 한도 초기화 대기 중",
+  "Requeued because the machine was under pressure.": "기기 부하로 다시 대기 중",
+  "Requeued because the machine is draining.": "기기가 작업을 정리하고 있어 다시 대기 중",
   "Waiting for your answer.": "답변 대기 중",
   "Stalled.": "응답 없음",
   "Waiting for a long command to finish.": "오래 걸리는 명령이 끝나기를 기다리는 중",

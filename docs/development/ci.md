@@ -11,6 +11,7 @@ GitHub Actions workflows live in `.github/workflows/`.
 - `codeql-swift.yml` ("Swift static analysis"): static Swift analysis for `helper/macos/` (non-required).
 - `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml` ("Merge gate signal"): set the `Automated review`, `Linked issue`, `dev green`, and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
 - `ui-qa.yml` ("UI QA"): runs browser QA against `app/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
+- `flaky-checks.yml` ("Flaky checks", not required): after each CI run that passed, `scripts/ci/flaky_checks.py` compares it with the run's earlier attempts and, for a merge-queue or `dev` push run, with the failed or cancelled merge-queue and push runs of the last 7 days that have the same tree (a pull request's run is compared only with its own attempts: its record names the branch head, not the merge it tested). Each check that failed there and then passed here gets one comment in the open issue "CI: checks that failed and then passed on the same tree", naming the failed and passed runs and the tests its failed log names (cargo, pytest, bun, Playwright, `node --test` in TAP or spec form). A test recorded twice within 7 days, under any check, or a check whose log names none, gets one `Upkeep (rolling)` issue. It checks out only that script from `dev` and never runs a pull request's code.
 - `cancel-dequeued-runs.yml` ("Cancel dequeued runs", not required): when the merge queue deletes a group's `gh-readonly-queue/` branch, `scripts/ci/cancel_dequeued.py` cancels the `merge_group` runs still going on it. The queue rebuilds the groups behind a failed entry and leaves their old runs going on a tree nobody will merge.
 
 ## Required checks on `dev` and `main`
@@ -87,7 +88,7 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 
 Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on `dev` as a manual run would: every job, including the macOS jobs a push to `dev` skips (`Rust tests (macOS)` and `Engine add-on and binary (darwin-arm64)`, the Apple Silicon worker and engine, whose archive it uploads). It has a concurrency group of its own, so a push to `dev` does not replace it while it waits.
 
-At 17:47 UTC the Release workflow runs on `dev` as well: the whole release build with its macOS engine, which a pull request leaves out ([lina#2055](https://github.com/lina-system/lina/issues/2055)).
+At 17:17 UTC the Release workflow runs on `dev` as well: the whole release build with its macOS engine, which a pull request leaves out ([lina#2055](https://github.com/lina-system/lina/issues/2055)).
 
 - **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly CI run on dev is red" or "CI: the nightly Release run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run of the same workflow closes it.
 - **A release:** the Release workflow fails a tag while `dev`'s last finished nightly run is red, or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.

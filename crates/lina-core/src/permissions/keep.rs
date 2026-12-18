@@ -1692,11 +1692,8 @@ pub fn discard(kept: &Path, handle: &Handle) {
 /// Every snapshot in the store with its id, or `None` when one cannot be read.
 fn snapshots(kept: &Path) -> Option<Vec<(Uuid, Snapshot)>> {
     let mut all = Vec::new();
-    for e in fs::read_dir(kept.join(SNAPSHOTS))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    for entry in fs::read_dir(kept.join(SNAPSHOTS)).ok()? {
+        let e = entry.ok()?;
         let name = e.file_name().to_string_lossy().into_owned();
         let Some(id) = name
             .strip_suffix(".json")

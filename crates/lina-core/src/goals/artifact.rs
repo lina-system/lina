@@ -24,6 +24,7 @@ const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, comm
 const ADD: &str = "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large)
     SELECT run_id, $3, $4, $5, $6 FROM goals.runs
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
+    FOR UPDATE
     ON CONFLICT (run_id, name) DO UPDATE SET sha256 = EXCLUDED.sha256, bytes = EXCLUDED.bytes,
       large = EXCLUDED.large";
 const HELD: &str =

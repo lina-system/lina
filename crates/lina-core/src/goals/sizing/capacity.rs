@@ -4,6 +4,8 @@ pub const WORKSPACE_MIB: u64 = 16 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct Offer {
+    pub healthy_since: std::time::SystemTime,
+    pub stable: bool,
     pub live: Live,
     pub claims: Vec<uuid::Uuid>,
     pub build: String,
