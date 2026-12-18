@@ -109,6 +109,47 @@ async fn drain_moves_only_the_newest_batch_claim_and_fences_its_result() {
 }
 
 #[tokio::test]
+async fn a_busy_former_nodes_warm_tree_does_not_delay_relocation() {
+    let h = Harness::new("pressurewarm").await;
+    let former = h.scripted(&h.join("former").await.1);
+    let peer = h.scripted(&h.join("peer").await.1);
+    let repo = "example/project";
+    let (_, _, run) = h
+        .queue_one(
+            "Build",
+            TaskOpts {
+                kind: super::super::TaskKind::Code {
+                    repo: repo.into(),
+                    base: Some("dev".into()),
+                },
+                ..TaskOpts::default()
+            },
+        )
+        .await;
+    let grant = former.poll_and_start(capacity(8192)).await;
+    let mut drain = capacity(0);
+    drain["claims"] = json!([{"run":run.0,"claim":grant["run"]["claim"]}]);
+    drain["live"]["pressure"] = json!("drain");
+    drain["live"]["avail_cpus"] = json!(0);
+    assert_eq!(former.poll_and_start(drain).await["stop"], json!([run.0]));
+
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET not_before=now() WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let mut busy = capacity(1024);
+    busy["live"]["build_runs"] = json!(1);
+    busy["live"]["warm"] = json!([{"repo":repo,"base":"dev","commit":"a".repeat(40)}]);
+    assert!(prepare(&former, &busy).await.is_null());
+    assert_eq!(prepare(&peer, &capacity(8192)).await["run"], json!(run.0));
+}
+
+#[tokio::test]
 async fn cancellation_before_pressure_survives_a_restart_and_late_upload() {
     let mut h = Harness::new("pressurecancel").await;
     let (id, token) = h.join("original").await;
