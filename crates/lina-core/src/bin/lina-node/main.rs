@@ -747,7 +747,7 @@ impl PollDriver for Runner {
             let facts = self.facts.clone();
             let limit = disk::bytes(self.limits.disk);
             let mut monitor = std::mem::take(&mut self.pressure);
-            let measured = tokio::task::spawn_blocking(move || {
+            self.live = tokio::task::spawn_blocking(move || {
                 let report = monitor.report(
                     policy,
                     &capacity::WorkVolume {
@@ -760,27 +760,26 @@ impl PollDriver for Runner {
                 );
                 (monitor, report)
             })
-            .await;
-            self.live = Some(match measured {
-                Ok((monitor, report)) => {
-                    self.pressure = monitor;
-                    report
+            .await
+            .map(|(monitor, report)| {
+                self.pressure = monitor;
+                report
+            })
+            .unwrap_or_else(|err| {
+                eprintln!("lina-node: capacity probe failed: {err}");
+                Live {
+                    avail_memory_mib: 0,
+                    avail_cpus: 0.0,
+                    free_gpus: Vec::new(),
+                    pressure: Pressure::Backpressure,
+                    build_runs: 0,
+                    unrealized_memory_mib: 0,
+                    disk_mib: Some(0),
+                    cap: policy.cap,
+                    idle_memory_mib: None,
                 }
-                Err(err) => {
-                    eprintln!("lina-node: capacity probe failed: {err}");
-                    Live {
-                        avail_memory_mib: 0,
-                        avail_cpus: 0.0,
-                        free_gpus: Vec::new(),
-                        pressure: Pressure::Backpressure,
-                        build_runs: 0,
-                        unrealized_memory_mib: 0,
-                        disk_mib: Some(0),
-                        cap: policy.cap,
-                        idle_memory_mib: None,
-                    }
-                }
-            });
+            })
+            .into();
             return u32::from(self.live.as_ref().is_some_and(|l| {
                 l.pressure == Pressure::Ok && (l.avail_cpus > 0.0 || !self.facts.gpus.is_empty())
             }));
