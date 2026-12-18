@@ -1094,9 +1094,10 @@ fn verify_image_volumes(
             "image",
             "inspect",
             "--format",
-            // Docker 29 leaves out the Volumes key of an image that declares none, and `.Config.Volumes` then fails;
-            // `index` reads a missing key as empty (lina#2083).
-            r#"{{.Id}}{{"\n"}}{{range $k, $_ := index .Config "Volumes"}}{{$k}}{{"\n"}}{{end}}"#,
+            // The volumes are read from the JSON of Config, not by a template path: Docker 29 leaves out the Volumes
+            // key of an image that declares none, which fails `.Config.Volumes`, and Podman's Config is a struct,
+            // which fails `index` (lina#2083).
+            r#"{{.Id}}{{"\n"}}{{json .Config}}"#,
             image,
         ])
         .stdin(Stdio::null());
@@ -1119,12 +1120,21 @@ fn verify_image_volumes(
             reason: format!("image inspect returned no immutable ID for {image:?}"),
         });
     }
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed == "<no value>" {
-            continue;
-        }
-        let target = normalize_mount_target(trimmed);
+    let config = lines.next().map(str::trim).unwrap_or_default();
+    let config: serde_json::Value = if config.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(config).map_err(|e| OwnerError::Unlabelled {
+            reason: format!("image inspect returned an unreadable config for {image:?}: {e}"),
+        })?
+    };
+    let declared = config
+        .get("Volumes")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|volumes| volumes.keys());
+    for volume in declared {
+        let target = normalize_mount_target(volume);
         if !covered_targets.contains(&target) {
             return Err(OwnerError::Unlabelled {
                 reason: format!(
