@@ -1094,7 +1094,9 @@ fn verify_image_volumes(
             "image",
             "inspect",
             "--format",
-            r#"{{.Id}}{{"\n"}}{{range $k, $_ := .Config.Volumes}}{{$k}}{{"\n"}}{{end}}"#,
+            // Docker 29 leaves out the Volumes key of an image that declares none, and `.Config.Volumes` then fails;
+            // `index` reads a missing key as empty (lina#2083).
+            r#"{{.Id}}{{"\n"}}{{range $k, $_ := index .Config "Volumes"}}{{$k}}{{"\n"}}{{end}}"#,
             image,
         ])
         .stdin(Stdio::null());
