@@ -856,6 +856,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/forge/check", post(forge_check))
         .merge(kept::routes())
         .route("/snapshots/next", post(next_snapshot))
         .route("/snapshots/retention", post(snapshot_retention))
@@ -917,6 +918,29 @@ async fn snapshot_retention(
     })
     .await
     .map(Json)
+}
+
+async fn forge_check(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(request): Json<crate::forge::jobs::Request>,
+) -> JsonRes<Option<crate::forge::jobs::Job>> {
+    let token = bearer(&headers)?;
+    if let crate::forge::jobs::Request::Offer { live, .. } = &request {
+        live.validate()?;
+    }
+    app.shared(async |tx| {
+        if !nodes::poll_authorized(tx, machine, token).await? {
+            return Ok(None);
+        }
+        Ok(Some(
+            crate::forge::jobs::exchange(tx, machine, &request).await?,
+        ))
+    })
+    .await?
+    .map(Json)
+    .ok_or_else(unauthorized)
 }
 
 async fn next_snapshot(

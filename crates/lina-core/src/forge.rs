@@ -24,6 +24,7 @@ use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, Notice};
 
+pub mod jobs;
 pub mod pulls;
 pub mod sync;
 
@@ -235,6 +236,7 @@ impl Branches {
 }
 
 pub struct Git {
+    checks: HashMap<String, String>,
     pub url: String,
     pub scratch: PathBuf,
     pub inbox: PathBuf,
@@ -245,11 +247,18 @@ pub struct Git {
 impl Git {
     pub fn new(url: &str, home: &Path) -> Self {
         Self {
+            checks: HashMap::new(),
             url: url.to_owned(),
             scratch: home.join("forge"),
             inbox: home.join("desk").join("inbox"),
             writes: Mutex::new(()),
         }
+    }
+
+    /// API roots for mirrors selected by the installation, never by the checked branch.
+    pub fn with_checks(mut self, checks: HashMap<String, String>) -> Self {
+        self.checks = checks;
+        self
     }
 
     fn url(&self, repo: &str) -> String {

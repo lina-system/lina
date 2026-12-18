@@ -40,8 +40,15 @@ const LINKED: &str = "UPDATE goals.runs SET pull_request = $2 WHERE run_id = $1"
 const ONE: &str = "SELECT repo, branch, base, head, floor(extract(epoch FROM opened_at))::bigint
     FROM goals.pull_requests WHERE pull_request_id = $1";
 const CHECKS: &str =
-    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
-    FROM goals.pull_request_checks WHERE pull_request_id = $1 ORDER BY at, name";
+    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip, at
+    FROM goals.pull_request_checks WHERE pull_request_id = $1
+    UNION ALL
+    SELECT j.run_id, j.name, j.head, j.status='passed',
+        concat_ws(' ', j.platform, j.status, array_to_string(j.logs, E'\\n')),
+        floor(extract(epoch FROM j.queued_at))::bigint, j.tip, j.queued_at
+    FROM goals.forge_jobs j JOIN goals.runs r USING(run_id)
+    WHERE r.pull_request='/forge/pulls/' || $1::uuid::text AND j.status<>'obsolete'
+    ORDER BY at, name";
 const RUN_CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint, base_tip
     FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";

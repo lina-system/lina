@@ -96,6 +96,52 @@ paths:
                       remove: {type: string, format: uuid}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /forge/check:
+    post:
+      operationId: nodeForgeCheck
+      description: Offer an idle container or finish its claim. A null passed value returns a preempted job.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              oneOf:
+                - required: [offer]
+                  properties:
+                    offer:
+                      type: object
+                      required: [platform, live, memory, cpus]
+                      properties:
+                        platform: {type: string}
+                        live: {$ref: '#/components/schemas/Live'}
+                        memory: {type: integer, minimum: 1}
+                        cpus: {type: number}
+                - required: [end]
+                  properties:
+                    end:
+                      type: object
+                      required: [claim, passed, log]
+                      properties:
+                        claim: {type: string, format: uuid}
+                        passed: {type: boolean, nullable: true}
+                        log: {type: string}
+      responses:
+        '200':
+          description: A leased check with its Git object pack, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                nullable: true
+                required: [claim, tree, pack, command]
+                properties:
+                  claim: {type: string, format: uuid}
+                  tree: {type: string}
+                  pack: {type: string, format: byte}
+                  command: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /snapshots/next:
     post:
       operationId: nodeNextSnapshot

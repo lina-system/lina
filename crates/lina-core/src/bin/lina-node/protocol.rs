@@ -424,6 +424,18 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn forge_check(
+        &self,
+        request: &lina_core::forge::jobs::Request,
+    ) -> Result<Option<lina_core::forge::jobs::Job>, CallError> {
+        let url = Url::parse(&format!("{}/forge/check", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(request);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn snapshot(
         &self,
         reply: &Option<lina_core::nodes::copies::Reply>,

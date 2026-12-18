@@ -12,6 +12,9 @@ use crate::goals::verify::code;
 use crate::goals::{self, Checked, CodeRun, MergeReady, Merged, Opened, RunCheck, RunId};
 use crate::store::{Store, StoreError};
 
+mod external;
+mod required;
+
 /// The commits the checks look at, fetched from the forge into one scratch repository.
 struct Work {
     dir: PathBuf,
@@ -240,6 +243,8 @@ async fn hooks(
 
 #[derive(Debug, thiserror::Error)]
 enum Unsettled {
+    #[error("waiting for required checks")]
+    Waiting,
     #[error(transparent)]
     Forge(#[from] ForgeError),
     #[error(transparent)]
@@ -260,7 +265,7 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
     let (_scratch, work) =
         fetched(forge, repo, &listed, branch, &base, &run.head, &run.paths).await?;
     let base_tip = commit_at(&work.dir, BASE_REF).await;
-    let (checks, red) = hooks(&work, branch).await?;
+    let (mut checks, red) = hooks(&work, branch).await?;
     // The cause says what is red, so the goal session and the next run read it without opening the pull request.
     let red = red.map(
         |name| match checks.last().and_then(|c| c.detail.as_deref()) {
@@ -268,6 +273,31 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
             None => name.to_owned(),
         },
     );
+    let mut red = red;
+    if red.is_none()
+        && let Some(tip) = base_tip.as_deref()
+    {
+        let tree = line(&work.dir, &["rev-parse", &format!("{}^{{tree}}", run.head)]).await?;
+        let target = required::Target {
+            run: run.run,
+            tip,
+            tree: &tree,
+            candidate: false,
+            repo,
+        };
+        match target.check(store, forge, &work).await? {
+            required::ResultSet::Pending => return Ok(()),
+            required::ResultSet::Failed(reason) => {
+                checks.push(Checked {
+                    name: "push checks".into(),
+                    passed: false,
+                    detail: Some(reason.clone()),
+                });
+                red = Some(reason);
+            }
+            required::ResultSet::Green => (),
+        }
+    }
     let found = code::checked_branch(run, red.as_deref());
     let opened = Opened {
         repo,
@@ -419,6 +449,22 @@ async fn merged(
             ))));
         }
     };
+    let target = required::Target {
+        run: ready.run,
+        tip: base_tip,
+        tree: &tree,
+        candidate: true,
+        repo: &ready.repo,
+    };
+    match target.check(store, forge, &work).await? {
+        required::ResultSet::Pending => return Err(Unsettled::Waiting),
+        required::ResultSet::Failed(reason) => {
+            return Ok(Some(Merged::Refused(format!(
+                "required check red: {reason}"
+            ))));
+        }
+        required::ResultSet::Green => (),
+    }
     // Check the destination independently of the candidate's hooks. External CI
     // observations for this exact tip are tracked separately (lina#1701).
     git(
@@ -549,8 +595,19 @@ pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, Strin
         let settled = settle(store, forge, run, &repo).await;
         report(failed, run.run, "its pull request", settled);
     }
+    let mut waiting = std::collections::HashSet::new();
     for ready in ready.iter().filter(|m| areas.contains(&m.repo)) {
+        let key = (&ready.repo, &ready.base);
+        if waiting.contains(&key) {
+            continue;
+        }
         let done = merge(store, forge, ready).await;
+        if done.is_err() {
+            waiting.insert(key);
+        }
+        if matches!(done, Err(Unsettled::Waiting)) {
+            continue;
+        }
         report(failed, ready.run, "merging its pull request", done);
     }
 }
