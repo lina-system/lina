@@ -65,8 +65,7 @@ node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md
 
 ### 4. Tag discipline
 
-1. Audit one commit of the trunk (a fix release after the alpha: of `release/0.M`): if anything merges after a run,
-   run it again on the new commit.
+1. Audit the one commit the release is tagged on: if anything merges after a run, run it again on the new commit.
 2. Wait until every required check on that commit is green.
 3. Obtain owner approval and tag that exact commit `v<version>`. Never move or delete a published tag.
 
