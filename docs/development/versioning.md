@@ -70,9 +70,23 @@ What reports it, with the rule above for builds that are not releases:
 2. After that pull request is merged with the required checks green, run the pre-release upgrade-safety audit
    ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on that `dev` commit
    and fast-forward `main` to it.
-3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag and makes the
-   release page. Tags are never moved or deleted.
+3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag, attests each
+   archive's build provenance and makes the release page. Tags are never moved or deleted: the repository's
+   `release tags` ruleset refuses to update or delete any `v*` tag.
+4. The repository's releases are immutable: once published, a release's assets and its tag cannot change. Every asset
+   (each archive, its licence notices and `SHA256SUMS`) goes onto the draft, and nothing is added after publishing.
+   Before publishing, check the draft: each archive verifies against `SHA256SUMS` and
+   `gh attestation verify <archive> --repo lina-system/lina`. A published release that turns out wrong is followed by
+   the next release, never edited.
 
 `0.0.1-alpha.N` gets a full release page with notes. Those of `0.0.1-alpha.5` have a row in `## Exit criteria` for each
 of M2, M3, M4 and M5 with the state `Done: <evidence>`: where its exit check ran and what it showed. `0.0.1-alpha.N.K` gets
 its tag, a changelog section and a short release page. Every release needs the owner's approval.
+
+## The upgrade promise
+
+- Each release is tested upgrading from the release just before it, with a database backup first and the way back
+  restored from it.
+- Store migrations only go forward. The way back from an upgrade is the backup taken right before the core upgrades;
+  the upgrade will take it by itself (#2052), and until it does the [upgrade steps](../operations/install.md#upgrade)
+  take it by hand. The release audit restores one such backup under the previous release before every release.
