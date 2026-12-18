@@ -153,6 +153,9 @@ pub struct TaskNeeds {
     /// Earlier task number whose result this revision must replace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<i32>,
+    /// Accepted code task whose checked diff this worker reviews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<i32>,
     #[serde(default)]
     pub own: Needs,
     #[serde(default)]
@@ -176,6 +179,7 @@ impl TaskNeeds {
         TaskNeeds {
             instruction: None,
             replaces: None,
+            review_of: None,
             joined: needs.clone(),
             own: needs,
             skills: None,
@@ -190,6 +194,7 @@ impl TaskNeeds {
         Ok(TaskNeeds {
             instruction: None,
             replaces: None,
+            review_of: None,
             joined: own.with_tool(tool)?,
             own,
             skills: None,
@@ -208,6 +213,7 @@ impl TaskNeeds {
 
     pub(crate) fn with_metadata_from(mut self, previous: &Self) -> Self {
         self.replaces = previous.replaces;
+        self.review_of = previous.review_of;
         self.instruction = previous.instruction;
         self.work_kit = previous.work_kit.clone();
         self.work_size = previous.work_size.clone();
