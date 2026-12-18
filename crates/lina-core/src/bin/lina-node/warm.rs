@@ -47,15 +47,16 @@ fn identity(repo: &str, base: &str) -> String {
 }
 
 pub const WORK: &str = "/lina-work";
+const CACHES: [(&str, &str); 4] = [
+    ("CARGO_HOME", "cargo"),
+    ("CARGO_TARGET_DIR", "target"),
+    ("BUN_INSTALL_CACHE_DIR", "bun"),
+    ("npm_config_cache", "npm"),
+];
 pub fn env() -> Vec<(String, String)> {
-    [
-        ("CARGO_HOME", "cargo"),
-        ("CARGO_TARGET_DIR", "target"),
-        ("BUN_INSTALL_CACHE_DIR", "bun"),
-        ("npm_config_cache", "npm"),
-    ]
-    .map(|(k, v)| (k.to_owned(), format!("/lina-cache/{v}")))
-    .into()
+    CACHES
+        .map(|(k, v)| (k.to_owned(), format!("/lina-cache/{v}")))
+        .into()
 }
 
 impl Store {

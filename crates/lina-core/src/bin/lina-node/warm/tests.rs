@@ -35,7 +35,13 @@ case "$*" in
   "volume rm "*) rm -f "$4";;
   "create "*)
     case "$*" in *"core-token"*) exit 9;; esac
-    for a do case "$a" in type=bind,source=*,target=/lina-cache) dest=${a#*source=}; echo lower > "${dest%,*}/file";; esac; done;;
+    for a do case "$a" in
+      type=bind,source=*,target=/lina-cache) dest=${a#*source=}; cache=${dest%,*};;
+      CARGO_HOME=*) cargo=${a#CARGO_HOME=/lina-cache/};;
+    esac; done
+    # Match the slot entrypoint, which redirects a missing home into the disposable container.
+    if test -w "$cache/$cargo"; then echo registry > "$cache/$cargo/download"; fi
+    echo lower > "$cache/file";;
   "start "*) test ! -f fail;;
   "run "*"--entrypoint=/bin/sh"*) touch probed; test ! -f refuse;;
   "run "*"--entrypoint=/bin/rm"*)
@@ -149,6 +155,10 @@ async fn generation_survives_private_writes_and_replacement_until_the_last_sweep
         .unwrap()
         .path();
     let file = old.join("cache/file");
+    assert_eq!(
+        fs::read(old.join("cache/cargo/download")).unwrap(),
+        b"registry\n"
+    );
     let before = hash(&fs::read(&file).unwrap());
     let mut small = store.clone();
     small.available = |_| Ok(disk::bytes(36) - 1);

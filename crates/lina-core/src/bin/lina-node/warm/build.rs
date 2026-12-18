@@ -58,7 +58,10 @@ impl Store {
         let result = tokio::time::timeout(Duration::from_secs(3600), async {
             let work = dir.join("source");
             let output = dir.join("output");
-            fs::create_dir_all(output.join("cache"))?;
+            // The slot entrypoint redirects an absent CARGO_HOME to its disposable home.
+            for (_, dir) in CACHES {
+                fs::create_dir_all(output.join("cache").join(dir))?;
+            }
             let clone = command(&dir)
                 .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
                 .arg(&job.source)
