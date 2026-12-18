@@ -1207,8 +1207,15 @@ async fn poll(
             let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
-            nodes::machine_report(tx, machine, &poll.tools, &poll.facts, poll.live.is_none())
-                .await?;
+            nodes::machine_report(
+                tx,
+                machine,
+                &poll.tools,
+                &poll.facts,
+                poll.live.is_none(),
+                !reports.has_report(machine),
+            )
+            .await?;
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
