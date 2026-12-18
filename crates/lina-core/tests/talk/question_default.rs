@@ -10,7 +10,7 @@ fn asks_day(id: &str) -> Reply {
     call1(
         id,
         "clarify",
-        json!({"question": DAY, "choices": ["Monday", "Friday"], "recommend": "Friday"}),
+        json!({"question": DAY, "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The room is free on Friday."}),
     )
 }
 
@@ -33,6 +33,36 @@ fn cards(h: &Value) -> Vec<String> {
         .filter(|m| m["ref"]["kind"] == "item")
         .map(|m| vs(&m["ref"], "id").to_owned())
         .collect()
+}
+
+#[tokio::test]
+async fn an_unsupported_recommendation_creates_no_question_or_wait() {
+    for (name, choices, reason) in [
+        ("choice_missing", true, None),
+        ("choice_empty", true, Some("")),
+        ("choice_blank", true, Some(" \t\n")),
+        ("free_missing", false, None),
+        ("free_empty", false, Some("")),
+        ("free_blank", false, Some(" \t\n")),
+    ] {
+        let mut args = json!({"question": DAY, "recommend": "Friday"});
+        if choices {
+            args["choices"] = json!(["Monday", "Friday"]);
+        }
+        if let Some(reason) = reason {
+            args["reason"] = json!(reason);
+        }
+        let (db, m, core) = start_alpha(
+            name,
+            rs! { call1("call_day", "clarify", args), says("I will check.") },
+        );
+        say_ok(&core, "Book the meeting.").await;
+        let out = result(&m, "call_day");
+        let count = q1::<i64>(&db, "SELECT count(*) FROM goals.todos", &[]).await;
+        assert_eq!(count, 0, "{name}: {out}");
+        let error = serde_json::from_str::<Value>(&out).unwrap();
+        assert!(vs(&error, "error").contains("reason"), "{name}: {out}");
+    }
 }
 
 #[tokio::test]
@@ -77,7 +107,7 @@ async fn a_message_that_does_not_answer_the_card_lets_it_go_ahead_and_a_later_an
 async fn a_reply_to_the_card_or_its_option_by_label_or_number_answers_it() {
     for (db, words, by_item, answer) in [
         ("question_default_label", "Monday", false, "Monday"),
-        ("question_default_number", "1", false, "Monday"),
+        ("question_default_number", "2", false, "Monday"),
         (
             "question_default_reply",
             "the one after the holiday",
@@ -107,11 +137,50 @@ async fn a_reply_to_the_card_or_its_option_by_label_or_number_answers_it() {
 }
 
 #[tokio::test]
+async fn numbered_replies_record_the_displayed_button_value() {
+    for (name, number, targeted, answer) in [
+        ("day_chat_one", "1", false, "Friday"),
+        ("day_chat_two", "2", false, "Monday"),
+        ("day_chat_three", "3", false, "Sunday"),
+        ("day_reply_one", "1", true, "Friday"),
+        ("day_reply_two", "2", true, "Monday"),
+        ("day_reply_three", "3", true, "Sunday"),
+        ("day_judgement", "1", false, "Monday"),
+    ] {
+        let mut args = json!({"question": DAY, "choices": ["Monday", "Friday", "Sunday"]});
+        if name == "day_judgement" {
+            args["judgement"] = json!(true);
+        } else {
+            args["recommend"] = json!("Friday");
+            args["reason"] = json!("Everyone is free on Friday.");
+        }
+        let (db, _m, core) = start_alpha(
+            name,
+            rs! { call1("call_day", "clarify", args), says("I asked."), says("Noted.") },
+        );
+        ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+        let card = on_person(&core).await.remove(0);
+        let sent = if targeted {
+            reply_to(&core, vs(&card, "id"), number).await
+        } else {
+            say(&core, number).await
+        };
+        ev_end(&sent, "run.completed done");
+        let row = todo_row(&db, DAY).await;
+        assert_eq!(
+            (row.1.as_deref(), row.2.as_deref()),
+            (Some(answer), Some("person")),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_chat_shows_one_question_card_at_a_time() {
     let second = call1(
         "call_ask_2",
         "clarify",
-        json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A"}),
+        json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A", "reason": "A seats everyone."}),
     );
     let (db, m, core) = start_alpha(
         "question_default_one_card",
@@ -167,7 +236,7 @@ async fn a_chat_shows_one_question_card_at_a_time() {
 async fn a_to_do_with_no_options_and_a_judgement_take_no_recommendation_and_never_go_ahead() {
     let drive = json!({"what": "Plug in the backup drive", "why": "The copy needs it."});
     let pay =
-        json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "judgement": true});
+        json!({"question": "Pay the deposit?", "choices": ["Pay it", "Wait"], "judgement": true, "reason": "The deposit is nonrefundable."});
     let mut chosen = pay.clone();
     chosen["recommend"] = json!("Wait");
     let (db, m, core) = start_alpha(
@@ -242,8 +311,8 @@ async fn a_to_do_asked_again_with_options_goes_ahead_like_a_new_one() {
 #[tokio::test]
 async fn two_questions_asked_in_one_reply_show_one_card() {
     let day =
-        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"}"#;
-    let room = r#"{"question": "Which room?", "choices": ["A", "B"], "recommend": "A"}"#;
+        r#"{"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "Everyone is free on Monday."}"#;
+    let room = r#"{"question": "Which room?", "choices": ["A", "B"], "recommend": "A", "reason": "A seats everyone."}"#;
     let both = Reply::Said(
         vec![],
         vec![

@@ -1105,7 +1105,7 @@ export interface components {
                 version: string;
             }[];
             /** @enum {string} */
-            reasoning_effort?: "none" | "low" | "medium" | "high" | "xhigh";
+            reasoning_effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
             todo_domain_rules?: {
                 agent: string;
                 domain: string;
@@ -1349,6 +1349,19 @@ export interface components {
             }[];
             joined: boolean;
             keeper: string;
+            /** @description Latest authenticated capacity report. Absent for legacy nodes and until the first report after restart. */
+            live?: {
+                avail_cpus: number;
+                avail_memory_mib: number;
+                build_runs: number;
+                cap?: number;
+                disk_mib?: number;
+                free_gpus: number[];
+                idle_memory_mib?: number;
+                /** @enum {string} */
+                pressure: "ok" | "backpressure" | "drain";
+                unrealized_memory_mib: number;
+            };
             memory: number | null;
             name: string;
             /** @enum {string|null} */

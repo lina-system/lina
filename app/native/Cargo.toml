@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 # Skeleton Rust workspace for future native desktop and mobile apps (M10 #35, M11).
 
 [workspace]
@@ -8,7 +8,7 @@ members = ["core", "app"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-license = "AGPL-3.0-only"
+license-file = "../LICENSE"
 publish = false
 rust-version = "1.99.1"
 

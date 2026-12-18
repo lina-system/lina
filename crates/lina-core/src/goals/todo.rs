@@ -96,7 +96,7 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
         state_at = CASE WHEN $3 = 'person' THEN clock_timestamp() ELSE now() END
     WHERE todo_id = $1 AND state = 'open'
         AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
-    RETURNING goal_id, what, judgement, once_key, created_at";
+    RETURNING goal_id, what, judgement, once_key, created_at, state_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
 const DUE_DEFAULT: &str =
@@ -112,7 +112,7 @@ const DEFAULTED: &str =
     WHERE todo_id = $1 AND state = 'open' AND recommend <> '' AND NOT judgement
         AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
         AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
-    RETURNING goal_id, what, recommend, once_key, created_at";
+    RETURNING goal_id, what, recommend, once_key, created_at, state_at";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
@@ -122,7 +122,7 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END";
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' THEN keeper END, once_key, what";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
@@ -592,7 +592,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
     crate::permissions::write_grant::reopened(tx, todo.0).await?;
     if let Some(keeper) = row.get::<_, Option<String>>(1) {
         crate::store::within(tx, &AgentId::new(keeper), async || {
-            crate::permissions::ask::grant::reopened(tx, todo.0).await
+            crate::permissions::ask::grant::reopened(tx, todo.0, row.get(2), row.get(3)).await
         })
         .await?;
     }
@@ -674,7 +674,8 @@ async fn close_checked(
         && let Some(words) = answer.filter(|w| !w.is_empty())
         && let Some(once_key) = row.get::<_, Option<&str>>(3)
     {
-        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), words).await?;
+        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), row.get(5), words)
+            .await?;
         super::acts::answered(tx, once_key, words).await?;
         super::outward::answered(tx, once_key, row.get(4), words).await?;
         if let Err(reason) =
@@ -781,7 +782,8 @@ pub async fn todo_default(
     outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
-        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), recommend).await?;
+        crate::permissions::ask::todo::answered(tx, once_key, row.get(4), row.get(5), recommend)
+            .await?;
         crate::permissions::ask::todo::show_next(tx, once_key).await?;
     }
     let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);

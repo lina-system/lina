@@ -1542,7 +1542,7 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
-                    Some(Report::Event(Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
+                    Some(Report::Event(Event::Noted { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;

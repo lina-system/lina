@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { EFFORTS } from "../frames";
 import {
 	answerOf, answersOf, call, calledIn, type Frame, HOST_SEARCH, makeLayout,
 	modelSpec, openFrame, say, toolResult, useHarness, userTexts,
@@ -97,7 +98,7 @@ describe("the engine builds the model request from frames alone", () => {
 		expect(await fs.readlink(`${fds}/1`)).toBe(await fs.readlink(`${fds}/2`));
 	}, 90_000);
 
-	test.each(["low", "medium", "none"])("a session opened at %s asks the model at %s", async effort => {
+	test.each([...EFFORTS])("a session opened at %s asks the model at %s", async effort => {
 		const engine = await h.open(await makeLayout(), { models: [modelSpec(h.recorder, { reasoning: true })], effort });
 		engine.send(say("ping"));
 		expect((await engine.untilSettled()).outcome).toBe("completed");
@@ -578,6 +579,19 @@ describe("a turn crosses the wire", () => {
 			expect(users.some(t => t.includes(`second-${when}`))).toBe(true);
 			expect(engine.seen.slice(seenBefore).filter(f => f.type === "settled").length).toBeLessThanOrEqual(2);
 		}
+	}, 90_000);
+
+	test("a note crossing settlement reaches the next model request once", async () => {
+		const engine = await h.open(await makeLayout(), { worker_activity: true });
+		h.recorder.script({ text: "First answer." }, { text: "Updated answer." });
+		engine.send(say("first"));
+		await engine.untilSettled();
+		const note_id = crypto.randomUUID();
+		const text = "Check the appendix too.";
+		engine.send({ type: "note", note_id, text });
+		expect(await engine.nextOfType("noted")).toEqual({ type: "noted", note_id, outcome: "queued" });
+		expect(await engine.untilSettled()).toMatchObject({ outcome: "completed", says: 1 });
+		expect(userTexts(h.recorder.chatBodies).filter(t => t.includes(text))).toHaveLength(1);
 	}, 90_000);
 
 	test("a mid-turn say reaches the model as the core sent it", async () => {

@@ -271,7 +271,7 @@ impl Todo {
 }
 
 /// `$3` is NULL for a secret answer, which is never stored.
-const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = now()
+const ANSWERED: &str = "UPDATE talk.tool_calls SET answer = $3, answered_at = $5
     WHERE conversation_id = $1 AND question ->> 'version' = $2 AND asked_at >= $4 AND answered_at IS NULL";
 const ASKED_IN: &str =
     "SELECT DISTINCT conversation_id, question ->> 'kind', question ->> 'version'
@@ -291,6 +291,7 @@ pub async fn answered(
     tx: &Transaction<'_>,
     once_key: &str,
     made: SystemTime,
+    ended: SystemTime,
     answer: &str,
 ) -> Result<(), StoreError> {
     if let Some(Key::Question {
@@ -301,8 +302,11 @@ pub async fn answered(
     }) = Key::parse(once_key)
     {
         let answer = secret.is_none().then_some(answer);
-        tx.execute(ANSWERED, &[&conversation, &content_version, &answer, &made])
-            .await?;
+        tx.execute(
+            ANSWERED,
+            &[&conversation, &content_version, &answer, &made, &ended],
+        )
+        .await?;
     }
     Ok(())
 }
@@ -420,14 +424,16 @@ pub async fn heard(
 ) -> Result<Vec<WentAhead>, StoreError> {
     let rows = tx.query(OPEN_HERE, &[&prefix(conversation)]).await?;
     let said = words.trim();
-    let matches = |options: &[String]| -> Option<String> {
-        let by_number = said
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=options.len()).contains(n));
-        by_number
-            .map(|n| options[n - 1].clone())
-            .or_else(|| options.iter().find(|o| o.as_str() == said).cloned())
+    let number = said.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    let matches = |row: &tokio_postgres::Row| -> Option<String> {
+        let mut options: Vec<String> = row.get(2);
+        if let Some(index) = number.filter(|&i| i < options.len()) {
+            // Match the card's stable recommendation-first order, including cards already open.
+            let recommend: &str = row.get(3);
+            options.sort_by_key(|option| option != recommend);
+            return options.into_iter().nth(index);
+        }
+        options.into_iter().find(|option| option == said)
     };
     let shown_clarify = |r: &tokio_postgres::Row| r.get::<_, bool>(4) && clarification(r.get(1));
     if let Some(id) = item
@@ -435,18 +441,18 @@ pub async fn heard(
             .iter()
             .find(|r| shown_clarify(r) && r.get::<_, Uuid>(0) == id)
     {
-        let answer = matches(&row.get::<_, Vec<String>>(2)).unwrap_or_else(|| words.to_owned());
+        let answer = matches(row).unwrap_or_else(|| words.to_owned());
         goals::todo_close(tx, goals::TodoId(id), Some(&answer), EndedBy::Person, None).await?;
         return Ok(Vec::new());
     }
     let labelled = rows
         .iter()
-        .filter(|r| shown_clarify(r) && matches(&r.get::<_, Vec<String>>(2)).is_some())
+        .filter(|r| shown_clarify(r) && matches(r).is_some())
         .count();
     let mut went = Vec::new();
     for r in rows.iter().filter(|r| shown_clarify(r)) {
         let todo = goals::TodoId(r.get(0));
-        if let Some(answer) = matches(&r.get::<_, Vec<String>>(2)).filter(|_| labelled == 1) {
+        if let Some(answer) = matches(r).filter(|_| labelled == 1) {
             goals::todo_close(tx, todo, Some(&answer), EndedBy::Person, None).await?;
         } else if goals::todo_default(tx, todo, goals::Ending::Heard)
             .await?

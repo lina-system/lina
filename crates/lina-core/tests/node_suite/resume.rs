@@ -7,6 +7,56 @@ fn command(id: &str, cmd: &str) -> Step {
     ))
 }
 
+async fn retry_changed_engine(h: &Harness, db: &Client, run: RunId, original: &str, other: &str) {
+    let post = async |token: &str, body: Value| {
+        let node = h.scripted(token);
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let poll = json!({"build":lina_core::VERSION,"room":1,"tools":["lina-engine"],
+        "claims":[],"facts":super::super::facts()});
+    // Advance time relative to the reset, leaving each actual refusal's state_at intact.
+    let elapsed = "UPDATE goals.runs SET limit_until=now()-make_interval(secs => $2),
+        not_before=now()-make_interval(secs => $2) WHERE run_id=$1";
+    for seconds in (0..=300).step_by(30) {
+        db.execute(elapsed, &[&run.0, &f64::from(seconds)])
+            .await
+            .unwrap();
+        let offer = post(original, poll.clone()).await;
+        let p = &offer["prepare"];
+        assert_eq!(p["run"], json!(run.0));
+        let mut observed = p["pinned"].clone();
+        observed["engine"] = json!("changed-engine");
+        let start = json!({"start":{"run":run.0,"claim":p["claim"],"observed":observed}});
+        let denied = post(original, start).await;
+        for reply in [&offer, &denied] {
+            assert!(reply["run"].is_null());
+            let body = reply.to_string();
+            assert!(!body.contains("pair-brief") && !body.contains("journal"));
+        }
+        let next = post(other, poll.clone()).await;
+        if seconds < 300 {
+            assert!(next["prepare"].is_null(), "early handoff at {seconds}s");
+        } else {
+            let ready = &next["prepare"];
+            assert_eq!(ready["run"], json!(run.0), "no handoff at five minutes");
+            // Return the reservation so the real worker on this node restores the pair.
+            let release = json!({"release":{"run":run.0,"claim":ready["claim"]}});
+            post(other, release).await;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_retry() {
     for mode in ["empty", "file", "missing", "changed", "stored"] {
@@ -73,11 +123,13 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
         }
         let (folder, token) = if mode == "empty" {
             assert!(!h.task_dir("second", task).exists());
-            ("second", h.join("second").await.1)
+            let second = h.join("second").await.1;
+            retry_changed_engine(&h, &db, run, &key, &second).await;
+            ("second", second)
         } else {
+            db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
             ("original", key)
         };
-        db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
         let _node = h.runner(folder, &token, 1, &[]);
         let result_sql="SELECT r.state,r.cause,r.attempt,p.state,p.pair->'deleted'
             FROM goals.runs r JOIN goals.resume_points p ON p.run_id=r.run_id AND p.revision=r.resume_revision
@@ -157,7 +209,10 @@ async fn check_upstream(mode: &str) {
     let node = h.runner("machine", &r.token, 1, &[]);
     wait("upstream saved", async || {
         db.query_opt(
-            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            "SELECT 1 FROM goals.runs r JOIN goals.resume_points p
+             ON p.run_id=r.run_id AND p.revision=r.resume_revision
+             WHERE r.run_id=$1 AND r.state='queued' AND r.limit_until IS NOT NULL
+             AND p.state='committed'",
             &[&run.0],
         )
         .await

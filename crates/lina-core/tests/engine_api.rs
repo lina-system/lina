@@ -1110,9 +1110,8 @@ async fn clarify_answers_reach_model_and_return_in_history() {
     }
 }
 async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: bool, reply: bool) {
-    let day =
-        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
-    let free = json!({"question": "Anything to bring?", "recommend": "Nothing."});
+    let day = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."});
+    let free = json!({"question": "Anything to bring?", "recommend": "Nothing.", "reason": "The room has all the supplies."});
     let (args, opts) = if ch {
         (day, json!(["Monday", "Friday"]))
     } else {
@@ -1149,6 +1148,20 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
         let shown = entries(&e.get("/agents/alpha/talk").await);
         assert!(shown.len() == 4 && shown[0] == user && shown[2..] == card_rows);
         assert!(shown[1] == q_row("unanswered", json!(null), json!(null)));
+        if opt.is_some() {
+            // Cross a second inside the answer transaction, before CLOSE stamps the row.
+            e.db.sh(&format!(
+                r#"psql -X -v ON_ERROR_STOP=1 --dbname {name} <<'SQL'
+CREATE FUNCTION goals.cross_second() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_sleep_until(date_trunc('second', now()) + interval '1 second');
+    RETURN NULL;
+END $$;
+CREATE TRIGGER cross_second BEFORE UPDATE OF answer ON goals.todos
+    FOR EACH STATEMENT EXECUTE FUNCTION goals.cross_second();
+SQL"#
+            ));
+        }
     }
 
     let before = now();
@@ -1174,8 +1187,13 @@ async fn run_clarify(name: &str, ch: bool, opt: Option<&str>, said: &str, hist: 
         let answered = done["since"].as_f64().unwrap();
         assert!(before.floor() <= answered && answered <= after);
         let mut shown = entries(&e.get("/agents/alpha/talk").await);
+        assert_eq!(shown.len(), 6, "{name}: {shown:?}");
         let at = shown[1]["question"]["answered_at"].take();
-        assert!(shown.len() == 6 && at.as_f64().map(f64::floor) == Some(answered));
+        assert_eq!(
+            at.as_f64().map(f64::floor),
+            Some(answered),
+            "{name}: history answered_at={at}, card since={answered}"
+        );
         assert!(shown[0] == user && shown[2..4] == card_rows);
         assert!(shown[1] == q_row("answered", json!(said), json!("person")));
         assert!(shown[4]["role"] == "user" && shown[4]["content"] == heard);

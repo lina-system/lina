@@ -74,6 +74,9 @@ struct Joined {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RequestPoll {
+    DiskRefused {
+        disk_refused: Held,
+    },
     CheckoutFailed {
         checkout_failed: Held,
     },
@@ -126,6 +129,8 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reclaim_check: Option<bool>,
     prepare: Option<serde_json::Value>,
     protected: goals::runtime::ProtectedVersions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,6 +148,8 @@ struct Answer {
 
 #[derive(Serialize)]
 struct Note {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_id: Option<Uuid>,
     run: Uuid,
     words: String,
     /// The receipt of the version of the person's answer this note carries (lina#1058); the end report gives it back
@@ -670,7 +677,11 @@ fn after_note(rows: &[AfterRow]) -> String {
 }
 
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
-    if given.worker.is_some() {
+    let routed = given
+        .tool
+        .as_deref()
+        .is_some_and(goals::node_tools::routes_models);
+    if given.worker.is_some() || routed {
         match model::engine(app, given.run).await? {
             Ok(engine) => given.engine = Some(engine),
             Err(cause) => {
@@ -778,7 +789,7 @@ async fn read_after(
     Ok(files)
 }
 
-fn recorded_cause(kind: &str, report: &Report) -> String {
+fn recorded_cause(kind: &str, engine: bool, report: &Report) -> String {
     if kind == "code"
         && report.incomplete_checkout
         && matches!(report.cause, Cause::Exit | Cause::Stopped)
@@ -792,6 +803,12 @@ fn recorded_cause(kind: &str, report: &Report) -> String {
         return report.cause.as_str().to_owned();
     }
     // A node's last line can contain arbitrary output. Only carry known step verdicts.
+    if engine
+        && report.cause == Cause::Stopped
+        && report.line.as_deref() == Some(goals::recovery::REPEATED_READ)
+    {
+        return format!("stopped: {}", goals::recovery::REPEATED_READ);
+    }
     if kind == "code"
         && report.cause == Cause::Stopped
         && let Some(reason @ ("invalid playbook skip" | "missing Steps")) = report.line.as_deref()
@@ -847,6 +864,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/forge/check", post(forge_check))
         .merge(kept::routes())
         .route("/snapshots/next", post(next_snapshot))
         .route("/snapshots/retention", post(snapshot_retention))
@@ -908,6 +926,29 @@ async fn snapshot_retention(
     })
     .await
     .map(Json)
+}
+
+async fn forge_check(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(request): Json<crate::forge::jobs::Request>,
+) -> JsonRes<Option<crate::forge::jobs::Job>> {
+    let token = bearer(&headers)?;
+    if let crate::forge::jobs::Request::Offer { live, .. } = &request {
+        live.validate()?;
+    }
+    app.shared(async |tx| {
+        if !nodes::poll_authorized(tx, machine, token).await? {
+            return Ok(None);
+        }
+        Ok(Some(
+            crate::forge::jobs::exchange(tx, machine, &request).await?,
+        ))
+    })
+    .await?
+    .map(Json)
+    .ok_or_else(unauthorized)
 }
 
 async fn next_snapshot(
@@ -1039,36 +1080,49 @@ async fn poll(
                     "Expected live or room.",
                 ));
             }
-            None if poll.room.is_some_and(|room| room > 0)
-                && poll
-                    .tools
-                    .iter()
-                    .any(|tool| tool == goals::node_tools::SHELL) =>
-            {
-                // Keep cold compilation off the async worker and outside the reports
-                // lock and lease. Dispatch still checks the actual script at handoff.
-                static READY: std::sync::Once = std::sync::Once::new();
-                if !READY.is_completed() {
-                    tokio::task::spawn_blocking(|| {
-                        READY.call_once(permissions::policy::command::prepare_shell_rules);
-                    })
-                    .await
-                    .map_err(|_| {
-                        Refusal::new(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "shell_policy_failed",
-                            "could not prepare shell command rules",
-                        )
-                    })?;
-                }
-            }
             None => (),
+        }
+        if (poll.live.is_some() || poll.room.is_some_and(|room| room > 0))
+            && poll
+                .tools
+                .iter()
+                .any(|tool| tool == goals::node_tools::SHELL)
+        {
+            // Keep cold compilation off the async worker and outside the reports
+            // lock and lease. Dispatch still checks the actual script at handoff.
+            static READY: std::sync::Once = std::sync::Once::new();
+            if !READY.is_completed() {
+                tokio::task::spawn_blocking(|| {
+                    READY.call_once(permissions::policy::command::prepare_shell_rules);
+                })
+                .await
+                .map_err(|_| {
+                    Refusal::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "shell_policy_failed",
+                        "could not prepare shell command rules",
+                    )
+                })?;
+            }
         }
     }
     let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
     let mut selection = None;
+    let mut reclaim_check = None;
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
+    let offer = match &request {
+        RequestPoll::Regular(poll) => {
+            poll.live
+                .as_ref()
+                .map(|live| goals::sizing::capacity::Offer {
+                    live: live.clone(),
+                    claims: poll.claims.iter().map(|c| c.claim).collect(),
+                    build: poll.build.clone().unwrap_or_default(),
+                })
+        }
+        _ => None,
+    };
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
@@ -1076,6 +1130,10 @@ async fn poll(
             }
             let poll = match &request {
                 RequestPoll::Regular(poll) => poll,
+                RequestPoll::DiskRefused { disk_refused: held } => {
+                    goals::runtime::disk_refused(tx, machine.0, held.run, held.claim).await?;
+                    return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
+                }
                 RequestPoll::CheckoutFailed {
                     checkout_failed: held,
                 } => {
@@ -1154,6 +1212,7 @@ async fn poll(
                 .map(|n| {
                     let (answer, answered) = n.answer.unzip();
                     Note {
+                        note_id: n.note_id,
                         run: n.run,
                         words: n.words,
                         answer,
@@ -1163,12 +1222,29 @@ async fn poll(
                 .collect();
             let (mut claimed, mut folder) = (None, None);
             let build = poll.build.as_deref().unwrap_or_default();
-            if poll.live.is_none()
-                && poll.room.unwrap_or_default() > 0
+            if poll
+                .live
+                .as_ref()
+                .map_or(poll.room.unwrap_or_default() > 0, |live| {
+                    live.pressure == goals::sizing::capacity::Pressure::Ok
+                        && live
+                            .disk_mib
+                            .is_some_and(|free| free >= goals::sizing::capacity::WORKSPACE_MIB)
+                        && (live.avail_cpus > 0.0 || !live.free_gpus.is_empty())
+                })
                 && !poll.tools.is_empty()
                 && !build.is_empty()
             {
-                let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
+                let (tools, free, lease) = (
+                    &poll.tools,
+                    poll.live.as_ref().map_or(&poll.free_gpus, |l| &l.free_gpus),
+                    app.lease,
+                );
+                let fleet = offer.as_ref().map(|current| {
+                    let mut fresh = reports.fresh(received, lease);
+                    fresh.insert(machine.0, current.clone());
+                    fresh
+                });
                 let read = rejoin(tx, &app.services.home).await?;
                 let allows_take = read.allows_take();
                 if let Read::Folder(read) = read {
@@ -1182,11 +1258,18 @@ async fn poll(
                     lease,
                     None,
                     goals::Availability {
+                        fleet: fleet.as_ref(),
                         skills: allows_take,
                         build,
                     },
                 )
                 .await?;
+                if claimed.is_none()
+                    && poll.live.is_some()
+                    && crate::forge::jobs::reclaim(tx, machine, build, allows_take).await?
+                {
+                    reclaim_check = Some(true);
+                }
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
                 if build == crate::VERSION
@@ -1198,7 +1281,7 @@ async fn poll(
                     )
                 {
                     let mut contacts = reports.contacts();
-                    contacts.insert(machine.0, (received, false));
+                    contacts.insert(machine.0, (received, poll.live.is_some()));
                     claimed = goals::take_with_contacts(
                         tx,
                         machine,
@@ -1206,7 +1289,7 @@ async fn poll(
                         free,
                         app.hold,
                         lease,
-                        Some(&contacts),
+                        Some((&contacts, fleet.as_ref())),
                     )
                     .await?;
                 }
@@ -1261,8 +1344,8 @@ async fn poll(
         })
         .await?
         .ok_or_else(unauthorized)?;
-    if let RequestPoll::Regular(poll) = request {
-        reports.record(machine, received, poll.live);
+    if let RequestPoll::Regular(_) = request {
+        reports.record(machine, received, offer);
     }
     drop(reports);
     if !supports_device && let Some(selected) = selection.take() {
@@ -1360,6 +1443,7 @@ async fn poll(
         None => sign_in,
     };
     Ok(Json(Answer {
+        reclaim_check,
         prepare,
         protected,
         run,

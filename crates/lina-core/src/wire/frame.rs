@@ -105,6 +105,8 @@ impl fmt::Debug for Model {
     }
 }
 
+pub const EFFORTS: &[&str] = &include!("../../efforts.json");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
@@ -117,13 +119,10 @@ pub struct UnknownEffort(pub String);
 impl std::str::FromStr for Effort {
     type Err = UnknownEffort;
 
-    #[rustfmt::skip]
     fn from_str(word: &str) -> Result<Self, Self::Err> {
-        Ok(match word {
-            "none" => Self::None, "minimal" => Self::Minimal, "low" => Self::Low,
-            "medium" => Self::Medium, "high" => Self::High, "xhigh" => Self::Xhigh, "max" => Self::Max,
-            _ => return Err(UnknownEffort(word.to_owned())),
-        })
+        use serde::de::value::{Error, StrDeserializer};
+        Self::deserialize(StrDeserializer::<Error>::new(word))
+            .map_err(|_| UnknownEffort(word.to_owned()))
     }
 }
 
@@ -331,6 +330,7 @@ pub enum Verdict { Allow, Block { reason: String } }
 pub enum ToEngine {
     Line { line: String },
     Open { version: u32, #[serde(flatten)] open: Box<Open> },
+    Note { note_id: uuid::Uuid, text: String },
     Say {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")] images: Vec<String>,
@@ -655,10 +655,18 @@ pub struct ReportCard {
     pub line: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Admission {
+    Taken,
+    Queued,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
 pub enum FromEngine {
+    Noted { note_id: uuid::Uuid, outcome: Admission },
     Hello { version: u32 },
     Line { line: String },
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
@@ -704,7 +712,8 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 19] = [
+    const KNOWN: [&str; 20] = [
+        "noted",
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
         "piece", "report_card", "usage", "read", "settled", "held", "subagent", "subagent_progress", "retry", "command_declared", "command_started", "error",
     ];

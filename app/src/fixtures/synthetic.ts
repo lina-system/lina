@@ -82,7 +82,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     taskRow({ id: "k-101", goal: "G1", owner: agentId(0), doer: delegate ?? agentId(0), title: options.delegatedTodos ? "Review invoices" : "릴리스 변경 목록 정리", state: options.delegatedTodos ? "done" : "running", since: options.delegatedTodos ? now : now - 12 * MIN, line: "변경마다 한 줄 요약을 붙이는 중", n: 1, purpose: "릴리스 노트에 바뀐 점을 빠짐없이 실으려고", doneWhen: options.delegatedTodos ? "변경 목록의 항목마다 근거가 있음" : "병합된 변경이 빠짐없이 목록에 있음", runs: [run(1, "accepted", now - 2 * HOUR - 40 * MIN, machines[0], "초안을 남김"), run(2, "rejected", now - 40 * MIN, machines[1], "변경마다 한 줄 요약이 빠짐"), run(3, options.delegatedTodos ? "accepted" : "running", options.delegatedTodos ? now : now - 12 * MIN, machines[0])] }),
     taskRow({ id: "k-102", goal: "G2", owner: agentId(1), doer: agentId(1), title: "위키: 결제 화면 문서 정리", state: "running", since: now - 2 * HOUR, n: 1, doneWhen: "입력 폼이 모든 화면 폭에서 맞음", runs: [{ ...run(1, "running", now - 2 * HOUR, machines[1]), branch: syntheticBranch("k-102") }] }),
     taskRow({ id: "k-103", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 오류 문구 바꾸기", state: "stopped", since: now - 52 * MIN, detail: ["응답이 없어 중단됨"], n: 2, doneWhen: "오류 문구가 새 문체로 바뀜", runs: [run(1, "accepted", now - 2 * HOUR, machines[2], "오류 문구 초안을 남김"), run(2, "accepted", now - 90 * MIN, machines[2]), run(3, "cancelled", now - 52 * MIN, machines[2])] }),
-    taskRow({ id: "k-104", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 실패 화면 검토", state: "waiting", since: now - 3 * HOUR, detail: ["검토를 기다리는 중"], line: "실패 화면 세 곳의 문구와 버튼을 비교함", n: 3, doneWhen: "실패 화면 검토를 마침", runs: [run(1, "unverified", now - 3 * HOUR, machines[0])] }),
+    taskRow({ id: "k-104", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 실패 화면 검토", state: "waiting", since: now - 3 * HOUR, detail: ["검토를 기다리는 중"], line: "실패 화면 세 곳의 문구와 버튼을 비교함", n: 3, doneWhen: "실패 화면 검토를 마침", runs: [run(1, "unverified", now - 3 * HOUR, machines[0], "4 tests passed and 2 failed.")] }),
     taskRow({ id: "k-105", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 지난 기록 살펴보기", state: "done", since: now - 2 * HOUR, line: "지난 한 달 백업이 모두 끝까지 돌았음", n: 1, doneWhen: "지난 한 달 백업 기록을 확인함", runs: [run(1, "accepted", now - 2 * HOUR - 9 * MIN, machines[1], "지난 한 달 기록을 살펴봄", ["백업 기록 요약", "contract.pdf"])] }),
     taskRow({ id: "k-106", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 복구 연습 준비하기", state: "not_started", since: now - 5 * MIN, n: 2, after: [1], doneWhen: "복구 연습 날짜가 정해짐", runs: [] }),
     taskRow({ id: "T10", goal: "G4", owner: agentId(0), doer: agentId(0), title: "가이드 초안 쓰기", state: "done", since: now - DAY, line: "새 가이드를 문서 사이트에 올리고 첫 화면에 연결함", n: 1, doneWhen: "초안이 검토를 통과함", runs: [run(1, "accepted", now - DAY - 20 * MIN, machines[1])] }),
@@ -174,7 +174,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   return {
     now, rows, agents: { agents }, reports: {},
     devices: { version: 1, at: now, nodes: [
-      machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
+      { ...machineRow(machines[0], agentId(0), now - 20, 4, 2, ["글결", "탐색"]),
+        live: { cap: 2, avail_memory_mib: 6144, avail_cpus: 2.5, free_gpus: [], pressure: "ok", build_runs: 2, unrealized_memory_mib: 512 } },
       machineRow(machines[1], agentId(1), now - 25, 4, 1, ["글결", "탐색"], { 탐색: { kind: "no_token", exitCode: 1, tail: "", since: now - 2 * HOUR } }),
       machineRow(machines[2], agentId(1), now - 3 * HOUR, 2, 0, ["글결", "탐색"], { 글결: { kind: "timeout", exitCode: null, tail: "", since: now - 4 * HOUR } }),
       machineRow(filesName, agentId(2), now - 15, 2, 0, ["보관"]),

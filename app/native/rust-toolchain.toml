@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 # The one place that picks the Rust toolchain for native/. gpui 0.2.2 is edition
 # 2024 and builds on stable; no nightly is needed.
 [toolchain]

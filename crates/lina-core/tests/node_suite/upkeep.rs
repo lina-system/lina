@@ -242,6 +242,102 @@ async fn setup_upkeep(
     (h, id, bin, runner)
 }
 
+/// A node whose owner enabled `agents`, checking each second and updating every two.
+async fn setup_agents(
+    db_name: &str,
+    machine: &str,
+    tools: &[(&str, &str)],
+    agents: &[&str],
+) -> (Harness, MachineId, PathBuf, Runner) {
+    let h = Harness::with_args(db_name, &["--lease", LEASE]).await;
+    let (id, token) = h.join(machine).await;
+    let bin = h.dir("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, script) in tools {
+        lina_node::install(&bin, name, script);
+    }
+    let flags = ["--update-every", "2", "--retry-every", "1"];
+    let runner =
+        Runner::start_with_agents(&h.dir("machine"), &h.core, &token, &bin, &flags, agents);
+    (h, id, bin, runner)
+}
+
+/// lina#1824: a node whose owner did not enable an agent never runs or offers it, even with its binary on PATH,
+/// which is how omo came back on 12-01 (lina-legacy#973).
+#[tokio::test]
+async fn a_node_that_did_not_enable_an_agent_never_runs_or_offers_it() {
+    let (h, machine, bin, _runner) = setup_upkeep(
+        "agent_not_enabled",
+        "plain",
+        &[
+            ("lina-pinned-stand-in", PINNED),
+            ("codex", lina_node::STAND_IN),
+        ],
+        &["--update-every", "2", "--retry-every", "1"],
+        false,
+    )
+    .await;
+    fs::write(bin.join("pinned-version"), "pinned-stand-in 1.0.0\n").unwrap();
+    eventually("codex was not offered", async || {
+        tools_map(&h.store, machine).await.get("codex").map(|_| ())
+    })
+    .await;
+    h.polls(machine, 2).await;
+    assert!(!bin.join("pinned-calls").exists());
+    assert_eq!(tool_entry(&h.store, "pinned-stand-in").await, None);
+}
+
+/// A stand-in for omo: it prints the version line written next to it, and does nothing else.
+const FAKE_OMO: &str = "#!/bin/sh
+[ \"$1\" = --version ] && { cat \"$(dirname \"$0\")/omo-version\"; exit 0; }
+exit 1
+";
+
+/// lina#1826: a node that enabled omo offers it at the version LINA pins and at no other.
+#[tokio::test]
+async fn a_node_that_enabled_omo_offers_it_only_at_its_pinned_version() {
+    let pin = lina_core::goals::node_tools::TOOLS
+        .iter()
+        .find(|t| t.name == "omo")
+        .and_then(|t| t.pin)
+        .expect("omo is a pinned tool row");
+    let (h, machine, bin, _runner) =
+        setup_agents("omo_pinned", "omo", &[("omo", FAKE_OMO)], &["omo"]).await;
+    fs::write(bin.join("omo-version"), "omo 0.0.1\n").unwrap();
+    let failing = eventually("omo at another version was not refused", async || {
+        let r = tool_entry(&h.store, "omo").await?;
+        (r["state"] == "failing").then_some(r)
+    })
+    .await;
+    assert_eq!(
+        failing["failure"]["tail"],
+        json!(format!("installed omo 0.0.1, pinned {pin}"))
+    );
+    assert!(tools_map(&h.store, machine).await.get("omo").is_none());
+
+    fs::write(bin.join("omo-version"), format!("{pin}\n")).unwrap();
+    eventually("omo at its pin was not offered", async || {
+        tools_map(&h.store, machine).await.get("omo").map(|_| ())
+    })
+    .await;
+}
+
+/// lina#1824: an agent its owner enabled but did not install is shown as not installed instead of vanishing.
+#[tokio::test]
+async fn an_enabled_agent_that_is_not_installed_says_so() {
+    let (h, _machine, _bin, _runner) =
+        setup_agents("agent_missing", "enabled", &[], &["pinned-stand-in"]).await;
+    let failing = eventually("the missing agent was not reported", async || {
+        let r = tool_entry(&h.store, "pinned-stand-in").await?;
+        (r["state"] == "failing").then_some(r)
+    })
+    .await;
+    assert_eq!(
+        (&failing["failure"]["kind"], &failing["failure"]["tail"]),
+        (&json!("no_start"), &json!("not installed"))
+    );
+}
+
 #[tokio::test]
 async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_todo_until_it_passes()
  {
@@ -306,12 +402,11 @@ async fn a_tool_that_fails_its_proof_after_an_update_takes_no_runs_and_opens_no_
 /// agent would bring back the reinstall of lina-legacy#973.
 #[tokio::test]
 async fn a_pinned_tool_is_offered_only_at_its_pinned_version_and_never_updated() {
-    let (h, machine, bin, _runner) = setup_upkeep(
+    let (h, machine, bin, _runner) = setup_agents(
         "pinned_upkeep",
         "pinned",
         &[("lina-pinned-stand-in", PINNED)],
-        &["--update-every", "2", "--retry-every", "1"],
-        false,
+        &["pinned-stand-in"],
     )
     .await;
     fs::write(bin.join("pinned-version"), "pinned-stand-in 0.9.0\n").unwrap();

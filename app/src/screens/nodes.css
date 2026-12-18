@@ -8,6 +8,7 @@
 .settings .node-cells > .title { font-size: inherit; font-weight: 640; }
 .settings .node-cells > .sub { font-size: var(--text-small); }
 .node-cells > .sub.is-red { color: var(--red-text); }
+.nodes .node-capacity { padding: 0 6px 10px; color: var(--label-2); font-size: var(--text-small); }
 .node-page > .settings-group { margin-top: 14px; }
 .node-page .settings-head { margin-bottom: 6px; font-size: 15px; }
 .nodes-empty { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: min(72dvh, 620px); }

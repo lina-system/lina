@@ -2453,8 +2453,8 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
 async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_agent_goes_on_with_it()
  {
     let (db, s) = store("todo_default_chat").await;
-    let ask =
-        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"});
+    let reason = "Everyone is free on Friday.";
+    let ask = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": reason});
     let replies = vec![
         next_call("clarify", ask),
         text("I asked."),
@@ -2486,7 +2486,9 @@ async fn a_question_in_a_conversation_nobody_answers_in_time_goes_ahead_and_the_
     );
     // The card that went ahead reads so, and another option of the person's replaces the default (lina#709).
     let todo = todo_by_what(&s, "Which day?").await;
-    assert_eq!(read_item(&c, todo).await["todo"]["went_ahead"], true);
+    let card = read_item(&c, todo).await;
+    assert_eq!(card["todo"]["reason"], reason);
+    assert_eq!(card["todo"]["went_ahead"], true);
     let (status, _) = answer_item(&c, todo, &json!({"option": "Monday"})).await;
     assert_eq!(status, StatusCode::OK);
     let corrected = read_item(&c, todo).await;
@@ -3634,8 +3636,7 @@ async fn a_message_to_a_goal_is_one_line_to_it_in_the_chat_and_answers_no_questi
         ..new_todo(Some(goal), None, "Which wood?", &woods)
     };
     insert_todo(&s, wood).await;
-    let day =
-        json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday"});
+    let day = json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday", "reason": "The crew is free on Friday."});
     let rep = vec![
         ("app", call("call-day", "clarify", day)),
         ("app", text("I asked.")),

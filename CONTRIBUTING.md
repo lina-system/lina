@@ -4,4 +4,4 @@ LINA is not accepting outside pull requests during alpha. Bug reports and ideas 
 
 ## License
 
-Contributions are licensed under the project's [AGPL-3.0 License](./LICENSE).
+Contributions are licensed under the project's [Sustainable Use License 1.0](./LICENSE).

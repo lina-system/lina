@@ -383,7 +383,7 @@ fn arguments(tool: &str) -> Value {
         "cache_breaks" => json!({}),
         "calculate" => super::calculation_args(),
         "clarify" => {
-            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."})
         }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
@@ -814,8 +814,7 @@ async fn an_engine_that_dies_leaves_its_last_standard_error_in_the_cores_log_onl
 #[tokio::test]
 async fn a_clarify_call_answers_at_once_and_is_the_persons_todo() {
     let c = TurnCtx::new("clarify").await;
-    let q =
-        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+    let q = json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday", "reason": "The room is free on Monday."});
     let stream = c
         .post(&awaiting(&json!([tool_call("q-1", "clarify", q)])))
         .await;
@@ -1597,6 +1596,62 @@ async fn each_card_answer_survives_reopening_and_only_the_current_one_grants() {
         .await,
         0
     );
+}
+
+#[tokio::test]
+async fn a_rejected_legacy_approval_stays_revoked_until_a_fresh_yes_after_restart() {
+    use lina_core::store::{AgentId, Store};
+    use lina_core::talk::take_approval;
+
+    let mut c = TurnCtx::new("legacy_approval").await;
+    c.core.terminate();
+    let args = crate::server::owner_args(&c.stand_in.home);
+    let flags = args.iter().map(String::as_str).collect::<Vec<_>>();
+    c.core = c.stand_in.core(&c.database, &c.magpie, &flags);
+    c.post(&awaiting(&json!([command(
+        "question",
+        "chmod 777 synthetic-path"
+    )])))
+    .await;
+    let card = &c.on_person().await[0];
+    let id = card["id"].as_str().unwrap();
+    let row = c.owner.query_one(
+        "WITH approved AS (
+            UPDATE goals.todos SET state='done', answer='approve', ended_by='person'
+            WHERE todo_id=$1 RETURNING keeper, once_key, what)
+         INSERT INTO permissions.call_grants(agent_id,conversation_id,content_version,summary)
+         SELECT keeper,split_part(once_key,':',2)::uuid,split_part(once_key,':',4),what FROM approved
+         RETURNING conversation_id,content_version,summary",
+        &[&Uuid::parse_str(id).unwrap()],
+    ).await.unwrap();
+    let (conv, version, summary): (Uuid, &str, &str) = (row.get(0), row.get(1), row.get(2));
+    for (i, choice) in ["reject", "approve"].into_iter().enumerate() {
+        let request = |action: &str| {
+            client()
+                .post(format!("{}/goals/items/{id}/{action}", api(&c.core)))
+                .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        };
+        assert_eq!(exchange(request("reopen")).await.0, 200);
+        c.stand_in
+            .next(&[answer_frame(&format!("reply-{i}"), None, "Noted.")]);
+        let answer = request("answer").json(&json!({"option":choice}));
+        assert_eq!(exchange(answer).await.0, 200);
+        c.settled(i + 2).await;
+        c.core.terminate();
+        c.core = c.stand_in.core(&c.database, &c.magpie, &flags);
+        let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+        store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                assert_eq!(
+                    take_approval(tx, conv, version, summary, None).await?,
+                    choice == "approve"
+                );
+                assert!(!take_approval(tx, conv, version, summary, None).await?);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

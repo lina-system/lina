@@ -8,7 +8,7 @@ use super::*;
 const DAY: &str = "Which day?";
 
 fn day(id: &str, question: &str, choices: &[&str], extra: Value) -> Reply {
-    let mut args = json!({"question": question, "choices": choices, "recommend": "Friday"});
+    let mut args = json!({"question": question, "choices": choices, "recommend": "Friday", "reason": "The room is free on Friday."});
     if let (Some(a), Some(e)) = (args.as_object_mut(), extra.as_object()) {
         a.extend(e.clone());
         if a.contains_key("judgement") {
@@ -33,7 +33,7 @@ async fn a_question_answered_in_this_conversation_gets_its_answer_back_and_a_new
         day("call_1", DAY, &["Monday", "Friday"], json!({})), says("I asked."),
         day("call_2", DAY, &["Monday", "Friday"], json!({})), says("Monday then."),
         day("call_3", "  which DAY ", &["Friday", "Monday"], json!({})), says("Still Monday."),
-        call1("call_4", "clarify", json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A"})), says("I asked about the room."),
+        call1("call_4", "clarify", json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A", "reason": "A seats everyone."})), says("I asked about the room."),
     };
     let (db, m, core) = start_alpha("asked_again_clarify", replies);
     ev_end(&say(&core, "Book the meeting.").await, "run.completed done");

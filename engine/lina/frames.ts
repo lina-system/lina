@@ -3,8 +3,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
+import type { Effort as CatalogEffort } from "@lina-engine/catalog/effort";
 import type { TokenField } from "@lina-engine/catalog/types";
 import { stringifyJsonLine } from "@lina-engine/utils";
+import levels from "../../crates/lina-core/efforts.json" with { type: "json" };
 import type { FailureKind } from "./failure";
 
 export const PROTOCOL_VERSION = 1;
@@ -37,8 +39,8 @@ export interface ModelSpec {
 	images: boolean;
 }
 
-export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type Effort = (typeof EFFORTS)[number];
+export type Effort = "none" | `${CatalogEffort}`;
+export const EFFORTS = levels as readonly Effort[];
 
 export type McpServerSpec = {
 	name: string;
@@ -149,6 +151,7 @@ export type CoreFrame =
 	| { type: "line"; line: string }
 	| OpenFrame
 	| SayFrame
+	| { type: "note"; note_id: string; text: string }
 	| { type: "stop" }
 	| RetryFrame
 	| { type: "hold" }
@@ -251,6 +254,7 @@ export type EngineFrame =
 	| { type: "command_started"; call: string; until: number | null }
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
+	| { type: "noted"; note_id: string; outcome: "taken" | "queued" }
 	| { type: "error"; name: ErrorName; message: string };
 
 type JsonObject = Record<string, unknown>;
@@ -517,6 +521,8 @@ export function parseCoreFrame(line: string): CoreFrame {
 			return { type: "line", line: str(frame, "line") };
 		case "open":
 			return parseOpen(frame);
+		case "note":
+			return { type: "note", note_id: str(frame, "note_id"), text: str(frame, "text") };
 		case "say": {
 			const when = str(frame, "when");
 			if (when !== "now" && when !== "after") throw malformed("say", `"when" is "now" or "after"`);

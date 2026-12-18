@@ -298,7 +298,7 @@ pub async fn one(
             };
             let found = if r.get::<_, &str>("kind") == "code" {
                 let pushed = r.get("pushed");
-                if let Some(timeout) = code::expired(r.get("waited")) {
+                if let Some(timeout) = code::verification_timeout(tx, run, r.get("waited")).await? {
                     timeout
                 } else if pushed
                     && let Some(repo) = forge.and_then(|git| git.repo_named(r.get("repo")))

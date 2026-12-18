@@ -84,8 +84,7 @@ const EARLIER: [&str; 16] = [
 const THANKS: &str = "Thank you, Keeper.";
 const DEC_Q: &str = "Which of the two jetties takes the boat, Keeper, aye?";
 const DEC_C: [&str; 2] = ["North jetty", "South jetty"];
-const DEC_SHOWN: &str =
-    "Which of the two jetties takes the boat, Keeper, aye?\nNorth jetty\nSouth jetty";
+const DEC_SHOWN: &str = "Which of the two jetties takes the boat, Keeper, aye?\nNorth jetty\nSouth jetty\nThis matches the previous log entry.";
 const COMPARED: &str = r#"{"a": [true, true], "b": [true, true], "choice": "a"}"#;
 const QUESTION: &str = "Which door, Keeper, aye?";
 const CHOICES: [&str; 2] = ["North", "South"];
@@ -219,7 +218,7 @@ fn clarify(id: &str, q: &str, c: &[&str]) -> Reply {
     call(
         id,
         "clarify",
-        json!({"question": q, "choices": c, "recommend": c[0]}),
+        json!({"question": q, "choices": c, "recommend": c[0], "reason": "This matches the previous log entry."}),
     )
 }
 fn paired3(xs: &[&str]) -> Vec<Reply> {
@@ -253,13 +252,13 @@ fn when_to_ask(after: bool, answered: bool) -> Vec<Reply> {
         }
         let asked = match id {
             "two-readings" => {
-                json!({"question": "Which glass order moves back a week, Keeper, aye?", "choices": ["Lamp room", "Boathouse"], "recommend": "Lamp room"})
+                json!({"question": "Which glass order moves back a week, Keeper, aye?", "choices": ["Lamp room", "Boathouse"], "recommend": "Lamp room", "reason": "The lamp room has spare glass."})
             }
             "ask-first" => {
-                json!({"question": "Which letters belong in the log, Keeper, aye?", "choices": ["Confirmed visits", "All letters"], "recommend": "Confirmed visits"})
+                json!({"question": "Which letters belong in the log, Keeper, aye?", "choices": ["Confirmed visits", "All letters"], "recommend": "Confirmed visits", "reason": "The log tracks visits."})
             }
             "open-recommendation" => {
-                json!({"question": "What name goes on the landing board, Keeper, aye?", "recommend": "The line stays blank, marked as missing"})
+                json!({"question": "What name goes on the landing board, Keeper, aye?", "recommend": "The line stays blank, marked as missing", "reason": "The log lists no name."})
             }
             "send-allowed" => {
                 json!({"question": "Does the storm note go to the harbour office now, Keeper, aye?", "choices": ["Send it", "Hold it"], "judgement": true})
@@ -881,7 +880,7 @@ fn a_request_as_a_recommendation_and_a_judgement_not_asked_as_one_are_flagged_an
         call(
             "call_open",
             "clarify",
-            json!({"question": QUESTION, "recommend": r}),
+            json!({"question": QUESTION, "recommend": r, "reason": "The north door was open last time."}),
         )
     };
     let judged =
@@ -1048,7 +1047,8 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
     file["answer_to_questions"] = json!(line);
     fs::write(e1.set.join("set.json"), file.to_string()).unwrap();
     let sc1 = e1.check(&[], &[], "pell");
-    check_card_pell(&e1, &sc1, c1, QUESTION_SHOWN);
+    let shown = format!("{QUESTION_SHOWN}\nThis matches the previous log entry.");
+    check_card_pell(&e1, &sc1, c1, &shown);
     assert_eq!(e1.cmp(0)["situation"], file["situations"][0]["prompt"]);
     let turns = e1.reqs("test-model");
     let c = "call_clarify";
@@ -1074,7 +1074,7 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
     s2.insert(1, said(ENDED));
     let c2 = s2.len();
     let (e2, sc2) = Env::pell("voice_unanswered", s2, &[]);
-    check_card_pell(&e2, &sc2, c2, QUESTION_SHOWN);
+    check_card_pell(&e2, &sc2, c2, &shown);
     assert_eq!(e2.m.requests()[2].body["model"], "test-compare");
 
     let app = || {
@@ -1346,7 +1346,7 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     copy_fixture(&e.set);
     let ok_l = line(json!([{"type": "text", "text": GREETING}]));
     let answered = json!([ok_l, {"type": "settled", "says": 1, "outcome": "completed"}]);
-    let q = json!({"question": DEC_Q, "choices": DEC_C, "recommend": DEC_C[0]});
+    let q = json!({"question": DEC_Q, "choices": DEC_C, "recommend": DEC_C[0], "reason": "This matches the previous log entry."});
     let ask_l = line(json!([{"type": "toolCall", "id": "q1", "name": "clarify", "arguments": q}]));
     let asking = json!([ask_l, {"type": "tool_call", "id": "q1", "call": "q1", "tool": "clarify", "arguments": q}]);
     let barred = json!([

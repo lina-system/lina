@@ -149,6 +149,8 @@ enum Error {
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("lost the core lock during startup")]
+    StartupLock(#[source] StoreError),
     #[error(transparent)]
     Routine(#[from] RoutineError),
     #[error(transparent)]
@@ -478,18 +480,24 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             })?,
     );
     let lock = CoreLock::take(&dsn).await?;
-    let (store, owner_store) = (
-        Store::connect(&dsn, pool).await?,
-        OwnerStore::connect(owner_config()?, 2).await?,
-    );
-    let model = {
-        let client = owner_store.client().await?;
-        lina_core::memory::reembed::serving(&client, model).await?
+    let mut lost = std::pin::pin!(lock.lost());
+    let startup = async {
+        let store = Store::connect(&dsn, pool).await?;
+        let owner_store = OwnerStore::connect(owner_config()?, 2).await?;
+        let model = {
+            let client = owner_store.client().await?;
+            lina_core::memory::reembed::serving(&client, model).await?
+        };
+        // Record the probe before the refiner can send its first request.
+        model.probe_embedding(&store).await;
+        let listener = TcpListener::bind(listen).await?;
+        Ok::<_, Error>((store, owner_store, model, listener))
     };
-    // Probe before printing listening so tests and the embed refiner do not race the first request, and once the
-    // store is open, which keeps the probe's row.
-    model.probe_embedding(&store).await;
-    let listener = TcpListener::bind(listen).await?;
+    let (store, owner_store, model, listener) = tokio::select! {
+        biased;
+        error = &mut lost => return Err(Error::StartupLock(error)),
+        ready = startup => ready?,
+    };
     // Register signal streams before printing listening so a stop right after startup still ends engines.
     let (mut terminate, mut interrupt) = (
         signal(SignalKind::terminate())?,
@@ -501,7 +509,14 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         cors,
         engine: PathBuf::from(engine),
         engine_limit,
-        forge: forge.map(|u| Git::new(u, &home)),
+        forge: forge.map(|u| {
+            Git::new(u, &home).with_checks(
+                forge_sync
+                    .as_ref()
+                    .map(OutsideSync::checks)
+                    .unwrap_or_default(),
+            )
+        }),
         forge_sync,
         goal_driver,
         hold,
@@ -522,7 +537,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     };
     serve_until_stop(
         lina_core::serve::serve(listener, core),
-        lock.lost(),
+        lost,
         terminate.recv(),
         interrupt.recv(),
     )
