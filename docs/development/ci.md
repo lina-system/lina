@@ -3,6 +3,19 @@
 CI gates each step of the road from a pull request through the merge queue and the nightly run to a release tag;
 [versioning](versioning.md#from-a-change-to-the-core) shows the whole road and what happens after the tag.
 
+## Stages and budgets
+
+Every job of `ci.yml` belongs to stages, and each stage has a time budget:
+
+| Stage | Event | What runs there | Budget (longest chain) |
+| --- | --- | --- | --- |
+| Pull request | `pull_request` | Fast Linux checks of the lanes the diff touches; no macOS job | 30 min |
+| Merge queue | `merge_group` | The gate before `dev`: every lane the entry's diff needs, macOS included | 35 min |
+| After a merge | `push` to `dev` | Post-merge Linux checks and release builds | 30 min |
+| Nightly | `schedule` on `dev` | Every job, the wide matrix and the macOS sweep; a red night blocks a release | 60 min |
+
+`.github/ci-stages.yml` names each job's stages and expected minutes (the p90 of its passing runs). `tests/ci/test_ci_stages.py`, part of the required **CI script tests**, fails when a job of `ci.yml` has no row there, when its row's stages differ from the events its `if:` starts it on, when a stage's longest chain of jobs along `needs` passes its budget, or when a pull request would start a macOS job. To add or move a check, add its row with the stage and the expected minutes in the same change. A check that does not fit its stage's budget goes to a later stage, not into a larger budget.
+
 GitHub Actions workflows live in `.github/workflows/`.
 
 - `ci.yml` ("CI"): runs on pull requests into `dev` and `main`, merge-queue entries (`merge_group`), pushes to `dev`, and `workflow_dispatch`. The first job (`detect`) runs `scripts/ci/classify_changes.py` so unaffected lanes skip cleanly (plain Markdown docs and `changelog.d/` changes skip Rust, engine, and contract lanes, except `docs/core/engine.md` and `docs/api/*.yaml`; `tests/browser/` changes run only the `browser` lane; wide fan-out triggers on `.github/workflows/ci.yml` and `.github/actions/`), and `scripts/ci/queue_tested.py` so a merge-queue entry skips jobs that already passed on an identical pull-request tree.
