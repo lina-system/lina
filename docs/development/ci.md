@@ -8,6 +8,7 @@ GitHub Actions workflows live in `.github/workflows/`.
 - `codeql-swift.yml` ("Swift static analysis"): static Swift analysis for `helper/macos/` (non-required).
 - `codex-review-gate.yml` ("Merge gates") and `merge-gate-signal.yml` ("Merge gate signal"): set the `Automated review`, `Linked issue`, `dev green`, and `Manifesto freeze` commit statuses via `scripts/ci/codex_review_gate.py`.
 - `ui-qa.yml` ("UI QA"): runs browser QA against `app/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
+- `flaky-checks.yml` ("Flaky checks", not required): after each CI run that passed, `scripts/ci/flaky_checks.py` compares it with the run's earlier attempts and with the failed CI runs of the last 7 days that have the same tree. Each check that failed there and passed here gets one comment in the open issue "CI: checks that failed and then passed on the same tree", naming the failed and passed runs and the tests its failed log names (cargo, pytest, bun, Playwright, `node --test`). A test, or a check whose log names none, recorded twice within 7 days gets one `Upkeep (rolling)` issue. It checks out only that script from `dev` and never runs a pull request's code.
 
 ## Required checks on `dev` and `main`
 

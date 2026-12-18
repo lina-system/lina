@@ -1,0 +1,121 @@
+"""scripts/ci/flaky_checks.py: a check that failed and then passed on one tree is recorded once, with its tests, and a
+test recorded twice within a week gets one Upkeep issue."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from scripts.ci.flaky_checks import LEDGER_TITLE, failed_tests, record
+
+NOW = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+LOGS = {
+    11: "2026-12-18T08:20:01.1Z test desk::work_search_finds_related_work ... FAILED\n"
+        "2026-12-18T08:20:01.2Z test desk::other ... ok\n",
+    12: "##[error]Process completed with exit code 100.\n",
+    21: "test desk::work_search_finds_related_work ... FAILED\n",
+    61: "test desk::work_search_finds_related_work ... FAILED\n",
+}
+
+
+class Repo:
+    """The GitHub API of one repository: CI runs with their jobs per attempt, issues and their comments."""
+
+    def __init__(self):
+        self.runs: dict[int, dict] = {}
+        self.jobs: dict[tuple[int, int], list[dict]] = {}
+        self.issues: list[dict] = []
+        self.comments: dict[int, list[dict]] = {}
+
+    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group"):
+        self.runs[run_id] = {"id": run_id, "run_attempt": len(jobs_per_attempt), "conclusion": conclusion,
+                             "event": event, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
+                             "head_commit": {"tree_id": tree}, "html_url": f"https://ci/{run_id}"}
+        for attempt, jobs in enumerate(jobs_per_attempt, 1):
+            self.jobs[(run_id, attempt)] = [
+                {"id": job_id, "name": name, "conclusion": result, "completed_at": "2026-12-18T08:20:00Z"}
+                for job_id, name, result in jobs]
+
+    def __call__(self, path, method="GET", body=None):
+        route, _, query = path.partition("?")
+        parts = route.split("/")
+        page = int(dict(p.split("=", 1) for p in query.split("&") if "=" in p).get("page", 1))
+        if method == "POST" and route.endswith("/issues"):
+            issue = {**body, "number": 100 + len(self.issues), "html_url": f"https://issue/{len(self.issues)}"}
+            self.issues.append(issue)
+            return issue
+        if method == "POST":
+            self.comments.setdefault(int(parts[-2]), []).append(body)
+            return body
+        if page > 1:
+            return {"jobs": [], "workflow_runs": []} if "actions" in route else []
+        if route.endswith("/milestones"):
+            return [{"title": "Upkeep (rolling)", "number": 9}]
+        if route.endswith("/issues"):
+            return [i for i in self.issues if "milestone" not in i]
+        if route.endswith("/comments"):
+            return list(self.comments.get(int(parts[-2]), []))
+        if route.endswith("/jobs"):
+            return {"jobs": self.jobs[(int(parts[-4]), int(parts[-2]))]}
+        if route.endswith("/runs"):
+            return {"workflow_runs": [r for r in self.runs.values() if r["conclusion"] == "failure"]}
+        return self.runs[int(parts[-1])]
+
+
+def _record(repo, run_id):
+    return record(repo, LOGS.__getitem__, "o/r", run_id, NOW)
+
+
+def test_the_test_names_of_each_runners_failure_lines():
+    log = ("2026-12-18T08:20:01.1Z test a::b ... FAILED\n"
+           "FAILED tests/ci/test_x.py::test_y - AssertionError\n"
+           "(fail) provider login > refreshes [12.30ms]\n"
+           "  1) [phone] › tests/talk.spec.ts:22:3 › a to-do opens ─────\n"
+           "not ok 3 - ledger keeps order\n"
+           "test a::b ... FAILED\n"
+           "test a::c ... ok\n")
+    assert failed_tests(log) == ["a::b", "tests/ci/test_x.py::test_y", "provider login > refreshes",
+                                 "tests/talk.spec.ts:22:3 › a to-do opens", "ledger keeps order"]
+
+
+def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_gets_one_issue():
+    repo = Repo()
+    # A rerun: attempt 1 failed in Rust tests (Linux) and Core talk (browser), attempt 2 passed.
+    repo.run(1, "tree-a", "success", [
+        [(11, "Rust tests (Linux)", "failure"), (12, "Core talk (browser)", "failure"), (13, "Lint", "success")],
+        [(14, "Rust tests (Linux)", "success"), (15, "Core talk (browser)", "success"), (16, "Lint", "success")],
+    ])
+    assert len(_record(repo, 1)) == 2
+    [ledger] = repo.issues
+    assert ledger["title"] == LEDGER_TITLE
+    first = "".join(c["body"] for c in repo.comments[100])
+    assert "desk::work_search_finds_related_work" in first and "(the log names no test)" in first
+
+    # Recording the same run again writes nothing new.
+    assert _record(repo, 1) == []
+
+    # A failed queue entry and a later one of another tree: only the same tree counts.
+    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
+    repo.run(3, "tree-c", "success", [[(31, "Rust tests (Linux)", "success")]])
+    assert _record(repo, 3) == []
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    wrote = _record(repo, 4)
+    [upkeep] = repo.issues[1:]
+    assert upkeep["title"] == "ci: flaky Rust tests (Linux): desk::work_search_finds_related_work"
+    assert upkeep["milestone"] == 9 and "## Done when" in upkeep["body"]
+    assert any(line.startswith("issue #101") for line in wrote)
+
+    # A third record of the same test opens no second issue.
+    repo.run(5, "tree-b", "success", [[(51, "Rust tests (Linux)", "success")]])
+    repo.run(6, "tree-d", "success", [
+        [(61, "Rust tests (Linux)", "failure")], [(62, "Rust tests (Linux)", "success")]])
+    _record(repo, 6)
+    assert len(repo.issues) == 2
+
+
+def test_a_check_that_failed_on_both_trees_or_a_failed_run_is_not_flaky():
+    repo = Repo()
+    repo.run(1, "tree-a", "failure", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "failure")]])
+    assert _record(repo, 1) == []
+    repo.run(2, "tree-a", "success", [[(21, "Lint", "success")]])
+    assert _record(repo, 2) == []
+    assert repo.issues == []

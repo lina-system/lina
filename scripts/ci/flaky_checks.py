@@ -1,0 +1,240 @@
+"""Record CI checks that failed and then passed on the same tree, and open an Upkeep issue for a repeat offender.
+
+Usage: flaky_checks.py <run id>   (GH_TOKEN, REPO; the Flaky checks workflow runs it after each CI run)
+
+A passed CI run is compared with the earlier attempts of the same run and with the failed CI runs of the last
+LOOKBACK days whose head commit has the same tree. Every job that failed there and passed here is flaky: one comment in
+the ledger issue (LEDGER_TITLE) names the check, the failed and passed runs and the tests the failed log names. A test
+(or a check without test names) recorded REPEAT times within LOOKBACK days gets one Upkeep issue (lina#2005).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta, timezone
+
+Api = Callable[..., object]
+
+LEDGER_TITLE = "CI: checks that failed and then passed on the same tree"
+UPKEEP_MILESTONE = "Upkeep (rolling)"
+LOOKBACK, REPEAT = timedelta(days=7), 2
+# Fails only when one of its parts fails, and that part is recorded itself.
+GATES = frozenset({"Engine contract"})
+MARK = re.compile(r"<!-- flaky-check (\{.*?\}) -->")
+_TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
+_TEST_LINES = (
+    re.compile(r"^test (\S+) \.\.\. FAILED$"),  # cargo test
+    re.compile(r"^FAILED (\S+::\S+)"),  # pytest
+    re.compile(r"^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$"),  # bun test
+    re.compile(r"^\s*\d+\) \[[\w-]+\] › (.+?)(?:\s+─+)?$"),  # Playwright's list of failures
+    re.compile(r"^not ok \d+ - (.+)$"),  # node --test
+)
+_MAX_TESTS = 20
+
+
+def failed_tests(log: str) -> list[str]:
+    found: dict[str, None] = {}
+    for raw in log.splitlines():
+        line = _TIMESTAMP.sub("", raw).rstrip()
+        for pattern in _TEST_LINES:
+            if match := pattern.match(line):
+                found[match.group(1).strip()] = None
+                break
+    return list(found)[:_MAX_TESTS]
+
+
+def flaky_jobs(passed_jobs: Iterable[dict], failed_jobs: Iterable[dict]) -> list[dict]:
+    green = {job["name"] for job in passed_jobs if job.get("conclusion") == "success"}
+    return [job for job in failed_jobs
+            if job.get("conclusion") == "failure" and job["name"] in green and job["name"] not in GATES]
+
+
+def records(comments: Iterable[dict]) -> list[dict]:
+    found = []
+    for comment in comments:
+        for raw in MARK.findall(comment.get("body") or ""):
+            try:
+                entry = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                found.append(entry)
+    return found
+
+
+def subjects(entry: dict) -> list[str]:
+    """What a ledger entry counts against: each test, or the check when the log named none."""
+    return [f"{entry['check']}: {test}" for test in entry.get("tests") or []] or [entry["check"]]
+
+
+def repeat_offenders(entries: list[dict], now: datetime) -> dict[str, list[dict]]:
+    """Subjects recorded REPEAT or more times within LOOKBACK of ``now`` and not yet given an issue."""
+    recent: dict[str, list[dict]] = {}
+    for entry in entries:
+        if now - datetime.fromisoformat(entry["at"]) <= LOOKBACK:
+            for subject in subjects(entry):
+                recent.setdefault(subject, []).append(entry)
+    filed = {subject for entry in entries for subject in entry.get("filed") or []}
+    return {subject: found for subject, found in recent.items() if len(found) >= REPEAT and subject not in filed}
+
+
+def _quote(text: str) -> str:
+    """Inline code a log line cannot break out of, with no mention or link."""
+    return "`" + text.replace("`", "'").replace("@", "@​")[:200] + "`"
+
+
+def record_body(entry: dict, failed_url: str, passed_url: str) -> str:
+    tests = "".join(f"\n- {_quote(test)}" for test in entry["tests"]) or "\n- (the log names no test)"
+    return (f"<!-- flaky-check {json.dumps(entry, sort_keys=True)} -->\n"
+            f"**{_quote(entry['check'])}** failed in [run {entry['failed_run']}]({failed_url}) and passed in "
+            f"[run {entry['passed_run']}]({passed_url}) on tree {_quote(entry['tree'][:12])}.{tests}")
+
+
+def issue_body(subject: str, found: list[dict], ledger_url: str) -> str:
+    runs = "".join(f"\n- {entry['at']}: run {entry['failed_run']} failed, run {entry['passed_run']} passed"
+                   for entry in found)
+    return (f"## Summary\n{_quote(subject)} failed and then passed on the same tree {len(found)} times within "
+            f"{LOOKBACK.days} days ([ledger]({ledger_url})).{runs}\n\n"
+            "## Done when\n- [ ] The cause is named and fixed, and the check passes repeatedly on one tree.\n\n"
+            "## Context\nDepends on: none. Opened by the Flaky checks workflow (lina#2005).\n\nSize: S")
+
+
+def _paged(api: Api, path: str, key: str | None = None, limit: int = 1000) -> list[dict]:
+    items: list[dict] = []
+    page = 1
+    while len(items) < limit:
+        answer = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        batch = answer[key] if key else answer
+        items += batch
+        if len(batch) < 100:
+            break
+        page += 1
+    return items
+
+
+def ledger(api: Api, repo: str) -> dict:
+    for issue in _paged(api, f"repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D&sort=created"):
+        if issue["title"] == LEDGER_TITLE and "pull_request" not in issue:
+            return issue
+    body = ("Checks that failed and then passed on the same tree, one comment each, written by the Flaky checks "
+            f"workflow (lina#2005). A test recorded {REPEAT} times within {LOOKBACK.days} days gets an Upkeep issue.")
+    return api(f"repos/{repo}/issues", method="POST", body={"title": LEDGER_TITLE, "body": body})
+
+
+def failed_counterparts(api: Api, repo: str, run: dict) -> list[tuple[dict, list[dict]]]:
+    found = []
+    for attempt in range(1, int(run["run_attempt"])):
+        jobs = _paged(api, f"repos/{repo}/actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")
+        found.append(({**run, "run_attempt": attempt}, jobs))
+    since = (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) - LOOKBACK).date().isoformat()
+    for other in _paged(api, f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status=failure&created=%3E%3D{since}",
+                        "workflow_runs", limit=500):
+        if other["id"] != run["id"] and other["head_commit"]["tree_id"] == run["head_commit"]["tree_id"]:
+            found.append((other, _paged(api, f"repos/{repo}/actions/runs/{other['id']}/attempts/{other['run_attempt']}/jobs", "jobs")))
+    return found
+
+
+def milestone_number(api: Api, repo: str) -> int | None:
+    for milestone in _paged(api, f"repos/{repo}/milestones?state=open"):
+        if milestone["title"] == UPKEEP_MILESTONE:
+            return milestone["number"]
+    return None
+
+
+def record(api: Api, log: Callable[[int], str], repo: str, run_id: int, now: datetime) -> list[str]:
+    run = api(f"repos/{repo}/actions/runs/{run_id}")
+    if run.get("conclusion") != "success":
+        return []
+    passed = _paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs", "jobs")
+    pairs = [(failed_run, job) for failed_run, jobs in failed_counterparts(api, repo, run)
+             for job in flaky_jobs(passed, jobs)]
+    if not pairs:
+        return []
+    issue = ledger(api, repo)
+    comments = _paged(api, f"repos/{repo}/issues/{issue['number']}/comments")
+    entries = records(comments)
+    seen = {entry["job"] for entry in entries}
+    wrote = []
+    for failed_run, job in pairs:
+        if job["id"] in seen:
+            continue
+        entry = {"check": job["name"], "job": job["id"], "failed_run": failed_run["id"], "passed_run": run["id"],
+                 "attempt": failed_run["run_attempt"], "tree": run["head_commit"]["tree_id"],
+                 "at": job.get("completed_at") or now.isoformat(), "tests": failed_tests(log(job["id"]))}
+        entry["at"] = datetime.fromisoformat(entry["at"].replace("Z", "+00:00")).isoformat()
+        entries.append(entry)
+        seen.add(job["id"])
+        filed = []
+        for subject, found in repeat_offenders(entries, now).items():
+            if not any(subject in subjects(e) for e in found if e is entry):
+                continue
+            body = {"title": f"ci: flaky {subject}"[:250], "body": issue_body(subject, found, issue["html_url"]),
+                    "labels": ["maintenance", "ci", "size/S"]}
+            if (number := milestone_number(api, repo)) is not None:
+                body["milestone"] = number
+            opened = api(f"repos/{repo}/issues", method="POST", body=body)
+            filed.append(subject)
+            wrote.append(f"issue #{opened['number']} for {subject}")
+        entry["filed"] = filed
+        api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST",
+            body={"body": record_body(entry, failed_run["html_url"], run["html_url"])})
+        wrote.append(f"ledger: {job['name']} (job {job['id']}, tests {entry['tests']})")
+    return wrote
+
+
+def _gh(path: str, method: str = "GET", body: dict | None = None) -> object:
+    command = ["gh", "api", "--method", method, path]
+    if body is not None:
+        command += ["--input", "-"]
+    out = subprocess.run(command, input=json.dumps(body) if body is not None else None, check=True,
+                         capture_output=True, text=True, timeout=60).stdout
+    return json.loads(out) if out.strip() else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _job_log(repo: str) -> Callable[[int], str]:
+    # The API answers with a redirect to signed storage, which must not receive the token. `gh api` refuses a log
+    # holding terminal escapes, which test output has.
+    def fetch(job_id: int) -> str:
+        request = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs", headers={
+            "Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"})
+        try:
+            urllib.request.build_opener(_NoRedirect).open(request, timeout=60)
+            location = None
+        except urllib.error.HTTPError as answer:
+            location = answer.headers.get("Location") if answer.code in (301, 302, 303, 307, 308) else None
+            failure: object = answer
+        except OSError as error:
+            location, failure = None, error
+        if location is None:
+            print(f"::warning::no log for job {job_id}, so its tests are not named: {failure!r}")
+            return ""
+        try:
+            with urllib.request.urlopen(location, timeout=120) as body:
+                return body.read().decode("utf-8", "replace")
+        except OSError as error:
+            print(f"::warning::no log for job {job_id}, so its tests are not named: {error!r}")
+            return ""
+    return fetch
+
+
+def main() -> int:
+    repo = os.environ["REPO"]
+    for line in record(_gh, _job_log(repo), repo, int(sys.argv[1]), datetime.now(timezone.utc)):
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
