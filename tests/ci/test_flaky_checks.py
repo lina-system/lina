@@ -273,7 +273,20 @@ def test_one_test_flaky_on_two_platforms_gets_one_upkeep_issue():
 
 def test_a_job_that_failed_in_a_cancelled_run_of_the_same_tree_is_recorded():
     repo = Repo()
-    repo.run(2, "tree-b", "cancelled", [[(21, "Rust tests (Linux)", "failure"), (22, "Lint", "cancelled")]],
-             event="pull_request")
+    repo.run(2, "tree-b", "cancelled", [[(21, "Rust tests (Linux)", "failure"), (22, "Lint", "cancelled")]])
     repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
     assert [line.split(" (job")[0] for line in _record(repo, 4)] == ["ledger: Rust tests (Linux)"]
+
+
+def test_pull_request_runs_are_compared_only_with_their_own_attempts():
+    repo = Repo()
+    # Two runs of one branch head: the merges they tested differ when the base moved in between.
+    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]], event="pull_request")
+    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]], event="pull_request")
+    assert _record(repo, 4) == []
+    repo.run(5, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    assert _record(repo, 5) == []
+    # A rerun tests the same merge.
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]],
+             event="pull_request")
+    assert [line.split(" (job")[0] for line in _record(repo, 1)] == ["ledger: Rust tests (Linux)"]
