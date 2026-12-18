@@ -604,6 +604,12 @@ jobs:
             exit 1
           }
 
+      - name: Show the runner's free disk and memory
+        run: |
+          df -m "$GITHUB_WORKSPACE" "${TMPDIR:-/tmp}"
+          vm_stat
+          sysctl hw.memsize hw.ncpu
+
       - name: Run the core's Rust tests
         # No locale, as a background service has none. The helper sets its own (#1508).
         timeout-minutes: 35
