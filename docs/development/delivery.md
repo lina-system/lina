@@ -10,7 +10,7 @@ How a change reaches `dev` under GitHub required checks:
 6. **Required checks.** See [CI](ci.md#required-checks-on-dev-and-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `app/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
 7. **Merge.** Only enqueue when every required check and `dev` CI are green on the current head, with the [enqueue command](#enqueue); never `--admin`. A branch that adds a migration first passes the [migration number check](../../.agents/skills/store-migration/SKILL.md#before-the-last-push-and-before-enqueueing). Never merge over red `dev` except via `dev-red-fix` (passing a check red on `dev` without adding reds) or explicit owner `dev-red-approved` label. Never push past intended red checks.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `dev` turns red, see [When `dev` turns red](#when-dev-turns-red).
-9. **Release.** A milestone closes when its issues are done and its exit check passed; `0.0.N` is tagged, with the owner's approval, once MN and every MN.x are closed ([versioning](versioning.md)).
+9. **Release.** An epic closes when its issues are done and its exit check passed; during the alpha `0.1.0-alpha.N` is tagged, with the owner's approval, after an epic of milestone `0.1.0` closes, and after it `0.M.P` once its milestone closes ([versioning](versioning.md)).
 
 ## When `dev` turns red
 

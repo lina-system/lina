@@ -36,10 +36,17 @@ fn is_prerelease(word: &str) -> bool {
     }
 }
 
-/// The version this build reports (docs/development/versioning.md), by the rule of app/scripts/version.ts:
-/// `<release>-<LINA_PRERELEASE>` for a candidate or a nightly, the release on its own tag's commit, else
-/// `<release>-dev.<commit count>+<commit>`, which sorts below the release it leads to and above the one before. A
-/// shallow clone leaves the count out; without Git (an unpacked source archive) it is `<release>-dev`.
+/// `<release>` and `word` joined so that the build sorts where docs/development/versioning.md puts it: after an alpha
+/// release (`0.1.0-alpha.3.dev.…`, above `0.1.0-alpha.3` and below `0.1.0-alpha.4`), before any other
+/// (`0.2.0-dev.…`, below `0.2.0`).
+fn build_of(release: &str, word: &str) -> String {
+    let joint = if release.contains('-') { '.' } else { '-' };
+    format!("{release}{joint}{word}")
+}
+
+/// The version this build reports (docs/development/versioning.md), by the rule of app/scripts/version.ts: the
+/// candidate or nightly `LINA_PRERELEASE` names, the release on its own tag's commit, else `dev.<commit count>+<commit>`
+/// after the release. A shallow clone leaves the count out; without Git (an unpacked source archive) it is `dev`.
 fn build_version() -> String {
     let release = env::var("CARGO_PKG_VERSION").unwrap();
     println!("cargo:rerun-if-env-changed=LINA_PRERELEASE");
@@ -51,12 +58,16 @@ fn build_version() -> String {
             is_prerelease(&word),
             "LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got {word}"
         );
-        return format!("{release}-{word}");
+        assert!(
+            !(release.contains('-') && word.starts_with("rc.")),
+            "an alpha has no candidates: {release} cannot build {word}"
+        );
+        return build_of(&release, &word);
     }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     // An unpacked source archive can sit inside an unrelated Git checkout.
     if !manifest.join("../../.git").exists() {
-        return format!("{release}-dev");
+        return build_of(&release, "dev");
     }
     for name in ["HEAD", "packed-refs", "refs/tags"]
         .into_iter()
@@ -78,7 +89,7 @@ fn build_version() -> String {
         }
     }
     let Some(commit) = git(&["rev-parse", "--short=10", "HEAD"]) else {
-        return format!("{release}-dev");
+        return build_of(&release, "dev");
     };
     let tag = format!("v{release}");
     if git(&["tag", "--points-at", "HEAD", "--list", &tag]).is_some() {
@@ -86,8 +97,8 @@ fn build_version() -> String {
     }
     let shallow = git(&["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true");
     match git(&["rev-list", "--count", "HEAD"]).filter(|_| !shallow) {
-        Some(count) => format!("{release}-dev.{count}+{commit}"),
-        None => format!("{release}-dev+{commit}"),
+        Some(count) => build_of(&release, &format!("dev.{count}+{commit}")),
+        None => build_of(&release, &format!("dev+{commit}")),
     }
 }
 

@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-/** A release: `0.0.N` of the alpha, then `0.M.P` from `0.1.0` (docs/development/versioning.md). */
-export const VERSION_PATTERN = /^0\.(?:0\.[1-9]\d*|[1-9]\d*\.(?:0|[1-9]\d*))$/;
+/** A release: `0.1.0-alpha.N` (`alpha.0` before the first), then `0.M.P` (docs/development/versioning.md). */
+export const VERSION_PATTERN = /^0\.(?:1\.0-alpha\.(?:0|[1-9]\d*)|[1-9]\d*\.(?:0|[1-9]\d*))$/;
 
 /** `LINA_PRERELEASE` of a candidate (`rc.K`) or a nightly (`nightly.YYYYMMDD`) build. */
 export const PRERELEASE_PATTERN = /^(?:rc\.[1-9]\d*|nightly\.\d{8})$/;
@@ -21,7 +21,7 @@ export function cargoVersion(toml: string): string | undefined {
 export function readVersion(): string {
   const version = JSON.parse(readFileSync(path.join(APP, "package.json"), "utf8")).version as unknown;
   if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
-    throw new Error(`App version must be a release 0.0.N or 0.M.P, got ${String(version)}`);
+    throw new Error(`App version must be a release 0.1.0-alpha.N or 0.M.P, got ${String(version)}`);
   }
   const cargo = cargoVersion(readFileSync(path.join(APP, "..", "Cargo.toml"), "utf8"));
   if (cargo !== version) {
@@ -40,19 +40,25 @@ export interface Checkout {
   commit: string;
 }
 
+/** `release` and `word` joined so the build sorts after an alpha release (`0.1.0-alpha.3.dev.…`) or before any other (`0.2.0-dev.…`). */
+function buildOf(release: string, word: string): string {
+  return `${release}${release.includes("-") ? "." : "-"}${word}`;
+}
+
 /**
- * The version a build reports, by the core's rule (crates/lina-core/build.rs): `<release>-<prerelease>` for a candidate
- * or a nightly, the release on its own tag's commit, else `<release>-dev.<commit count>+<commit>`, which sorts below
- * the release it leads to and above the one before. `checkout` is undefined outside a Git checkout.
+ * The version a build reports, by the core's rule (crates/lina-core/build.rs): the candidate or nightly `prerelease`
+ * names, the release on its own tag's commit, else `dev.<commit count>+<commit>` after the release.
+ * `checkout` is undefined outside a Git checkout.
  */
 export function buildVersion(release: string, checkout?: Checkout, prerelease?: string): string {
   if (prerelease) {
     if (!PRERELEASE_PATTERN.test(prerelease)) throw new Error(`LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got ${prerelease}`);
-    return `${release}-${prerelease}`;
+    if (release.includes("-") && prerelease.startsWith("rc.")) throw new Error(`an alpha has no candidates: ${release} cannot build ${prerelease}`);
+    return buildOf(release, prerelease);
   }
-  if (!checkout) return `${release}-dev`;
+  if (!checkout) return buildOf(release, "dev");
   if (checkout.tagged) return release;
-  return checkout.count ? `${release}-dev.${checkout.count}+${checkout.commit}` : `${release}-dev+${checkout.commit}`;
+  return buildOf(release, checkout.count ? `dev.${checkout.count}+${checkout.commit}` : `dev+${checkout.commit}`);
 }
 
 function git(args: string[]): string | undefined {

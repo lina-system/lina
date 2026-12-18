@@ -76,7 +76,7 @@ request's, never a live server):
 
 1. Clean install: the run's `Install` jobs pass (install.sh from the archives, a first answer, a second run changes
    nothing). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
-2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.0.3`): install it, write
+2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.1.0-alpha.1`): install it, write
    synthetic data (conversations, goals, a joined node), back up, upgrade to the candidate with the steps of
    [docs/operations/install.md](../../../docs/operations/install.md#upgrade) and compare `data report --before`. Then take the way back
    (restore the backup under the old release, which must answer again) and run the upgrade a second time.

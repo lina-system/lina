@@ -185,7 +185,7 @@ The [M4 exit review](https://github.com/lina-system/lina/issues/893) requires th
 4. **Repeat.** After the fix, rerun the same steps with the same data and conditions. Run the adjacent path in the table and check shared components on another screen and at the other width. Keep one row per finding with the original evidence, issue, fix, retest, and remaining risk. Reopen any failure. A skipped path never counts as a pass.
 5. **Decide.** The app team reruns all required tasks on the final candidate. The integration reviewer independently checks the same final candidate, even if the first pass found no defects. Require zero blockers, zero unverified required tasks, and decisions on all choices affecting those tasks. Recheck affected paths after any candidate change. For each optional improvement, record the risk, owner, rationale, follow-up issue, and review date.
 
-The release team links the completed review and live feed evidence in the M4 row of `docs/releases/0.0.4.md` under the [release rules](../development/versioning.md#what-the-release-workflow-checks). Keep the M2 and M3 evidence and restore tests. Only then can the milestone owner close M4. The release owner retains the tag decision.
+The release team links the completed review and live feed evidence in the Memory (M4) epic's row of the `## Epics` table in the notes of the alpha that ships it under the [release rules](../development/versioning.md#what-the-release-workflow-checks). Keep the M2 and M3 evidence and restore tests. Only then can the epic's owner close it. The release owner retains the tag decision.
 
 ### Repeatable checks
 
