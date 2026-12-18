@@ -78,7 +78,7 @@ fn claim_sql() -> &'static str {
         claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL, start_accepted=false, runtime_offer='{{}}'::jsonb,
         lease_until = stamp.claimed_at + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = stamp.claimed_at,
         line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN '{working}' ELSE r.line END,
-        gpu = {gpu_for}, reservation = $8,
+        gpu = {gpu_for}, reservation = $8, requeue_reason = NULL, delivered_rules = NULL,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
     FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
     WHERE r.run_id = (
@@ -101,11 +101,13 @@ fn claim_sql() -> &'static str {
 /// held task does not hide a later run.
 fn claim_candidates_sql() -> &'static str {
     "SELECT q.run_id, t.task_id, t.needs, q.tool, t.brief AS task_brief, q.brief,
+            q.requeue_from,q.requeue_count,
             (q.started_by='person' OR coalesce(q.tool='shell',false)) AS ops,
             q.state_at <= now() - interval '20 seconds' AS aged,
             q.started_runtime IS NULL AND q.limit_waited > interval '0' AS legacy_wait
         FROM goals.runs q JOIN goals.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND ($5 OR q.requeue_count=0 OR (q.requeue_count=1 AND q.requeue_from<>$6))
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND ($1::uuid IS NULL OR q.run_id = $1)
           AND ($2 OR cardinality(t.skills) = 0)
@@ -126,6 +128,7 @@ fn queued_match() -> String {
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND ($8::jsonb IS NOT NULL OR q.requeue_count=0 OR (q.requeue_count=1 AND q.requeue_from<>$1))
           AND ($8::jsonb IS NOT NULL OR NOT EXISTS (
               SELECT FROM goals.runs occupied WHERE occupied.node_id = f.node_id
                 AND (occupied.state = 'running' OR occupied.exit_claim_hash IS NOT NULL)
@@ -155,7 +158,7 @@ pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
     );
     let pinned_eligible = nodes::active_node_exists_sql(&format!("{run}.pin"), &pinned_fit);
     format!(
-        "({run}.pin IS NULL OR {run}.pin = {node}
+        "({run}.pin IS NULL OR {run}.pin = {node} OR {run}.requeue_from = {run}.pin
             OR coalesce({run}.limit_until, {run}.state_at) <= now() - {PIN_HOLD}
             OR NOT {pinned_eligible})"
     )
@@ -169,8 +172,6 @@ const NEEDS_SET: &str = "UPDATE goals.tasks t SET needs = $2
     WHERE t.task_id = $1 AND was.needs->'joined' IS DISTINCT FROM $2::jsonb->'joined'
     RETURNING t.task_id";
 const VERSION_SET: &str = "UPDATE goals.tasks SET needs = $2 WHERE task_id = $1";
-const RENEW: &str = "UPDATE goals.runs SET lease_until = now() + make_interval(secs => $3)
-    WHERE run_id = $1 AND claim = $2 AND state = 'running'";
 
 fn open_sql() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
@@ -980,6 +981,7 @@ async fn candidates(
                 &build,
                 &(build == crate::VERSION),
                 &fleet.is_some(),
+                &machine.0,
             ],
         )
         .await?;
@@ -1105,8 +1107,7 @@ pub async fn run_renew(
     claim: Claim,
     lease: Duration,
 ) -> Result<bool, StoreError> {
-    lock(tx).await?;
-    exec_hit(tx, RENEW, &[&run.0, &claim.0, &lease.as_secs_f64()]).await
+    super::runtime::renew(tx, None, run, claim, lease).await
 }
 
 fn lapsed(row: &Row) -> Lapsed {

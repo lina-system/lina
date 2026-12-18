@@ -45,6 +45,7 @@ pub(crate) use pull_request::{
 mod read;
 pub mod recovery;
 pub(crate) mod requests;
+pub mod requeue;
 pub mod resume;
 mod run;
 pub mod run_after;

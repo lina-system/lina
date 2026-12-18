@@ -18,6 +18,7 @@ mod measure;
 mod outbound;
 mod outbox;
 pub mod owner;
+mod pressure;
 mod preview;
 mod probe;
 pub mod protocol;
@@ -266,6 +267,7 @@ struct Holding {
 
 struct Runner {
     check: Option<forge_check::Active>,
+    pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
     live: Option<Live>,
     warm: Option<warm::Store>,
@@ -766,8 +768,10 @@ impl PollDriver for Runner {
             let charges = self.charges();
             let facts = self.facts.clone();
             let limit = disk::bytes(self.limits.disk);
+            let mut monitor = std::mem::take(&mut self.pressure);
             self.live = tokio::task::spawn_blocking(move || {
-                policy.report(
+                let report = monitor.report(
+                    policy,
                     &capacity::WorkVolume {
                         folder: &folder,
                         limit,
@@ -775,9 +779,14 @@ impl PollDriver for Runner {
                     },
                     &facts,
                     &charges,
-                )
+                );
+                (monitor, report)
             })
             .await
+            .map(|(monitor, report)| {
+                self.pressure = monitor;
+                report
+            })
             .unwrap_or_else(|err| {
                 eprintln!("lina-node: capacity probe failed: {err}");
                 Live {
@@ -831,6 +840,7 @@ impl PollDriver for Runner {
                 claim: h.claim,
             })
             .collect();
+        let sent = std::time::Instant::now();
         let answer = match self
             .core
             .poll(
@@ -853,11 +863,13 @@ impl PollDriver for Runner {
                 return PollStep::Error;
             }
         };
+        self.pressure.latency(sent.elapsed());
         if let Err(e) = self.exits.acknowledged() {
             eprintln!("lina-node: could not clear worker exits: {e}");
         }
         for run in answer.stop {
             if let Some(h) = self.held.get_mut(&run)
+                && claims.iter().any(|c| c.run == run && c.claim == h.claim)
                 && let Some(stop) = h.stop.take()
             {
                 let _ = stop.send(());
@@ -927,6 +939,11 @@ impl PollDriver for Runner {
             self.run_probe(given);
         }
         let wait = Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE);
+        let wait = if self.policy.is_some() && !self.held.is_empty() {
+            wait.min(Duration::from_secs(1))
+        } else {
+            wait
+        };
         if claimed {
             PollStep::Claimed(wait)
         } else {
@@ -1428,6 +1445,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         state.capacity,
     )?;
     let runner = Runner {
+        pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
         live: None,
