@@ -67,6 +67,8 @@ mod sizing;
 mod skills;
 #[path = "node_suite/staging.rs"]
 mod staging;
+#[path = "node_suite/state.rs"]
+mod state;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
 #[path = "node_suite/usage.rs"]

@@ -367,7 +367,7 @@ async fn write_verified(
 }
 
 async fn ask(folder: &Path, sha256: Sha256) -> Result<Response, FetchError> {
-    let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
+    let state: State = serde_json::from_reader(io::BufReader::new(crate::state::open(folder)?))?;
     let core = Core::new(&state.core, state.token).map_err(CallError::from)?;
     let url = core.large_file_url(sha256).await?;
     // No whole-request timeout: large files may take long to transfer.
