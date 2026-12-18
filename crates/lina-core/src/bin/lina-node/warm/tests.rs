@@ -1,0 +1,304 @@
+use super::*;
+use crate::{
+    Core,
+    owner::{Ledger, Owner},
+    test_support::{TempDir, git, git_init, script, write},
+};
+use std::collections::HashSet;
+
+fn fixture() -> (TempDir, Store, slot::ContainerConfig, Job) {
+    let temp = TempDir::new("generation");
+    let node = temp.path().canonicalize().unwrap();
+    script(
+        &node,
+        "docker",
+        r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+  *--help*) echo --label;;
+  "image inspect "*) echo sha256:image;;
+  "volume create "*)
+    for a do
+      case "$a" in
+        lina.run=*) run=${a#*=};;
+        o=lowerdir=*) lower=${a#o=lowerdir=}; lower=${lower%%,*}; upper=${a#*upperdir=}; upper=${upper%%,*};;
+      esac
+    done
+    test -f "$upper/../owner.json"
+    grep -F "${upper%/upper}" ledger.jsonl >/dev/null
+    grep -F "$a" ledger.jsonl >/dev/null
+    echo "$run" > "$a"
+    cp "$lower/file" "$upper/file"
+    ;;
+  "volume inspect "*) for a do :; done; cat "$a";;
+  "volume rm "*) rm -f "$4";;
+  "create "*)
+    case "$*" in *"core-token"*) exit 9;; esac
+    for a do case "$a" in type=bind,source=*,target=/lina-cache) dest=${a#*source=}; echo lower > "${dest%,*}/file";; esac; done;;
+  "start "*) test ! -f fail;;
+  "run "*"--entrypoint=/bin/sh"*) touch probed; test ! -f refuse;;
+  "run "*"--entrypoint=/bin/rm"*)
+    for a do case "$a" in type=bind,source=*,target=/layer) dir=${a#*source=}; dir=${dir%,*}; chmod -R u+rwx "$dir"; rm -rf "$dir/upper" "$dir/work";; esac; done
+    touch swept;;
+esac
+"#,
+    );
+    let cfg = slot::ContainerConfig {
+        image: "sha256:image".into(),
+        runtime: Some(node.join("docker")),
+        memory_mib: 4096,
+        cpus: 2.,
+    };
+    let mut store = Store::open(
+        &node,
+        Config {
+            root: Some(node.join("warm")),
+            cap: None,
+        },
+        Config::default(),
+        Some(&cfg),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    store.available = |_| Ok(disk::bytes(100));
+    let source = node.join("checkout");
+    git_init(&source);
+    write(
+        &source.join(".lina/warm.json"),
+        r#"{"version":1,"commands":[["true"]]}"#,
+    );
+    git(&source, &["add", "-f", ".lina/warm.json"]);
+    git(&source, &["commit", "-qm", "base"]);
+    let commit = git(&source, &["rev-parse", "HEAD"]);
+    git(&source, &["update-ref", "refs/remotes/origin/dev", &commit]);
+    let job = Job {
+        source,
+        goal: Uuid::new_v4(),
+        base: Warm {
+            repo: "project".into(),
+            base: "dev".into(),
+            commit,
+        },
+    };
+    (temp, store, cfg, job)
+}
+
+fn core() -> Arc<Core> {
+    Arc::new(Core::new("https://example.invalid", "core-token".into()).unwrap())
+}
+
+fn owner() -> Owner {
+    Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), i64::MAX).unwrap()
+}
+
+fn sweep(store: &Store, cfg: &slot::ContainerConfig, active: HashSet<Uuid>) {
+    let report = slot::sweep_once(
+        &store.node,
+        Some(&cfg.resolve_runtime().unwrap()),
+        &active,
+        slot::unix_now(),
+    );
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+#[tokio::test]
+async fn failed_build_and_interrupted_attempt_stay_unpublished_for_an_hour() {
+    let (_temp, store, cfg, job) = fixture();
+    let id = identity("project", "dev");
+    store
+        .enqueue(&job.source, ("project", "dev"), job.goal)
+        .await
+        .unwrap();
+    let (_, queued) = store.scan(&cfg.image, true).unwrap();
+    write(&store.node.join("fail"), "");
+    let err = store
+        .build(queued.unwrap(), cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("recipe command"), "{err}");
+    sweep(&store, &cfg, HashSet::new());
+    assert!(store.root.join("gen").read_dir().unwrap().next().is_none());
+    let (ready, retry) = store.scan(&cfg.image, true).unwrap();
+    assert!(ready.is_empty() && retry.is_none());
+    store.defer(&id, 100).unwrap();
+    assert!(!store.due(&id, 3699).unwrap());
+    assert!(store.due(&id, 3700).unwrap());
+}
+
+#[tokio::test]
+async fn generation_survives_private_writes_and_replacement_until_the_last_sweep() {
+    let (_temp, store, cfg, job) = fixture();
+    let base = ("project", "dev");
+    assert!(store.layer(&owner(), &cfg, base).await.is_none());
+    store
+        .build(job, cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap();
+    sweep(&store, &cfg, HashSet::new());
+    let (ready, _) = store.scan(&cfg.image, false).unwrap();
+    assert_eq!(ready[0].repo, "project");
+    let old = store
+        .root
+        .join("gen")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let file = old.join("cache/file");
+    let before = hash(&fs::read(&file).unwrap());
+    let mut small = store.clone();
+    small.available = |_| Ok(disk::bytes(36) - 1);
+    assert!(small.layer(&owner(), &cfg, base).await.is_none());
+    let held = disk::Workspace {
+        task: Uuid::new_v4(),
+        baseline: 0,
+        bytes: disk::bytes(16),
+        floor: 0,
+        limit: u64::MAX,
+    }
+    .publish(&store.node)
+    .unwrap();
+    small.available = |root| {
+        let mut free = disk::bytes(52) - 1;
+        for dir in root.join("runs").read_dir()? {
+            free -= disk::allocated(&dir?.path().join("upper"))?;
+        }
+        Ok(free)
+    };
+    assert!(small.layer(&owner(), &cfg, base).await.is_none());
+    drop(held);
+    let live = owner();
+    let volume = small.layer(&live, &cfg, base).await.unwrap();
+    let dir = store.root.join("runs").join(format!("warm-{}", live.run));
+    assert_eq!(fs::read(dir.join("upper/file")).unwrap(), b"lower\n");
+    write(&dir.join("upper/file"), "private");
+    assert!(small.layer(&owner(), &cfg, base).await.is_none());
+    let budget = disk::Budget::load(&store.node, u64::MAX, 0).unwrap();
+    assert!(
+        !budget
+            .warm(&store.root, disk::bytes(16), disk::bytes(40))
+            .unwrap()
+    );
+    let mut capped = store.clone();
+    capped.cap = disk::bytes(16);
+    assert!(capped.layer(&owner(), &cfg, base).await.is_none());
+    let next = Job {
+        goal: live.goal,
+        source: store.node.join("checkout"),
+        base: Warm {
+            repo: "project".into(),
+            base: "dev".into(),
+            commit: "new".into(),
+        },
+    };
+    let output = store.root.join("replacement");
+    fs::create_dir_all(output.join("cache")).unwrap();
+    write(&output.join("cache/file"), "replacement");
+    store
+        .publish(&output, &next, &cfg.image, &hash(b"new"))
+        .unwrap();
+    sweep(&store, &cfg, HashSet::from([live.run]));
+    assert_eq!(store.scan(&cfg.image, false).unwrap().0[0].commit, "new");
+    assert_eq!(hash(&fs::read(file).unwrap()), before);
+    assert!(store.node.join(&volume).exists());
+    fs::remove_file(store.node.join("swept")).unwrap();
+    write(&dir.join("work/work/residue"), "kernel");
+    sweep(&store, &cfg, HashSet::new());
+    assert!(store.node.join("swept").exists());
+    assert!(!dir.exists());
+    assert!(!store.node.join(volume).exists());
+    store.scan(&cfg.image, false).unwrap();
+    assert!(!old.exists());
+    fs::remove_file(store.node.join("probed")).unwrap();
+    write(&store.node.join("refuse"), "");
+    assert!(store.layer(&owner(), &cfg, base).await.is_none());
+    assert!(store.node.join("probed").exists());
+    sweep(&store, &cfg, HashSet::new());
+    assert!(
+        Ledger::in_folder(&store.node)
+            .read_all()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn stopped_or_killed_layer_owner_needs_only_one_sweep() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "LINA_TEST_LAYER_CHILD";
+    if let Some(raw) = std::env::var_os(CHILD) {
+        let (node, cfg, owner): (PathBuf, slot::ContainerConfig, Owner) =
+            serde_json::from_str(raw.to_str().unwrap()).unwrap();
+        let mut store = Store::open(
+            &node,
+            Config {
+                root: Some(node.join("warm")),
+                cap: None,
+            },
+            Config::default(),
+            Some(&cfg),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        store.available = |_| Ok(disk::bytes(100));
+        let volume = store.layer(&owner, &cfg, ("project", "dev")).await.unwrap();
+        println!("mounted={volume}");
+        let mut stop = String::new();
+        std::io::stdin().read_line(&mut stop).unwrap();
+        return;
+    }
+    let (_temp, store, cfg, job) = fixture();
+    store
+        .build(job, cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap();
+    sweep(&store, &cfg, HashSet::new());
+    for kill in [false, true] {
+        let live = owner();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "warm::tests::stopped_or_killed_layer_owner_needs_only_one_sweep",
+                "--nocapture",
+            ])
+            .env(
+                CHILD,
+                serde_json::to_string(&(&store.node, &cfg, &live)).unwrap(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let volume = std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .lines()
+            .find_map(|l| {
+                l.unwrap()
+                    .split_once("mounted=")
+                    .map(|(_, name)| name.to_owned())
+            })
+            .unwrap();
+        let dir = store.root.join("runs").join(format!("warm-{}", live.run));
+        write(&dir.join("work/work/residue"), "kernel");
+        if kill {
+            child.kill().unwrap();
+        }
+        drop(child.stdin.take());
+        assert_eq!(child.wait().unwrap().success(), !kill);
+        assert!(dir.exists() && store.node.join(&volume).exists());
+        sweep(&store, &cfg, HashSet::new());
+        assert!(!dir.exists());
+        assert!(!store.node.join(volume).exists());
+        assert!(
+            Ledger::in_folder(&store.node)
+                .read_all()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

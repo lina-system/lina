@@ -1,0 +1,187 @@
+use super::*;
+use crate::folder::command;
+use crate::{
+    Core,
+    outbound::{self, OutboundGate},
+    owner::Owner,
+    protocol::Held,
+    slot::{SlotContainer, SlotMount, SlotSpec},
+};
+use lina_core::nodes::outbound::{Outbound, Sends};
+use std::{process::Stdio, time::Duration};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recipe {
+    version: u32,
+    commands: Vec<Vec<String>>,
+}
+
+impl Recipe {
+    fn parse(raw: &[u8]) -> io::Result<Self> {
+        let recipe: Self = serde_json::from_slice(raw)?;
+        if recipe.version != 1
+            || recipe.commands.is_empty()
+            || recipe
+                .commands
+                .iter()
+                .any(|cmd| cmd.first().is_none_or(|arg| arg.is_empty()))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(recipe)
+    }
+}
+
+impl Store {
+    pub(super) async fn build(
+        &self,
+        job: Job,
+        cfg: slot::ContainerConfig,
+        core: Arc<Core>,
+        run: Uuid,
+    ) -> io::Result<()> {
+        let id = identity(&job.base.repo, &job.base.base);
+        let owner = Owner::for_run(run, Some(job.goal), Duration::from_secs(7200))
+            .map_err(io::Error::other)?
+            .with_node(owner::node_id_for_folder(&self.node));
+        let store = self.clone();
+        let image = cfg.image.clone();
+        let (dir, owner) = tokio::task::spawn_blocking(move || {
+            store.reserve(&owner, &image, None).map(|d| (d, owner))
+        })
+        .await
+        .map_err(io::Error::other)??;
+        // Until a clean failure records its actual end, cover the full
+        // possible build lifetime plus the retry delay across a node kill.
+        self.defer(&id, slot::unix_now().saturating_add(3600))?;
+        let result = tokio::time::timeout(Duration::from_secs(3600), async {
+            let work = dir.join("source");
+            let output = dir.join("output");
+            fs::create_dir_all(output.join("cache"))?;
+            let clone = command(&dir)
+                .args(["clone", "--local", "--no-hardlinks", "--no-checkout", "--"])
+                .arg(&job.source)
+                .arg(&work)
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            if !clone.status.success() {
+                return Err(io::Error::other("local clone failed"));
+            }
+            let checkout = command(&work)
+                .args(["checkout", "--detach", &job.base.commit])
+                .kill_on_drop(true)
+                .output()
+                .await?;
+            if !checkout.status.success() {
+                return Err(io::Error::other("base checkout failed"));
+            }
+            let blob = command(&work)
+                .args(["show", "HEAD:.lina/warm.json"])
+                .output()
+                .await?;
+            let recipe = Recipe::parse(&blob.stdout)?;
+            let key = hash(&serde_json::to_vec(&(
+                &cfg.image,
+                &job.base,
+                hash(&blob.stdout),
+                std::env::consts::ARCH,
+            ))?);
+            // npm and Bun send registry-specific negotiation headers. Keep
+            // the gate read-only even for these declared package hosts.
+            let packages = Outbound {
+                hosts: vec![
+                    "registry.npmjs.org".into(),
+                    "index.crates.io".into(),
+                    "static.crates.io".into(),
+                ],
+                ..Default::default()
+            };
+            let gate = OutboundGate::start(
+                Held {
+                    run,
+                    claim: Uuid::nil(),
+                },
+                Sends::new(core.base_url(), &packages).map_err(io::Error::other)?,
+                core.as_ref().clone(),
+                dir.join("ca.pem"),
+                self.node.join(outbound::AUDIT_LOG_FILE),
+                true,
+            )
+            .await?;
+            let mut mounts = vec![
+                SlotMount {
+                    source: work,
+                    target: WORK.into(),
+                    readonly: false,
+                },
+                SlotMount {
+                    source: output.join("cache"),
+                    target: "/lina-cache".into(),
+                    readonly: false,
+                },
+                gate.container_ca_mount(),
+            ];
+            mounts.extend(gate.container_socket_mount());
+            mounts.extend(slot::node_binary_mount());
+            let mut vars = env();
+            vars.extend(gate.container_env().into_iter().map(|(k, v)| (k.into(), v)));
+            vars.push((
+                "CARGO_HTTP_CAINFO".into(),
+                slot::OUTBOUND_CA_IN_CONTAINER.into(),
+            ));
+            vars.push(("HOME".into(), "/tmp".into()));
+            for (i, argv) in recipe.commands.into_iter().enumerate() {
+                let spec = SlotSpec {
+                    reservation: None,
+                    name: format!("lina-prebuild-{run}-{i}"),
+                    image: cfg.image.clone(),
+                    memory_mib: cfg.memory_mib,
+                    cpus: cfg.cpus,
+                    workdir: WORK.into(),
+                    mounts: mounts.clone(),
+                    env: vars.clone(),
+                    secret_env: vec![],
+                    gpu: None,
+                    user: Some(slot::current_uid_gid()),
+                    command: outbound::bridge_command(argv),
+                };
+                let node = self.node.clone();
+                let config = cfg.clone();
+                let label = owner.clone();
+                let slot = tokio::task::spawn_blocking(move || {
+                    SlotContainer::create(&node, &config, &label, &spec)
+                })
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+                let status = slot
+                    .start_command()
+                    .kill_on_drop(true)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await?;
+                if !slot.remove_async().await || !status.success() {
+                    return Err(io::Error::other(format!(
+                        "recipe command {} failed ({status})",
+                        i + 1
+                    )));
+                }
+            }
+            let store = self.clone();
+            tokio::task::spawn_blocking(move || store.publish(&output, &job, &cfg.image, &key))
+                .await
+                .map_err(io::Error::other)?
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|r| r);
+        if result.is_err() {
+            self.defer(&id, slot::unix_now())?;
+        }
+        result
+    }
+}

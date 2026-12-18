@@ -819,6 +819,10 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     let verdict = state
         .sends
         .verdict_request(&origin, &req.method, has_body, &path, &header_pairs);
+    // A maintenance build has no claim and cannot request permission to send.
+    if state.held.claim.is_nil() && (verdict != Verdict::Read || state.sends.own(&origin)) {
+        return write_error(client, 403, "Forbidden", "read-only build gate").await;
+    }
     let size = if !is_send && verdict == Verdict::Ask {
         Some(outbound::metadata_bytes(&path, &header_pairs))
     } else {

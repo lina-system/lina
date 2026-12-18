@@ -157,8 +157,17 @@ impl Session {
                 .root
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
-        let mut system_prompt =
-            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?;
+        let mut system_prompt = if dirs.volume.is_some() {
+            env.0.extend(dirs.warm_env());
+            skills::worker_prompt_at(
+                &folder.work,
+                prepared.checkout.is_some(),
+                &package,
+                Some(Path::new(crate::warm::WORK)),
+            )?
+        } else {
+            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?
+        };
         if config.resume {
             system_prompt.push_str(&format!(
                 "\n\nRead the current answers file before continuing. This path replaces the one in the original brief.\nAnswers file: {}",
@@ -295,6 +304,7 @@ impl Session {
             }
             let argv = crate::measure::wrap(dirs.samples, vec![cmd_bin, "lina".to_owned()]);
             let command = outbound::bridge_command(argv);
+            let task_work = dirs.workdir(task_work, &mut mounts, &mut container_env);
             let spec = SlotSpec {
                 reservation: given.reservation,
                 name: slot::container_name(given.run),
@@ -312,8 +322,9 @@ impl Session {
             let node_root = dirs.node_root.to_path_buf();
             let cfg = container_cfg.clone();
             let owner = dirs.owner.clone();
+            let volume = dirs.volume;
             let slot = tokio::task::spawn_blocking(move || {
-                SlotContainer::create(&node_root, &cfg, &owner, &spec)
+                SlotContainer::create_with_cache(&node_root, &cfg, &owner, &spec, volume.as_deref())
             })
             .await
             .map_err(io::Error::other)?

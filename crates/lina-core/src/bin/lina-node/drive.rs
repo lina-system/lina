@@ -812,6 +812,7 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
+    volume: Option<String>,
     samples: Option<&'a Samples>,
     wall: Instant,
     disk: u64,
@@ -825,6 +826,34 @@ struct RunDirs<'a> {
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
     build_cache: Option<&'a BuildCacheConfig>,
+}
+
+impl RunDirs<'_> {
+    fn warm_env(&self) -> Vec<(String, String)> {
+        let mut vars = crate::warm::env();
+        vars.push((
+            crate::fetch::FETCH_ROOT_ENV.into(),
+            self.node_root.to_string_lossy().into_owned(),
+        ));
+        vars
+    }
+    fn workdir(
+        &self,
+        work: PathBuf,
+        mounts: &mut Vec<SlotMount>,
+        env: &mut Vec<(String, String)>,
+    ) -> PathBuf {
+        if self.volume.is_none() {
+            return work;
+        }
+        mounts.push(SlotMount {
+            source: work,
+            target: crate::warm::WORK.into(),
+            readonly: false,
+        });
+        env.extend(self.warm_env());
+        crate::warm::WORK.into()
+    }
 }
 
 async fn engine_probe_slot(
@@ -914,7 +943,7 @@ async fn observe_engine(
     ))
 }
 
-async fn pin_image(cfg: &mut ContainerConfig, pinned: Option<&str>) -> io::Result<()> {
+pub(crate) async fn pin_image(cfg: &mut ContainerConfig, pinned: Option<&str>) -> io::Result<()> {
     let image = pinned.unwrap_or(&cfg.image);
     let output = Command::new(cfg.resolve_runtime().map_err(io::Error::other)?.binary)
         .args(["image", "inspect", "--format", "{{.Id}}", image])
@@ -1037,7 +1066,13 @@ async fn start(
             workspace,
             tool,
             dirs.disk,
-            dirs.container.is_some(),
+            if dirs.volume.is_some() {
+                crate::folder::Location::Warm
+            } else if dirs.container.is_some() {
+                crate::folder::Location::Container
+            } else {
+                crate::folder::Location::Host
+            },
             &answer_file,
         )
         .await?;
@@ -1087,7 +1122,8 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
-    let build_cache = if tool.name == SHELL
+    let build_cache = if dirs.volume.is_none()
+        && tool.name == SHELL
         && let Some(cfg) = dirs.build_cache
     {
         Some(PreparedBuildCache::prepare(cfg, &run_temp.tmp)?)
@@ -1212,6 +1248,7 @@ async fn start(
                 .map(|s| (*s).to_owned()),
         );
         let command = outbound::bridge_command(crate::measure::wrap(dirs.samples, argv));
+        let task_work = dirs.workdir(task_work, &mut mounts, &mut container_env);
         let spec = SlotSpec {
             reservation: given.reservation,
             name: slot::container_name(given.run),
@@ -1229,8 +1266,9 @@ async fn start(
         let node_root = dirs.node_root.to_path_buf();
         let cfg = container_cfg.clone();
         let owner = dirs.owner.clone();
+        let volume = dirs.volume;
         let slot = tokio::task::spawn_blocking(move || {
-            SlotContainer::create(&node_root, &cfg, &owner, &spec)
+            SlotContainer::create_with_cache(&node_root, &cfg, &owner, &spec, volume.as_deref())
         })
         .await
         .map_err(io::Error::other)?
@@ -1616,6 +1654,7 @@ async fn watch(
 }
 
 pub struct Ties<'a> {
+    pub warm: Option<&'a crate::warm::Store>,
     pub accepted: &'a OnceLock<()>,
     pub led: &'a OnceLock<Pid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
@@ -1877,6 +1916,19 @@ pub async fn drive(
                 .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
         }
     });
+    let volume = if let (Some(store), Some(cfg), Some(repo)) =
+        (ties.warm, container, given.repo.as_deref())
+    {
+        let base = (repo, given.base.as_deref().unwrap_or("HEAD"));
+        if !workspace.0
+            && let Err(err) = store.enqueue(&folder.work, base, owner.goal).await
+        {
+            eprintln!("lina-node: cannot queue prebuild: {err}");
+        }
+        store.layer(&owner, cfg, base).await
+    } else {
+        None
+    };
     let led = ties.led;
     let samples = container.and_then(|_| Samples::for_run(&run_temp.tmp, &given));
     let wall = Instant::now() + limits.wall;
@@ -1892,6 +1944,7 @@ pub async fn drive(
             core,
             workspace,
             RunDirs {
+                volume,
                 samples: samples.as_ref(),
                 wall,
                 disk: limits.disk,

@@ -65,7 +65,7 @@ static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
         "q",
     );
     format!(
-        "SELECT f.node_id, ARRAY({gpu}) AS gpus, q.run_id,
+        "SELECT f.node_id, ARRAY({gpu}) AS gpus, q.run_id, t.repo, COALESCE(t.base,'HEAD') AS base,
         EXISTS (SELECT FROM goals.runs old JOIN goals.tasks prior USING(task_id)
           WHERE old.node_id=f.node_id AND old.started_runtime IS NOT NULL AND
           (prior.task_id=t.task_id OR (prior.repo=t.repo AND prior.base IS NOT DISTINCT FROM t.base
@@ -206,7 +206,11 @@ impl Queue {
                 continue;
             }
             let needed = size.memory_mib.saturating_sub(card.map_or(0, host_share));
-            let warm: bool = row.get("warm");
+            let warm = row.get::<_, bool>("warm")
+                || live.warm.iter().any(|generation| {
+                    Some(generation.repo.as_str()) == row.get::<_, Option<&str>>("repo")
+                        && generation.base == row.get::<_, &str>("base")
+                });
             let idle = live.idle_memory_mib.unwrap_or(node.facts.memory);
             if live.avail_memory_mib < needed
                 || (!gpu && live.avail_cpus <= 0.0)
