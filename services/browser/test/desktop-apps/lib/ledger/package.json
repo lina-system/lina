@@ -1,1 +1,1 @@
-{ "name": "ledger", "version": "1.0.0", "private": true, "main": "main.js", "dependencies": { "electron": "38.7.2" } }
+{ "name": "ledger", "version": "1.0.0", "private": true, "main": "main.js", "dependencies": { "electron": "45.8.2" } }
