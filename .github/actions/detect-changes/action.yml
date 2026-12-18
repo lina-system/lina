@@ -17,6 +17,9 @@ outputs:
   macos:
     description: Run the Rust tests on macOS.
     value: ${{ steps.classify.outputs.macos }}
+  arm64:
+    description: Run Clippy and Rust tests on Linux arm64.
+    value: ${{ steps.classify.outputs.arm64 }}
   dev_red_fix:
     description: Pull request carries the dev-red-fix label.
     value: ${{ steps.classify.outputs.dev_red_fix }}

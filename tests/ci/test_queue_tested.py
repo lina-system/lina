@@ -18,7 +18,7 @@ from tests.ci import _gha_expr as gha
 _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _ALL_LANES = {
-    "core": "true", "macos": "true", "helper": "true", "ci_scripts": "true",
+    "core": "true", "macos": "true", "arm64": "true", "helper": "true", "ci_scripts": "true",
     "app": "true", "contract": "true", "engine": "true", "library": "true", "browser": "true", "talk": "true", "dev_red_fix": "false",
 }
 _ENGINE_NATIVE_JOBS = {"engine-native-linux-x64", "engine-native-linux-arm64", "engine-native-darwin-arm64"}
@@ -143,6 +143,17 @@ def test_macos_jobs_run_in_the_queue_and_not_on_the_pull_request():
 def test_lint_runs_on_every_entry():
     names = [job["name"] for job in _JOBS.values()]
     assert {"lint", "detect"} <= _started(str(names).replace("'", '"'))
+
+
+def test_queue_keeps_linux_and_selects_platform_rust_jobs_only_on_risk():
+    platforms = {"rust-macos", "rust-arm64"}
+    ordinary = {**_ALL_LANES, "core": "false", "macos": "false", "arm64": "false"}
+    assert _started("[]", lanes=ordinary) & (platforms | {"rust"}) == {"rust"}
+    assert platforms <= _started("[]")
+    assert platforms <= _started("[]", "failure", lanes={})
+    assert not platforms & _started("[]", event="pull_request")
+    assert not platforms & _started("[]", "failure", event="pull_request", lanes={})
+    assert not platforms & _started('["Rust tests (Linux arm64)", "Rust tests (macOS)"]')
 
 
 def test_a_failed_detect_skips_nothing():

@@ -1,8 +1,4 @@
-"""The ``macos`` lane of scripts/ci/classify_changes.py.
-
-On a pull request and in the merge queue it runs for a macOS-specific change or the
-dev-red-fix label. The app's paths never start it, whatever they are called.
-"""
+"""Shared platform selection for macOS and Linux arm64 Rust jobs."""
 
 from __future__ import annotations
 
@@ -33,7 +29,7 @@ _spec.loader.exec_module(_mod)
     "crates/lina-core/src/keychain_store.rs",
 ])
 def test_a_macos_specific_change_runs_the_lane(changed):
-    assert _mod.macos_lane([changed])
+    assert _mod.platform_lane([changed])
 
 
 @pytest.mark.parametrize("changed", [
@@ -47,7 +43,7 @@ def test_a_macos_specific_change_runs_the_lane(changed):
     "app/native/app/src/macos.rs",
 ])
 def test_other_changes_skip_the_lane(changed):
-    assert not _mod.macos_lane([changed])
+    assert not _mod.platform_lane([changed])
 
 
 # The node, goals and placement code passes on Linux and can still fail on macOS (#1843), so a pull request that touches
@@ -63,7 +59,7 @@ def test_other_changes_skip_the_lane(changed):
     "crates/lina-core/tests/lina_node/mod.rs",
 ])
 def test_a_node_or_goals_change_runs_the_lane(changed):
-    assert _mod.macos_lane([changed])
+    assert _mod.platform_lane([changed])
 
 
 @pytest.mark.parametrize("changed", [
@@ -77,7 +73,7 @@ def test_a_node_or_goals_change_runs_the_lane(changed):
     "crates/lina-core/tests/engine_local/reembed.rs",
 ])
 def test_a_single_path_from_a_missed_queue_entry_runs_macos(changed):
-    assert _mod.macos_lane([changed])
+    assert _mod.platform_lane([changed])
 
 
 @pytest.mark.parametrize("changed", [
@@ -86,12 +82,12 @@ def test_a_single_path_from_a_missed_queue_entry_runs_macos(changed):
     "scripts/ci/codex_review_gate.py",
 ])
 def test_other_talk_memory_and_review_changes_still_skip_macos(changed):
-    assert not _mod.macos_lane([changed])
+    assert not _mod.platform_lane([changed])
 
 
 def test_the_red_fix_label_and_fail_open_run_the_lane():
-    assert _mod.macos_lane(["README.md"], red_fix=True)
-    assert _mod.macos_lane([])
+    assert _mod.platform_lane(["README.md"], red_fix=True)
+    assert _mod.platform_lane([])
 
 
 def test_main_emits_the_lane_from_the_label(monkeypatch, capsys):
@@ -99,21 +95,22 @@ def test_main_emits_the_lane_from_the_label(monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(_mod, "pull_request_labels", list)
     assert _mod.main() == 0
-    assert "macos=false" in capsys.readouterr().out.splitlines()
+    assert {"macos=false", "arm64=false"} <= set(capsys.readouterr().out.splitlines())
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
     monkeypatch.setattr(_mod, "pull_request_labels", lambda: [_mod.DEV_RED_FIX_LABEL])
     assert _mod.main() == 0
-    assert "macos=true" in capsys.readouterr().out.splitlines()
+    assert {"macos=true", "arm64=true"} <= set(capsys.readouterr().out.splitlines())
 
 
-def test_ci_gates_the_macos_job_on_an_output_detect_declares():
+@pytest.mark.parametrize("lane", ["macos", "arm64"])
+def test_ci_gates_the_platform_job_on_an_output_detect_declares(lane):
     """An undeclared ``needs.detect.outputs.<lane>`` reads as "" and skips the job on every PR."""
     yaml = YAML(typ="safe")
     ci = yaml.load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))
     action = yaml.load((_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
-    job = ci["jobs"]["rust-macos"]
+    job = ci["jobs"][f"rust-{lane}"]
     assert "detect" in job["needs"]
-    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {"macos", "tested", "dev_red_fix"}
-    assert {"macos", "tested", "dev_red_fix"} <= set(ci["jobs"]["detect"]["outputs"])
-    assert {"macos", "dev_red_fix"} <= set(action["outputs"])
+    assert set(re.findall(r"needs\.detect\.outputs\.(\w+)", job["if"])) == {lane, "tested", "dev_red_fix"}
+    assert {lane, "tested", "dev_red_fix"} <= set(ci["jobs"]["detect"]["outputs"])
+    assert {lane, "dev_red_fix"} <= set(action["outputs"])

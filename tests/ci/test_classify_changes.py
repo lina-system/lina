@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk")
+LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -45,8 +45,8 @@ def _only(*on: str) -> dict[str, bool]:
 
 
 EVERY = _lanes(*LANES)
-# ci.yml and composite actions fan out to every lane. macos is main()'s to decide.
-GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library", "browser", "talk")
+# ci.yml and composite actions fan out to every lane. main() applies the platform rule.
+GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", "browser", "talk")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),

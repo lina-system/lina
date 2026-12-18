@@ -5,7 +5,8 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), Core talk (browser) and macOS Rust tests when macOS paths or the core's node and goals code change. A push to dev skips those merge-queue
+# (simulator) and Core talk (browser). Queue entries with platform risk also run Rust on macOS and Linux arm64.
+# A push to dev skips the ordinary merge-queue
 # checks on that already-verified commit and runs the post-merge checks and release builds instead:
 # Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
 # It also saves the core tests' Postgres
@@ -54,6 +55,7 @@ jobs:
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
+      arm64: ${{ steps.classify.outputs.arm64 }}
       # Pull request or queue entry carries the dev-red-fix label.
       dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
@@ -206,12 +208,10 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   rust:
-    # Required check: format, Clippy and `cargo test --workspace` on Linux, on the `core` lane
-    # (any change outside app/ and engine/) and when detect failed (fail open); skipped (which
-    # passes) for a change to app/ or engine/ alone.
+    # Every queue entry needs a Linux result. Pull requests still follow the core lane.
     name: Rust tests (Linux)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -395,13 +395,10 @@ jobs:
         uses: ./.github/actions/test-image
 
   rust-arm64:
-    # Post-merge Clippy and tests on arm64 Linux (push to dev, workflow_dispatch, or a dev-red-fix
-    # PR). Skipped on ordinary PRs and merge-queue entries where Rust tests (Linux) is the required
-    # Linux gate. No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
-    # core's tests start Postgres in Docker (the pgvector image is multi-arch).
+    # Clippy and tests on Linux arm64. Queue entries use the shared platform risk decision.
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -571,7 +568,7 @@ jobs:
 
   rust-macos:
     # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,
-    # and on a pull request or merge-queue entry when the macos lane is on or detect failed.
+    # on a dev-red-fix PR and on a queue entry when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
     if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}

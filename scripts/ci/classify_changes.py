@@ -17,11 +17,20 @@ _ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 DEV_RED_FIX_LABEL = "dev-red-fix"
-_MACOS_PREFIXES = ("helper/", ".github/workflows/ci.yml", ".github/actions/", "rust-toolchain.toml")
+_PLATFORM_PREFIXES = (
+    *_WIDE_PATHS, "helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
+    "crates/lina-core/Cargo.toml", "crates/lina-core/build.rs", "scripts/release/pack_server.sh",
+    # Native add-on inputs and the worker package are shared by the platform builds.
+    "engine/Cargo.toml", "engine/Cargo.lock", "engine/rust-toolchain.toml", "engine/.cargo/",
+    "engine/crates/", "engine/packages/natives/", "engine/scripts/bazel-natives.ts",
+    "engine/bun.lock", "engine/package.json", "engine/lina/build.ts", "engine/lina/test/worker-package.test.ts",
+    "engine/packages/coding-agent/scripts/build-binary.ts",
+)
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
+_RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
 # macOS: #1843 passed on Linux and turned dev's macOS run red only after it merged (lina#1947).
-_MACOS_CORE_PATHS = (
+_PLATFORM_CORE_PATHS = (
     "crates/lina-core/src/bin/lina-node/",
     "crates/lina-core/src/goals",
     "crates/lina-core/src/serve/node",
@@ -30,8 +39,17 @@ _MACOS_CORE_PATHS = (
     "crates/lina-core/tests/goals_suite",
     "crates/lina-core/tests/goal_suite",
     "crates/lina-core/tests/lina_node/",
-    # Six skipped queue entries preceded macOS failures on dev. Keep these paths narrow:
-    # selecting all of tests/talk/ alone would start 148 extra jobs instead of 22 in the same replay.
+    "crates/lina-core/src/serve/goal_",
+    "crates/lina-core/src/tools/goal_",
+    "crates/lina-core/src/wire/landlock.rs",
+    "crates/lina-core/src/wire/worker.rs",
+    "crates/lina-core/tests/worker_",
+    "crates/lina-core/src/judge/check.rs",
+    "crates/lina-core/src/judge/tests.rs",
+    "crates/lina-core/src/scheduler/script",
+    "crates/lina-core/tests/engine_local/goal.rs",
+    "crates/lina-core/tests/engine_local/precheck.rs",
+    # Keep the other inputs from skipped entries narrow, especially under tests/talk/ (#2071).
     "crates/lina-core/src/memory/pages/history.rs",
     "crates/lina-core/src/memory/reembed.rs",
     "crates/lina-core/src/model/parts.rs",
@@ -65,6 +83,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     return {
         "helper": wide or any(f.startswith("helper/") for f in files),
         "macos": wide,
+        "arm64": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
         "core": every or any(
             not f.startswith((_APP, _ENGINE, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
@@ -82,13 +101,22 @@ def classify(files: list[str]) -> dict[str, bool]:
         "browser": every or any(f.startswith((_BROWSER, *_WIDE_PATHS)) for f in files),
     }
 
-def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:
-    files = [f.strip() for f in files if f.strip()]
-    return red_fix or not files or any(
-        not f.startswith((_APP, _ENGINE, _BROWSER))
-        and (f.startswith((*_MACOS_PREFIXES, *_MACOS_CORE_PATHS)) or any(t in f.lower() for t in _MACOS_NAME_TOKENS))
-        for f in files
+def _platform_path(path: str) -> bool:
+    if path.startswith((*_PLATFORM_PREFIXES, *_PLATFORM_CORE_PATHS)):
+        return True
+    if path.startswith("engine/packages/"):
+        return path.endswith("/package.json") or ("/src/" in path and "worker" in path.rsplit("/", 1)[-1])
+    if path.startswith((_APP, _ENGINE, _BROWSER)):
+        return False
+    name = path.lower()
+    return any(t in name for t in _MACOS_NAME_TOKENS) or (
+        path.startswith("crates/") and any(t in name for t in _RUST_PLATFORM_TOKENS)
     )
+
+
+def platform_lane(files: list[str], *, red_fix: bool = False) -> bool:
+    files = [f.strip() for f in files if f.strip()]
+    return red_fix or not files or any(_platform_path(f) for f in files)
 
 def _event_payload() -> dict:
     event_path = os.environ.get("GITHUB_EVENT_PATH")
@@ -151,7 +179,7 @@ def main() -> int:
         files = recovered
     red_fix = DEV_RED_FIX_LABEL in pull_request_labels()
     lanes = classify(files)
-    lanes["macos"] = macos_lane(files, red_fix=red_fix)
+    lanes["macos"] = lanes["arm64"] = platform_lane(files, red_fix=red_fix)
     lanes["dev_red_fix"] = red_fix
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
     if dest := os.environ.get("GITHUB_OUTPUT"):

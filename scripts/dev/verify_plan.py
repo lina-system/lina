@@ -33,7 +33,7 @@ def _load_classify_changes():
 
 _CLASSIFY_MOD = _load_classify_changes()
 classify = _CLASSIFY_MOD.classify
-macos_lane = _CLASSIFY_MOD.macos_lane
+platform_lane = _CLASSIFY_MOD.platform_lane
 
 
 @dataclass(frozen=True)
@@ -200,7 +200,7 @@ def build_plan(files: list[str], *, base: str = "origin/dev") -> VerifyPlan:
     normalized = _normalize_paths(files)
     file_list = list(normalized)
     lanes = classify(file_list)
-    lanes["macos"] = macos_lane(file_list)
+    lanes["macos"] = lanes["arm64"] = platform_lane(file_list)
 
     affected = tuple(sorted(lane for lane, active in lanes.items() if active))
 
