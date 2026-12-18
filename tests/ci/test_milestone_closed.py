@@ -37,8 +37,8 @@ def m3(**changed: dict) -> list[dict]:
         "3.6": milestone("M3.6 Domain boundaries"),
     }
     found.update({stage.replace("_", "."): m for stage, m in changed.items()})
-    return [milestone("M1 One engine (alpha.1)"), *found.values(), milestone("M4 Memory", 80, "open"),
-            milestone("M5 Always on (alpha.5)", 85, "open"), milestone("Upkeep (rolling)", 30, "open")]
+    return [milestone("M1 One engine (alpha.1)"), *found.values(), milestone("M4 Memory (0.0.4)", 80, "open"),
+            milestone("M5 Always on (0.1.0, alpha ends)", 85, "open"), milestone("Upkeep (rolling)", 30, "open")]
 
 
 def closed(titles: list[str], *rest: dict) -> list[dict]:
@@ -88,7 +88,7 @@ def test_a_release_that_closes_milestones_is_a_commit_of_the_trunk_by_either_nam
 
 
 def test_0_0_4_closes_m4_and_its_m4_x() -> None:
-    m4_done = [milestone("M4 Memory") if m["title"] == "M4 Memory" else m for m in m3()]
+    m4_done = [milestone("M4 Memory (0.0.4)") if m["title"] == "M4 Memory (0.0.4)" else m for m in m3()]
     m4_done.append(milestone("M4.5 Later memory"))
     four = notes("M4 Memory | Done: run 7", "M4.5 Later memory | Done: run 8")
     assert problem("0.0.4", m4_done, four, ON_TRUNK, TAGS) is None
@@ -97,23 +97,23 @@ def test_0_0_4_closes_m4_and_its_m4_x() -> None:
 
 
 def test_m5_ends_the_alpha_as_0_1_0_and_there_is_no_0_0_5() -> None:
-    m5_done = closed(["M4 Memory", "M5 Always on", "M5.1 Wake on time"], milestone("0.2.0 Life and world", 23, "open"))
+    m5_done = closed(["M4 Memory (0.0.4)", "M5 Always on (0.1.0, alpha ends)", "M5.1 Wake on time"], milestone("0.2.0 World", 23, "open"))
     five = notes("M5 Always on | Done: run 9", "M5.1 Wake on time | Done: run 10")
     assert problem("0.1.0", m5_done, five, ON_TRUNK, TAGS) is None
     assert "no row for M5.1 whose" in problem("0.1.0", m5_done, notes("M5 Always on | Done: run 9"), ON_TRUNK, TAGS)
-    m5_open = closed(["M4 Memory", "M5.1 Wake on time"], milestone("M5 Always on", 85, "open"))
+    m5_open = closed(["M4 Memory (0.0.4)", "M5.1 Wake on time"], milestone("M5 Always on (0.1.0, alpha ends)", 85, "open"))
     assert "which still has 85 open issues" in problem("0.1.0", m5_open, five, ON_TRUNK, TAGS)
     for version in ("0.0.5", "0.0.6", "0.0.10"):
         assert "M5 closes the alpha as 0.1.0" in problem(version, m5_done, five, ON_TRUNK, TAGS)
 
 
 def test_a_later_release_closes_the_milestones_titled_with_its_version() -> None:
-    two = notes("0.2.0 Life and world | Done: run 11")
-    done = closed(["M5 Always on", "0.2.0 Life and world", "0.2.0 Records"], milestone("0.3.0 Desktop", 25, "open"))
+    two = notes("0.2.0 World | Done: run 11", "0.2.0 Records | Done: run 12")
+    done = closed(["M5 Always on (0.1.0, alpha ends)", "0.2.0 World", "0.2.0 Records"], milestone("0.3.0 Desktop app, Hands and computer capture", 25, "open"), milestone("Native mobile app (later)", 5, "open"))
     assert problem("0.2.0", done, two, ON_TRUNK, TAGS | {"v0.1.0"}) is None
-    one_open = closed(["0.2.0 Life and world"], milestone("0.2.0 Records", 2, "open"))
+    one_open = closed(["0.2.0 World"], milestone("0.2.0 Records", 2, "open"))
     assert "'0.2.0 Records', which still has 2 open issues" in problem("0.2.0", one_open, two, ON_TRUNK, TAGS)
-    assert "0 milestones have a title starting '0.2.0 '" in problem("0.2.0", closed(["0.3.0 Desktop"]), two, ON_TRUNK, TAGS)
+    assert "0 milestones have a title starting '0.2.0 '" in problem("0.2.0", closed(["0.3.0 Desktop app, Hands and computer capture"]), two, ON_TRUNK, TAGS)
     assert "no row for 0.2.0 whose" in problem("0.2.0", done, None, ON_TRUNK, TAGS)
     # A title that only begins with the same digits names another version.
     assert "0 milestones" in problem("0.2.0", closed(["0.2.01 Typo", "0.20.0 Far"]), two, ON_TRUNK, TAGS)

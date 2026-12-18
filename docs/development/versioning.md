@@ -24,7 +24,9 @@ The release that closes M5 is `0.1.0` and ends the alpha.
 
 - Milestones up to M5 are named `MN <name>` and `MN.x <name>` on GitHub; the stage in the title counts, never the
   number GitHub gives the milestone, and MN.x ships with MN. The milestones after M5 are named by the release they
-  target (`0.2.0 <name>`); several can target one release.
+  target, and several can target one release: `0.2.0 World` and `0.2.0 Records` both ship in `0.2.0`, then
+  `0.3.0 Desktop app, Hands and computer capture` and `0.4.0 Glasses`. A milestone with no version in its title
+  (`Native mobile app (later)`) is not planned for a release yet.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as they are. M2 is
   closed and ships in `0.0.3`, the first release of this scheme: there is no `0.0.2`. M4 ships as `0.0.4` and M5 as
   `0.1.0`.
