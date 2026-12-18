@@ -1,7 +1,7 @@
 """Merge gates for a pull request: Automated review, Linked issue, dev green, and Manifesto freeze.
 
-    python3 scripts/ci/codex_review_gate.py --repo owner/name (--pr 123 | --all) [--dry-run]
-    python3 scripts/ci/codex_review_gate.py --repo owner/name --merge-group <head_ref> --sha <sha>
+    python3 scripts/ci/codex_review_gate.py --repo owner/name --trunk <branch> (--pr 123 | --all) [--dry-run]
+    python3 scripts/ci/codex_review_gate.py --repo owner/name --trunk <branch> --merge-group <head_ref> --sha <sha>
 """
 
 from __future__ import annotations
@@ -51,8 +51,8 @@ _CLOSING_QUERY = (
     " pullRequest(number: $number) { mergeQueueEntry { headCommit { oid } } closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner } } } } } }"
 )
 _QUEUE_QUERY = (
-    'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {'
-    ' mergeQueue(branch: "dev") { entries(first: 100) { nodes { pullRequest { number } headCommit { oid } } } } } }'
+    'query($owner: String!, $name: String!, $trunk: String!) { repository(owner: $owner, name: $name) {'
+    ' mergeQueue(branch: $trunk) { entries(first: 100) { nodes { pullRequest { number } headCommit { oid } } } } } }'
 )
 
 Status = namedtuple("Status", "state description")
@@ -131,25 +131,25 @@ def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_lab
     return Status("success", _limit(f"Owner approval recorded for {' and '.join(needed)} on this revision"))
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
-                     head_checks: list[dict[str, Any]], owner_approved: bool = False) -> Status:
+                     head_checks: list[dict[str, Any]], owner_approved: bool = False, *, trunk: str) -> Status:
     if dev_run is None:
-        return Status("pending", "No completed push CI run on dev yet")
+        return Status("pending", f"No completed push CI run on {trunk} yet")
     at = dev_run["head_sha"][:7]
     if dev_run["conclusion"] == "success":
-        return Status("success", f"dev push CI is green at {at}")
+        return Status("success", f"{trunk} push CI is green at {at}")
     reds = ", ".join(sorted(dev_red)) or dev_run["conclusion"]
     if owner_approved and DEV_APPROVED_LABEL in labels:
-        return Status("success", _limit(f"Owner approved merging while dev is red at {at} ({reds})"))
+        return Status("success", _limit(f"Owner approved merging while {trunk} is red at {at} ({reds})"))
     if DEV_FIX_LABEL not in labels:
-        return Status("pending", _limit(f"dev is red at {at} ({reds}); only a '{DEV_FIX_LABEL}' PR merges"))
+        return Status("pending", _limit(f"{trunk} is red at {at} ({reds}); only a '{DEV_FIX_LABEL}' PR merges"))
     checks = [c for c in head_checks if c.get("name") != GATE_JOB]
     if added := sorted({c["name"] for c in checks if c.get("conclusion") in RED} - dev_red):
         return Status("failure", _limit("Adds red: " + ", ".join(added)))
     if any(c.get("status") != "completed" for c in checks):
-        return Status("pending", f"Waiting for this fix's checks; dev is red at {at}")
+        return Status("pending", f"Waiting for this fix's checks; {trunk} is red at {at}")
     if fixed := sorted(dev_red & {c["name"] for c in checks if c.get("conclusion") == "success"}):
-        return Status("success", _limit("Fixes dev's red: " + ", ".join(fixed)))
-    return Status("failure", _limit(f"Fixes none of dev's red at {at}: {reds}"))
+        return Status("success", _limit(f"Fixes {trunk}'s red: " + ", ".join(fixed)))
+    return Status("failure", _limit(f"Fixes none of {trunk}'s red at {at}: {reds}"))
 
 def queue_pull_request(head_ref: str) -> int:
     if not (match := _QUEUE_REF.match(head_ref or "")):
@@ -179,11 +179,11 @@ def _gh_ndjson(*args: str) -> list[dict[str, Any]]:
 def _gh_list(path: str) -> list[dict[str, Any]]:
     return _gh_ndjson("--paginate", path, "--jq", ".[]")
 
-def _gh_graphql(repo: str, query: str, **int_vars: int) -> dict[str, Any]:
+def _gh_graphql(repo: str, query: str, **variables: int | str) -> dict[str, Any]:
     owner, name = repo.split("/", 1)
     args = ["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}", "-f", f"name={name}"]
-    for key, val in int_vars.items():
-        args.extend(["-F", f"{key}={val}"])
+    for key, val in variables.items():
+        args.extend(["-F" if isinstance(val, int) else "-f", f"{key}={val}"])
     return json.loads(_gh(*args))["data"]["repository"]
 
 def _log_gh_failure(exc: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> None:
@@ -210,8 +210,8 @@ def pick_dev_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
             return run
     return None
 
-def latest_dev_run(repo: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
-    run = pick_dev_run(gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch=dev&event=push&per_page=20")["workflow_runs"])
+def latest_dev_run(repo: str, trunk: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
+    run = pick_dev_run(gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event=push&per_page=20")["workflow_runs"])
     if run is None or run.get("conclusion") == "success":
         return run, frozenset()
     attempt = int(run.get("run_attempt") or 1)
@@ -282,7 +282,7 @@ def _emit_and_post(repo: str, number: int, sha: str, context: str, status: Statu
         _log_gh_failure(exc)
         return False
 
-def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]], queue_sha: str = "") -> tuple[
+def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]], queue_sha: str = "", *, trunk: str) -> tuple[
     dict[str, Any], dict[str, Status] | None, tuple[frozenset[str], list[dict[str, Any]], bool, str]
 ]:
     pull = gh_json(f"repos/{repo}/pulls/{pr}")
@@ -310,38 +310,38 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]],
             _gh_list(f"repos/{repo}/pulls/{pr}/comments?per_page=100"), comments,
         ),
         LINKED_CONTEXT: linked_issue_status(repo, pull["head"]["ref"], closing, labels),
-        DEV_CONTEXT: dev_green_status(*dev, labels, checks, approved),
+        DEV_CONTEXT: dev_green_status(*dev, labels, checks, approved, trunk=trunk),
         FREEZE_CONTEXT: freeze,
     }
     return pull, statuses, (labels, checks, approved, queued)
 
-def _sweep_all(repo: str, dry_run: bool, target_url: str) -> list[int]:
+def _sweep_all(repo: str, trunk: str, dry_run: bool, target_url: str) -> list[int]:
     missed: list[int] = []
-    for pull in _gh_list(f"repos/{repo}/pulls?state=open&base=dev&per_page=100"):
+    for pull in _gh_list(f"repos/{repo}/pulls?state=open&base={trunk}&per_page=100"):
         number, sha = pull["number"], pull["head"]["sha"]
         labels = frozenset(label["name"] for label in pull["labels"])
         try:
             posted = {} if dry_run else _latest_posted(repo, sha)
-            dev = latest_dev_run(repo)
+            dev = latest_dev_run(repo, trunk)
             red = dev[0] is not None and dev[0].get("conclusion") != "success"
             checks = _head_check_runs(repo, sha) if red and DEV_FIX_LABEL in labels else []
             approved = red and DEV_APPROVED_LABEL in _owner_labels(repo, number, labels & {DEV_APPROVED_LABEL})
-            status = dev_green_status(*dev, labels, checks, approved)
+            status = dev_green_status(*dev, labels, checks, approved, trunk=trunk)
         except _GH_ERRORS as exc:
             _log_gh_failure(exc)
             missed.append(number)
             continue
         if not _emit_and_post(repo, number, sha, DEV_CONTEXT, status, target_url or pull["html_url"], dry_run, posted.get(DEV_CONTEXT) == status):
             missed.append(number)
-    run, _ = latest_dev_run(repo)
+    run, _ = latest_dev_run(repo, trunk)
     if run is not None and run.get("conclusion") == "success":
-        queue = _gh_graphql(repo, _QUEUE_QUERY)["mergeQueue"]
+        queue = _gh_graphql(repo, _QUEUE_QUERY, trunk=trunk)["mergeQueue"]
         entries = [(int(n["pullRequest"]["number"]), n["headCommit"]["oid"]) for n in queue["entries"]["nodes"] if n["headCommit"] is not None] if queue else []
         for number, sha in entries:
             try:
                 if next((i.get("state") for i in _gh_list(f"repos/{repo}/commits/{sha}/statuses?per_page=100") if i.get("context") == DEV_CONTEXT), None) != "pending":
                     continue
-                status = dev_green_status(*latest_dev_run(repo), frozenset(), [], False)
+                status = dev_green_status(*latest_dev_run(repo, trunk), frozenset(), [], False, trunk=trunk)
             except _GH_ERRORS as exc:
                 _log_gh_failure(exc)
                 missed.append(number)
@@ -353,6 +353,7 @@ def _sweep_all(repo: str, dry_run: bool, target_url: str) -> list[int]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Set the merge gate statuses.")
     parser.add_argument("--repo", required=True)
+    parser.add_argument("--trunk", required=True, choices=("dev", "main"))
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--pr", type=int)
     which.add_argument("--all", action="store_true", help="dev green on open PRs into dev, and pending queue entries when dev is green.")
@@ -365,26 +366,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--merge-group needs --sha")
     try:
         if args.all:
-            missed = _sweep_all(args.repo, args.dry_run, args.target_url)
+            missed = _sweep_all(args.repo, args.trunk, args.dry_run, args.target_url)
             if missed:
                 print("Could not judge " + ", ".join(f"#{n}" for n in dict.fromkeys(missed)))
             return 1 if missed else 0
         numbers = [queue_pull_request(args.merge_group)] if args.merge_group else [args.pr]
-        dev = latest_dev_run(args.repo)
+        dev = latest_dev_run(args.repo, args.trunk)
     except _GH_ERRORS as exc:
         _log_gh_failure(exc)
-        print("Could not read the open pull requests or dev's CI runs; judged none")
+        print(f"Could not read the open pull requests or {args.trunk}'s CI runs; judged none")
         return 1
     missed = []
     for number in numbers:
         posted: dict[str, Status] = {}
         try:
-            pull, statuses, facts = judge(args.repo, number, dev, args.sha if args.merge_group else "")
+            pull, statuses, facts = judge(args.repo, number, dev, args.sha if args.merge_group else "", trunk=args.trunk)
             if statuses is not None:
                 labels, checks, approved, queued = facts
                 if not args.dry_run:
                     posted = _latest_posted(args.repo, args.sha if args.merge_group else pull["head"]["sha"])
-                statuses[DEV_CONTEXT] = dev_green_status(*latest_dev_run(args.repo), labels, checks, approved)
+                statuses[DEV_CONTEXT] = dev_green_status(*latest_dev_run(args.repo, args.trunk), labels, checks, approved, trunk=args.trunk)
         except _GH_ERRORS as exc:
             _log_gh_failure(exc)
             missed.append(number)
