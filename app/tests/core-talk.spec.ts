@@ -23,9 +23,10 @@ async function sendAndConfirm(page: Page, message: string) {
 
 test("a reload while a turn runs keeps every steer, and the turn's end is drawn without another", async ({ page }, info) => {
   test.setTimeout(120_000);
-  const conversation = () => page.getByTestId("agent-talk").locator("[data-testid=talk-mine], [data-testid=talk-reply], [data-testid=report-card]").evaluateAll((nodes) => nodes.map((n) => {
+  const conversation = () => page.getByTestId("agent-talk").locator("[data-testid=talk-mine], [data-testid=talk-reply], [data-testid=report-card]").evaluateAll((nodes) => nodes.flatMap((n) => {
     const text = (n.querySelector<HTMLElement>(".talk-bubble") ?? (n as HTMLElement)).innerText.trim();
-    return !text && n.querySelector("[data-testid=talk-live]") ? "typing" : `${n.getAttribute("data-testid")}: ${text}`;
+    // History can restore the typing dots before the live tool status arrives. Neither is a message.
+    return !text && n.querySelector("[data-testid=talk-live]") ? [] : [`${n.getAttribute("data-testid")}: ${text}`];
   }));
   const running = async () => ((await (await page.request.get("/api/lina/agents/mock/talk", { headers: { "X-Lina-Token": token ?? "" } })).json()) as { messages: { role: string; state?: string }[] }).messages.some((m) => m.role === "user" && m.state === "running");
 
@@ -41,7 +42,8 @@ test("a reload while a turn runs keeps every steer, and the turn's end is drawn 
   await expect.poll(() => conversation().then((lines) => lines.filter((l) => l.startsWith("talk-mine") || earlier.includes(l)))).toEqual(sent);
 
   await reloadTalk(page);
-  await expect.poll(conversation).toEqual([...sent, "typing"]);
+  await expect.poll(conversation).toEqual(sent);
+  await expect.poll(running).toBe(true);
   await expect(talk.getByTestId("talk-stop")).toBeVisible();
   await sendAndConfirm(page, `${tag}: steer two`);
   await expect.poll(conversation).toEqual([...sent, `talk-mine: ${tag}: steer two`]);
@@ -51,6 +53,7 @@ test("a reload while a turn runs keeps every steer, and the turn's end is drawn 
   await expect(talk.getByTestId("talk-stop")).toHaveCount(0);
   await expect(talk.getByTestId("tool-steps").locator(".steps-row .is-done")).toHaveCount(1);
   const before = await conversation();
+  await expect(talk.getByTestId("talk-live")).toHaveCount(0);
   const steps = await talk.getByTestId("tool-steps").innerText();
   await reloadTalk(page);
   await expect.poll(conversation).toEqual(before);
