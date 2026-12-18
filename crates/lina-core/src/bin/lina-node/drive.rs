@@ -829,14 +829,6 @@ struct RunDirs<'a> {
 }
 
 impl RunDirs<'_> {
-    fn warm_env(&self) -> Vec<(String, String)> {
-        let mut vars = crate::warm::env();
-        vars.push((
-            crate::fetch::FETCH_ROOT_ENV.into(),
-            self.node_root.to_string_lossy().into_owned(),
-        ));
-        vars
-    }
     fn workdir(
         &self,
         work: PathBuf,
@@ -851,7 +843,13 @@ impl RunDirs<'_> {
             target: crate::warm::WORK.into(),
             readonly: false,
         });
-        env.extend(self.warm_env());
+        // Open.env values are forbidden in the worker journal. Cache and
+        // answers paths must remain visible in recorded session lines.
+        env.extend(crate::warm::env());
+        env.push((
+            crate::fetch::FETCH_ROOT_ENV.into(),
+            self.node_root.to_string_lossy().into_owned(),
+        ));
         crate::warm::WORK.into()
     }
 }

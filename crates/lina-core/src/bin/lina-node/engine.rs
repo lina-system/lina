@@ -158,7 +158,6 @@ impl Session {
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
         let mut system_prompt = if dirs.volume.is_some() {
-            env.0.extend(dirs.warm_env());
             skills::worker_prompt_at(
                 &folder.work,
                 prepared.checkout.is_some(),
@@ -787,6 +786,10 @@ fn mac_account_env(
     append_git_safe_directories(&mut account_env, safe_dirs);
     account_env
 }
+
+#[cfg(test)]
+#[path = "warm/engine_test.rs"]
+mod warm_engine;
 
 #[cfg(test)]
 mod tests {
