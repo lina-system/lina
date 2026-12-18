@@ -41,7 +41,11 @@ fn build_version() -> String {
         .map(str::to_owned)
         .chain(git(&["symbolic-ref", "-q", "HEAD"]))
     {
-        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", &name]) {
+        // Cargo reruns a build script on every build while a watched path is missing, recompiling lina-core and all
+        // that depends on it; a fresh or shallow clone has no `packed-refs`. Packing refs later still touches `refs/tags`.
+        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", &name])
+            .filter(|path| Path::new(path).exists())
+        {
             println!("cargo:rerun-if-changed={path}");
         }
     }
