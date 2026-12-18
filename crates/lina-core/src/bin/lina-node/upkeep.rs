@@ -668,7 +668,9 @@ fn at_pin(tool: &Tool, ver: String) -> Result<String, Option<Failure>> {
 }
 
 fn private_home(job: &Job) -> Option<PathBuf> {
-    matches!(job.tool.proof, Some(Check::Handshake)).then(|| job.folder.join("home"))
+    // The engine and every external agent keep their state out of the machine user's home.
+    (matches!(job.tool.proof, Some(Check::Handshake)) || job.tool.kind == Kind::Agent)
+        .then(|| job.folder.join("home"))
 }
 
 async fn run_arg(
@@ -802,6 +804,10 @@ async fn prove(job: &Job) -> Result<Mode, Failure> {
 async fn attempt(job: &Job, mode: Mode) -> Result<(), (Failure, String)> {
     if matches!(job.tool.proof, Some(Check::Handshake)) {
         return handshake(job).await.map_err(|f| (f, String::new()));
+    }
+    // The version check before this is an agent's whole proof (lina#1826).
+    if matches!(job.tool.proof, Some(Check::Version)) {
+        return Ok(());
     }
     let token = Uuid::new_v4().to_string();
     let brief = match &job.tool.proof {

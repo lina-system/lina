@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::goals::node_tools::{Brief, ENGINE, Mode, SHELL, Tool};
+use lina_core::goals::node_tools::{BASE_URL, Brief, ENGINE, Kind, MODEL, Mode, SHELL, Tool};
 use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::{Outcome, RunResult};
 use lina_core::permissions::redact::Exact;
@@ -103,7 +103,8 @@ pub fn held_command(
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
-        _ if tool.name == SHELL => &[],
+        // The node holds the writes of a tool with no sandbox of its own: the shell and every external agent.
+        _ if tool.name == SHELL || tool.kind == Kind::Agent => &[],
         _ => {
             return if outbound_ports.is_empty() {
                 Ok(Command::new(binary))
@@ -995,9 +996,9 @@ async fn observed(
 /// A tool that routes its models (lina#1825) reaches them only through the run's relay, so every call is in the run's
 /// ledger: the route and the model as plain variables, and the claim as the run's key, a secret the node masks and
 /// scans for like any other.
-fn route_models(core: &Core, given: &mut Given, tool: &Tool) -> io::Result<Vec<(String, String)>> {
+fn route_models(core: &Core, given: &mut Given, tool: &Tool) -> io::Result<Option<Routed>> {
     if !tool.models {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let model = given
         .engine
@@ -1011,10 +1012,57 @@ fn route_models(core: &Core, given: &mut Given, tool: &Tool) -> io::Result<Vec<(
         file: false,
         value: given.claim.to_string().into_bytes(),
     });
-    Ok(vec![
-        ("OPENAI_BASE_URL".to_owned(), core.model_url(given.run)),
-        ("LINA_MODEL".to_owned(), model),
-    ])
+    let base = core.model_url(given.run);
+    Ok(Some(Routed {
+        env: vec![
+            ("OPENAI_BASE_URL".to_owned(), base.clone()),
+            ("LINA_MODEL".to_owned(), model.clone()),
+        ],
+        model,
+        base,
+    }))
+}
+
+/// What the node hands a tool that routes its models: its variables, and the run's model and relay for its arguments
+/// and home files.
+struct Routed {
+    env: Vec<(String, String)>,
+    model: String,
+    base: String,
+}
+
+impl Routed {
+    fn env(routed: Option<&Self>) -> impl Iterator<Item = (String, String)> + '_ {
+        routed.into_iter().flat_map(|r| r.env.iter().cloned())
+    }
+
+    /// The tool's arguments with the run's model in place of [`MODEL`].
+    fn args(routed: Option<&Self>, args: Vec<String>) -> Vec<String> {
+        match routed {
+            Some(r) => args
+                .into_iter()
+                .map(|a| if a == MODEL { r.model.clone() } else { a })
+                .collect(),
+            None => args,
+        }
+    }
+}
+
+/// Writes the tool's home files into its private `home` (lina#1826), with the run's relay and model put in, so it reads
+/// nothing of the machine user's home and writes nothing there.
+fn seed_home(home: &Path, tool: &Tool, routed: Option<&Routed>) -> io::Result<()> {
+    for (path, text) in tool.home_files {
+        let text = match routed {
+            Some(r) => text.replace(BASE_URL, &r.base).replace(MODEL, &r.model),
+            None => (*text).to_owned(),
+        };
+        let file = home.join(path);
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(file, text)?;
+    }
+    Ok(())
 }
 
 async fn start(
@@ -1115,6 +1163,7 @@ async fn start(
         let allowed_real = allowed.map(allowed_target).transpose()?;
         let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
         fs::create_dir_all(&run_home)?;
+        seed_home(&run_home, tool, routed.as_ref())?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
         let mut mounts = vec![
             SlotMount {
@@ -1182,7 +1231,7 @@ async fn start(
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
-        container_env.extend(routed.iter().cloned());
+        container_env.extend(Routed::env(routed.as_ref()));
         for (k, v) in dirs.outbound.container_env() {
             container_env.push((k.to_owned(), v));
         }
@@ -1203,7 +1252,10 @@ async fn start(
             secret_env.push(fetch_server.container_token_env());
         }
         let mut argv = vec![cmd_bin];
-        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(Routed::args(
+            routed.as_ref(),
+            tool.args(mode, &prepared.brief, prepared.continued),
+        ));
         argv.extend(
             tool.notes
                 .unwrap_or_default()
@@ -1274,6 +1326,14 @@ async fn start(
         })
         .await
         .map_err(io::Error::other)??;
+        if !tool.home_files.is_empty() {
+            // An agent's home files go in a home the node writes; an account slot's home belongs to its account.
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{} runs on container slots and whole-device nodes, not in a macOS account slot", tool.name),
+            )
+            .into());
+        }
         let run_home = mac_slot.home().to_path_buf();
         let mut safe_dirs: Vec<&Path> = vec![folder.work.as_path(), task_work.as_path()];
         if let Some(ref extra) = allowed_real {
@@ -1290,7 +1350,7 @@ async fn start(
         for (k, v) in dirs.outbound.host_env() {
             account_env.push((k.to_owned(), v));
         }
-        account_env.extend(routed.iter().cloned());
+        account_env.extend(Routed::env(routed.as_ref()));
         let secret_env: Vec<(String, String)> = given
             .secrets
             .iter()
@@ -1306,7 +1366,10 @@ async fn start(
                 .to_string_lossy()
                 .into_owned(),
         ];
-        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(Routed::args(
+            routed.as_ref(),
+            tool.args(mode, &prepared.brief, prepared.continued),
+        ));
         argv.extend(
             tool.notes
                 .unwrap_or_default()
@@ -1378,7 +1441,10 @@ async fn start(
             command.env("PATH", joined);
         }
         command
-            .args(tool.args(mode, &prepared.brief, prepared.continued))
+            .args(Routed::args(
+                routed.as_ref(),
+                tool.args(mode, &prepared.brief, prepared.continued),
+            ))
             .args(tool.notes.unwrap_or_default())
             .current_dir(&folder.work)
             .env("TMPDIR", &run_temp.tmp)
@@ -1391,7 +1457,12 @@ async fn start(
         }
         command.envs(preview::variables(port, given.run));
         command.envs(dirs.outbound.host_env());
-        command.envs(routed.iter().map(|(k, v)| (k, v)));
+        command.envs(Routed::env(routed.as_ref()));
+        if !tool.home_files.is_empty() {
+            let home = run_temp.tmp.join("home");
+            seed_home(&home, tool, routed.as_ref())?;
+            command.env("HOME", home);
+        }
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;

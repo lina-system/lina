@@ -287,6 +287,41 @@ async fn a_node_that_did_not_enable_an_agent_never_runs_or_offers_it() {
     assert_eq!(tool_entry(&h.store, "pinned-stand-in").await, None);
 }
 
+/// A stand-in for omo: it prints the version line written next to it, and does nothing else.
+const FAKE_OMO: &str = "#!/bin/sh
+[ \"$1\" = --version ] && { cat \"$(dirname \"$0\")/omo-version\"; exit 0; }
+exit 1
+";
+
+/// lina#1826: a node that enabled omo offers it at the version LINA pins and at no other.
+#[tokio::test]
+async fn a_node_that_enabled_omo_offers_it_only_at_its_pinned_version() {
+    let pin = lina_core::goals::node_tools::TOOLS
+        .iter()
+        .find(|t| t.name == "omo")
+        .and_then(|t| t.pin)
+        .expect("omo is a pinned tool row");
+    let (h, machine, bin, _runner) =
+        setup_agents("omo_pinned", "omo", &[("omo", FAKE_OMO)], &["omo"]).await;
+    fs::write(bin.join("omo-version"), "omo 0.0.1\n").unwrap();
+    let failing = eventually("omo at another version was not refused", async || {
+        let r = tool_entry(&h.store, "omo").await?;
+        (r["state"] == "failing").then_some(r)
+    })
+    .await;
+    assert_eq!(
+        failing["failure"]["tail"],
+        json!(format!("installed omo 0.0.1, pinned {pin}"))
+    );
+    assert!(tools_map(&h.store, machine).await.get("omo").is_none());
+
+    fs::write(bin.join("omo-version"), format!("{pin}\n")).unwrap();
+    eventually("omo at its pin was not offered", async || {
+        tools_map(&h.store, machine).await.get("omo").map(|_| ())
+    })
+    .await;
+}
+
 /// lina#1824: an agent its owner enabled but did not install is shown as not installed instead of vanishing.
 #[tokio::test]
 async fn an_enabled_agent_that_is_not_installed_says_so() {
