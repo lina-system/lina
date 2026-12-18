@@ -1,78 +1,126 @@
-# Versioning
+# Versioning and releases
 
-LINA starts its version at `0.0.1`. The core and its
-binaries and the app carry one version. The engine (`engine/`) is maintained directly as part of LINA
-([docs/core/engine.md](../core/engine.md)); a release archive names it by the release version.
+The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`), the engine archive and the app carry one
+version. The engine (`engine/`) is maintained directly as part of LINA ([docs/core/engine.md](../core/engine.md)); a
+release archive names it by the release version.
 
-## Alpha versions
+## Version numbers
 
-The base `0.0.1` stays for the whole alpha. The pre-release part counts milestones:
+LINA follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). It is in its alpha: each release closes
+a milestone, nobody depends on it for daily use yet, and a fix waits for the next milestone release.
 
-- `0.0.1-alpha.N`: milestone N is closed. A milestone's title starts with `MN ` (`M2 Conversation`): the stage in the
-  title counts, never the number GitHub gives the milestone. `0.0.1-alpha.1` closes M0 and M1. The next after it is
-  `0.0.1-alpha.5`, which closes M2, M3, M4 and M5 together: there is no `0.0.1-alpha.2`, `0.0.1-alpha.3` or
-  `0.0.1-alpha.4`. M2 to M5 stay separate milestones, each with its own exit check. From M6 on, `0.0.1-alpha.N` closes
-  MN: `0.0.1-alpha.6` (M6 Life & World), `0.0.1-alpha.7` (M7 Records), `0.0.1-alpha.8` (M8 Desktop app and Hands),
-  `0.0.1-alpha.9` (M9 Mobile app) and `0.0.1-alpha.10` (M10 Glasses).
-- `0.0.1-alpha.N.K`: the K-th release after `0.0.1-alpha.N`, before the next milestone release (K = 1, 2, 3, ...). A fix
-  release `0.0.1-alpha.1.K` stays possible before `0.0.1-alpha.5`; like every release, only the owner's approval and a
-  pushed tag make one.
+| Version | What it is |
+| --- | --- |
+| `0.0.N` | The release that closes milestone MN together with every MN.x milestone (`0.0.3`: M3, M3.5 and M3.6) |
+| `0.0.N-rc.K` | Candidate K of `0.0.N`, built from `dev`; never tagged |
+| `0.0.N-nightly.YYYYMMDD` | The nightly build of `dev` on that date (UTC); never tagged |
+| `0.0.N-dev.<count>+<commit>` | Any other build: `<count>` is `git rev-list --count HEAD`, `<commit>` the short commit |
 
-Semantic Versioning orders them `0.0.1-alpha.1` < `0.0.1-alpha.1.1` < `0.0.1-alpha.1.2` < `0.0.1-alpha.5`, because
-numeric identifiers compare as numbers and a longer list of equal identifiers sorts later. Two forms are not used:
+N is always the milestone of the next release.
 
-- A word after a hyphen (`0.0.1-alpha.1-hotfix.1`): `1-hotfix` compares as text and sorts above `alpha.5`.
-- Build metadata as the counter (`0.0.1-alpha.1+1`): Semantic Versioning ignores build metadata when it orders.
+- Milestones are named `MN <name>` and `MN.x <name>` on GitHub. The stage in the title counts, never the number GitHub
+  gives the milestone. MN.x ships in `0.0.N` with MN.
+- M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as they are. M2 is
+  closed and ships in `0.0.3`, the first release of this scheme: there is no `0.0.2`. M4 ships as `0.0.4`, and so on up
+  to M10 as `0.0.10`.
+- "Alpha" is a word in the release notes, never part of the number.
 
-The Release workflow fails a tag (`scripts/release/milestone_closed.py`):
+Semantic Versioning orders every build of a milestone between the release before it and its own release:
 
-- `v0.0.1-alpha.N` while the milestone whose title starts with `MN ` is missing or has open issues.
-- `v0.0.1-alpha.5` unless each of M2, M3, M4 and M5 exists once, is closed, has no open issue, and is named in a row of
-  the `## Exit criteria` table of `docs/releases/0.0.1-alpha.5.md` whose state is `Done: <evidence>`. A milestone with no
-  open issue but no such row fails.
-- `v0.0.1-alpha.2`, `v0.0.1-alpha.3`, `v0.0.1-alpha.4` and any `v0.0.1-alpha.2.K`, `v0.0.1-alpha.3.K` or
-  `v0.0.1-alpha.4.K`, always.
-- `v0.0.1-alpha.5.K` while `v0.0.1-alpha.5` is not tagged.
-- Any release tag when the milestones cannot be read or are not a list of milestones.
+`0.0.1-alpha.1.1` < `0.0.3-dev.4310+…` < `0.0.3-nightly.20261220` < `0.0.3-rc.1` < `0.0.3` < `0.0.4-dev.4400+…` <
+`0.0.4`
 
-The owner decides when the alpha ends and what version follows it.
+Pre-release identifiers compare as text when they are words (`dev` < `nightly` < `rc`) and as numbers when they are
+digits. Build metadata (`+<commit>`) never orders: the commit count does, and it grows with every commit on `dev`.
 
 ## Builds that are not releases
 
-A build from a release tag's own commit reports the release version. Any other build reports the last release tag
-with build metadata: `0.0.1-alpha.N.K+dev.<commits since the tag>.<commit>`, as `git describe` counts them, so it never
-claims a release number and never sorts above the next release. A checkout with no release tag reports
-`<version>+dev.<commit>`, and a build without Git `<version>+dev`. `-dev` as a pre-release word is not used: `2-dev`
-compares as text and sorts above `2`.
+- A build of a release tag's own commit reports the release version.
+- `LINA_PRERELEASE=rc.K` or `LINA_PRERELEASE=nightly.YYYYMMDD` in the environment of a build makes it report
+  `<version>-rc.K` or `<version>-nightly.YYYYMMDD`. Anything else in that variable fails the build.
+- Any other build reports `<version>-dev.<count>+<commit>`, with `<version>` from `Cargo.toml`. A shallow clone, whose
+  count would be wrong, reports `<version>-dev+<commit>`, and a build without Git `<version>-dev`.
+
+The server the owner uses every day runs releases only. Development builds run on development nodes only. There is no
+separate test core.
+
+## Branches and tags
+
+- `dev` is the trunk. Every change reaches it through a pull request and the merge queue
+  ([delivery](delivery.md)). During the alpha a release is a tag on a commit of `dev`; there is no release branch.
+- `main` has no role: nothing merges into it and no release is made from it. It stays until it is renamed or removed.
+- A tag `v<version>` is made for a release only. Tags are never moved or deleted. The tags `v0.0.1-alpha.1` and
+  `v0.0.1-alpha.1.1` stay as the record of the first alpha.
+
+## What the Release workflow checks
+
+Before it builds anything for a tag, the Release workflow fails it (`scripts/release/milestone_closed.py`) when:
+
+- The tag is not an alpha release `v0.0.N` with N of 3 or more: a candidate, a nightly, a development build, a fix
+  release, an old `0.0.1-alpha` form and a `0.M.P` are never tagged during the alpha.
+- The tagged commit is not on `dev`.
+- MN or any MN.x milestone is missing, still has open issues or is not closed, or has no row in the `## Milestones`
+  table of `docs/releases/0.0.N.md` whose state is `Done: <evidence>`. Another milestone the table names (M2 in
+  `0.0.3`) must be closed too.
+- The milestones cannot be read or are not a list of milestones.
+
+The tag must also equal the version the commit builds, and released store migrations must be unchanged
+(`scripts/ci/check_release_migrations.py`, which compares against the newest release tag the commit descends from).
+
+## Making a release
+
+Every release needs the owner's approval.
+
+1. When MN and every MN.x are closed, open the release pull request to `dev`. Run
+   `python3 scripts/release/fold_changelog.py` from the repository root: it groups the
+   [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]` in `CHANGELOG.md`
+   and removes the fragment files. Insert `## [0.0.N] - <date>` between `## [Unreleased]` and the new entries. Add
+   `docs/releases/0.0.N.md` with its `## Milestones` table (one row per milestone it closes, `Done: <evidence>`: where
+   its exit check ran and what it showed) and a row in [docs/releases/README.md](../releases/README.md). The version in
+   `Cargo.toml`, `Cargo.lock`, `app/package.json` and `app/package-lock.json` is already `0.0.N`.
+2. After it merges, build candidate K: run the Release workflow on `dev` with `candidate: K`. Run the pre-release audit
+   ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
+   archives, the upgrade from the previous release included. A fix found here merges into `dev` like any change, and
+   the next candidate is K + 1 on the new commit.
+3. With the owner's approval, tag the audited commit `v0.0.N` and push the tag. The workflow builds the archives from
+   the tag and makes a draft pre-release page with the notes, which the owner publishes.
+4. In a pull request to `dev`, move the version to `0.0.(N+1)`, so `dev` builds head for the next release.
+
+## After the alpha
+
+When the owner declares the alpha over and LINA in daily use, versions become `0.M.P`: the minor M counts feature
+releases, the patch P fix releases of one. Each `0.M.0` cuts a branch `release/0.M` from `dev`; its candidates, `0.M.0`
+and every fix release `0.M.P` are built and tagged there only. A fix merges into `dev` first and is picked onto
+`release/0.M` by a pull request; a fix that only the release line needs goes to `release/0.M` with a matching change to
+`dev`. The first `0.M.0` sorts above every `0.0.N`. `1.0.0` comes when the owner declares a stable release. The
+Release workflow's check, this document and `app/scripts/version.ts` change to these rules in the same pull request,
+before the first `0.M.0` is tagged.
+
+## The upgrade promise
+
+- Each release is tested upgrading from the release just before it (`0.0.1-alpha.1.1` before `0.0.3`, then `0.0.3`
+  before `0.0.4`), with a database backup first and the way back restored from it.
+- A node works with a core of its own release or one release ahead: upgrade the core first, then the nodes.
+- The app tells its user to update when the core it talks to runs a version it does not support.
+- Store migrations only go forward. The way back from an upgrade is the backup taken before it
+  ([Upgrade](../operations/install.md#upgrade)).
+
+## Nightly builds
+
+Every night CI runs every check on `dev` ([CI](ci.md)). A nightly build reports `0.0.N-nightly.YYYYMMDD`. It is never
+tagged and never deployed.
 
 ## Where the version lives
 
 | Place | What it holds |
 | --- | --- |
-| `Cargo.toml` `[workspace.package] version` | The release version; every crate takes it with `version.workspace = true` |
-| `app/package.json` `version` (and `app/package-lock.json`) | The same release version; the app build fails when the two differ |
+| `Cargo.toml` `[workspace.package] version` | The release `dev` builds next; every crate takes it with `version.workspace = true` |
+| `app/package.json` `version` (and `app/package-lock.json`) | The same version; the app build fails when the two differ |
 | Git tag | `v` + the release version, on the commit that release is built from |
 | `CHANGELOG.md` heading | `## [<version>] - <date>` |
 
-What reports it, with the rule above for builds that are not releases:
+What reports it, by the rules above:
 
 - `lina-core --version`, `lina-node --version` and `lina-telegram --version` (`crates/lina-core/build.rs`).
 - `GET /api/lina/status/checks`, field `core_version` (`docs/api/platform.yaml`).
 - The app's settings, page 고급, group 버전: the app's own version and the core's (`app/scripts/version.ts`).
-
-## Making a release
-
-1. Run `python3 scripts/release/fold_changelog.py` from the repository root on the release branch.
-   It groups the [fragments](../../changelog.d/README.md) by heading in issue number order under `## [Unreleased]`
-   in `CHANGELOG.md` and removes the fragment files. Insert `## [<version>] - <date>` between `## [Unreleased]`
-   and the new entries. In the same pull request to `dev`, update the version in `Cargo.toml`, `Cargo.lock`,
-   `app/package.json` and `app/package-lock.json`.
-2. After that pull request is merged with the required checks green, run the pre-release upgrade-safety audit
-   ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on that `dev` commit
-   and fast-forward `main` to it.
-3. Tag the commit `v<version>` and push the tag. The release workflow builds the archives from the tag and makes the
-   release page. Tags are never moved or deleted.
-
-`0.0.1-alpha.N` gets a full release page with notes. Those of `0.0.1-alpha.5` have a row in `## Exit criteria` for each
-of M2, M3, M4 and M5 with the state `Done: <evidence>`: where its exit check ran and what it showed. `0.0.1-alpha.N.K` gets
-its tag, a changelog section and a short release page. Every release needs the owner's approval.
