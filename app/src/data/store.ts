@@ -47,6 +47,7 @@ export class Store {
   private refused = false;
   private readonly talks = new Map<string, number>();
   private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
+  private readonly viewListeners = new Set<(urgent: boolean) => void>();
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
@@ -123,6 +124,11 @@ export class Store {
     return () => this.runListeners.delete(listener);
   }
   runsChanged(ids?: ReadonlySet<string>): void { for (const listener of this.runListeners) listener(ids); }
+  watchView(listener: (urgent: boolean) => void): () => void {
+    this.viewListeners.add(listener);
+    return () => this.viewListeners.delete(listener);
+  }
+  refreshViews(urgent: boolean): void { for (const listener of this.viewListeners) listener(urgent); }
   talkTailed(): void { this.talkTails += 1; this.notify(); }
   reportsChanged(ids?: readonly string[]): void { if (!ids) this.reportResyncs += 1; else for (const id of ids) this.reportEvents.set(id, (this.reportEvents.get(id) ?? 0) + 1); this.notify(); }
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }

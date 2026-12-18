@@ -25,7 +25,7 @@ impl Source {
         })
     }
 
-    fn local(work: &Path, ask: &Ask) -> Option<Self> {
+    fn local(work: &Path, ask: &Ask, warm: bool) -> Option<Self> {
         if ask.server.is_some()
             || ask.tier != Tier::Read
             || ask.arguments.keys().any(|k| k != "path" && k != "intent")
@@ -35,14 +35,21 @@ impl Source {
         let [target] = ask.targets.as_deref()? else {
             return None;
         };
-        let path = Path::new(target);
-        let requested = work.join(ask.arguments.get("path")?.as_str()?);
+        let path = host_path(work, Path::new(target), warm);
+        let requested = host_path(work, &work.join(ask.arguments.get("path")?.as_str()?), warm);
         // Selectors, links and files outside the task have no comparable local revision.
-        if requested != path || !path.starts_with(work) || fs::canonicalize(path).ok()? != path {
+        if requested != path || !path.starts_with(work) || fs::canonicalize(&path).ok()? != path {
             return None;
         }
-        Self::at(path)
+        Self::at(&path)
     }
+}
+
+fn host_path(work: &Path, path: &Path, warm: bool) -> PathBuf {
+    if warm && let Ok(relative) = path.strip_prefix(crate::warm::WORK) {
+        return work.join(relative);
+    }
+    path.to_owned()
 }
 
 #[derive(PartialEq)]
@@ -70,18 +77,26 @@ fn invocation(event: &Event) -> Option<Invocation<'_>> {
 
 #[derive(Default)]
 pub(super) struct Cycles {
+    warm: bool,
     pending: Option<(String, Source)>,
     recent: VecDeque<Sample>,
 }
 
 impl Cycles {
+    pub(super) fn new(warm: bool) -> Self {
+        Self {
+            warm,
+            ..Default::default()
+        }
+    }
     pub(super) fn observe(&mut self, event: &Event, work: &Path, activity: &Reducer) -> bool {
         match invocation(event) {
             Some(Invocation::Read(ask)) => {
                 if self.pending.take().is_some() {
                     self.recent.clear();
                 }
-                let source = Source::local(work, ask).filter(|_| activity.alone(&ask.call));
+                let source =
+                    Source::local(work, ask, self.warm).filter(|_| activity.alone(&ask.call));
                 let Some(source) = source else {
                     self.recent.clear();
                     return false;
@@ -90,7 +105,7 @@ impl Cycles {
                 self.pending = Some((ask.call.clone(), source));
                 return repeated;
             }
-            Some(Invocation::Other) => *self = Self::default(),
+            Some(Invocation::Other) => *self = Self::new(self.warm),
             None => {}
         }
         match event {
@@ -102,7 +117,7 @@ impl Cycles {
                 if read.call == call
                     && read.tool == "read"
                     && read.kind.as_str() == "file"
-                    && Path::new(&read.source) == source.path
+                    && host_path(work, Path::new(&read.source), self.warm) == source.path
                     && let Body::Text { text } = &read.body
                     && Source::at(&source.path).as_ref() == Some(&source)
                 {
@@ -124,7 +139,7 @@ impl Cycles {
             | Event::CommandDeclared { .. }
             | Event::Held
             | Event::Stopped
-            | Event::Settled { .. } => *self = Self::default(),
+            | Event::Settled { .. } => *self = Self::new(self.warm),
             _ => {}
         }
         false
@@ -157,6 +172,31 @@ mod tests {
             "tier":"read", "targets":[work.join("a")]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn warm_reads_follow_the_host_revision_across_resets() {
+        let dir = TempDir::new("warm-read");
+        let work = dir.path().canonicalize().unwrap();
+        fs::write(work.join("a"), "unchanged").unwrap();
+        let request = Event::Ask(ask(Path::new("/lina-work")));
+        let result = Event::Read(
+            serde_json::from_value(json!({
+                "call":"same","tool":"read","kind":"file","source":"/lina-work/a","text":"unchanged"
+            }))
+            .unwrap(),
+        );
+        let activity = Reducer::new(vec![], 0);
+        let mut cycles = Cycles::new(true);
+        assert!(!cycles.observe(&Event::Held, &work, &activity));
+        for _ in 0..3 {
+            assert!(!cycles.observe(&request, &work, &activity));
+            assert!(!cycles.observe(&result, &work, &activity));
+        }
+        assert!(cycles.observe(&request, &work, &activity));
+        fs::write(work.join("a"), "changed content").unwrap();
+        assert!(!cycles.observe(&result, &work, &activity));
+        assert!(!cycles.observe(&request, &work, &activity));
     }
 
     #[test]

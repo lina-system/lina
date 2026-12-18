@@ -13,6 +13,9 @@ use uuid::Uuid;
 
 use super::{Harness, ScriptedRunner, TaskOpts};
 
+#[path = "checkout.rs"]
+mod checkout;
+
 const PROGRESS: &str = "Done: wrote the price summary (step 1).\nDone: asked the vendor for a quote (step 2).\n\
 Left: compare the answers.\nNow: waiting for the vendor's answer.";
 

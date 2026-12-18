@@ -1019,13 +1019,22 @@ export class SyntheticSource implements Source {
     const nodes = this.scene.devices.nodes, at = nodes.findIndex((e) => e.name === name);
     if (at < 0) return fail(404, "no node has this name", "node_not_found");
     const node = nodes[at], recovered_runs = node.running;
-    if (renew) { Object.assign(node, { joined: false, running: 0 }); setTimeout(() => this.nodeJoins(node.name), NODE_JOIN_MS); } else nodes.splice(at, 1);
+    if (renew) {
+      delete node.live;
+      Object.assign(node, { joined: false, reported: false, running: 0 });
+      setTimeout(() => {
+        if (!nodes.includes(node) || node.reported) return;
+        node.joined = true;
+        this.changed(work("machine", node.name));
+      }, NODE_JOIN_MS / 2);
+      setTimeout(() => this.nodeJoins(node.name), NODE_JOIN_MS);
+    } else nodes.splice(at, 1);
     this.changed(work("machine", name));
     return okData(renew ? { action: "renewed", recovered_runs, invite: { name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S } } : { action: "removed", recovered_runs });
   }
   nodeJoins(name: string): void {
     const node = this.scene.devices.nodes.find((e) => e.name === name);
-    if (!node || node.joined) return;
+    if (!node || node.reported) return;
     Object.assign(node, machineRow(name, node.keeper, this.scene.devices.at, 1, 0, ["글결"]));
     this.changed(work("machine", name));
   }

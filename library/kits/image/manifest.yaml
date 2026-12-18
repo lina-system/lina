@@ -7,6 +7,7 @@ skills:
 tools: [read, write, bash]
 machine: {}
 outbound: [rental.example]
+writes: [upload, mail_send, message_send, order_place]
 secrets: [RENTAL_KEY]
 spend_limit: budget
 paid_tools:

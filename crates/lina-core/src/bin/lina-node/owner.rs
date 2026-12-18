@@ -249,11 +249,17 @@ impl Ledger {
     }
 
     pub fn read_all(&self) -> io::Result<Vec<LedgerEntry>> {
-        let text = match fs::read_to_string(&self.path) {
-            Ok(text) => text,
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
+        // Reservation readers must not see a partial append or the empty
+        // interval during sweep compaction.
+        file.lock_shared()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        file.unlock()?;
         let mut entries = Vec::new();
         for line in text.lines() {
             if line.trim().is_empty() {

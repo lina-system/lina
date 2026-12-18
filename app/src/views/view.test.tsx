@@ -28,6 +28,40 @@ const chips = (id: string) => within(part(id)).getAllByRole("button").map((b) =>
 const opened = async (core: SyntheticViews, def: ViewDefinition) => { render(<ViewScreen id={def.id} io={host(core)} />); await screen.findByRole("heading", { name: def.title }); };
 
 describe("views from the #26 examples", () => {
+  test("a delayed save receipt preserves another client's row shown by an earlier in-flight refresh", async () => {
+    const core = queueCore();
+    let refresh = () => {}, finishRead = () => {}, finishSave = () => {};
+    const read = new Promise<void>(resolve => { finishRead = resolve; });
+    const receipt = new Promise<void>(resolve => { finishSave = resolve; });
+    let hold = false;
+    const io: ViewHost = {
+      ...host(core),
+      watch(listener) { refresh = () => listener(true); return () => { hold = false; }; },
+      async open(id) {
+        if (hold) await read;
+        return core.open(id);
+      },
+      async edit(request) {
+        const saved = await core.edit(request);
+        core.other(QUEUE.id, "items", { add: { values: { title: "Second device" } } });
+        finishRead();
+        await receipt;
+        return saved;
+      },
+    };
+    render(<ViewScreen id={QUEUE.id} io={io} />);
+    const input = await screen.findByLabelText("What to review");
+    fireEvent.input(input, { target: { value: "Local" } });
+    hold = true;
+    refresh();
+    fireEvent.click(screen.getByRole("button", { name: VIEW_WORD.add }));
+    await screen.findByText("Second device");
+    await act(async () => finishSave());
+    await waitFor(() => expect(screen.queryByDisplayValue("Local")).toBeNull());
+    expect(within(part("queue")).getByText("Local")).toBeTruthy();
+    expect(within(part("queue")).getByText("Second device")).toBeTruthy();
+  });
+
   test("an empty review queue and a comparison of three files draw through one renderer", async () => {
     await opened(queueCore(), QUEUE);
     expect(states()).toEqual(["new_item:ready", "by_state:ready", "queue:empty"]);

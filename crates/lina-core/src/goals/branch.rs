@@ -113,6 +113,9 @@ pub async fn run_may_push(
     head: Option<&str>,
     pushing: Option<&str>,
 ) -> Result<bool, StoreError> {
+    if pushing.is_some() && !crate::kits::code_write(crate::kits::Write::GitPush) {
+        return Ok(false);
+    }
     lock(tx).await?;
     let Some(row) = tx.query_opt(PUSHING, &[&run.0, &claim.0, &head]).await? else {
         return Ok(false);
