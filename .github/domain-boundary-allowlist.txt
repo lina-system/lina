@@ -197,6 +197,8 @@ crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::S
 crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Tool
 crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::UPDATE
 crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::VERSION
+crates/lina-core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Pressure
+crates/lina-core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Warm
 crates/lina-core/src/forge.rs read goals.artifacts 2
 crates/lina-core/src/forge.rs read goals.commit_failures 2
 crates/lina-core/src/forge.rs read goals.goals 4
