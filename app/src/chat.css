@@ -1,11 +1,11 @@
 /* The chat window (docs/design/chat.md). One centred column at most --chat-col wide between the sidebars; every block an
    agent turn produces starts at its left edge. The agent's face sits at the start of the name row and hangs in the gutter
    where the pane leaves room beside the column. Under the thread stand the controls, the column's width: the waiting
-   approval card, then the composer. Spacing has three steps: 16 when the speaker changes, 7 between related blocks, 2
+   approval card, then the composer. Spacing has three steps: 16 when the speaker changes, 8 between related blocks, 4
    inside one answer. */
 .agent-talk {
   --chat-col: 760px; --chat-face: 26px; --chat-top: 22px; --chat-dock: 8px; --chat-below: 22px;
-  --chat-speaker: 16px; --chat-related: 7px; --chat-inside: 2px;
+  --chat-speaker: 16px; --chat-related: 8px; --chat-inside: 4px;
   --chat-gutter: 32px;
   --chat-page: var(--bg); --chat-card: var(--raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
@@ -37,7 +37,7 @@
 .is-agent > .talk-lines > :not(.talk-by) { grid-column: 1 / -1; }
 [data-layout="wide"] [data-room~="gutter"] .talk-group.is-agent { margin-left: calc(-1 * (var(--chat-face) + 8px)); }
 [data-layout="wide"] [data-room~="gutter"] .is-agent > .talk-lines > :not(.talk-by) { grid-column: 2; }
-/* The name row: the agent's name and the time of its reply, 28 px tall. */
+/* The name row grows to fit the phone reply target. */
 .talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .talk-name { color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 /* A continuation after a card can omit the byline only when it carries no reply action. */
@@ -45,9 +45,10 @@
 .talk > .talk-card + .talk-group.is-agent .talk-by:not(:has(.talk-reply-button)) { display: none; }
 .talk-turn { display: flex; min-width: 0; max-width: 100%; }
 .talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: var(--chat-inside); width: 100%; }
-.talk-reply-button { position: relative; flex: none; }
+.talk-reply-button { flex: none; }
 .talk-turn > .talk-reply-button { align-self: flex-start; margin-top: calc(-1 * var(--chat-inside)); }
-.stack .talk-reply-button::after { content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: var(--hit); height: var(--hit); }
+.stack .agent-talk :is(.talk-reply-button, button.item-card-title, .prepared-file, .item-card-spend a, .item-card-rest) { min-width: var(--hit); min-height: var(--hit); }
+.stack .agent-talk :is(.prepared-file, .item-card-spend a) { display: inline-flex; align-items: center; max-width: 100%; }
 /* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
 @media (hover: hover) {
   [data-layout="wide"] :is(.talk-turn, .talk-by):is(:hover, :focus-within) > .talk-reply-button,
@@ -80,27 +81,31 @@
 /* Only what arrives while the window is open fades in, in place: nothing slides, so nothing above it moves. */
 .talk-turn.is-arrived, .talk-card.is-arrived { animation: fade-in var(--motion); }
 
-/* Blocks inside a reply: 8 between paragraphs, 7 from text to a table or code, 16 between two of those; they span the column. */
-.talk-bubble .md > * + * { margin-top: 8px; }
-.talk-bubble .md > * + :is(.md-table, .md-code), .talk-bubble .md > :is(.md-table, .md-code) + * { margin-top: var(--chat-related); }
+/* Blocks inside a reply span the column. Two consecutive tables or code blocks have extra space. */
+.talk-bubble .md > * + * { margin-top: var(--chat-related); }
 .talk-bubble .md > :is(.md-table, .md-code) + :is(.md-table, .md-code) { margin-top: 16px; }
 .talk-bubble .md-table, .talk-bubble .md-code { width: 100%; box-sizing: border-box; }
 
 /* Cards span the column. Rows that follow one another share their rule, as one list. */
 .talk-card { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
+/* Keep the 19px mark inside its own button so the card edge cannot clip the touch target. */
+.stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
+.stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
+.stack .agent-talk button.item-card-mark.is-done::after { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
+.stack .agent-talk .item-card-row:has(> button.item-card-mark) ~ :is(.item-card-prepared, .item-card-spend, .write-error) { padding-left: calc(4px + var(--hit) + 12px); }
 .talk > .talk-card:has(> .item-card.is-row) + .talk-card:has(> .item-card.is-row:first-child) { margin-top: 0; }
 .talk > .talk-card:has(> .item-card.is-row) + .talk-card > .item-card.is-row:first-child { border-top: 0; }
 
 /* The controls stand under the thread, one column: the chat's newest waiting approval, whatever came after it in the
    thread, then the composer. On a wide window they are part of the page and the thread ends above them. The card and
    the composer lay themselves out by the room the controls have (data-room). */
-.talk-controls { position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); align-self: center; width: min(var(--chat-col), 100% - 2 * (var(--chat-gutter) + var(--chat-sb, 0px))); margin: 6px 0 var(--chat-below); }
+.talk-controls { position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); align-self: center; width: min(var(--chat-col), 100% - 2 * (var(--chat-gutter) + var(--chat-sb, 0px))); margin: var(--chat-related) 0 var(--chat-below); }
 .talk-controls > .empty { padding-inline: 0; }
 /* The docked approval card: a flat panel. Where there is room its words stand at the left and its two buttons at the
    right; in a narrow pane and on a phone the buttons split its width under the words. */
 .talk-dock { position: relative; }
 .talk-dock > .item-card { border-radius: var(--r-item); background: var(--bg-2); }
-.talk-dock > .item-card .item-card-text { gap: 2px; }
+.agent-talk .item-card.is-question .item-card-text { gap: var(--chat-inside); }
 [data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 [data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > * { grid-column: 1 / -1; }
 [data-layout="wide"] [data-room~="beside"] .talk-dock > .item-card.is-docked.is-approval > .item-card-row { grid-column: 1; grid-row: 1; background: none; }
@@ -229,17 +234,13 @@
 .talk-jump { display: grid; position: relative; width: 44px; height: 44px; margin-top: -44px; border: var(--line) solid var(--separator); border-radius: var(--r-round); background: var(--bg); color: var(--label); pointer-events: auto; }
 .talk-jump-count { position: absolute; top: -8px; right: -4px; min-width: 16px; height: var(--lh-meta); padding: 0 4px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 
-/* Phone: the screen scrolls and the thread uses its width. The controls float: they stick 8 px above the bottom strip,
-   16 px apart, and the thread scrolls under them. What passes under fades out over the docked card's top edge instead of
-   being cut; above the docked label the layer holds 8 px of its own page, and the label's row is the page too (22 px of
-   label and 8 px to the card). Behind the composer the page fades in over the 16 px above it and covers the strip below
-   it, so nothing of the thread shows there. The two panes are glass (below). */
+/* Phone: the thread scrolls under one sticky column. Its page backing spans the full measured height of
+   the label, approval and composer so even a browser without backdrop blur cannot show messages through them. */
 .stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; }
 .stack .agent-talk-turns { overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
 .stack .talk-waiting { top: 0; }
-.stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; }
-.stack .talk-dock:has(> .kind-label) { background: linear-gradient(var(--chat-page), var(--chat-page)) top / 100% 30px no-repeat; }
+.stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; background: var(--chat-page); }
 .stack .talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .stack .talk-dock > .item-card { border-radius: var(--r-bubble); }
 .stack .talk-dock > .item-card > .item-card-row { padding: 8px 12px; }
@@ -252,7 +253,7 @@
 @media (prefers-reduced-motion: reduce) { .talk-typing > span { animation: none; opacity: 0.6; } .talk-turn.is-arrived, .talk-card.is-arrived { animation: none; } }
 
 /* Agent parts (docs/design/chat.md, "Parts"): tool steps, code, tables, question chips, the approval card. */
-.agent-talk { --chat-block: color-mix(in srgb, var(--label) 5%, var(--chat-page)); }
+.agent-talk { --chat-block: var(--bg-2); }
 @keyframes step-shimmer { from { background-position: 100% center; } to { background-position: 0% center; } }
 @keyframes step-turn { to { transform: rotate(360deg); } }
 

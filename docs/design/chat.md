@@ -20,7 +20,7 @@ drawn page.
   same x as the face.
 - Where a wide window's pane leaves 48 px beside a full column (a pane 856 px wide or more), the face hangs in the gutter
   left of the column and the name starts at the column's edge.
-- The name row is 28 px tall and holds the name and the time of the reply. The owner's messages show no time; the day
+- The name row is 28 px tall and grows to 44 px for a phone reply button. The owner's messages show no time; the day
   label dates them.
 - A turn that continues after a card does not repeat the face and the name.
 
@@ -35,16 +35,16 @@ drawn page.
 
 ## Spacing
 
-Spacing has three steps, measured from box to box: 16 px when the speaker changes, 7 px between related blocks, 2 px
+Spacing has three steps, measured from box to box: 16 px when the speaker changes, 8 px between related blocks, 4 px
 inside one answer.
 
 | Between | Space |
 | --- | --- |
 | The owner's message and the agent's turn, a day label and a turn | 16 px |
-| A turn and the card after it, two messages in a row from the same speaker | 7 px |
-| The name row, the tool steps and the text of one answer | 2 px |
+| A turn and the card after it, two messages in a row from the same speaker | 8 px |
+| The name row, the tool steps and the text of one answer | 4 px |
 | Paragraphs inside a reply | 8 px |
-| A table or code block and the text around it | 7 px, and 16 px between two of them |
+| A table or code block and the text around it | 8 px, and 16 px between two of them |
 
 The owner's message and the agent's reply use the [body size](web-app.md#app-adoption) with −0.01em letter spacing.
 On desktop that is 15 px with 24 px lines. On a phone it is 16 px with 26 px lines. The composer's field follows
@@ -64,7 +64,7 @@ Code and tables keep their own spacing.
 ## Composer
 
 - The composer is one surface the column's width, under the thread. On a wide window it stands in the page: the thread
-  ends 6 px above it and it keeps 22 px to the bottom of the window. It is solid there, the raised surface with a field
+  ends 8 px above it and it keeps 22 px to the bottom of the window. It is solid there, the raised surface with a field
   edge that takes the accent colour while the field has the focus. On a phone it floats 8 px above the bottom strip and
   the thread scrolls under it (Glass, below).
 - A slim row runs across its top, ruled off from the field. When an agent works on a goal it holds the goal's name in the
@@ -105,8 +105,8 @@ Code and tables keep their own spacing.
   a wide window both are solid, and nothing in the app is glass.
 - Each pane has a strong blur (24 px), a tint, a thin low-alpha rim and a highlight. Chromium also bends what passes
   behind the pane at its rounded edge (refraction). Safari and iPhone get the blur, the rim and the highlight.
-- The thread shows through a pane only blurred and tinted. Around the panes, in the gaps between them, at their rounded
-  corners and in the strip below the composer, the page stays: nothing of the thread shows there.
+- The page backs the entire floating layer, including the gaps between panes and the strip below the composer.
+  Messages scrolling underneath stay hidden even when the browser draws no blur.
 - The tint keeps words behind a pane at most 1.5:1 against it, also where a browser draws no blur, and under half of
   the contrast of the composer's progress row, its faintest own words. Text behind never competes with the pane's own.
 - Reduced transparency and more contrast turn both panes into the solid surface: no blur, no rim, an opaque fill.

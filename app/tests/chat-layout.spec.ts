@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { gotoSynthetic, settledAnimations } from "./helpers";
+import { drawnContrast, gotoSynthetic, settledAnimations } from "./helpers";
 
 // The chat layout rules of docs/design/chat.md, measured on the drawn page in Chromium and WebKit (projects layout-*).
 const SIZES = [
@@ -47,7 +47,7 @@ function measure(scrolled: boolean): Measured {
   // The controls: the docked card with its label, the composer and the button back to the latest. Nothing of the thread
   // shows through any of their parts and none of them overlaps another. On a phone they float: the top edge fades what
   // passes under it and the label sits inside the layer with 8 px of it above. On a wide window they stand under the
-  // thread, which ends 6 px above them, and the composer keeps 22 px to the pane's bottom (docs/design/chat.md, Composer).
+  // thread, which ends 8 px above them, and the composer keeps 22 px to the pane's bottom (docs/design/chat.md, Composer).
   const layer = phone && pane.hasAttribute("inert") ? '[data-testid="side-panel"][data-form="page"]' : ".talk-dock, .agent-talk-form, .talk-jump";
   for (const el of document.querySelectorAll(".talk-dock, .talk-dock > *, .agent-talk-form, .talk-jump")) {
     if (!drawn(el)) continue;
@@ -78,7 +78,7 @@ function measure(scrolled: boolean): Measured {
     if (!under.backgroundImage.includes("gradient") || parseFloat(under.top) > -12) fails.push(`fade: the composer's top edge has ${under.backgroundImage} ${under.top}`);
   } else {
     const controls = rect(document.querySelector(".talk-controls")!);
-    if (Math.abs(controls.top - view.bottom - 6) > 0.5) fails.push(`thread: it ends ${(controls.top - view.bottom).toFixed(1)} px above the controls`);
+    if (Math.abs(controls.top - view.bottom - 8) > 0.5) fails.push(`thread: it ends ${(controls.top - view.bottom).toFixed(1)} px above the controls`);
     if (Math.abs(p.bottom - k.bottom - 22) > 0.5) fails.push(`below: the composer is ${(p.bottom - k.bottom).toFixed(1)} px above the pane's bottom`);
   }
   const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock > .kind-label, .talk-jump");
@@ -290,7 +290,7 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
 test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
   test.use({ serviceWorkers: "block" });
   for (const size of SIZES) {
-    test(`${size.name}: messages use the body rhythm, and a turn keeps the 16, 7 and 2 px steps`, async ({ page }) => {
+    test(`${size.name}: messages use the body rhythm, and a turn keeps the 16, 8 and 4 px steps`, async ({ page }) => {
       await page.setViewportSize(size.viewport);
       await openLayout(page, false);
       const m = await page.evaluate(() => {
@@ -311,7 +311,7 @@ test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
       const text = size.viewport.width < 900
         ? { size: "16px", tracking: "-0.16px", leading: 26 }
         : { size: "15px", tracking: "-0.15px", leading: 24 };
-      expect(m).toEqual({ question: text, answer: text, field: text.size, speaker: 16, nameRow: 28, nameToStep: 2, stepToWords: 2, toCard: 7, timeBesideName: true });
+      expect(m).toEqual({ question: text, answer: text, field: text.size, speaker: 16, nameRow: size.viewport.width === 390 ? 44 : 28, nameToStep: 4, stepToWords: 4, toCard: 8, timeBesideName: true });
     });
   }
 });
@@ -410,6 +410,53 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
     const phone = await readApproval(page);
     expect(phone).toMatchObject({ beside: false, under: true, split: true, radius: "14px" });
     expect(phone.tall).toBeGreaterThanOrEqual(44);
+  });
+});
+
+test.describe("conversation surfaces", () => {
+  test.use({ serviceWorkers: "block", viewport: SIZES[2].viewport });
+
+  test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chat=long", null);
+    const ratios: Record<string, number> = {};
+    for (const selector of [".md-table th", ".md-table tr:nth-child(even) td", ".code-lang", ".code-copy", ".talk-dock .kind-label"]) {
+      const ratio = await drawnContrast(page.locator(selector).first(), { bare: true });
+      ratios[selector] = ratio;
+      expect.soft(ratio, selector).toBeGreaterThanOrEqual(4.5);
+    }
+    writeFileSync(info.outputPath("contrast.json"), JSON.stringify(ratios));
+  });
+
+  test("phone replies, card actions and prepared files each have a full touch target", async ({ page }, info) => {
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared", null);
+    const chat = page.getByTestId("agent-talk");
+    const measurements: Record<string, number[][]> = {};
+    for (const selector of [".talk-reply-button", "button.item-card-title", "button.item-card-mark", ".prepared-file"]) {
+      const targets = chat.locator(selector);
+      await expect(targets.first()).toBeVisible();
+      const sizes = await targets.evaluateAll(els => els.map(el => {
+        const { width, height } = el.getBoundingClientRect();
+        return [width, height];
+      }));
+      measurements[selector] = sizes;
+      expect.soft(Math.min(...sizes.flat()), `${selector} ${JSON.stringify(sizes)}`).toBeGreaterThanOrEqual(44);
+    }
+    const prepared = chat.getByTestId("item-card").filter({ has: page.locator(".prepared-file") }).first();
+    const left = async (selector: string) => (await prepared.locator(selector).boundingBox())!.x;
+    expect(await left(".prepared-file")).toBeCloseTo(await left(".item-card-title"), 0);
+    writeFileSync(info.outputPath("targets.json"), JSON.stringify(measurements));
+    await page.screenshot({ path: info.outputPath("targets.png") });
+  });
+
+  test("tables and card text stay on the conversation grid", async ({ page }) => {
+    await gotoSynthetic(page, "#/talk/ag-1", "&chat=long", null);
+    for (const selector of [".talk-bubble .md-table", ".md-table + p", ".agent-talk .item-card.is-question .item-card-text > :not(:first-child)"]) {
+      const items = page.locator(selector);
+      await expect(items.first()).toBeVisible();
+      const gaps = await items.evaluateAll(els => els.map(el => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom));
+      expect.soft([...new Set(gaps)], selector).toEqual([selector.includes("item-card") ? 4 : 8]);
+    }
   });
 });
 
@@ -683,6 +730,11 @@ test.describe("glass on a phone's floating layer, solid panes on a wide window (
         await expect.poll(() => page.evaluate(readPanes, PANES).then((all) => all.every((p) => !p.refraction) === (browserName !== "chromium"))).toBe(true);
         const panes = await page.evaluate(readPanes, PANES);
         await page.screenshot({ path: info.outputPath(`glass-${size.name}-${colorScheme}.png`) });
+        // Removing the scrolled text without reflow must not change a pixel of the controls.
+        const controls = page.locator(".talk-controls");
+        const before = await controls.screenshot({ animations: "disabled" });
+        const after = await controls.screenshot({ animations: "disabled", style: ".agent-talk-turns { visibility: hidden }" });
+        expect(before.equals(after)).toBe(true);
         for (const p of panes) {
           expect(p.filter, p.selector).toMatch(/blur\(\d+px\)/);
           expect(p.rim, p.selector).not.toBe("none");
