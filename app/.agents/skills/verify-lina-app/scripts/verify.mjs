@@ -1292,7 +1292,9 @@ const drivers = {
     await step("change quiet mode in the profile menu; the owner's button marks it only while it is on", async () => {
       await openApp(page, "#/talk");
       const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
-      check(!await toggle.count(), "do-not-disturb shows outside the profile menu");
+      check(!await toggle.count(), "do-not-disturb shows on Home");
+      await page.getByTestId("nav-settings").click();
+      await toggle.waitFor();
       await person.click();
       await toggle.waitFor();
       if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
@@ -1639,7 +1641,7 @@ const drivers = {
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("screen-nodes").waitFor();
       await page.getByTestId("nav-settings").click();
-      await page.getByTestId("screen-settings").waitFor();
+      await page.getByTestId("screen-me").waitFor();
       return new URL(page.url()).hash;
     });
   },

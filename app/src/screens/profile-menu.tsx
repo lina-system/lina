@@ -29,14 +29,21 @@ function Notices({ onBack, onClose }: { onBack: () => void; onClose: () => void 
   );
 }
 
-function ProfileRows({ dnd, onRead, onClose }: { dnd: ReturnType<typeof useDndStatus>; onRead: () => void; onClose: () => void }) {
-  const { store } = useApp(), theme = useTheme(), unread = store.get("notices")?.unread;
-  return <>
-    <button type="button" class="profile-row" onClick={onRead} data-focus data-testid="bell"><BellIcon /><span>{W.bell}</span>{unread ? <small data-testid="bell-unread">{W.unread(unread)}</small> : null}<ChevronIcon /></button>
-    <DndSwitch dnd={dnd} />
+function ThemeSwitch() {
+  const theme = useTheme();
+  return (
     <div class="profile-row profile-mode"><NodeIcon /><span>{W.theme}</span>
       <div role="group" aria-label={W.theme}>{(["light", "dark"] as const).map((kind) => <button key={kind} type="button" aria-pressed={theme === kind} onClick={() => chooseTheme(kind)} data-testid={`theme-${kind}`}>{kind === "light" ? W.themeLight : W.themeDark}</button>)}</div>
     </div>
+  );
+}
+
+function ProfileRows({ dnd, onRead, onClose }: { dnd: ReturnType<typeof useDndStatus>; onRead: () => void; onClose: () => void }) {
+  const { store } = useApp(), unread = store.get("notices")?.unread;
+  return <>
+    <button type="button" class="profile-row" onClick={onRead} data-focus data-testid="bell"><BellIcon /><span>{W.bell}</span>{unread ? <small data-testid="bell-unread">{W.unread(unread)}</small> : null}<ChevronIcon /></button>
+    <DndSwitch dnd={dnd} />
+    <ThemeSwitch />
     <a class="profile-row" href={href({ name: "settings" })} onClick={(e) => { onClose(); linkClick(e); }} data-testid="profile-settings"><SlidersIcon /><span>{W.settings}</span><ChevronIcon /></a>
   </>;
 }
@@ -81,11 +88,12 @@ export function ProfileMenu() {
     <>
       <button ref={opener} type="button" class="person-face" data-testid="person" title={name} aria-haspopup={wide ? "dialog" : undefined} aria-expanded={wide ? open : undefined} onClick={() => wide ? setOpen(true) : openPage("profile")}
         aria-label={[`${name} ${W.profile}`, unread ? W.unread(unread) : "", quiet ? `${W.dnd} ${W.dndOn}` : ""].filter(Boolean).join(SEP)}>
-        <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" data-testid="bell-dot" /> : null}</span>
+        <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" /> : null}</span>
         <span class="one-line">{name}</span>
         {quiet ? <span class="person-quiet" aria-hidden="true" data-testid="dnd-mark"><QuietIcon /></span> : null}
         <ChevronIcon />
       </button>
+      {!open && !page && <div class="me-controls"><DndSwitch dnd={dnd} /><ThemeSwitch /></div>}
       {wide && open && opener.current ? <Menu opener={opener.current} dnd={dnd} onClose={() => setOpen(false)} /> : null}
       {page === "notices" ? <Notices onBack={back} onClose={() => setOpen(false)} /> : page === "profile" ? (
         <PhonePage title={W.profile} testid="profile-menu" closeId="profile-close">

@@ -154,6 +154,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     const scene = baseScene(), first = scene.agents.agents[0].id, named = scene.agents.agents[1].id;
     const vN = mountSettings({ ...scene.settings, linaAgent: named });
     await waitFor(() => expect(vN.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${named}`));
+    fireEvent.click(vN.getByTestId("nav-settings"));
     const person = vN.getByTestId("person");
     expect(person.querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
     await waitFor(() => { const s = person.querySelector("img")?.getAttribute("src") ?? ""; expect(s.startsWith("data:") || s.startsWith("blob:")).toBe(true); });
@@ -170,6 +171,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     const { personPicture: _p, ...nameOnly } = scene.settings;
     const vNoPic = mountSettings(nameOnly);
     await waitFor(() => expect(vNoPic.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${first}`));
+    fireEvent.click(vNoPic.getByTestId("nav-settings"));
     expect(vNoPic.getByTestId("person").querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
     expect(vNoPic.getByTestId("person").querySelector(".mark")?.textContent).toBe(Array.from(SYNTHETIC_OWNER.name)[0]);
     expect(vNoPic.getByTestId("person").querySelector("img")).toBeNull();
@@ -178,6 +180,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     const { personName: _pn, personPicture: _pp, ...plain } = scene.settings;
     const vPlain = mountSettings(plain);
     await waitFor(() => expect(vPlain.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${first}`));
+    fireEvent.click(vPlain.getByTestId("nav-settings"));
     expect(vPlain.getByTestId("person").querySelector(".mark")?.textContent).toBe(Array.from(W.me)[0]);
     expect(vPlain.getByTestId("person").querySelector(".one-line")?.textContent).toBe(W.me);
     expect(vPlain.getByTestId("person").querySelector("img")).toBeNull();

@@ -20,6 +20,7 @@ import { GoalList, GoalNavigation, useGoalNavigation, useGoals } from "./screens
 import { clearGoalDrafts, GoalThread, ThreadHead } from "./screens/goal-thread";
 import { FeedScreen, FeedArticle } from "./screens/feed";
 import { ScenarioCatalog, ScenarioDetail } from "./screens/scenarios";
+import { MeScreen } from "./screens/destinations";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
 import { ViewRoute } from "./views/view-route";
@@ -56,7 +57,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "feed": case "article": return W.feed;
     case "scenario": case "scenarios": return W.scenarios;
     case "talk": return model.names.get(route.id) ?? W.talk;
-    case "setting": return settingTitle(route.page);
+    case "setting": return route.page === "me" ? W.me : settingTitle(route.page);
     case "goal": case "item": {
       const item = store.get("item", route.id) ?? model.items.get(route.id);
       if (!item) return route.name === "goal" ? W.goals : W.todo;
@@ -123,7 +124,7 @@ function Screen({ route }: { route: Route }) {
     case "nodes": return <NodesScreen />;
     case "talk": return <AgentTalk key={route.id} agent={route.id} card={route.card} message={route.message} />;
     case "settings": return <SettingsScreen />;
-    case "setting": return route.page === "device" ? <NodesScreen /> : <SettingPage page={route.page} />;
+    case "setting": return route.page === "me" ? <MeScreen /> : route.page === "device" ? <NodesScreen /> : <SettingPage page={route.page} />;
     case "goal": case "item": return <ItemScreen id={route.id} />;
     case "report": return <PanelReport id={route.id} version={route.version} />;
     case "file": return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
@@ -211,6 +212,7 @@ function lastListIn(stack: readonly string[], tab: Tab): Route | null {
 }
 function parentOf(route: Route, stack: readonly string[], root: Route): Route {
   if (stack.length > 1) return parse(stack[stack.length - 2]);
+  if (route.name === "settings") return { name: "setting", page: "me" };
   if (route.name === "article") return { name: "feed" };
   if (route.name === "scenario") return { name: "scenarios" };
   if (route.name === "todos" && route.panel) return { name: "todos" };
@@ -289,7 +291,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   const listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLElement>(null);
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
-    <WideFrame route={listRoute} title={titleOf(listRoute.name === "setting" ? { name: "settings" } : listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null} tools={WORK_ONLY ? <Bell /> : null} panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
+    <WideFrame route={listRoute} title={titleOf(listRoute.name === "setting" && listRoute.page !== "me" ? { name: "settings" } : listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null} tools={WORK_ONLY ? <Bell /> : null} panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
       <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">

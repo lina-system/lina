@@ -175,3 +175,13 @@ html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transi
   .destinations button[aria-current] { view-transition-name: none; }
   html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transition-old(phone-screen), html[data-nav=tab]::view-transition-new(phone-screen) { animation-duration: 100ms; }
 }
+
+.app-sidebar[data-mode=rail] .destinations { flex: 1; }
+.app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
+.tab-face { position: relative; display: grid; place-items: center; }
+.tab-face .mark { width: 24px; height: 24px; }
+.tab-face .person-quiet { position: absolute; left: auto; right: -4px; top: auto; bottom: 0; }
+.tab-face .person-quiet .icon { width: 12px; height: 12px; }
+.me-screen .person-face { margin-bottom: 8px; }
+.me-screen .me-controls { margin-bottom: 16px; }
+.me-screen .scenario-row { padding-inline: 12px; }

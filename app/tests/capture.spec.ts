@@ -42,8 +42,8 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "nodes-join", hash: "#/nodes", open: async (page) => { await page.getByTestId("node-join").click(); await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드"); await page.getByTestId("node-invite").click(); await expect(page.getByTestId("node-command")).toBeVisible(); await settledAnimations(page); } },
   { id: "settings-refused", hash: "#/settings/runner/claude", open: async (page) => { await page.getByTestId("setting-page").getByRole("switch", { name: /^model-a / }).click(); await expect(page.getByTestId("write-error")).toHaveText("worker.default_runner: runner 'claude' is off"); } },
   { id: "safe-area", hash: "#/items/k-101", phoneOnly: true, open: async (page) => page.evaluate(() => { document.documentElement.style.setProperty("--safe-top", "47px"); document.documentElement.style.setProperty("--safe-bottom", "34px"); }) },
-  { id: "profile-menu", hash: "#/talk", open: async (page) => { await page.getByTestId("person").click(); await expect(page.getByTestId("profile-menu")).toBeVisible(); } },
-  { id: "bell", hash: "#/talk", open: async (page) => { await page.getByTestId("person").click(); await page.getByTestId("bell").click(); await expect(page.getByTestId("notices")).toBeVisible(); } },
+  { id: "profile-menu", hash: "#/me", open: async (page) => { await page.getByTestId("person").click(); await expect(page.getByTestId("profile-menu")).toBeVisible(); } },
+  { id: "bell", hash: "#/me", open: async (page) => { await page.getByTestId("person").click(); await page.getByTestId("bell").click(); await expect(page.getByTestId("notices")).toBeVisible(); } },
 ];
 
 const suffix = (project: string) => (project === "phone" ? "390" : project === "wide-dark" ? "1280-dark" : "1280");

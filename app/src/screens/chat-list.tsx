@@ -10,7 +10,7 @@ import { activeTab, back, href, linkClick, navigate, openPage, parse, recentFor,
 import { containsText } from "../text-match";
 import { dateClock } from "../time";
 import { BackIcon, ChatIcon, DoneIcon, SearchIcon } from "../ui/icons";
-import { destinations, RailFooter } from "./destinations";
+import { destinations } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
@@ -162,7 +162,6 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
       <button type="button" onClick={() => setRecent(null)}>{W.close}</button>
     </section>}
     <SearchButton />
-    {wide && <footer class="sidebar-foot" data-testid="sidebar-foot"><RailFooter /></footer>}
   </nav>;
 }
 

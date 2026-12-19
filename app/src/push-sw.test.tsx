@@ -201,6 +201,7 @@ describe("push notifications and bell notices", () => {
     const dev1 = browser();
     const v1 = render(<App store={new Store(s1)} pushHost={dev1.host} />);
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
+    fireEvent.click(v1.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(v1)).getByTestId("bell"));
     const lines1 = () => within(v1.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
     await waitFor(() => expect(lines1()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 툴이 실패하기 시작했어요."]));
@@ -244,6 +245,7 @@ describe("push notifications and bell notices", () => {
     const one = vi.spyOn(sMany, "markNoticeRead");
     const devPush = browser();
     const vMany = await open(sMany, devPush.host);
+    fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     expect(within(vMany.getByTestId("notices")).queryByTestId("push-row")).toBeNull();
     const linesM = () => within(vMany.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
@@ -274,6 +276,9 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(pushRow(vMany).dataset.state).toBe("on"));
     act(() => sMany.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-00000000000b", agent: "a-2", kind: "secret_write", sentence: "", data: { action: "change", title: "배포 토큰", vault: "작업" }, item_id: "G2", at: Math.floor(Date.now() / 1000) }));
     await waitFor(() => expect(devPush.shown).toHaveLength(1));
+    fireEvent.click(vMany.getByTestId("nav-settings"));
+    fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
+    await waitFor(() => expect(linesM()[0]).toBe("비밀 정보 변경 · 배포 토큰"));
     const firstLine = within(vMany.getByTestId("notices")).getAllByTestId("notice-line")[0];
     await waitFor(() => expect(firstLine.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
     expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2", navigate: "#/talk?card=G2" });

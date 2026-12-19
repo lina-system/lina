@@ -121,7 +121,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
     const tabs = page.getByTestId(width < 600 ? "tab-bar" : "rail");
     await expect(tabs).toBeVisible();
     await expect(tabs.locator("button[aria-current=page]")).toHaveAttribute("data-testid", "nav-home");
-    await expect(tabs.locator("button > span")).toHaveCount(4);
+    await expect(tabs.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
     await expect(page.getByTestId("goal-list")).toBeVisible();
     await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".goal-tabs small").innerText());
     await settledAnimations(page);
@@ -147,7 +147,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
   await page.getByTestId("nav-settings").click();
   await expect(page.getByTestId("screen-nodes")).toBeVisible();
   await page.getByTestId("nav-settings").click();
-  await expect(page.getByTestId("screen-settings")).toBeVisible();
+  await expect(page.getByTestId("screen-me")).toBeVisible();
   await page.goBack();
   await expect(page.getByTestId("goal-list")).toBeVisible();
   await page.getByTestId("goal-talk-1").getByRole("link").click();

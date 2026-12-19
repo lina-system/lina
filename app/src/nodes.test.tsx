@@ -44,7 +44,7 @@ describe("nodes screen", () => {
       const bar = view.getByTestId(wide ? "rail" : "tab-bar");
       expect([...bar.querySelectorAll("button")].map(el => el.dataset.testid)).toEqual(["nav-home", "nav-feed", "nav-desk", "nav-settings"]);
       fireEvent.click(view.getByTestId("nav-settings"));
-      fireEvent.click(await within(view.getByTestId("screen-settings")).findByRole("link", { name: W.nodes }));
+      fireEvent.click(await within(view.getByTestId("screen-me")).findByRole("link", { name: W.nodes }));
       await view.findByTestId("screen-nodes");
       expect(window.location.hash).toBe("#/settings/device");
       expect(view.getByTestId("nav-settings").getAttribute("aria-current")).toBe("page");

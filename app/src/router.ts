@@ -34,6 +34,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   const [path, query = ""] = hash.replace(/^#\/?/, "").split("?"), parts = path.split("/").filter(Boolean).map(decodeURIComponent), q = new URLSearchParams(query);
   let route: Route = root;
   if (parts.length === 0) route = root;
+  else if (parts[0] === "me") route = { name: "setting", page: "me" };
   else if (parts[0] === "world" || parts[0] === "timeline") route = { name: "feed" };
   else if (parts[0] === "feed") {
     const view = q.get("view");
@@ -96,7 +97,7 @@ export function href(route: Route): string {
     case "home": return "#/";
     case "thread": return `#/threads/${segs(route.agent, route.id)}`;
     // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
-    case "setting": return route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
+    case "setting": return route.page === "me" ? "#/me" : route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
@@ -141,7 +142,7 @@ export function pageOf(hash: string) {
   if (page === "search" && !WORK_ONLY) return page;
   const route = parse(hash);
   if (WORK_ONLY) return page === "bell" ? page : null;
-  if ((route.name === "talks" || route.name === "settings") && (page === "profile" || page === "notices")) return page;
+  if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
   if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
   return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
 }
@@ -153,7 +154,7 @@ export function openPage(page: string) {
 export interface NavState { readonly stack: readonly string[]; readonly scroll: Readonly<Record<string, number>>; }
 const currentHash = () => window.location.hash || href(parse(""));
 export type Destination = "home" | "feed" | "desk" | "settings";
-const roots = { home: WORK_ONLY ? "#/todos" : "#/talk", feed: "#/feed", desk: "#/desk", settings: "#/settings" };
+const roots = { home: WORK_ONLY ? "#/todos" : "#/talk", feed: "#/feed", desk: "#/desk", settings: "#/me" };
 const sessionKey = "lina-app:paths";
 const positions = new Map<string, NavState["scroll"]>();
 type Paths = Partial<Record<Destination, readonly string[]>>;
@@ -161,7 +162,7 @@ let paths: Paths = {}, active: Destination = "home";
 export const activeTab = () => active;
 export const tabFor = (route: Route): Destination => route.name === "feed" || route.name === "article" ? "feed" : route.name === "desk" || route.name === "file" || route.name === "view" ? "desk" : tabOf(route) === "status" || route.name === "scenario" || route.name === "scenarios" ? "settings" : "home";
 export const homeList = (route: Route) => route.name === "talks" || route.name === "threads" || (route.name === "todos" && !route.panel);
-export const tabRoot = (route: Route) => homeList(route) || route.name === "feed" || route.name === "desk" || route.name === "settings";
+export const tabRoot = (route: Route) => homeList(route) || route.name === "feed" || route.name === "desk" || (route.name === "setting" && route.page === "me");
 export const homeAgent = () => new URLSearchParams(paths.home?.[0]?.split("?")[1]).get("agent");
 export const showingTodos = () => parse(paths.home?.[0] ?? "").name === "todos";
 export const currentPath = () => paths[active] ?? [currentHash()];

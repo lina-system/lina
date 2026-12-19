@@ -16,8 +16,6 @@ import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { usageWords as U } from "../usage-words";
 import { APP_VERSION } from "../version";
 import { KIND_TITLE, SEP, W } from "../words";
-import { ScenarioRow } from "./scenarios";
-import { SettingsProfile } from "./destinations";
 import { AgentSettingsScreen } from "./agent-settings";
 import { DndHours } from "./dnd";
 import { ModelUses } from "./model-uses";
@@ -94,7 +92,6 @@ export function SettingsScreen() {
   const warnings = edits.view ? [...(modelsView ? warningLines(modelsView, settings).map(asOf) : []), ...(edits.view.warnings ?? []).map((w) => (w.path ? `${w.path}: ${w.message}` : w.message))] : [];
   return (
     <div class="list settings settings-index" data-testid="screen-settings" data-revision={edits.view?.revision.id}>
-      <SettingsProfile />
       <StaleNote />
       {warnings.length > 0 && (
         <ul class="settings-warnings" data-testid="settings-warnings">
@@ -103,7 +100,6 @@ export function SettingsScreen() {
         </ul>
       )}
       <div class="settings-groups">
-        <Group title={W.nodes}><SettingRow to={pageHref("device")} title={W.nodes} testid="nav-nodes" /><li><ScenarioRow /></li></Group>
         {INDEX.map(({ title, pages }) => <Group key={title} title={title}>{pages.map((page) => <SettingRow key={page} to={pageHref(page)} title={PAGES[page]} sub={summary[page]} testid={`index-${page}`} />)}</Group>)}
       </div>
     </div>
