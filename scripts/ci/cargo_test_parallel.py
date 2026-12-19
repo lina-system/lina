@@ -55,7 +55,16 @@ def _run(binary: Run) -> tuple[str, int, float, bytes]:
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
     if code == 0 and extra[:1] == ["--exact"]:
-        passed = {match[1].decode() for match in re.finditer(rb"^test (.+?)(?: - should panic)? \.\.\. ok$", output, re.MULTILINE)}
+        # forge_pulls runs a child test harness that inherits stdout.
+        passed: set[str] = set()
+        depth = 0
+        for line in output.splitlines():
+            if re.fullmatch(rb"running \d+ tests?", line):
+                depth += 1
+            elif line.startswith(b"test result:"):
+                depth -= 1
+            elif depth <= 1 and (match := re.fullmatch(rb"test (.+?)(?: - should panic)? \.\.\. ok", line)):
+                passed.add(match[1].decode())
         expected = set(extra[1:])
         if not expected or passed != expected:
             print(f"::error::Exact test selection mismatch: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")

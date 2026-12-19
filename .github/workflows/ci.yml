@@ -243,10 +243,11 @@ jobs:
           shared-key: rust-linux
           save-if: ${{ github.event_name == 'push' }}
       - name: Check formatting
-        if: strategy.job-index == 0
+        # The two long engine_local timeout cases both hash to the first partition.
+        if: strategy.job-index == 1
         run: cargo fmt --all -- --check
       - name: Run Clippy
-        if: strategy.job-index == 0
+        if: strategy.job-index == 1
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Install the test partitioner
         run: &nextest |
