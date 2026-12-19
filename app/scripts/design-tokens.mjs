@@ -33,7 +33,7 @@ export const ROLES = [
   ["bg", "light.surface"],
   ["bg-2", "light.canvas"],
   ["raised", "light.raised"],
-  ["talk-surface", "light.talk-surface"],
+  ["talk-ground", "light.talk-ground"],
   ["talk-bubble", "light.talk-bubble"],
   ["talk-raised", "light.talk-raised"],
   ["talk-card-shadow", "light.talk-card-shadow"],

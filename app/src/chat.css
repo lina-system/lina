@@ -7,7 +7,7 @@
   --chat-col: 760px; --chat-face: 26px; --chat-top: 22px; --chat-dock: 8px; --chat-below: 22px;
   --chat-speaker: 16px; --chat-related: 8px; --chat-inside: 4px;
   --chat-gutter: 32px;
-  --chat-page: var(--talk-surface); --chat-card: var(--talk-raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
+  --chat-page: var(--talk-ground); --chat-card: var(--talk-raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
 }
 /* On phones the outer section shares the pushed page's surface. Only the transcript and controls are tinted. */
