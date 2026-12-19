@@ -36,12 +36,14 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     }
     const item = message.ref?.kind === "item" ? byId.get(message.ref.id) : undefined;
     const title = item && todoTitle(item, item.goal_id === null ? undefined : byId.get(item.goal_id)?.title);
-    if (isOpenQuestion(item)) {
+    const open = isOpenQuestion(item);
+    const body = (open ? title : message.content.trim() || title) ?? "";
+    const text = body && message.kind_label ? `${message.kind_label}\n${body}` : body;
+    lines.push({ mine: false, text });
+    if (open) {
       const options = choices(item);
-      question = { id: item.id, title: title ?? "", options, labels: options.map((option) => answerLabel(item, option)) };
-      lines.push({ mine: false, text: question.title });
-    } else if (message.content.trim()) lines.push({ mine: false, text: message.content.trim() });
-    else if (title) lines.push({ mine: false, text: title });
+      question = { id: item.id, title: text, options, labels: options.map((option) => answerLabel(item, option)) };
+    }
   }
   return { lines: lines.filter((line) => line.text), question };
 }
