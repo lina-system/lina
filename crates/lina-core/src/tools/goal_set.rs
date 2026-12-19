@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::goal_open::unknown_area;
-use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, parse_args, refuse};
+use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, one_line, parse_args, refuse};
 use crate::goals;
-use crate::goals::session::{self, Goal};
+use crate::goals::session::Goal;
 use crate::store::Transaction;
 
 const BUDGET: usize = 4_000;
@@ -172,7 +172,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
         }
         Some(State::Done) => {
             check_end(tx, &goal).await?;
-            let line = session::one_line(args.line.as_deref().unwrap_or_default());
+            let line = one_line(args.line.as_deref().unwrap_or_default());
             let (w, f) = (&args.worked, &args.failed);
             if !goals::goal_done(tx, goal.id, Some(&line), w, f).await? {
                 check_end(tx, &goal).await?;

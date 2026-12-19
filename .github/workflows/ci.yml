@@ -214,11 +214,15 @@ jobs:
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
-  rust:
+  rust_shard:
     # Every queue entry needs a Linux result. Pull requests still follow the core lane.
-    name: Rust tests (Linux)
+    name: Linux workspace (${{ matrix.partition }})
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    strategy: &partitions
+      fail-fast: false
+      matrix:
+        partition: ["hash:1/3", "hash:2/3", "hash:3/3"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -239,15 +243,41 @@ jobs:
           shared-key: rust-linux
           save-if: ${{ github.event_name == 'push' }}
       - name: Check formatting
+        # The two long engine_local timeout cases both hash to the first partition.
+        if: strategy.job-index == 1
         run: cargo fmt --all -- --check
       - name: Run Clippy
+        if: strategy.job-index == 1
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Install the test partitioner
+        run: &nextest |
+          name=cargo-nextest-0.9.154
+          url="https://github.com/nextest-rs/nextest/releases/download/$name/$name-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nextest.tar.gz" "$url"
+          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP" cargo-nextest
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run Rust tests
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
         uses: ./.github/actions/linux-rust-tests
+
+  rust:
+    name: Rust tests (Linux)
+    needs: [detect, rust_shard]
+    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all workspace partitions
+        if: always()
+        env:
+          RESULT: ${{ needs.rust_shard.result }}
+        run: test "$RESULT" = success
 
   engine_talk:
     # Reuse only the combined check on an identical tree. Both runners build the same engine.
@@ -335,11 +365,9 @@ jobs:
           [[ "$TALK" == success && "$EXTRA" == success ]] ||
             [[ "$SKIP" == true && "$TALK" == skipped && "$EXTRA" == skipped ]]
 
-  engine_contract_goal:
-    # The goal, voice and to-do tests on the real engine (lina#117). A job of its own beside Engine
-    # contract, so that job's required list and its time stay as they are while these targets are
-    # new on the engine. A required check. Same lane, setup and add-on cache as Engine contract.
-    name: Engine contract (goal)
+  goal_shard:
+    name: Goal contracts (${{ matrix.partition }})
+    strategy: *partitions
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
@@ -384,12 +412,28 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
+      - name: Install the test partitioner
+        run: *nextest
       - name: Run the goal, voice, to-do and API contract tests
         env:
+          TEST_PARTITION: ${{ matrix.partition }}
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 2 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
+
+  engine_contract_goal:
+    name: Engine contract (goal)
+    needs: [detect, goal_shard]
+    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all goal partitions
+        if: always()
+        env:
+          RESULT: ${{ needs.goal_shard.result }}
+        run: test "$RESULT" = success
 
   test-image:
     # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests

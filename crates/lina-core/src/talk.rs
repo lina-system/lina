@@ -21,6 +21,7 @@ pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
+pub(crate) mod records;
 pub(crate) mod references;
 pub(crate) mod repeats;
 pub(crate) mod run;

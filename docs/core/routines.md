@@ -31,6 +31,12 @@ To skip the turn, exit with status 0 and write `{"wakeAgent": false}` as the las
 
 The scheduler reserves the occurrence before starting the script. Other routines can run while it checks. An edit, pause, resume or removal cancels a pending check. After a restart the core waits for the original 60-second deadline without repeating the script. An expired check queues the turn only if the routine still has the same revision. Once the queue transaction commits, a late check result cannot change the run or its outcome.
 
+## Routine limits
+
+Each agent can keep up to 20 routines, including paused ones. Removing a routine frees a place. Scheduled and manual runs of the same routine share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.
+
+`routine_set` records the schedule, time zone and prompt in a decision when it creates a routine. Undoing that decision pauses the original routine by ID. Creation opens no card. An action that needs approval still asks when the routine attempts it.
+
 ## Run history
 
 `GET /agents/{agent}/automations` returns the ten most recent runs of each routine in `fires`. Each entry keeps `slot`, `missed` and `at`. Only a run that queued a turn includes `turn`. A reported result or a skipped check adds `outcome`. Only `failed` adds `reason`. If a turn queued after a pre-check fails without a report or quiet request, its history shows a generic failure. Older runs and runs with no result omit both fields. A missing result does not establish success.

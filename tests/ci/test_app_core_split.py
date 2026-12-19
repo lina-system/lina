@@ -37,7 +37,7 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
     outputs = _lanes(paths, event) if detect == "success" else {}
     ctx = {"github": {"event_name": event},
            "needs": {"detect": {"result": detect, "outputs": outputs}},
-           "__status__": {"cancelled": False}}
+           "__status__": {"cancelled": False, "always": True}}
     return {name for name in _APP_JOBS | _CORE_JOBS | _TALK_JOB if gha.condition(jobs[name].get("if"), ctx)}
 
 

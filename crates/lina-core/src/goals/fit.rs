@@ -23,7 +23,7 @@ struct Size {
 }
 
 pub(super) fn clip(text: &str) -> String {
-    let line = super::session::one_line(text);
+    let line = crate::text::one_line(text);
     match line.char_indices().nth(96) {
         Some((at, _)) => format!("{}…", &line[..at]),
         None => line,

@@ -20,11 +20,13 @@ merge_group_percentiles: {p50: 6, p90: 12}
 jobs:
   detect: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
   lint: {stages: [pull_request, merge_group, schedule], minutes: 2}
-  rust: {stages: [pull_request, merge_group, schedule], minutes: 25}
+  rust_shard: {stages: [pull_request, merge_group, schedule], minutes: 10}
+  rust: {stages: [pull_request, merge_group, schedule], minutes: 1}
   engine_talk: {stages: [pull_request, merge_group, schedule], minutes: 18}
   engine_only: {stages: [pull_request, merge_group, schedule], minutes: 12}
   engine_contract: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
-  engine_contract_goal: {stages: [pull_request, merge_group, schedule], minutes: 21}
+  goal_shard: {stages: [pull_request, merge_group, schedule], minutes: 11}
+  engine_contract_goal: {stages: [pull_request, merge_group, schedule], minutes: 1}
   rust-cache-linux: {stages: [push], minutes: 15}
   rust-cache-contract: {stages: [push], minutes: 15}
   test-image: {stages: [push, schedule], minutes: 1}

@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::goals::session::one_line;
 use crate::memory::trust;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::text::one_line;
 
 const RULES_CAP: usize = 4_000;
 const PERSON_CAP: usize = 6_000;

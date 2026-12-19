@@ -60,7 +60,7 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
 6. Build roles: live capacity from what is left.
 
-Where two roles' items conflict, the higher role wins. The user computer role does not combine with a build role or the GPU server role, because a daily device never runs `lina-node`.
+Where two roles' items conflict, the higher role wins. A user computer permits local work the person starts and helper assistance within its permissions (#2123). It offers no worker capacity even when idle, so it never combines with a build role or the GPU server role. The sole-computer exception in step 3 applies only to the colocated node's share of the core's capacity.
 
 A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
 

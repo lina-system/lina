@@ -1,5 +1,5 @@
 //! `lina-core keep <spool file>`: stores each external message of the collectors' append-only spool once in
-//! `talk.messages` with idempotent cursors and message digests.
+//! the message store with idempotent cursors and message digests.
 
 pub mod channels;
 pub mod passes;
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
 
 use crate::permissions::redact;
+use crate::talk::records;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeepError {
@@ -42,11 +43,6 @@ const CURSOR: &str =
 const SET_CURSOR: &str = "INSERT INTO memory.external_message_cursors (spool, byte_offset, prefix_sha256)
      VALUES ($1, $2, $3)
      ON CONFLICT (spool) DO UPDATE SET byte_offset = EXCLUDED.byte_offset, prefix_sha256 = EXCLUDED.prefix_sha256";
-const BASE_DIGEST: &str = "SELECT native->>'payload_sha256' FROM talk.messages WHERE uid = $1";
-const PUT: &str = "INSERT INTO talk.messages
-         (uid, source, agent_id, scope, role, content, author, conversation_id, ts, native, content_sha256)
-     VALUES ($1, 'messages', NULL, 'agents', 'user', $2, $3, $4, $5::text::timestamptz, $6, $7)
-     ON CONFLICT (uid) DO NOTHING";
 /// An archive replay never takes the head back from live.
 const PUT_HEAD: &str = "INSERT INTO memory.external_message_heads (uid, current_uid, ingest_path) VALUES ($1, $2, $3)
      ON CONFLICT (uid) DO UPDATE SET current_uid = EXCLUDED.current_uid, ingest_path = EXCLUDED.ingest_path
@@ -310,7 +306,7 @@ fn digest(content: &str, author: &str, conversation_id: &str, ts: &str, native: 
 
 async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, KeepError> {
     let base: Option<Option<String>> = transaction
-        .query_opt(BASE_DIGEST, &[&m.uid])
+        .query_opt(records::BASE_DIGEST, &[&m.uid])
         .await?
         .map(|r| r.get(0));
     let uid = match base {
@@ -320,7 +316,7 @@ async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, KeepError> 
     let content_sha256 = base16ct::lower::encode_string(&Sha256::digest(&m.content));
     let written = transaction
         .execute(
-            PUT,
+            records::PUT_KEPT,
             &[
                 &uid,
                 &m.content,

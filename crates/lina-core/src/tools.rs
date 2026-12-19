@@ -65,6 +65,7 @@ use crate::services::{AppTools, Services};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::frames::{Frame, Step};
 use crate::talk::{Kind, Turn};
+use crate::text::one_line;
 pub use budget::RESULT_MAX;
 
 pub type Body = Box<dyn Fn(Value, String) -> BoxFuture<'static, Value> + Send + Sync>;
@@ -216,9 +217,6 @@ pub(super) fn decision<'a>(
 
 pub(super) fn arg_str<'a>(args: &'a Value, key: &str) -> &'a str {
     args[key].as_str().unwrap_or_default()
-}
-pub(super) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Clone)]

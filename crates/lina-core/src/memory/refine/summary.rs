@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::memory::refine::{self, ModelSpec, Refiner};
 use crate::model::{Call, Magpie, Purpose};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::records::{MESSAGES, SUMMARY_NODES, UNCOVERED_TURNS};
 
 const TAIL: i64 = 72_000;
 const CHUNK: i64 = 72_000;
@@ -17,46 +18,6 @@ const EDGE: usize = 1_500;
 const FAN: usize = 4;
 const CLIP_HEAD: usize = 2_000;
 const CLIP_TAIL: usize = 800;
-
-const TURNS: &str = "WITH marked AS (
-        SELECT t.turn_id, t.conversation_id, t.seq, t.state,
-            EXISTS (SELECT FROM talk.summaries AS s
-                    WHERE s.conversation_id = t.conversation_id AND s.depth = 0
-                        AND int8range(s.from_turn, s.to_turn, '[]') @> t.seq) AS covered
-        FROM talk.turns AS t
-    ), placed AS (
-        SELECT *, coalesce(lag(covered) OVER (PARTITION BY conversation_id ORDER BY seq), false) AS after_cover FROM marked
-    )
-    SELECT p.conversation_id, p.seq, p.state IN ('complete', 'failed', 'interrupted'), p.after_cover,
-        (SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)
-         FROM talk.messages AS m WHERE m.turn_id = p.turn_id)::bigint
-    FROM placed AS p WHERE NOT p.covered ORDER BY p.conversation_id, p.seq";
-
-/// A user row the owner did not say (a routine's prompt, a goal's digest) is labelled with its speaker, so the summary
-/// does not attribute it to the person.
-const MESSAGES: &str = "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
-        coalesce(m.content, ''), m.tool_calls, m.message_id::text || ':' || m.xmin::text
-    FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
-
-const NODES: &str = "WITH marked AS (
-        SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text, s.summary_id::text || ':' || s.xmin::text AS revision,
-            EXISTS (SELECT FROM talk.summaries AS up
-                    WHERE up.conversation_id = s.conversation_id AND up.depth = s.depth + 1
-                        AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
-        FROM talk.summaries AS s
-    ), placed AS (
-        SELECT *,
-            coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held,
-            lag(to_turn) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn) AS prev_to
-        FROM marked
-    )
-    SELECT conversation_id, depth, from_turn, to_turn, text,
-        after_held OR EXISTS (
-            SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-            WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL
-        ) AS broken, revision
-    FROM placed WHERE NOT held ORDER BY conversation_id, depth, from_turn";
 
 pub struct Summary {
     conversation: Option<Uuid>,
@@ -191,7 +152,7 @@ impl Refiner for Summary {
 
 async fn leaf(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
     for conv in tx
-        .query(TURNS, &[])
+        .query(UNCOVERED_TURNS, &[])
         .await?
         .chunk_by(|a, b| a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0))
     {
@@ -240,7 +201,7 @@ async fn leaf(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, St
 }
 
 async fn node(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
-    for level in tx.query(NODES, &[]).await?.chunk_by(|a, b| {
+    for level in tx.query(SUMMARY_NODES, &[]).await?.chunk_by(|a, b| {
         a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0) && a.get::<_, i32>(1) == b.get::<_, i32>(1)
     }) {
         if !refiner.covers(level[0].get(0)) {
