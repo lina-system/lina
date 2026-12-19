@@ -31,6 +31,10 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
   split into epic issues and their sub-issues, never into more milestones. Milestone `0.1.0` holds the epics M3.5,
   M3.6, Memory (M4) and Always on (M5). A milestone whose title is not a version (`Native mobile app (later)`) is not
   planned for a release yet.
+- Work with no target version goes to a topic milestone titled `<Topic> (later)`, such as
+  `Security: vault and post-quantum (later)`; there is no catch-all milestone. When a topic gets a target version,
+  its issues move into that version's milestone together with the topic's epic issue. A topic milestone left empty
+  is closed, not deleted.
 - The alpha's milestones were named by stage (`M3.5 ...`, `M4 ...`). Once M3.5 is closed they are merged into
   milestone `0.1.0` as its epics; the first alpha comes after that.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
