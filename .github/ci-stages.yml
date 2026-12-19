@@ -4,9 +4,9 @@
 # the stage's budget. Add a job here with its stages and its expected minutes in the same change.
 #
 # Stages: pull_request (fast Linux checks), merge_group (the gate before dev: every lane the entry's diff needs, macOS
-# included), push (after a merge to dev), schedule (the nightly run: every job).
+# included), push (after a merge to dev), schedule (nightly except browser self-tests).
 # Expected minutes: the p90 of the job's successful runs, rounded up (100 queue, 60 pull-request and 40 dev-push runs,
-# 2026-12-17 to 12-18). A new job without runs yet takes its best estimate.
+# 2026-12-17 to 12-18). For the moved lanes use the 14 days ending Dec 18, including the full nightly talk workload.
 
 budgets:
   pull_request: 30
@@ -25,17 +25,18 @@ jobs:
   rust-cache-linux: {stages: [push], minutes: 15}
   rust-cache-contract: {stages: [push], minutes: 15}
   test-image: {stages: [push, schedule], minutes: 1}
-  rust-arm64: {stages: [push, schedule], minutes: 24}
+  rust-arm64: {stages: [schedule], minutes: 13}
   ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}
   library: {stages: [pull_request, merge_group, schedule], minutes: 11}
-  browser: {stages: [pull_request, merge_group, schedule], minutes: 4}
+  browser: {stages: [pull_request, merge_group], minutes: 4}
   rust-macos: {stages: [merge_group, schedule], minutes: 30}
   helper-macos: {stages: [merge_group, schedule], minutes: 3}
   app: {stages: [pull_request, merge_group, schedule], minutes: 15}
-  core-talk: {stages: [pull_request, merge_group, schedule], minutes: 9}
+  core-talk: {stages: [schedule], minutes: 8}
+  core-talk-smoke: {stages: [pull_request, merge_group], minutes: 8}
   app-glasses: {stages: [pull_request, merge_group, schedule], minutes: 2}
-  binaries-x64: {stages: [push, schedule], minutes: 5}
-  binaries-arm64: {stages: [push, schedule], minutes: 4}
+  binaries-x64: {stages: [schedule], minutes: 4}
+  binaries-arm64: {stages: [schedule], minutes: 4}
   engine-check: {stages: [pull_request, merge_group, schedule], minutes: 1}
   engine-native-linux-x64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}
   engine-native-linux-arm64: {stages: [pull_request, merge_group, push, schedule], minutes: 2}

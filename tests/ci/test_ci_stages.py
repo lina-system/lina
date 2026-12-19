@@ -18,7 +18,7 @@ _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(enc
 _DECLARED = YAML(typ="safe").load((_REPO / ".github/ci-stages.yml").read_text(encoding="utf-8"))
 _STAGES = ("pull_request", "merge_group", "push", "schedule")
 _LANES = {lane: "true" for lane in ("core", "macos", "helper", "ci_scripts", "app", "contract", "engine", "library",
-                                     "browser", "talk")}
+                                     "browser", "talk", "glasses")}
 
 
 def started(event: str) -> set[str]:

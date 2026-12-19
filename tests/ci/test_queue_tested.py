@@ -18,6 +18,7 @@ from tests.ci import _gha_expr as gha
 _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _ALL_LANES = {
+    "glasses": "true",
     "core": "true", "macos": "true", "helper": "true", "ci_scripts": "true",
     "app": "true", "contract": "true", "engine": "true", "library": "true", "browser": "true", "talk": "true", "dev_red_fix": "false",
 }
@@ -155,11 +156,11 @@ def test_a_failed_detect_skips_nothing():
 
 def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "false"}) == {
-        "detect", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image", "engine_contract",
+        "detect", "test-image", "engine_contract",
         "rust-cache-linux", "rust-cache-contract",
     }
     assert _started("[]", event="push", lanes={**_ALL_LANES, "engine": "true"}) == {
-        "detect", "rust-arm64", "binaries-x64", "binaries-arm64", "test-image", "rust-cache-linux", "rust-cache-contract",
+        "detect", "test-image", "rust-cache-linux", "rust-cache-contract",
     } | _ENGINE_NATIVE_JOBS - {"engine-native-darwin-arm64"} | {"engine_contract"}
 
 
@@ -187,9 +188,12 @@ def test_every_rust_cache_a_queue_entry_reads_is_saved_by_dev_with_its_environme
 
 
 # A push to dev runs no macOS job (lina#2003): the nightly run of dev runs every check, macOS included, and a red one
-# blocks a release tag (scripts/release/ci_passed.py). The cache-warming jobs only save dev's caches on a push.
-def test_the_nightly_run_runs_every_job_and_a_push_no_macos_job():
-    assert _started("[]", event="schedule") == set(_JOBS) - {"rust-cache-linux", "rust-cache-contract"}
+# blocks a release tag (scripts/release/ci_passed.py). It runs the full talk suite instead of its smoke test and the
+# browser task suite only when its files change. The cache-warming jobs only save dev's caches on a push.
+def test_the_nightly_run_uses_full_talk_and_a_push_no_macos_job():
+    assert _started("[]", event="schedule") == set(_JOBS) - {
+        "browser", "core-talk-smoke", "rust-cache-linux", "rust-cache-contract",
+    }
     assert not _started("[]", event="push") & _MACOS_JOBS
 
 
@@ -232,11 +236,52 @@ def test_engine_tests_skip_when_linux_native_build_fails():
     assert not (started & _ENGINE_TEST_JOBS)
 
 
-def test_workflow_dispatch_runs_every_job():
-    assert _started("[]", event="workflow_dispatch") == set(_JOBS)
+def test_workflow_dispatch_runs_every_suite_in_full():
+    assert _started("[]", event="workflow_dispatch") == set(_JOBS) - {"core-talk-smoke"}
 
 
-def test_dev_red_fix_pr_runs_post_merge_jobs():
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request", "merge_group"])
+def test_talk_regressions_fail_the_full_check_even_after_a_green_smoke(event: str, tmp_path: Path) -> None:
+    full = event in {"schedule", "workflow_dispatch"}
+    running = _started("[]", event=event) & {"core-talk", "core-talk-smoke"}
+    assert running == ({"core-talk"} if full else {"core-talk-smoke"})
+    [key] = running
+    job = _JOBS[key]
+    if event == "merge_group":
+        assert key not in _started(f'["{job["name"]}"]')
+    [step] = [s for s in job["steps"] if "LINA_ENGINE" in s.get("env", {})]
+    # Inject one failed scenario at a time at the core boundary. Every selected failure must propagate.
+    for script in ("reload-steer", "attach-reply", "reload-stream", "safe-retry"):
+        result = subprocess.run(
+            ["bash", "-e", "-c", 'function scripts/mock-core.sh { [[ "$1" != "$FAIL" ]]; }\njq() { return 0; }\n' + step["run"]],
+            cwd=tmp_path, check=False, timeout=10,
+            env={**os.environ, "GITHUB_JOB": key, "GITHUB_EVENT_NAME": event,
+                 "RUNNER_TEMP": str(tmp_path), "FAIL": f"app/tests/{script}.mock.json"},
+        )
+        assert result.returncode == int(full or script in {"reload-steer", "attach-reply"}), script
+
+
+def test_dev_red_fix_pr_runs_platform_jobs_but_no_unrelated_artifacts():
     started = _started("[]", event="pull_request", lanes={**_ALL_LANES, "engine": "false", "dev_red_fix": "true"})
-    assert {"rust-macos", "rust-arm64", "binaries-x64", "binaries-arm64"} | _ENGINE_NATIVE_JOBS <= started
+    assert {"rust-macos", "rust-arm64"} | _ENGINE_NATIVE_JOBS <= started
+    assert not started & {"binaries-x64", "binaries-arm64"}
     assert "app-arm64" not in _JOBS
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_targeted_checks_follow_their_own_lanes_and_reuse(event: str) -> None:
+    targeted = {"app-glasses", "browser"}
+    off = {**_ALL_LANES, "glasses": "false", "browser": "false"}
+    assert _started("[]", event=event) - _started("[]", event=event, lanes=off) == targeted
+    assert targeted <= _started("", "failure", event=event, lanes={})
+    passed = '["App glasses lens (simulator)", "Browser task suite"]'
+    assert not _started(passed, event=event) & targeted
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_arm_tests_only_preflight_dev_repairs(event: str) -> None:
+    assert "rust-arm64" not in _started("[]", event=event)
+    assert "rust-arm64" not in _started("", "failure", event=event, lanes={})
+    repair = {**_ALL_LANES, "dev_red_fix": "true"}
+    assert "rust-arm64" in _started("[]", event=event, lanes=repair)
+    assert "rust-arm64" not in _started('["Rust tests (Linux arm64)"]', event=event, lanes=repair)

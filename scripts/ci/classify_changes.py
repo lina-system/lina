@@ -8,6 +8,16 @@ import subprocess
 import sys
 
 _APP, _ENGINE, _BROWSER = "app/", "engine/", "tests/browser/"
+_BROWSER_SETUP = "scripts/ci/browser-apt.sh"
+# The lens reads shared talk text and models. Its simulator uses SyntheticSource and the app fixtures.
+_GLASSES_PATHS = ("app/src/glasses/", "app/src/api/", "app/src/data/", "app/src/model/", "app/src/fixtures/")
+_GLASSES_FILES = {
+    "app/src/words.ts", "app/src/screens/talk.tsx", "app/src/push.ts", "app/src/activity/lines.ts",
+    "app/src/views/access-model.ts", "app/src/views/view-model.ts",
+    "app/vite.glasses.config.ts", "app/vitest.glasses.config.ts", "app/tsconfig.json",
+    "app/scripts/generate-client.mjs", "app/scripts/version.ts", "Cargo.toml",
+    "app/package.json", "app/package-lock.json", _BROWSER_SETUP,
+}
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "crates/lina-core/tests/", "crates/lina-core/Cargo.toml")
@@ -52,7 +62,8 @@ def classify(files: list[str]) -> dict[str, bool]:
     files = [f.strip() for f in files if f.strip()]
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
-    app = every or any(f.startswith((_APP, *_WIDE_PATHS)) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files)
+    schema = any(f.startswith("docs/api/") and f.endswith(".yaml") for f in files)
+    app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) for f in files)
     return {
         "helper": wide or any(f.startswith("helper/") for f in files),
         "macos": wide,
@@ -62,6 +73,7 @@ def classify(files: list[str]) -> dict[str, bool]:
             for f in files
         ),
         "app": app,
+        "glasses": every or schema or any(f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES for f in files),
         "talk": app or any(f.startswith(_TALK_PATHS) for f in files),
         "contract": every or any(
             not f.startswith((_APP, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
@@ -70,7 +82,7 @@ def classify(files: list[str]) -> dict[str, bool]:
         "engine": every or any(f.startswith(_ENGINE_PATHS) for f in files),
         "library": every or any(f.startswith(_LIBRARY_PATHS) for f in files),
         # The browser task suite is a Node package of its own that no Rust or engine test reads.
-        "browser": every or any(f.startswith((_BROWSER, *_WIDE_PATHS)) for f in files),
+        "browser": every or any(f.startswith(_BROWSER) or f == _BROWSER_SETUP for f in files),
     }
 
 def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:
