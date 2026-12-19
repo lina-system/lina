@@ -11,7 +11,9 @@
 
 ### Fixed
 
-- The Home count clears the selected rail item, and the task date and assignee controls use the app’s corner radius in WebKit (lina#2156)
+- The Home count sits beside its icon inside the rail selection, and the task date and assignee controls use the app’s corner radius in WebKit (lina#2156)
+- Quick-add aligns with the task groups, Me groups the profile with its controls, and Desk gives Filter the same shape as Search (lina#2156)
+- The synthetic timeline opens up to date. When new posts arrive, the prompt’s divider lines up with the posts (lina#2156)
 
 - Conversations keep the same message in view when the agent panel opens and closes after a resize (lina#2156)
 - Search keeps the tablet and desktop navigation rail visible. The rail marks Me while Settings or Nodes is open (lina#2156)

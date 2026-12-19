@@ -11,7 +11,7 @@ const snow = {
   alt: "겨울 산행 기록 ‘눈이 내린 능선’의 첫 장",
 };
 
-export function syntheticFeed({ now, agents }: Scene) {
+export function syntheticFeed({ now, agents }: Scene, newPosts = false) {
   const [a, b, c] = agents.agents.map(agent => agent.id);
   function date(minutesAgo: number) {
     const postedAt = now - minutesAgo * 60;
@@ -99,7 +99,7 @@ export function syntheticFeed({ now, agents }: Scene) {
   function reading(): FeedReading {
     const lastVisit = date(60).postedAt;
     return {
-      lastArticle: lastVisit, lastTimeline: lastVisit,
+      lastArticle: lastVisit, lastTimeline: newPosts ? lastVisit : now,
       annotations: new Map([[room.id, new Map([["room", {
         underline: [0, opening.length], note: "다음 녹음 때는 창가와 책상 앞에서 같은 구절을 비교해 보기.",
       }]])]]),

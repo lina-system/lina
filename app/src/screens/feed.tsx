@@ -188,7 +188,7 @@ function FeedList({ view, count, children, showNew }: {
   };
   return <div class="feed-list" data-testid="screen-feed">
     <FeedViewSwitch view={view} onReselect={top} />
-    {showNew && <button class="feed-new" type="button" onClick={top}>{F.newPosts}</button>}
+    {showNew && <button class="feed-new" type="button" onClick={top}><span>{F.newPosts}</span></button>}
     <div class="feed-scroll" aria-label={F[view]} ref={list} onScroll={event => { state.scroll[view] = event.currentTarget.scrollTop; }}>
       {count ? children : <p class="empty empty-row">{W.empty}</p>}
     </div>

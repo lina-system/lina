@@ -86,14 +86,16 @@ export function ProfileMenu() {
   const name = personName(store), unread = store.get("notices")?.unread, quiet = dnd.value?.active === true;
   return (
     <>
-      <button ref={opener} type="button" class="person-face" data-testid="person" title={name} aria-haspopup={wide ? "dialog" : undefined} aria-expanded={wide ? open : undefined} onClick={() => wide ? setOpen(true) : openPage("profile")}
-        aria-label={[`${name} ${W.profile}`, unread ? W.unread(unread) : "", quiet ? `${W.dnd} ${W.dndOn}` : ""].filter(Boolean).join(SEP)}>
-        <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" /> : null}</span>
-        <span class="one-line">{name}</span>
-        {quiet ? <span class="person-quiet" aria-hidden="true" data-testid="dnd-mark"><QuietIcon /></span> : null}
-        <ChevronIcon />
-      </button>
-      {!open && !page && <div class="me-controls group-card"><DndSwitch dnd={dnd} /><ThemeSwitch /></div>}
+      <div class="me-controls group-card">
+        <button ref={opener} type="button" class="person-face" data-testid="person" title={name} aria-haspopup={wide ? "dialog" : undefined} aria-expanded={wide ? open : undefined} onClick={() => wide ? setOpen(true) : openPage("profile")}
+          aria-label={[`${name} ${W.profile}`, unread ? W.unread(unread) : "", quiet ? `${W.dnd} ${W.dndOn}` : ""].filter(Boolean).join(SEP)}>
+          <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" /> : null}</span>
+          <span class="one-line">{name}</span>
+          {quiet ? <span class="person-quiet" aria-hidden="true" data-testid="dnd-mark"><QuietIcon /></span> : null}
+          <ChevronIcon />
+        </button>
+        {!open && !page && <><DndSwitch dnd={dnd} /><ThemeSwitch /></>}
+      </div>
       {wide && open && opener.current ? <Menu opener={opener.current} dnd={dnd} onClose={() => setOpen(false)} /> : null}
       {page === "notices" ? <Notices onBack={back} onClose={() => setOpen(false)} /> : page === "profile" ? (
         <PhonePage title={W.profile} testid="profile-menu" closeId="profile-close">

@@ -168,9 +168,8 @@
 
 .tab-badge { position: absolute; top: 1px; right: 5px; color: inherit; font-size: var(--t-meta); font-weight: var(--w-strong); font-variant-numeric: tabular-nums; }
 .app-sidebar[data-mode=bar] .tab-badge { min-width: var(--lh-meta); padding-inline: var(--compact-gap); line-height: var(--lh-meta); border-radius: var(--r-pill); background: var(--flat-select); color: var(--flat-ink); }
-.app-sidebar[data-mode=rail] .tab-badge { top: 3px; left: calc(100% + 2px); right: auto; font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-regular); }
-[data-look=rail-b] .app-sidebar[data-mode=rail] button:has(.tab-badge) { display: flex; justify-content: center; gap: var(--compact-gap); }
-[data-look=rail-b] .app-sidebar[data-mode=rail] .tab-badge { position: static; font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); }
+.app-sidebar[data-mode=rail] button:has(.tab-badge) { display: flex; justify-content: center; gap: var(--compact-gap); }
+.app-sidebar[data-mode=rail] .tab-badge { position: static; line-height: var(--lh-meta); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }
@@ -190,6 +189,5 @@ html[data-nav=tab]::view-transition-group(*), html[data-nav=tab]::view-transitio
 .tab-face .mark { width: 24px; height: 24px; }
 .tab-face .person-quiet { position: absolute; left: auto; right: -4px; top: auto; bottom: 0; }
 .tab-face .person-quiet .icon { width: 12px; height: 12px; }
-.me-screen .person-face { margin-bottom: var(--control-gap); }
 .me-controls > * + * { margin-top: var(--control-gap); }
 .me-screen .me-controls + .settings-group { margin-top: var(--list-start); }

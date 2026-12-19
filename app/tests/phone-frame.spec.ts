@@ -12,11 +12,14 @@ test("Feed aligns the new-post control with the list and the reply line with its
       expect.soft(box.x + box.width / 2).toBeCloseTo(pane.x + pane.width / 2, 0);
     }
   }
-  await gotoSynthetic(page, "#/feed?view=timeline");
+  await gotoSynthetic(page, "#/feed?view=timeline", "&feed=new");
   const fresh = page.getByRole("button", { name: "새 글", exact: true });
   await expect(fresh).toBeVisible();
   await checkColumn();
   expect.soft((await fresh.boundingBox())!.width).toBe((await page.locator(".feed-scroll").boundingBox())!.width);
+  const divider = (await fresh.locator("span").boundingBox())!;
+  const post = (await page.locator(".feed-post").first().boundingBox())!;
+  expect([divider.x, divider.width]).toEqual([post.x, post.width]);
   const strand = page.locator(".feed-strand:has(+ .feed-strand)").first();
   expect.soft(await strand.evaluate(el => {
     const face = el.querySelector(".mark")!.getBoundingClientRect();
@@ -128,7 +131,7 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await gap(".goal-agent", ".goal-branch", 4);
   await gotoSynthetic(page, "#/me");
   await gap(".navbar", ".person-face", 12);
-  await gap(".person-face", ".me-controls", 12);
+  await gap(".person-face", ".me-controls > .person-face + *", 12);
   await gap(".me-controls", ".settings-group", 12);
   await gotoSynthetic(page, "#/me?page=profile");
   await gap(".phone-page .navbar", ".profile-top", 12);

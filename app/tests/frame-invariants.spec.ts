@@ -119,7 +119,7 @@ for (const width of [600, 768, 1440]) {
   });
 }
 
-test("the released rail keeps Home’s count clear of the pill unless previewing rail-b", async ({ page }) => {
+test("the rail keeps Home’s count inside the pill and clear of the pane", async ({ page }) => {
   for (const look of ["", "&look=rail-b", "&look=unknown"]) {
     await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
     for (const width of [1440, 1024]) {
@@ -133,17 +133,48 @@ test("the released rail keeps Home’s count clear of the pill unless previewing
         return bar.content !== "none" && parseFloat(bar.width) > 0 && parseFloat(bar.height) > 0;
       });
       expect.soft(mark).toBe(look === "&look=rail-b");
-      if (look === "&look=rail-b") {
-        expect(badge.x + badge.width).toBeLessThanOrEqual(pill.x + pill.width);
-      } else {
-        await expect(home).toHaveCSS("border-radius", "10px");
-        expect(pill.width).toBe(42);
-        expect(badge.x - pill.x - pill.width).toBeGreaterThanOrEqual(2);
-        expect(badge.y + badge.height / 2).toBeLessThan(pill.y + pill.height / 2);
-        expect(badge.x + badge.width).toBeLessThanOrEqual(72);
-      }
+      await expect(home).toHaveCSS("border-radius", "10px");
+      expect(pill.width).toBe(42);
+      expect(badge.x).toBeGreaterThanOrEqual(pill.x);
+      expect(badge.y).toBeGreaterThanOrEqual(pill.y);
+      expect(badge.y + badge.height).toBeLessThanOrEqual(pill.y + pill.height);
+      expect(badge.x + badge.width).toBeLessThanOrEqual(pill.x + pill.width);
+      expect(badge.x + badge.width).toBeLessThan(72);
     }
   }
+});
+
+test("quick-add shares both edges with the task groups at 390", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/todos", "&todos=prepared");
+  const form = (await page.locator(".quick-add-form").boundingBox())!;
+  const cards = page.locator(".todo-section > .rows");
+  await expect(cards.first()).toBeVisible();
+  for (const card of await cards.all()) {
+    const box = (await card.boundingBox())!;
+    expect([box.x, box.x + box.width]).toEqual([form.x, form.x + form.width]);
+  }
+});
+
+test("Me groups the profile row with its controls", async ({ page }) => {
+  await gotoSynthetic(page, "#/me");
+  await expect(page.getByTestId("person")).toBeVisible();
+  expect(await page.getByTestId("person").evaluate(el => el.closest(".me-controls.group-card") !== null)).toBe(true);
+});
+
+test("a current timeline has no new-post prompt", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed");
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  expect(await page.getByText("새 글", { exact: true }).count()).toBe(0);
+});
+
+test("Desk filter shares the search button shape and height", async ({ page }) => {
+  await gotoSynthetic(page, "#/desk");
+  const search = page.locator(".desk-search-form button[type=submit]");
+  const filter = page.locator(".desk-filter-toggle");
+  await expect(search).toBeVisible();
+  await expect(filter).toHaveClass(/\bsettings-save\b/);
+  expect((await filter.boundingBox())!.height).toBe((await search.boundingBox())!.height);
 });
 
 test("Settings and Nodes retain Me’s visible rail indicator and Desk has the same destinations", async ({ page }) => {

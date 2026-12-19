@@ -71,7 +71,7 @@ test("HTTP has no Feed, Timeline or Scenarios responses or requests", async () =
 test("only synthetic serves the Feed and daily posts, keeping scenarios unbuilt and reads local", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  const now = 1800000000, source = new SyntheticSource({ now });
+  const now = 1800000000, source = new SyntheticSource({ now, newPosts: true });
   expect(await Promise.all([source.readScenarios(), source.readScenario("id")]))
     .toEqual(["lina#852", "lina#852"].map(issue => ({ kind: "unbuilt", issue })));
   const feed = await source.readFeed(), timeline = await source.readTimeline();

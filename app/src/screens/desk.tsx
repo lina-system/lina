@@ -66,7 +66,7 @@ export function DeskScreen() {
   return (
     <Pins.Provider value={{ pins, toggle: pin }}><div class="list desk" data-testid="screen-desk">
       <DeskSearch>
-        <button type="button" class="text-button desk-filter-toggle" aria-expanded={filters} onClick={() => setFilters(!filters)}>
+        <button type="button" class="settings-save desk-filter-toggle" aria-expanded={filters} onClick={() => setFilters(!filters)}>
           {W.filterFiles}{filterCount ? ` (${filterCount})` : ""}
         </button>
       </DeskSearch>

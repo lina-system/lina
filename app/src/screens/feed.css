@@ -15,14 +15,16 @@
 .feed-tools .underline-tabs { margin-inline: var(--inset); }
 .feed-reader button { min-width: var(--touch-min); min-height: var(--touch-min); color: var(--label-2); }
 .feed-list:has(> .feed-new) { grid-template-rows: auto auto minmax(0, 1fr); }
-.feed-new, .feed-since { display: grid; place-items: center; color: var(--accent); border-bottom: var(--line) solid var(--separator); min-height: var(--touch-min); }
+.feed-new { padding-inline: var(--inset); }
+.feed-new > span, .feed-since { display: grid; place-items: center; color: var(--accent); min-height: var(--touch-min); }
 .feed-day { display: flex; align-items: center; min-height: var(--touch-min); font-size: var(--text-body); }
 .feed-scroll, .feed-reader { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--inset) 32px; }
 .phone-main:has(> .feed-list, > .feed-reading > .feed-reader) { padding-bottom: 0; scroll-padding-bottom: 0; }
 .stack :is(.feed-scroll, .feed-reader) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
 .feed-scroll { padding-top: var(--list-start); }
 .feed-reading > .empty { padding-block: 0; }
-.feed-post, .feed-story { display: block; padding-block: 20px; border-bottom: var(--line) solid var(--separator); }
+.feed-new > span, .feed-since, .feed-post, .feed-story { border-bottom: var(--line) solid var(--separator); }
+.feed-post, .feed-story { display: block; padding-block: 20px; }
 .feed-strand { display: grid; position: relative; grid-template-columns: var(--face-list) minmax(0, 1fr); gap: var(--gap); }
 .feed-post .feed-strand > .mark { width: var(--face-list); height: var(--face-list); font-size: var(--text-read); }
 .feed-strand:has(+ .feed-strand)::after {

@@ -311,7 +311,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
   overflow: visible;
 }
 .group-card .row .lines::before { content: none; }
-.group-card > :is(.row, .profile-row):not(:last-child) {
+.group-card > :is(.row, .person-face, .profile-row):not(:last-child) {
   border-bottom: var(--line) solid var(--separator);
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;

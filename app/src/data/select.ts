@@ -19,6 +19,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       manyTodos: params.get("todos") === "many",
       delegatedTodos: params.get("todos") === "delegated",
       preparedTodos: params.get("todos") === "prepared",
+      newPosts: params.get("feed") === "new",
       manyFinished: params.get("finished") === "many",
       todoList: params.get("todos") === "list",
       talk: talk && TALK_SCRIPTS.includes(talk) ? (talk as TalkScript) : null,
