@@ -23,6 +23,7 @@ export const ROLES = [
   ]),
   ["w-regular", "type.body-weight"],
   ["w-strong", "type.heading-weight"],
+  ["t-large-title", "type.large-title"],
   ["ls-small", "type.small-tracking"],
   ["ls-label", "type.tracking"],
   ["ls-body", "type.tracking"],

@@ -500,16 +500,17 @@ test.describe("conversation surfaces", () => {
   test("the file list distinguishes the filter and active sort from inactive columns", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
-    const filter = page.locator(".desk-filter").getByRole("radio", { name: "필터" });
+    const filter = page.getByRole("button", { name: "필터", exact: true });
     await expect(filter).toBeVisible();
     const ink = (pressed: boolean) => page.locator(`.desk-columns [aria-pressed="${pressed}"]`).first().evaluate(el => getComputedStyle(el).color);
     expect.soft(await ink(true)).not.toBe(await ink(false));
-    const underline = () => filter.evaluate(el => getComputedStyle(el, "::after").height);
-    await expect(filter).not.toBeChecked();
-    expect(await underline()).not.toBe("2px");
+    const fill = () => filter.evaluate(el => getComputedStyle(el).backgroundColor);
+    await expect(filter).toHaveAttribute("aria-expanded", "false");
+    const closed = await fill();
     await filter.click();
-    await expect(filter).toBeChecked();
-    expect(await underline()).toBe("2px");
+    await expect(filter).toHaveAttribute("aria-expanded", "true");
+    expect(await fill()).not.toBe(closed);
+    await expect(page.locator(".desk-filter select")).toHaveCount(2);
   });
 
   test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {

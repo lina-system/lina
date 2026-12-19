@@ -74,7 +74,7 @@ for (const width of [390, 768, 1440]) {
       ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
       ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
       ["scenarios", [".scenario-catalog .empty"]],
-      ["desk", [".desk .section-head", ".desk-filter [role=radio]:first-child", ".desk-columns button:first-child", ".desk .view-list .desk-name", ".desk-tree > li > .desk-row .desk-name"]],
+      ["desk", [".desk .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
       ["feed", [".feed-tools button:first-child", ".feed-scroll .empty"]],
     ] as const) {
       if (route === "feed") {
@@ -88,6 +88,7 @@ for (const width of [390, 768, 1440]) {
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {
+          if (node instanceof SVGElement) return node.getBoundingClientRect().left;
           const range = document.createRange();
           range.selectNodeContents(node);
           return range.getBoundingClientRect().left;
@@ -163,21 +164,41 @@ test("Settings and Nodes retain Me’s visible rail indicator and Desk has the s
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-test("Desk filter and task grouping use the Feed switch and keep keyboard selection", async ({ page }) => {
-  for (const [route, selector] of [["desk", ".desk-filter"], ["todos", ".todo-head"]]) {
-    await gotoSynthetic(page, `#/${route}`, "&todos=prepared");
-    const tabs = page.locator(selector).locator(".underline-tabs").getByRole("radio");
-    await expect(tabs).toHaveCount(2);
-    await expect(tabs.first()).toHaveAttribute("aria-checked", "true");
-    await tabs.first().press("ArrowRight");
-    await expect(tabs.last()).toBeFocused();
-    await expect(tabs.last()).toHaveAttribute("aria-checked", "true");
-    if (route === "desk") await expect(page.locator(".desk-filter select")).toHaveCount(2);
-    else await expect(page.getByTestId("todo-group-today")).toHaveCount(0);
-    await tabs.first().click();
-    if (route === "desk") await expect(page.locator(".desk-filter select")).toHaveCount(0);
-    else await expect(page.getByTestId("todo-group-today")).toBeVisible();
-  }
+test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
+  await gotoSynthetic(page, "#/desk");
+  const title = page.getByTestId("screen-title");
+  await expect(title).toHaveText("데스크");
+  await expect(title).toHaveCSS("font-size", "23px");
+  await expect(page.locator(".desk-search input")).toBeVisible();
+  await expect(page.locator(".desk-search + .desk-recent .canon-ref").first()).toBeVisible();
+  const columns = page.locator(".desk-recent + .desk-scroll .desk-columns");
+  await expect(columns.getByRole("button")).toHaveCount(5);
+  await expect(columns).toHaveCSS("border-top-width", "1px");
+  await expect(page.locator(".desk-scroll + [data-testid=desk-views] .view-list")).toBeVisible();
+  await expect(page.locator(".desk .underline-tabs, .desk .group-card")).toHaveCount(0);
+  const toggle = page.locator(".desk-filter-toggle"), selects = page.locator(".desk-filter select");
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(selects).toHaveCount(2);
+  const [value] = await selects.first().selectOption({ index: 1 });
+  await toggle.press("Space");
+  await expect(selects).toHaveCount(0);
+  await expect(toggle).toContainText("(1)");
+  await toggle.click();
+  await expect(selects.first()).toHaveValue(value);
+});
+
+test("task grouping uses the Feed switch and keeps keyboard selection", async ({ page }) => {
+  await gotoSynthetic(page, "#/todos", "&todos=prepared");
+  const tabs = page.locator(".todo-head .underline-tabs").getByRole("radio");
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.first()).toHaveAttribute("aria-checked", "true");
+  await tabs.first().press("ArrowRight");
+  await expect(tabs.last()).toBeFocused();
+  await expect(tabs.last()).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("todo-group-today")).toHaveCount(0);
+  await tabs.first().click();
+  await expect(page.getByTestId("todo-group-today")).toBeVisible();
 });
 
 test("Scenarios returns to Me from a desktop direct link", async ({ page }) => {

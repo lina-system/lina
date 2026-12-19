@@ -1,7 +1,6 @@
 .desk-search { min-width: 0; }
-.desk-search + .desk-filter { margin-top: var(--control-gap); }
 .desk-search-list { padding-top: var(--list-start); }
-.desk-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); margin: 0; padding: 0 var(--inset); }
+.desk-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0 var(--inset); }
 .desk-search-form > .note.is-inline { flex: 1 1 120px; }
 .desk-search .desk-search-form .note.is-inline input { height: var(--touch-min); border-radius: var(--r-block); padding-inline: var(--gap); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .desk-search-form > .text-button { flex: none; min-height: var(--touch-min); }

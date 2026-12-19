@@ -7,10 +7,9 @@ import { href, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../time";
 import { ReferenceCard } from "../ui/canon/item-actions";
 import { FolderIcon } from "../ui/icons";
-import { ListFilters } from "../ui/list-filters";
 import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
-import { FILE_WORDS, SEP, THREAD_WORD, WORK_GROUP, VIEW_WORD, W } from "../words";
+import { FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../words";
 import { DeskSearch } from "./desk-search";
 import "./desk.css";
 
@@ -38,6 +37,7 @@ const columns = ["name", "author", "date", "size", "type"] as const;
 export function DeskScreen() {
   const [pins, setPins] = useState(() => readJson<string[]>("local", pinsKey, []));
   const [filters, setFilters] = useState(false), [type, setType] = useState(""), [author, setAuthor] = useState("");
+  const filterCount = [type, author].filter(Boolean).length;
   const pin = (key: string) => {
     const next = pins.includes(key) ? pins.filter(item => item !== key) : [...pins, key];
     writeJson("local", pinsKey, next); setPins(next);
@@ -65,15 +65,17 @@ export function DeskScreen() {
   const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(type || author ? { ...repo, entries: repo.entries.filter(entry => entry.kind === "file" && (!type || kindLabel(entry.path) === type) && (!author || entry.changed_by?.name === author)) } : repo, sort)} depth={depth} open={open} toggle={toggle} />;
   return (
     <Pins.Provider value={{ pins, toggle: pin }}><div class="list desk" data-testid="screen-desk">
-      <DeskSearch />
+      <DeskSearch>
+        <button type="button" class="text-button desk-filter-toggle" aria-expanded={filters} onClick={() => setFilters(!filters)}>
+          {W.filterFiles}{filterCount ? ` (${filterCount})` : ""}
+        </button>
+      </DeskSearch>
+      {filters && <div class="desk-filter">
+        {select(FILE_WORDS.columns.type, files.map(entry => kindLabel(entry.path)), type, setType)}
+        {select(FILE_WORDS.columns.author, files.map(entry => entry.changed_by?.name), author, setAuthor)}
+      </div>}
       <RecentFiles tree={tree} pinned />
       <RecentFiles tree={tree} />
-      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
-      <div class="desk-filter">
-        <ListFilters name={W.desk} labels={[WORK_GROUP.file, W.filterFiles]} active={filters ? 1 : 0} onPick={index => setFilters(index === 1)} />
-        {filters && <>{select(FILE_WORDS.columns.type, files.map(entry => kindLabel(entry.path)), type, setType)}
-        {select(FILE_WORDS.columns.author, files.map(entry => entry.changed_by?.name), author, setAuthor)}</>}
-      </div>
       <div class="desk-scroll"><div class="desk-table">
       <div class="desk-columns">{columns.map((column) => (
         <button key={column} type="button" aria-pressed={column === sort.column} onClick={() => setSort({ column, direction: column === sort.column && sort.direction === 1 ? -1 : 1 })}>
@@ -97,6 +99,7 @@ export function DeskScreen() {
         </section>
       ) : null}
       </div></div>
+      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
     </div></Pins.Provider>
   );
 }

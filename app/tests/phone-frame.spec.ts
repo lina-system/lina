@@ -155,7 +155,7 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
 });
 
 test("list tabs paint the accent over the bottom rule", async ({ page }) => {
-  for (const route of ["feed", "feed?view=articles", "desk", "todos"]) {
+  for (const route of ["feed", "feed?view=articles", "todos"]) {
     await gotoSynthetic(page, `#/${route}`);
     const tabs = page.locator(".underline-tabs[role=radiogroup]");
     await expect(tabs).toBeVisible();
@@ -169,7 +169,6 @@ test("list tabs paint the accent over the bottom rule", async ({ page }) => {
       };
     });
     expect(rule, route).toEqual({ divider: true, bottom: 0, height: "2px", color: true });
-    if (route === "desk") await expect(page.locator(".desk-columns")).toHaveCSS("border-top-width", "0px");
   }
 });
 
@@ -244,10 +243,9 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(head, ".desk-search input", "control-gap");
     await gap(".desk-search input", "@.desk-recent h2", "heading-before");
     await gap("@.desk-recent h2", ".desk-cards > *", "heading-after");
-    await gap(".desk-cards > *", "@.desk .list-section h2 span", "heading-before");
-    await gap("@.desk .list-section h2 span", ".view-list", "heading-after");
-    await gap(".view-list", "@.desk-filter [role=radio]", "heading-before");
-    await gap(".desk-filter [role=radio]", ".desk-columns", "list-start");
+    await gap(".desk-cards > *", ".desk-columns", "heading-before");
+    await gap(".desk-scroll", "@[data-testid=desk-views] h2 span", "heading-before");
+    await gap("@[data-testid=desk-views] h2 span", ".view-list", "heading-after");
     await gap("@.desk-columns button", "@.desk-table h2 span", "heading-before");
     await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
     await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");

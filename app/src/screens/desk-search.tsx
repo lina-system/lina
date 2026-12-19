@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskSearch as Found } from "../data/source";
 import { KoreanInput } from "../korean-input";
@@ -17,7 +18,7 @@ type Search =
 
 const IDLE: Search = { kind: "idle" };
 
-export function DeskSearch() {
+export function DeskSearch({ children }: { children?: ComponentChildren }) {
   const { store } = useApp(), [text, setText] = useState(""), [search, setSearch] = useState<Search>(IDLE);
   const running = useRef<AbortController | null>(null);
   const stop = () => { running.current?.abort(); running.current = null; };
@@ -51,6 +52,7 @@ export function DeskSearch() {
         <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} inline />
         <button type="submit" class="settings-save" disabled={!text.trim()}>{W.search}</button>
         {text || search.kind !== "idle" ? <button type="button" class="text-button is-plain" onClick={clear}>{W.cancel}</button> : null}
+        {children}
       </form>
       <Results search={search} brain={store.get("desk")?.brain?.repo ?? null} onClear={clear} />
     </section>
