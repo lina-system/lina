@@ -154,6 +154,33 @@ fn every_oci_object_carries_owner_labels_and_ledger_entry() {
     }
 }
 
+/// lina#2085: the run's TMPDIR is private to the node user, whatever the umask that made it. omo refuses a
+/// group-writable one.
+#[test]
+fn a_runs_temporary_folder_is_private_even_when_it_was_left_group_writable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("owner_private_tmp");
+    let node = scratch.0.join("node");
+    let owner = Owner::for_run(
+        Uuid::new_v4(),
+        Some(Uuid::new_v4()),
+        Duration::from_secs(600),
+    )
+    .unwrap();
+    let left = node
+        .join(super::owner::RUNS_DIR)
+        .join(owner.run.to_string())
+        .join(super::owner::TEMP_SUBDIR);
+    fs::create_dir_all(&left).unwrap();
+    fs::set_permissions(&left, fs::Permissions::from_mode(0o775)).unwrap();
+
+    let temp = super::owner::prepare_run_temp(&node, &owner).unwrap();
+
+    let mode = fs::metadata(&temp.tmp).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "run temp folder mode {mode:o}");
+}
+
 #[tokio::test]
 async fn live_node_run_creates_per_run_temp_dir_with_owner_file_and_ledger() {
     let h = Harness::with_args("owner_temp_dir", &["--lease", LEASE]).await;

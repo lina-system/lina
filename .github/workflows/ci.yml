@@ -5,13 +5,15 @@ name: CI
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator) and Core talk (browser). Queue entries with platform risk also run Rust on macOS and Linux arm64.
-# A push to dev skips the ordinary merge-queue
-# checks on that already-verified commit and runs the post-merge checks and release builds instead:
-# Rust tests (macOS), Rust tests (Linux arm64), Linux binaries (x64 and arm64) and the macOS worker pair.
-# It also saves the core tests' Postgres
-# image to dev's cache (Test image cache (x64)). A manual run
-# (`workflow_dispatch`) has no diff and runs every job. A skipped job passes its check.
+# (simulator), Core talk (browser) smoke and Browser task suite on affected paths.
+# Every queue entry needs Linux Rust. Platform risk also selects Rust on macOS and Linux arm64.
+# A push to dev warms the Linux engine and Postgres caches. Manual runs start every suite in full.
+# Nightly runs include the full talk suite, Linux binaries and macOS jobs, skipping the browser package self-tests.
+# A red nightly run opens an issue
+# (nightly-ci.yml) and blocks a release tag (scripts/release/ci_passed.py). A skipped job passes its check.
+#
+# Rust caches (Swatinem/rust-cache) are saved only on a push to dev, which every pull request and queue entry can
+# read; Rust cache (Linux) and Rust cache (engine contract) build there for the keys of the jobs that skip the push.
 #
 # The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
 # before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
@@ -22,7 +24,7 @@ on:
   pull_request:
     branches: [dev, main]
   push:
-    branches: [dev]
+    branches: [dev, main]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
   # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
   # entry's diff, as on a pull request. A skip passes a check.
@@ -30,15 +32,19 @@ on:
   # (scripts/ci/queue_tested.py).
   merge_group:
     types: [checks_requested]
-    branches: [dev]
+    branches: [dev, main]
   workflow_dispatch:
+  # Every night on dev (02:17 KST), including macOS and the full talk suite.
+  schedule:
+    - cron: "17 17 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  # One group per pull request, per queue entry (merge_group head_ref) and per pushed ref.
-  group: ci-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.ref }}
+  # One group per pull request, per queue entry (merge_group head_ref) and per pushed ref, and one for the nightly run,
+  # which a push to dev must not replace while it waits.
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event.merge_group.head_ref || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -63,13 +69,14 @@ jobs:
       core: ${{ steps.classify.outputs.core }}
       # The app's jobs: app/ and the schema files its types are generated from.
       app: ${{ steps.classify.outputs.app }}
+      glasses: ${{ steps.classify.outputs.glasses }}
       # The Engine contract jobs: any change outside app/ and plain docs.
       contract: ${{ steps.classify.outputs.contract }}
       # The Engine build, check and test jobs: engine/ and crates/lina-mock-magpie/.
       engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
-      # The browser task suite: tests/browser/.
+      # The browser task suite and its Chromium setup.
       browser: ${{ steps.classify.outputs.browser }}
       # The app's browser test against a real core: the app lane and the core's talk routes.
       talk: ${{ steps.classify.outputs.talk }}
@@ -230,6 +237,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-linux
+          save-if: ${{ github.event_name == 'push' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
@@ -273,7 +281,7 @@ jobs:
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
@@ -285,6 +293,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the contract test
@@ -360,7 +369,7 @@ jobs:
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
@@ -372,6 +381,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the goal, voice, to-do and API contract tests
@@ -383,10 +393,10 @@ jobs:
 
   test-image:
     # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests
-    # (Linux) and the engine contract jobs of pull requests and queue entries read it. Rust tests (Linux arm64), on the
-    # same push, saves the arm64 copy.
+    # (Linux) and the engine contract jobs of pull requests and queue entries read it.
+    # Rust tests (Linux arm64) saves the arm64 copy nightly.
     name: Test image cache (x64)
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -394,11 +404,58 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 
+  rust-cache-linux:
+    # Builds what Rust tests (Linux) builds, with its environment, on a push to dev, so dev's cache under that key exists
+    # and pull requests and queue entries start warm (lina#2003: they found no cache). Not a check of anything.
+    name: Rust cache (Linux)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux
+      - name: Build Clippy's and the tests' dependencies
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features
+          cargo test --locked --workspace --no-run
+
+  rust-cache-contract:
+    # The same for the engine contract jobs and Core talk (browser), which share their key and environment.
+    name: Rust cache (engine contract)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      BUN_VERSION: 1.4.5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: engine-contract
+      - name: Build the contract tests' dependencies
+        run: |
+          cargo test --locked --package lina-core --features engine --no-run
+          cargo test --locked --workspace --no-run
+
   rust-arm64:
-    # Clippy and tests on Linux arm64. Queue entries use the shared platform risk decision.
+    # Clippy and tests on arm64 Linux nightly, manually, for repairs and on risky queue entries.
+    # No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
+    # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -412,6 +469,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-arm64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
@@ -535,7 +593,7 @@ jobs:
     # (which passes) otherwise.
     name: Browser task suite
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && github.event_name != 'schedule' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -567,11 +625,11 @@ jobs:
         run: npm test
 
   rust-macos:
-    # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,
-    # on a dev-red-fix PR and on a queue entry when the macos lane is on or detect failed.
+    # Required check: the core's Rust tests on macOS. Runs every night on dev and on a manual run,
+    # on repair pull requests and on queue entries when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -583,6 +641,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-macos
+          # A push to dev runs no macOS job (lina#2003): the nightly run of dev saves this cache instead.
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
 
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
@@ -692,7 +752,10 @@ jobs:
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
           npx playwright install --with-deps chromium webkit
 
-      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
+      # Both owner-core specs invoke Cargo. Finish rustup's first install before workers race for it.
+      - name: Prepare the pinned Rust toolchain for browser tests
+        run: cargo --version
+
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 
@@ -716,21 +779,17 @@ jobs:
 
   core-talk:
     # The app's browser test against a real core and the real engine, with a scripted model (app/tests/core-talk.spec.ts,
-    # scripts/mock-core.sh, docs/core/mock.md): a reload while a turn runs, a reload mid-reply, a picture and a file, a
-    # lost answer (the first waits on lina#1712). Each test has a core of its own, started from its script. Runs on the `talk` lane (the app, the core's
-    # talk routes, the mock gateway and the script) and when detect failed (fail open); skipped (which passes) otherwise.
-    # Not a required check.
+    # scripts/mock-core.sh, docs/core/mock.md). Each script starts its own core.
     name: Core talk (browser)
-    needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Core talk (browser)') && (needs.detect.result != 'success' || needs.detect.outputs.talk == 'true') }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
+    env: &talk_env
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # upstream's CI pin
       BUN_VERSION: 1.4.5
-    steps:
+    steps: &talk_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
@@ -752,7 +811,7 @@ jobs:
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
@@ -764,6 +823,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
       # of services/store/compose.yaml (the distribution's package is older), built from its release tarball.
       - name: Build pgvector for the runner's Postgres
@@ -809,6 +869,11 @@ jobs:
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
           }
+          if [[ "$GITHUB_JOB" == core-talk-smoke ]]; then
+            talk reload-steer.mock.json "a reload while a turn runs"
+            talk attach-reply.mock.json "a picture and a file"
+            exit 0
+          fi
           talk reload-steer.mock.json "a reload while a turn runs"
           talk reload-stream.mock.json "a reload mid-reply"
           talk attach-reply.mock.json "a picture and a file"
@@ -823,11 +888,21 @@ jobs:
           path: app/test-results/
           if-no-files-found: ignore
 
+  # A green smoke check can only be reused for smoke on the identical queue tree.
+  core-talk-smoke:
+    name: Core talk (browser smoke)
+    needs: detect
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Core talk (browser smoke)') && (needs.detect.result != 'success' || needs.detect.outputs.talk == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *talk_env
+    steps: *talk_steps
+
   app-glasses:
-    # The glasses client on the maker's simulator, on the `app` lane. Not a required check.
+    # The glasses client on the maker's simulator, on the `glasses` lane.
     name: App glasses lens (simulator)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.glasses == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -868,12 +943,11 @@ jobs:
           if-no-files-found: error
 
   binaries-x64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
-    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
+    # The Linux binaries LINA ships, built natively nightly and on demand,
+    # and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
-    needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (x64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: &binary_run ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -885,6 +959,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: binaries-x64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
@@ -900,12 +975,9 @@ jobs:
           if-no-files-found: error
 
   binaries-arm64:
-    # The Linux binaries LINA ships, built natively (no emulation) on every push to `dev`, manual
-    # run, or dev-red-fix PR, and kept for 7 days. Not a required check. Not built: `mcp-fixture`
-    # (a test fixture) and `lina-mock-magpie` (a mock model).
+    # Same artifacts and schedule as x64, built on arm64.
     name: Linux binaries (arm64)
-    needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Linux binaries (arm64)') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: *binary_run
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -917,6 +989,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: binaries-arm64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
@@ -984,7 +1057,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -1009,7 +1082,7 @@ jobs:
             echo "$version"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           name: lina-darwin-arm64
           path: lina-darwin-arm64.tar.gz

@@ -13,8 +13,8 @@ use crate::store::{AgentId, StoreError, Transaction};
 const REFUSED: &str =
     "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     VALUES ($1, NULL, 'refused', $2, $3, $4)";
-const REASON: &str =
-    "the host is not one the run's kit declared, and nothing has approved a send to it";
+const REASON: &str = "The kit does not authorize this operation at this destination. \
+    The write was blocked. An answer here cannot authorize delivery.";
 
 /// Decides a send of `size` bytes (unknown when the gate cannot count them) from `run` to the
 /// origin `host`. Unlisted destinations are refused and recorded as a `refused` decision row.

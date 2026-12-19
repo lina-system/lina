@@ -1,0 +1,42 @@
+name: Flaky checks
+
+# After each CI run that passed, records the checks that failed and then passed on the same tree in one ledger issue,
+# and opens an Upkeep issue for a test recorded twice in a week (scripts/ci/flaky_checks.py, lina#2005). A
+# workflow_run workflow runs the default branch's file: it checks out only that script and reads run data and logs,
+# never a pull request's code.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  # Two passed runs of one tree read the same failed jobs; one at a time records each once.
+  group: flaky-checks-${{ github.event.workflow_run.head_commit.tree_id }}
+  cancel-in-progress: false
+
+jobs:
+  record:
+    name: Record
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/flaky_checks.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Record checks that failed and then passed on this tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/ci/flaky_checks.py "$RUN_ID"

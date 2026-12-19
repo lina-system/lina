@@ -1,13 +1,8 @@
-import { execFile } from "node:child_process";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import { promisify } from "node:util";
 import { test, expect, type Page } from "@playwright/test";
 import { withToken } from "./helpers";
+import { ownerCore, type Fixture } from "./owner-core";
 
 test.use({ serviceWorkers: "block", storageState: { cookies: [], origins: [] } });
-
-type Fixture = { origin: string; owner: string; token: string };
 
 async function signIn(page: Page, { origin, owner, token }: Fixture) {
   expect(new URL(origin).hostname).toBe("127.0.0.1");
@@ -59,36 +54,5 @@ async function signIn(page: Page, { origin, owner, token }: Fixture) {
 }
 
 test("the owner finishes MCP sign-in in the built app on a real core", async ({ page }) => {
-  // The first project builds the core. Other projects can wait on Cargo's build lock.
-  test.setTimeout(15 * 60_000);
-  let completed = false;
-  let browserError: unknown;
-  const server = createServer(async (request, response) => {
-    try {
-      let body = "";
-      for await (const chunk of request) body += chunk;
-      await signIn(page, JSON.parse(body));
-      completed = true;
-      response.writeHead(204).end();
-    } catch (error) {
-      browserError = error;
-      response.writeHead(500).end();
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("missing test port");
-    await promisify(execFile)("cargo", ["test", "--locked", "-q", "-p", "lina-core", "--test", "goals_suite", "--", "mcp_oauth::owner_completes_a_remote_sign_in_once", "--exact"], {
-      env: { ...process.env, LINA_TEST_OAUTH_PORT: String(address.port) },
-      timeout: 14 * 60_000,
-    });
-    expect(completed).toBe(true);
-  } catch (error) {
-    throw browserError ?? error;
-  } finally {
-    server.close();
-    server.closeAllConnections();
-  }
+  await ownerCore("mcp_oauth::owner_completes_a_remote_sign_in_once", "LINA_TEST_OAUTH_PORT", fixture => signIn(page, fixture));
 });

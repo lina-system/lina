@@ -148,6 +148,8 @@ run_lines! {
     failed_step => "A step failed.",
     finished_step => "Finished a step.",
     limit => "Waiting for the usage limit to reset.",
+    pressure => "Requeued because the machine was under pressure.",
+    drain => "Requeued because the machine is draining.",
     answer => "Waiting for your answer.",
     stalled => "Stalled.",
     long_command => "Waiting for a long command to finish.",
@@ -387,6 +389,8 @@ macro_rules! open_commands {
 
 /// The one line of run `r` of task `t`. Silence alone never reads as a stall: only the core's standing mark does.
 pub(super) const RUN_LINE: &str = concat!("CASE
+    WHEN r.state = 'queued' AND r.requeue_reason = 'pressure' THEN '", run_line!(pressure), "'
+    WHEN r.state = 'queued' AND r.requeue_reason = 'drain' THEN '", run_line!(drain), "'
     WHEN r.state = 'queued' AND r.limit_until > now() THEN '", run_line!(limit), "'
     WHEN r.state <> 'running' THEN r.line
     WHEN EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'

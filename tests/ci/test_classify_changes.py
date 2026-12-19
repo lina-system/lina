@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk")
+LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk", "glasses")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -45,8 +45,8 @@ def _only(*on: str) -> dict[str, bool]:
 
 
 EVERY = _lanes(*LANES)
-# ci.yml and composite actions fan out to every lane. main() applies the platform rule.
-GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", "browser", "talk")
+# The targeted checks have their own inputs even on CI edits.
+GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", "talk")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
@@ -56,7 +56,11 @@ CASES = {
     "rust core → core + contract": (["crates/lina-core/src/lib.rs"], _lanes()),
     "core tests → check engine coverage": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes("ci_scripts")),
     "core targets → check engine coverage": (["crates/lina-core/Cargo.toml"], _lanes("ci_scripts")),
-    "workspace files → nothing": (["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"], _lanes()),
+    "workspace lock and toolchain": (["Cargo.lock", "rust-toolchain.toml"], _lanes()),
+    "lens build version": (["Cargo.toml"], _lanes("glasses")),
+    "lens source": (["app/src/glasses/lens.ts"], _only("app", "talk", "glasses")),
+    "lens config": (["app/vitest.glasses.config.ts"], _only("app", "talk", "glasses")),
+    "browser setup": (["scripts/ci/browser-apt.sh"], _lanes("ci_scripts", "browser", "glasses")),
     "mock model → engine + talk": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("engine", "talk")),
     # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
     "talk routes → talk": (["crates/lina-core/src/serve/talk.rs", "crates/lina-core/src/talk/history.rs", "scripts/mock-core.sh"],
@@ -76,7 +80,7 @@ CASES = {
     # The app is its own: no core lane, whatever a path under it is called.
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
                         _lanes("app", "talk") | {"core": False, "contract": False}),
-    "API schema → app too": (["docs/api/goals.yaml"], _lanes("app", "talk")),
+    "API schema → app too": (["docs/api/goals.yaml"], _lanes("app", "talk", "glasses")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
     "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
                                     "engine/Cargo.lock"], _lanes("engine") | {"core": False}),
@@ -255,6 +259,20 @@ def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypa
     monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: engine)
     out = _main_output(monkeypatch, capsys, engine[:300])
     assert all(f"{lane}=true" in out for lane in LANES)
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("dev-red-fix", "true"), ("main-red-fix", "true"),
+    ("dev-red-approved", "false"), ("main-red-approved", "false"),
+])
+def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, label, expected):
+    monkeypatch.setattr(_mod, "pull_request_labels", lambda: [label])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert main() == 0
+    output = capsys.readouterr().out.splitlines()
+    assert f"dev_red_fix={expected}" in output
+    assert f"macos={expected}" in output
 
 
 def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp_path, monkeypatch):
