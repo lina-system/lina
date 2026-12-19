@@ -1,6 +1,37 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP, drawnContrast, expectCounts, expectVisible, findClippedText, gotoSynthetic, onTop, phoneViewport, settledAnimations, stripTop } from "./helpers";
 
+test("답장 shares the timestamp's size and line and brightens with its message on desktop", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk/ag-1", "", null);
+  const group = page.locator(".talk-group.is-agent").first();
+  const reply = group.getByRole("button", { name: "답장", exact: true });
+  await expect(reply).toHaveText("답장");
+  const time = group.getByTestId("talk-time");
+  await expect(reply).toHaveCSS("font-size", await time.evaluate(el => getComputedStyle(el).fontSize));
+  const t = (await time.boundingBox())!, r = (await reply.boundingBox())!;
+  expect(r.x).toBeGreaterThanOrEqual(t.x + t.width);
+  expect(Math.abs(r.y + r.height / 2 - t.y - t.height / 2)).toBeLessThan(1);
+  // Muted by color at rest, never by opacity, so the word keeps text contrast before the pointer arrives.
+  await page.mouse.move(0, 0);
+  await expect(reply).toHaveCSS("opacity", "1");
+  expect(await drawnContrast(reply, { bare: true })).toBeGreaterThanOrEqual(4.5);
+  if (phoneViewport(page)) {
+    expect(await reply.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [-21.9, 21.9].every(dx => [-21.9, 21.9].every(dy =>
+        document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy) === el));
+    })).toBe(true);
+  } else {
+    const rest = await reply.evaluate(el => getComputedStyle(el).color);
+    await group.getByTestId("talk-reply").first().hover();
+    await expect(reply).not.toHaveCSS("color", rest);
+    await page.mouse.move(0, 0);
+    await expect(reply).toHaveCSS("color", rest);
+    await reply.focus();
+    await expect(reply).not.toHaveCSS("color", rest);
+  }
+});
+
 test.describe("accent fill contrast", () => {
   test.use({ serviceWorkers: "block" });
   for (const colorScheme of ["light", "dark"] as const) {
@@ -276,7 +307,7 @@ test.describe("bottom strip and detail frame", () => {
       test("every word a phone shows in the 대화 window is at least 13 px", async ({ page }) => {
         await gotoSynthetic(page, "#/talk/ag-1", "", null);
         await expectVisible(page.getByTestId("talk-time").first());
-        const sizes = await page.getByTestId("talk-time").evaluateAll((nodes) => nodes.map((n) => parseFloat(getComputedStyle(n).fontSize)));
+        const sizes = await page.locator(".talk-time, .talk-reply-button").evaluateAll((nodes) => nodes.map((n) => parseFloat(getComputedStyle(n).fontSize)));
         expect(sizes.length > 0 && sizes.every((s) => s >= 13)).toBe(true);
       });
     });

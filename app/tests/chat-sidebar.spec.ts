@@ -12,7 +12,8 @@ const byId = (page: Page, id: string) => page.getByTestId(id);
 const side = (page: Page) => byId(page, "side-panel");
 const chat = (page: Page) => byId(page, "agent-talk");
 const goalCard = (page: Page, id: string) => page.locator(`[data-testid=item-card][data-item="${id}"]`);
-const navLink = (page: Page, index: number) => byId(page, `nav-talk-${index}`).getByRole("link");
+const agentRow = (page: Page, index: number) => byId(page, `${phoneViewport(page) ? "nav" : "goal"}-talk-${index}`);
+const navLink = (page: Page, index: number) => agentRow(page, index).getByRole("link");
 const openG7 = (page: Page) => goalCard(page, "G7").getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
 const scrollerSel = (phone: boolean) => (phone ? ".phone-main" : ".agent-talk-turns");
 const sideId = (page: Page, id: string) => side(page).getByTestId(id);
@@ -31,16 +32,20 @@ const clearanceAboveStatus = (page: Page) =>
 test.describe("the chat list", () => {
   test("rows in order: tasks, conversations by newest message, environment and owner", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
-    await expect(page.locator("[data-testid^=nav-talk-]")).toHaveCount(3);
-    expect(await page.getByTestId("sidebar").locator("[data-testid=nav-todos], [data-testid=nav-desk], h2.nav-head, [data-testid^=nav-talk-], [data-testid=nav-settings], [data-testid=nav-nodes], [data-testid=person]").evaluateAll((all) => all.map((el) => (el.tagName === "H2" ? `heading:${el.textContent}` : (el as HTMLElement).dataset.testid)))).toEqual(["nav-todos", "nav-desk", "heading:대화", "nav-talk-0", "nav-talk-2", "nav-talk-1", "nav-settings", "nav-nodes", "person"]);
+    const phone = phoneViewport(page);
+    await expect(page.locator("[data-testid^=nav-talk-]")).toHaveCount(phone ? 3 : 0);
+    await expect(page.locator(".nav-talk-head")).toHaveCount(phone ? 1 : 0);
+    if (!phone) await expect(page.locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
+    const talks = phone ? ["heading:대화", "nav-talk-0", "nav-talk-2", "nav-talk-1"] : [];
+    expect(await page.getByTestId("sidebar").locator("[data-testid=nav-todos], [data-testid=nav-desk], h2.nav-head, [data-testid^=nav-talk-], [data-testid=nav-settings], [data-testid=nav-nodes], [data-testid=person]").evaluateAll((all) => all.map((el) => (el.tagName === "H2" ? `heading:${el.textContent}` : (el as HTMLElement).dataset.testid)))).toEqual(["nav-todos", "nav-desk", ...talks, "nav-settings", "nav-nodes", "person"]);
     await expect(page.getByTestId("nav-todos")).toContainText("할 일");
     await expect(page.getByTestId("nav-todos").getByTestId("nav-count")).toHaveText("6");
-    for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(name);
+    for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(phone ? name : `${name} 대화`);
   });
 
-  test("the current item of the rail is a flat tint in its own ink, with no box and no ring", async ({ page }) => {
+  test("the current conversation or rail item has a flat tint in its own ink, with no box and no ring", async ({ page }) => {
     test.skip(phoneViewport(page), "wide rail only");
-    for (const [hash, row] of [["#/talk/ag-1", "nav-talk-0"], ["#/todos", "nav-todos"], ["#/settings", "nav-settings"]] as const) {
+    for (const [hash, row] of [["#/talk/ag-1", "goal-talk-0"], ["#/todos", "nav-todos"], ["#/settings", "nav-settings"]] as const) {
       await page.goto(`${APP}${hash}`);
       const link = byId(page, row).getByRole("link");
       await expect(link).toHaveAttribute("aria-current", "page");
@@ -56,35 +61,35 @@ test.describe("the chat list", () => {
 
   test("each agent row has a face, a name and its last message in one line", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
-    for (const [row, name, preview] of [["nav-talk-0", "Pesk", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."], ["nav-talk-2", "Quenna", "금요일까지 정리해서 올릴게요."]] as const) {
-      const [one, last] = [page.getByTestId(row), page.getByTestId(row).getByTestId("talk-preview")];
+    for (const [index, name, preview] of [[0, "Pesk", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."], [2, "Quenna", "금요일까지 정리해서 올릴게요."]] as const) {
+      const one = agentRow(page, index), last = one.getByTestId("talk-preview");
       await expectCounts([[one.locator(".mark"), 1]]);
-      await expectTexts([[one.locator(".nav-label"), name], [last, preview]]);
+      await expectTexts([[one.locator(".talk-name-line .one-line"), name], [last, preview]]);
       const look = await last.evaluate((el) => ({ wrap: getComputedStyle(el).whiteSpace, tall: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), right: el.getBoundingClientRect().right }));
       expect(look.wrap === "nowrap" && look.tall < look.line * 1.5 && look.right <= (await one.boundingBox())!.x + (await one.boundingBox())!.width).toBe(true);
     }
-    await expectCounts([[page.getByTestId("nav-talk-1").locator(".mark"), 1], [page.getByTestId("nav-talk-1").getByTestId("talk-preview"), 0]]);
+    await expectCounts([[agentRow(page, 1).locator(".mark"), 1], [agentRow(page, 1).getByTestId("talk-preview"), 0]]);
   });
 
   test("a mark shows on an agent with a running goal", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
-    await expectCounts([[page.getByTestId("nav-talk-0").getByTestId("talk-running"), 1], [page.getByTestId("nav-talk-1").getByTestId("talk-running"), 1], [page.getByTestId("nav-talk-2").getByTestId("talk-running"), 0]]);
+    await expectCounts([[agentRow(page, 0).getByTestId("talk-running"), 1], [agentRow(page, 1).getByTestId("talk-running"), 1], [agentRow(page, 2).getByTestId("talk-running"), 0]]);
   });
 
   test("the dot is on a chat this device has not shown, gone after opening it and still gone after a reload", async ({ page }) => {
     const phone = phoneViewport(page);
     await page.goto(LIST);
-    const dotted = () => page.locator("[data-testid^=nav-talk-]").evaluateAll((rows) => rows.filter((r) => r.querySelector("[data-testid=talk-unseen]")).map((r) => (r as HTMLElement).dataset.testid));
-    await expect.poll(dotted).toEqual(phone ? ["nav-talk-0", "nav-talk-2"] : ["nav-talk-2"]);
+    const dotted = () => page.locator(".goal-agent, [data-testid^=nav-talk-]").evaluateAll(rows => rows.filter(r => r.querySelector("[data-testid=talk-unseen]")).map(r => r.querySelector(".talk-name-line .one-line")!.textContent));
+    await expect.poll(dotted).toEqual(phone ? ["Pesk", "Quenna"] : ["Quenna"]);
     await navLink(page, 2).click();
     await expect(byId(page, "agent-talk-name")).toHaveText("Quenna");
     if (phone) await byId(page, "chat-back").click();
-    await expect.poll(dotted).toEqual(phone ? ["nav-talk-0"] : []);
+    await expect.poll(dotted).toEqual(phone ? ["Pesk"] : []);
     await page.reload();
     await expect(byId(page, "freshness-line")).toHaveText("");
     if (phone && (await byId(page, "chat-back").count())) await byId(page, "chat-back").click();
-    await expectVisible(byId(page, "nav-talk-0"));
-    await expect.poll(dotted).toEqual(phone ? ["nav-talk-0"] : []);
+    await expectVisible(agentRow(page, 0));
+    await expect.poll(dotted).toEqual(phone ? ["Pesk"] : []);
   });
 
   test("the search opens by its field, filters as typed, opens a goal in its agent's sidebar and closes with Escape", async ({ page }) => {
@@ -144,8 +149,8 @@ test.describe("the chat list", () => {
   test("the footer stays inside the window while the rows scroll", async ({ page }) => {
     await page.setViewportSize({ width: page.viewportSize()!.width, height: 330 });
     await openList(page);
-    const [foot, rows] = [byId(page, "sidebar-foot"), page.locator(".sidebar-scroll")];
-    await expectVisible(foot.getByTestId("person"), rows.getByTestId("nav-desk"), foot.getByTestId("nav-nodes"), foot.getByTestId("nav-settings"));
+    const [foot, rows] = [byId(page, "sidebar-foot"), page.locator(phoneViewport(page) ? ".sidebar-scroll" : ".goals-body")];
+    await expectVisible(foot.getByTestId("person"), byId(page, "nav-desk"), foot.getByTestId("nav-nodes"), foot.getByTestId("nav-settings"));
     const reach = await rows.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
     expect(reach.scroll, "the rows are longer than their room").toBeGreaterThan(reach.client);
     const before = (await foot.boundingBox())!;
@@ -153,7 +158,7 @@ test.describe("the chat list", () => {
     await rows.evaluate((el) => (el.scrollTop = el.scrollHeight));
     expect(await rows.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
     expect(await foot.boundingBox()).toEqual(before);
-    await expect(byId(page, "nav-talk-1")).toBeInViewport();
+    await expect(phoneViewport(page) ? agentRow(page, 1) : rows.locator(".goal-row").last()).toBeInViewport();
   });
 });
 
@@ -472,27 +477,27 @@ test.describe("talk tab and sidebar rows", () => {
     await expectVisible(page.getByTestId("side-agent"), chat(page));
   });
 
-  test("on a wide window an agent row stays inside the sidebar", async ({ page }) => {
+  test("on a wide window the agent's waiting dot stays inside the goal list", async ({ page }) => {
     test.skip(phoneViewport(page), "wide sidebar only");
     await page.goto(`${APP}#/talk`);
-    const row = page.getByTestId("nav-talk-1");
+    const row = page.getByTestId("goal-talk-1");
     await expectCounts([[row.getByTestId("talk-preview"), 0], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-stopped"), 0]]);
-    const [sidebar, dot] = await Promise.all([page.locator(".sidebar").boundingBox(), row.getByTestId("talk-wait").boundingBox()]);
+    const [sidebar, dot] = await Promise.all([page.getByTestId("goal-list").boundingBox(), row.getByTestId("talk-wait").boundingBox()]);
     expect(dot!.x >= sidebar!.x && dot!.x + dot!.width <= sidebar!.x + sidebar!.width).toBe(true);
     expect(await navLink(page, 1).getAttribute("aria-label")).not.toMatch(/진행 중|중단됨/);
   });
 
   test("an agent row with no last line draws no preview (lina-app#219)", async ({ page }) => {
     await page.goto(`${APP}#/talk`);
-    await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
-    await expectCounts([[page.getByTestId("nav-talk-1").getByTestId("talk-preview"), 0], [page.getByTestId("nav-talk-1").getByTestId("talk-stopped"), 0], [page.getByTestId("nav-talk-1").getByTestId("talk-wait"), 1], [page.getByTestId("agent-card"), 0]]);
+    await expect(agentRow(page, 0).getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+    await expectCounts([[agentRow(page, 1).getByTestId("talk-preview"), 0], [agentRow(page, 1).getByTestId("talk-stopped"), 0], [agentRow(page, 1).getByTestId("talk-wait"), 1], [page.getByTestId("agent-card"), 0]]);
   });
 
   test("the current sidebar row's words reach 4.5:1 as drawn in dark at 1280 (lina-app#232)", async ({ page }, info) => {
     test.skip(info.project.name !== "wide-dark", "dark wide sidebar only");
     for (const hash of ["#/talk/ag-1", "#/talk/ag-2"]) {
-      await page.goto(`${APP}${hash}`); await expectVisible(chat(page)); await expectCounts([[page.locator(".sidebar .nav-row.is-current a"), 1]]);
-      const words = await page.locator(".sidebar .nav-row.is-current a, .sidebar .nav-row.is-current a *").evaluateAll((all) => {
+      await page.goto(`${APP}${hash}`); await expectVisible(chat(page)); await expectCounts([[page.locator(".goal-agent a[aria-current]"), 1]]);
+      const words = await page.locator(".goal-agent a[aria-current], .goal-agent a[aria-current] *").evaluateAll((all) => {
         for (const anim of document.getAnimations()) if (anim.effect?.getComputedTiming().endTime !== Infinity) anim.finish();
         type Rgba = [number, number, number, number];
         const [parse, over, lum] = [(v: string) => v.match(/[\d.]+/g)!.map(Number).concat(1).slice(0, 4) as Rgba, (t: Rgba, b: Rgba) => [0, 1, 2].map((i) => t[i] * t[3] + b[i] * (1 - t[3])).concat(1) as Rgba, (rgb: Rgba) => [0.2126, 0.7152, 0.0722].reduce((s, w, i) => { const c = rgb[i] / 255; return s + (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * w; }, 0)];

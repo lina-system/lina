@@ -189,7 +189,7 @@ async function checkInstance(state) {
     const todos = (await page.getByTestId("nav-todos").getByTestId("nav-count").textContent())?.trim();
     const labels = [];
     for (const index of [0, 1, 2]) {
-      const label = await page.getByTestId(`nav-talk-${index}`).locator(".nav-label").innerText();
+      const label = await page.getByTestId(`goal-talk-${index}`).locator(".goal-agent-name").innerText();
       labels.push(label.trim());
     }
     const shown = { todos, agents: labels.join(", ") };
@@ -949,6 +949,8 @@ const drivers = {
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {
     const wide = page.viewportSize().width >= 900;
+    const prefix = wide ? "goal-talk-" : "nav-talk-";
+    const agent = index => page.getByTestId(prefix + index);
     const QUERY = "&chats=demo&cards=demo&reports=demo";
     const side = () => page.getByTestId("side-panel");
     const panel = () => page.getByTestId("talk-panel");
@@ -1115,11 +1117,11 @@ const drivers = {
       await card().click();
       await side().getByTestId("side-back").waitFor();
       if (!wide) await page.getByTestId("chat-back").click();
-      await page.getByTestId("nav-talk-2").getByRole("link").click();
+      await agent(2).getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
       check((await side().count()) === 0, "another agent's chat opened with a sidebar");
       if (!wide) return "the third agent opens plain";
-      await page.getByTestId("nav-talk-0").getByRole("link").click();
+      await agent(0).getByRole("link").click();
       await waitFor(() => location.hash === "#/talk/ag-1/items/G7");
       check((await side().getByTestId("side-back").count()) === 1, "the first agent's item is not open on return");
       return hash();
@@ -1203,32 +1205,34 @@ const drivers = {
       return "half, full, half, closed";
     });
     await step("the list: the agents by newest message, a dot on a chat not shown, gone after opening it and after a reload", async () => {
-      const dotted = () => page.locator("[data-testid^=nav-talk-]").evaluateAll((rows) => rows.filter((row) => row.querySelector("[data-testid=talk-unseen]")).map((row) => row.dataset.testid));
+      const rows = page.locator(`[data-testid^=${prefix}]`);
+      const dotted = () => rows.evaluateAll(rows => rows.filter(row => row.querySelector("[data-testid=talk-unseen]")).map(row => row.dataset.testid));
       // A device that has shown no chat yet: the earlier steps opened chats and this page keeps what it showed.
       await page.evaluate(() => localStorage.removeItem("lina-app:seen"));
       await openApp(page, wide ? "" : "#/talk", "&chats=demo");
-      await page.getByTestId("nav-talk-0").waitFor();
-      const order = await page.locator("[data-testid^=nav-talk-]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-talk-0", "nav-talk-2", "nav-talk-1"]), "the rows read " + JSON.stringify(order));
+      await agent(0).waitFor();
+      const order = await rows.evaluateAll(rows => rows.map(row => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify([0, 2, 1].map(i => prefix + i)), "the rows read " + JSON.stringify(order));
       const first = await dotted();
-      check(JSON.stringify(first) === JSON.stringify(wide ? ["nav-talk-2"] : ["nav-talk-0", "nav-talk-2"]), "the dots read " + JSON.stringify(first));
-      await page.getByTestId("nav-talk-2").getByRole("link").click();
+      check(JSON.stringify(first) === JSON.stringify(wide ? ["goal-talk-2"] : ["nav-talk-0", "nav-talk-2"]), "the dots read " + JSON.stringify(first));
+      await agent(2).getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
       if (!wide) await page.getByTestId("chat-back").click();
-      await waitFor(() => !document.querySelector("[data-testid=nav-talk-2] [data-testid=talk-unseen]"));
+      await agent(2).getByTestId("talk-unseen").waitFor({ state: "detached" });
       await page.reload();
       await page.getByTestId("freshness-line").filter({ hasText: /^$/ }).waitFor({ state: "attached" });
       if (!wide && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
-      await page.getByTestId("nav-talk-0").waitFor();
+      await agent(0).waitFor();
       const after = await dotted();
-      check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
+      check(!after.includes(prefix + 2), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("Desk precedes the conversations, Settings precedes Nodes and the nodes row opens its screen", async () => {
+    await step("only the phone menu lists chats after Desk, and Settings precedes Nodes", async () => {
       await openApp(page, "#/talk");
       const foot = page.getByTestId("sidebar-foot");
       const order = await page.getByTestId("sidebar").locator("li[data-testid], [data-testid=person]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-todos", "nav-desk", "nav-talk-0", "nav-talk-2", "nav-talk-1", "nav-settings", "nav-nodes", "person"]), "the menu reads " + JSON.stringify(order));
+      const chats = wide ? [] : ["nav-talk-0", "nav-talk-2", "nav-talk-1"];
+      check(JSON.stringify(order) === JSON.stringify(["nav-todos", "nav-desk", ...chats, "nav-settings", "nav-nodes", "person"]), "the menu reads " + JSON.stringify(order));
       await foot.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
@@ -1478,6 +1482,14 @@ const drivers = {
       const phone = page.viewportSize().width <= 900;
       if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
       const list = page.getByTestId("goal-list");
+      const everyone = list.getByLabel("전체 에이전트");
+      check(await everyone.getAttribute("aria-pressed") === "true", "the list did not start at everyone");
+      await list.getByTestId("goal-talk-0").getByTestId("talk-preview").waitFor();
+      check(await text(list.getByTestId("goal-talk-0").locator(".goal-agent-state")) === "진행 중", "missing agent status");
+      await list.getByLabel("Pesk 목표만 보기").click();
+      check(await list.locator(".goal-agent").count() === 1, "the face filter did not narrow the groups");
+      await everyone.click();
+      check(await list.locator(".goal-agent").count() === 3, "the people icon did not restore all groups");
       await list.getByLabel("Pesk 목표만 보기").click();
       const row = list.locator('[data-goal="G1"] a'), before = page.url();
       await row.focus();
@@ -1595,6 +1607,8 @@ const drivers = {
         await firstGoal().click();
         await page.getByTestId("detail-frame").getByTestId("todo-panel").waitFor();
         check(await page.getByRole("navigation", { name: "메뉴" }).isVisible(), "no sidebar");
+        check(await page.getByTestId("goal-list").isVisible(), "the goal list closed on navigation");
+        check(await page.getByTestId("sidebar").locator(".nav-agents, .nav-talk-head").count() === 0, "agent rows on the wide rail");
         check((await page.getByTestId("screen-todos").isVisible()) && (await page.getByTestId("todo-panel").isVisible()), "the list and the panel do not show together");
         return new URL(page.url()).hash;
       });
@@ -1816,14 +1830,15 @@ const drivers = {
   "talk-tab": async (page, step) => {
     const wide = page.viewportSize().width >= 900;
     const box = () => page.getByTestId("agent-talk");
-    const agentsList = page.getByRole("list", { name: "에이전트", exact: true });
+    const rows = page.locator(wide ? ".goal-agent" : "[data-testid^=nav-talk-]");
+    const row = index => page.getByTestId((wide ? "goal-talk-" : "nav-talk-") + index);
     await step("open the full app without a hash: the chat list shows, and on a wide window the first agent's chat beside it", async () => {
       await openApp(page, "");
-      await agentsList.getByRole("link").first().waitFor({ state: "visible" });
-      check((await agentsList.getByRole("link").count()) === 3, "agents listed: " + (await agentsList.getByRole("link").count()));
+      await rows.getByRole("link").first().waitFor({ state: "visible" });
+      check((await rows.getByRole("link").count()) === 3, "agents listed: " + (await rows.getByRole("link").count()));
       if (wide) await box().waitFor({ state: "visible", timeout: 5_000 });
       else check((await box().count()) === 0, "a phone's first screen draws a chat");
-      return `${new URL(page.url()).search}; ${await agentsList.getByRole("link").count()} agents; ${wide ? "chat open" : "no chat"}`;
+      return `${new URL(page.url()).search}; ${await rows.getByRole("link").count()} agents; ${wide ? "chat open" : "no chat"}`;
     });
     await step("search repeated chat text and open the oldest matching message", async () => {
       await openApp(page, "#/talk/ag-1", "&chat=long");
@@ -1848,7 +1863,7 @@ const drivers = {
     });
     await step("reply to one agent message and cancel without losing text", async () => {
       await openApp(page, "#/talk/ag-1");
-      const answer = box().getByTestId("talk-reply").first();
+      const answer = box().locator(".talk-by").first();
       const reply = answer.getByRole("button", { name: "답장", exact: true });
       const field = box().getByRole("textbox", { name: "메시지" });
       const cancel = box().getByRole("button", { name: "답장 취소" });
@@ -1867,7 +1882,7 @@ const drivers = {
     });
     await step("open an agent: the sidebar stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
-      await agentsList.locator('a[href="#/talk/ag-4"]').click();
+      await rows.locator('a[href="#/talk/ag-4"]').click();
       await box().waitFor({ state: "visible" });
       check((await page.getByTestId("agent-card").count()) === 0, "the work panel is beside the chat");
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
@@ -1930,14 +1945,18 @@ const drivers = {
     });
     await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
       await openApp(page, "#/talk");
-      const rows = page.locator("[data-testid^=nav-talk-]");
       await rows.first().waitFor();
       check((await rows.count()) === 3, "the agents listed: " + (await rows.count()));
-      const row = (index) => page.getByTestId("nav-talk-" + index);
       if (wide) {
-        const menu = page.getByRole("button", { name: "메뉴 펼치기", exact: true });
-        await menu.click();
-        check(await page.getByTestId("goal-list").isVisible(), "expanding the menu hid the goal list");
+        const list = page.getByTestId("goal-list");
+        check(await page.getByLabel(/^(목표 고정|고정 해제|목표 닫기|목표 열기)$/).count() === 0, "extra goal list control");
+        await page.getByLabel("메뉴 접기").click();
+        await list.waitFor({ state: "detached" });
+        await page.reload();
+        const expand = page.getByLabel("메뉴 펼치기");
+        check(await expand.getAttribute("aria-expanded") === "false" && !await list.isVisible(), "the fold did not persist");
+        await expand.click();
+        await list.waitFor();
       }
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
@@ -1954,7 +1973,11 @@ const drivers = {
         check((await one.getByTestId("talk-stopped").count()) === 0, "row " + index + " shows a stopped count");
         const name = await one.locator("a").getAttribute("aria-label");
         const shown = (await one.getByTestId("talk-name-line").locator(".one-line").innerText()).trim();
-        check(name === shown && !/진행 중|중단됨/.test(name), "row " + index + " is named " + name);
+        check(name === (wide ? shown + " 대화" : shown) && !/진행 중|중단됨/.test(name), "row " + index + " is named " + name);
+        if (wide) {
+          check(await text(one.locator(".goal-agent-state")) === (index === 1 ? "결정 대기" : "진행 중"), "wrong agent status");
+          check(Number(await text(one.locator("small"))) === await one.locator("..").locator(".goal-row").count(), "wrong goal count");
+        }
         check((await one.getByTestId("talk-wait").count()) === 1, "row " + index + " has no wait mark");
         running.push(await one.getByTestId("talk-running").count());
         waits.push(shown);
@@ -1968,7 +1991,7 @@ const drivers = {
       return "3 agents; " + previews.join(" / ") + "; " + waits.join(", ") + "; running " + JSON.stringify(running);
     });
     await step("choose the first agent: its earlier turns, its mark and name once in the bar, no help line, no work panel", async () => {
-      await page.locator("[data-testid=nav-talk-0] a").click();
+      await row(0).getByRole("link").click();
       await settled(page);
       await box().getByTestId("talk-mine").first().waitFor({ timeout: 10_000 });
       const mine = await box().getByTestId("talk-mine").allInnerTexts();

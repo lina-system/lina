@@ -82,7 +82,7 @@ function measure(scrolled: boolean): Measured {
     if (Math.abs(p.bottom - k.bottom - 22) > 0.5) fails.push(`below: the composer is ${(p.bottom - k.bottom).toFixed(1)} px above the pane's bottom`);
   }
   const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock > .kind-label, .talk-jump");
-  const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .steps, .kind-label, .talk-time, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
+  const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .steps, .kind-label, .talk-time, .talk-reply-button, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
     .filter((el) => drawn(el) && (pinned(el) || (rect(el).bottom > view.top + 1 && rect(el).top < view.bottom - 1)))
     .map((el) => { const b = rect(el), fixed = pinned(el); return { el: label(el), fixed, x: b.left, r: b.right, y: fixed ? b.top : Math.max(b.top, view.top), b: fixed ? b.bottom : Math.min(b.bottom, view.bottom) }; });
   for (let i = 0; i < boxes.length; i += 1) for (let j = i + 1; j < boxes.length; j += 1) {
@@ -233,7 +233,7 @@ test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
         return {
           question: read(mine.querySelector(".talk-bubble")!), answer: read(words.querySelector(".md > *")!), field: getComputedStyle(document.querySelector(".agent-talk-form textarea")!).fontSize,
           speaker: gap(mine, agent), nameRow: box(by).height, nameToStep: gap(by, steps), stepToWords: gap(steps, words), toCard: gap(parts[carded], parts[carded + 1]),
-          timeBesideName: by.querySelector(".talk-time") !== null && mine.querySelector(".talk-time") === null,
+          timeBesideName: by.querySelector(".talk-name + .talk-time + .talk-reply-button") !== null && mine.querySelector(".talk-time, .talk-reply-button") === null,
         };
       });
       const text = { size: "16px", tracking: "-0.32px", leading: 25.28 };

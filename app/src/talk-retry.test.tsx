@@ -46,14 +46,35 @@ async function open(script: readonly AgentTalkResult[] = [], source = new Synthe
 describe("a message carries an id the client made, and a send again reuses it", () => {
   test("a reply keeps its agent message on retry and leaves the next send unaddressed", async () => {
     const { root, box, bodies, flush, resend } = await open([NO_ANSWER, answered("1", "확인했어요"), answered("2", "네")]);
-    const reply = () => fireEvent.click(within(box.getAllByTestId("talk-reply")[0]).getByRole("button", { name: "답장" }));
-    reply();
+    fireEvent.click(box.getByRole("button", { name: "답장" }));
     sendTalk(root, "1 완료"); await flush();
     expect(bodies[0].reply_to).toBe("seed-ag-1-assistant");
     resend(); await flush(3_000);
     expect(bodies[1]).toEqual(bodies[0]);
     sendTalk(root, "다음 글"); await flush();
     expect(bodies[2].reply_to).toBeUndefined();
+  });
+
+  test("each message in one agent group selects its own reply text and id", async () => {
+    const source = new SyntheticSource(), history = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async agent => {
+      const result = await history(agent);
+      if (result.kind === "data") {
+        const first = result.data.messages.at(-1)!;
+        result.data.messages.push({ ...first, id: "second", content: "두 번째 글" });
+      }
+      return result;
+    });
+    const { root, box, bodies, flush } = await open([NO_ANSWER], source);
+    const group = box.getAllByTestId("talk-group").at(-1)!;
+    const replies = within(group).getAllByRole("button", { name: "답장" });
+    expect(replies.map(button => button.textContent)).toEqual(["답장", "답장"]);
+    fireEvent.click(replies[0]);
+    expect(root.querySelector(".talk-target-name")?.textContent).toContain("변경 목록");
+    fireEvent.click(replies[1]);
+    expect(root.querySelector(".talk-target-name")?.textContent).toBe("두 번째 글");
+    sendTalk(root, "확인"); await flush();
+    expect(bodies[0].reply_to).toBe("second");
   });
 
   test("every send posts a UUID, a new one for each message, also when the same words are sent twice", async () => {

@@ -6,7 +6,7 @@ test.use({ viewport: desktop, hasTouch: true });
 
 test("a pending request and a change of screen leave the original conversation intact", async ({ page }) => {
   await gotoSynthetic(page, "#/talk", "&chats=demo&cards=demo&reports=demo&todos=prepared");
-  const agent = (name: string) => page.getByTestId("sidebar").getByRole("link", { name, exact: true });
+  const agent = (name: string) => page.getByTestId("goal-list").getByRole("link", { name: `${name} 대화`, exact: true });
   await agent("Pesk").click();
   const field = page.getByRole("textbox", { name: "메시지" });
   const draft = "지난달 정산에서 누락된 영수증과 이번 달에 이월한 항목을 날짜별로 확인해 주세요. ".repeat(8);

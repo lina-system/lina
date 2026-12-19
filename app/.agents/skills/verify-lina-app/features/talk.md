@@ -11,6 +11,7 @@ A goal's detail has no talk box. Its head names the keeper and gives one way to 
 ## Intended behavior
 
 - The goal list opens `#/threads/<agent>/<goal>` in the main pane. The conversation uses the goal's item history and keeps a separate draft per agent, goal and conversation. On phones `#/threads` is its own screen. Back returns to the list. A goal detail remains a separate record.
+- Both widths place the face filters just below `전체` and `내 결정`. `전체 에이전트` starts selected. Choose a face to see one group, then choose it again or press the people icon to see everyone. Every group keeps its name link, status, latest message when available, fold button and goal count, including a count of zero.
 - The thread's header holds the goal's title with its state beside it (under it on a phone), an icon to the goal's detail (`진행 상황과 결과물`) and the agent's face and name, which lead to the ordinary chat (`<agent> 일반 대화`; the face alone on a phone and in a window up to 1120 px wide). A press on the title (`<title> 이름 바꾸기`) turns the header into the name field `목표 이름` with `취소` and `저장`: Enter or `저장` saves, Escape or `취소` cancels, and leaving the field saves a changed name.
 - What the goal is doing now, what waits on the owner in it and its reports stand after the latest answer. The composer's top row reads `보낼 곳` and the goal's title, and its empty field `<title>에 메시지`.
 
@@ -38,7 +39,7 @@ Preconditions:
 - `verify.mjs doctor` reports `"healthy": true` for this run.
 - The page is `/app/?source=synthetic`.
 
-- **Open a conversation.** From `#/talk/ag-1`, open 목표 on a phone, filter to Pesk and hold Space on 릴리스 노트 정리. Release Space and check that the preview closes without navigating. Open that goal: its header names it with its state. Press the title, read `목표 이름` with `취소` and `저장`, and cancel with Escape. Follow `진행 상황과 결과물` to the goal's detail and come back. Type a draft. Check the item history and return to Pesk 일반 대화 with an empty field. The list stays beside the thread only on desktop.
+- **Open a conversation.** From `#/talk/ag-1`, open 목표 on a phone. Check Pesk's preview and `진행 중`, choose `Pesk 목표만 보기`, restore three groups with `전체 에이전트`, then filter to Pesk again. Hold Space on 릴리스 노트 정리. Release Space and check that the preview closes without navigating. Open that goal and read its title and state. Press the title, read `목표 이름` with `취소` and `저장`, and cancel with Escape. Follow `진행 상황과 결과물` to the goal's detail and come back. Type a draft. Check the item history and return to Pesk 일반 대화 with an empty field. The list stays beside the thread only on desktop.
 - **Open it.** On `#/items/G2`, run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk`. The goal shows `<agent> 챙김` and `<agent>와 대화 ›`; no `talk`, no `item-talk-history`, no text field, no `대화` box.
 - **Way.** Choose `<agent>와 대화 ›`: the agent's chat opens.
 

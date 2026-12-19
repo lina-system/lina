@@ -245,9 +245,9 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 
 function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
   const goals = useGoals();
-  const showList = !WORK_ONLY && goals.open;
+  const showList = !WORK_ONLY && goals.prefs.open;
   return (
-    <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : goals.prefs.expanded ? "expanded" : "compact"} data-layout="wide" data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
+    <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
       {showList && <GoalList route={route} />}
       <div class="content">
@@ -409,7 +409,6 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => {
     if (WORK_ONLY) return;
     if (wide && nav.route.name === "threads") {
-      goals.show(true);
       navigate(first ? { name: "talk", id: first } : { name: "talks" }, { replace: true });
       return;
     }

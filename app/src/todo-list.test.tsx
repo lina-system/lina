@@ -449,12 +449,12 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
       s.scene.agents.agents[3]!.last_message_at = NOW - 3600;
       return s;
     };
-    const listed = (root: Element) => [...root.querySelectorAll("[data-testid^=nav-talk-] a")].map((l) => l.getAttribute("href")!.split("/").pop()!);
+    const listed = (root: Element) => [...root.querySelectorAll(".goal-agent a, [data-testid^=nav-talk-] a")].map((l) => l.getAttribute("href")!.split("/").pop()!);
 
     const vOrd1 = await openApp("#/talks", { source: fourAgents() });
     await waitFor(() => expect(listed(vOrd1.container)).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]));
     await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
-    expect(vOrd1.getByTestId("nav-talk-0").querySelector("a")?.getAttribute("aria-current")).toBe("page");
+    expect(vOrd1.getByTestId("goal-talk-0").querySelector("a")?.getAttribute("aria-current")).toBe("page");
     vOrd1.unmount();
 
     const sOrd2 = fourAgents();

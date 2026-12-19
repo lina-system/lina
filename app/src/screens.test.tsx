@@ -37,6 +37,51 @@ async function open(hash: string, options: { wide: boolean; source?: Source }) {
   return view;
 }
 
+test("only the menu toggle changes goal list visibility, including across reloads", async () => {
+  const key = "lina-app:goal-list";
+  localStorage.setItem(key, JSON.stringify({ pinned: false, hidden: true, folded: ["ag-1"] }));
+  try {
+    const v = await open("#/talk/ag-1", { wide: true });
+    expect(v.getByTestId("sidebar").querySelector(".nav-talk-head, .nav-agents")).toBeNull();
+    expect(v.getByLabelText("Pesk 펼치기")).toBeTruthy();
+    expect(v.queryByLabelText(/^(목표 고정|고정 해제|목표 닫기|목표 열기)$/)).toBeNull();
+    fireEvent.click(v.getByLabelText("Mirel 대화"));
+    await waitFor(() => expect(location.hash).toBe("#/talk/ag-2"));
+    expect(v.getByTestId("goal-list")).toBeTruthy();
+    const toggle = v.getByLabelText("메뉴 접기");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(v.queryByTestId("goal-list")).toBeNull();
+    v.unmount();
+    const folded = await open("#/threads", { wide: true });
+    await waitFor(() => expect(location.hash).toBe("#/talk/ag-1"));
+    expect(folded.queryByTestId("goal-list")).toBeNull();
+    expect(folded.getByLabelText("메뉴 펼치기").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(folded.getByLabelText("메뉴 펼치기"));
+    expect(folded.getByLabelText("Pesk 펼치기")).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ open: true, folded: ["ag-1"] });
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
+test("both goal lists keep the chat link for an agent with no goals, even under 내 결정", async () => {
+  for (const wide of [true, false]) {
+    const source = new SyntheticSource();
+    source.scene.agents.agents.push({ id: "empty", name: "Empty", specialty: "", color: null, model: null, reasoning_effort: null });
+    const v = await open(wide ? "#/talk/ag-1" : "#/threads", { wide, source });
+    const list = within(v.getByTestId("goal-list"));
+    expect(list.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true");
+    expect(list.getByLabelText("Empty 대화").querySelector("small")?.textContent).toBe("0");
+    fireEvent.click(list.getByLabelText("Empty 목표만 보기"));
+    fireEvent.click(list.getByRole("button", { name: /^내 결정/ }));
+    expect(list.getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["#/talk/empty"]);
+    fireEvent.click(list.getByLabelText("Empty 필터 해제"));
+    expect(list.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true");
+    v.unmount();
+  }
+});
+
 function screenText(root: Element): string {
   const ver = root.querySelector("[data-testid=version]");
   const texts: string[] = [];
@@ -165,10 +210,10 @@ describe("agent talk", () => {
     const first = v.getByTestId("agent-talk-name").textContent;
     enter(parts(v).field, msg);
     await tick(TALK_FRAME_MS);
-    fireEvent.click(v.getByTestId("nav-talk-1").querySelector("a")!);
+    fireEvent.click(v.getByTestId("goal-talk-1").querySelector("a")!);
     await tick(200);
     expect(v.getByTestId("agent-talk-name").textContent).not.toBe(first);
-    fireEvent.click(v.getByTestId("nav-talk-0").querySelector("a")!);
+    fireEvent.click(v.getByTestId("goal-talk-0").querySelector("a")!);
     await tick(0);
     expect(v.getByTestId("agent-talk-name").textContent).toBe(first);
     return within(v.getByTestId("agent-talk"));
@@ -264,8 +309,9 @@ describe("agent talk", () => {
     }
     for (const wide of [true, false]) {
       const vm = await open(wide ? "#/talk/ag-1" : "#/talk", { wide, source: new Multiline() });
-      await waitFor(() => expect(vm.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
-      expect([vm.getByTestId("nav-talk-1").querySelector("[data-testid=talk-preview]"), vm.getByTestId("nav-talk-2").querySelector("[data-testid=talk-preview]")]).toEqual([null, null]);
+      const preview = (i: number) => vm.getByTestId(`${wide ? "goal" : "nav"}-talk-${i}`).querySelector("[data-testid=talk-preview]");
+      await waitFor(() => expect(preview(0)?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
+      expect([preview(1), preview(2)]).toEqual([null, null]);
       vm.unmount();
       const vc = await open("#/talk/ag-1", { wide, source: new Multiline() });
       await waitFor(() => expect(vc.getAllByTestId("talk-mine")).toHaveLength(1));
@@ -273,15 +319,15 @@ describe("agent talk", () => {
       vc.unmount();
     }
 
-    const shape = (root: Element) => {
+    const shape = (root: Element, group = false) => {
       expect(root.querySelectorAll("[data-testid=talk-stopped], .count.is-stopped-count")).toHaveLength(0);
-      expect(root.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
+      expect(root.querySelector("[data-testid=talk-name-line]")?.textContent).not.toMatch(/진행 중 \d|중단됨 \d/);
       const name = root.querySelector("[data-testid=talk-name-line] .one-line")?.textContent;
-      expect([root.querySelector("a")?.getAttribute("aria-label"), root.querySelector("[data-testid=talk-wait]")?.getAttribute("aria-hidden")]).toEqual([name, "true"]);
+      expect([root.querySelector("a")?.getAttribute("aria-label"), root.querySelector("[data-testid=talk-wait]")?.getAttribute("aria-hidden")]).toEqual([group ? `${name} 대화` : name, "true"]);
       return name;
     };
     const w = await open("#/talk", { wide: true });
-    const sidebar = [0, 1, 2].map((i) => shape(w.getByTestId(`nav-talk-${i}`)));
+    const sidebar = [0, 1, 2].map((i) => shape(w.getByTestId(`goal-talk-${i}`), true));
     expect(sidebar.filter(Boolean)).toHaveLength(3);
     w.unmount();
     const ph = await open("#/talk", { wide: false });
@@ -310,7 +356,7 @@ describe("agent talk", () => {
     await otherSend(s2);
     expect(mineOf(parts(v2).box)).toEqual(["어디까지 왔어요?", "배포 순서는 정해졌어요?"]);
     expect(parts(v2).box.getAllByTestId("talk-reply").at(-1)?.querySelector(".talk-bubble")?.textContent).toBe(REPLY);
-    expect(v2.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe(REPLY);
+    expect(v2.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent).toBe(REPLY);
     enter(parts(v2).field, "오늘 어디까지 했어요?");
     await tick(5_000);
     expect([mineOf(parts(v2).box), parts(v2).box.getAllByTestId("talk-reply").length]).toEqual([["어디까지 왔어요?", "배포 순서는 정해졌어요?", "오늘 어디까지 했어요?"], 3]);
@@ -385,8 +431,8 @@ describe("agent talk", () => {
     await tick(TALK_FRAME_MS * 10);
     expect([mineOf(b1), b1.getAllByTestId("talk-reply").at(-1)?.querySelector(".talk-bubble")?.textContent, b1.queryByTestId("talk-live")]).toEqual([["어디까지 왔어요?", "오늘 어디까지 했어요?"], REPLY, null]);
     expect(s1.agentTalks.get("ag-1")?.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
-    fireEvent.click(v1.getByTestId("nav-talk-1").querySelector("a")!); await tick(0);
-    fireEvent.click(v1.getByTestId("nav-talk-0").querySelector("a")!); await tick(0);
+    fireEvent.click(v1.getByTestId("goal-talk-1").querySelector("a")!); await tick(0);
+    fireEvent.click(v1.getByTestId("goal-talk-0").querySelector("a")!); await tick(0);
     expect([mineOf(parts(v1).box), parts(v1).box.getAllByTestId("talk-reply").length]).toEqual([["어디까지 왔어요?", "오늘 어디까지 했어요?"], 2]);
     v1.unmount();
 
@@ -489,7 +535,7 @@ describe("agent talk", () => {
     sP.agentTalk = async () => { await gP; return { ok: false as const, status: 503, code: null }; };
     sP.agentTalkHistory = (a) => (readingP ? rP(a) : new Promise<never>(() => undefined));
     const vP = await open("#/talk/ag-1", { wide: true, source: sP });
-    const prevP = () => vP.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const prevP = () => vP.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     const before = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
     await waitFor(() => expect(prevP()).toBe(before));
     await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
@@ -506,7 +552,7 @@ describe("agent talk", () => {
     sL.agentTalk = async () => ({ ok: true as const, events: (async function* () { await new Promise<void>((r) => (cutL = r)); throw new Error("stream cut"); })() });
     sL.agentTalkHistory = async (a) => { const r = await rL(a); if (a === "ag-1" && (readsL += 1) === 1) await new Promise<void>((res) => (relL = res)); return r; };
     const vL = await open("#/talk/ag-1", { wide: true, source: sL });
-    const prevL = () => vL.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const prevL = () => vL.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     await waitFor(() => expect(parts(vL).send).toBeTruthy());
     fieldValueClick(vL, "오늘 어디까지 했어요?");
     await waitFor(() => expect(prevL()).toBe("오늘 어디까지 했어요?"));

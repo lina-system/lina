@@ -381,6 +381,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);
   const jump = away ? <button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button> : null;
+  const replyButton = ({ id, text, state }: ThreadLine) => onReply && id && text && (state === "kept" || state === "done") && (
+    <button type="button" class="talk-reply-button" onClick={() => onReply({ id, text: plainLine(referencesAsSummaries(text)) })}>
+      {W.talkReply}
+    </button>
+  );
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
@@ -400,9 +405,10 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                   <div class="talk-by">
                     <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>
                     {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
+                    {replyButton(part.lines[0])}
                   </div>
                 )}
-                {part.lines.map((line) => line.mine ? (
+                {part.lines.map((line, index) => line.mine ? (
                   <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-search-hit={message && line.id === message.id ? "" : undefined} data-state={line.state === "sending" || line.state === "stopped" || line.state === "unsent" ? line.state : undefined} role={line.state === "unsent" ? "group" : undefined} aria-label={line.state === "unsent" ? W.talkUnsentTurn : undefined}>
                     {line.text ? <div class="talk-bubble">{line.text}</div> : null}
                     {line.attached?.length ? <SentAttachments agent={agent} shown={line.attached} /> : null}
@@ -415,12 +421,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                   <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" data-search-hit={message && line.id === message.id ? "" : undefined} aria-busy={line.state === "streaming" ? "true" : undefined}>
                     {line.label ? <KindLabel text={line.label} /> : null}
                     <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
-                    {onReply && line.id && line.text && (line.state === "kept" || line.state === "done") && (
-                      <button type="button" class="talk-reply-button" aria-label={W.talkReply} title={W.talkReply}
-                        onClick={() => line.id && onReply({ id: line.id, text: plainLine(referencesAsSummaries(line.text)) })}>
-                        <TalkSvg d="M10 5 3 12l7 7M3 12h11a7 7 0 0 1 7 7" />
-                      </button>
-                    )}
+                    {index > 0 && replyButton(line)}
                   </div>
                 ))}
                 {after && part.lines.some((line) => line.key === after.key) ? after.line : null}

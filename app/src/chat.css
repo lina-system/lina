@@ -41,13 +41,19 @@
 /* The name row: the agent's name and the time of its reply, 28 px tall. */
 .talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .talk-name { color: var(--label); font-size: 14px; font-weight: 650; }
-.talk > .talk-card + .talk-group.is-agent > .mark, .talk > .talk-card + .talk-group.is-agent .talk-by { display: none; }
+/* A continuation after a card can omit the byline only when it carries no reply action. */
+.talk > .talk-card + .talk-group.is-agent:not(:has(.talk-by .talk-reply-button)) > .mark,
+.talk > .talk-card + .talk-group.is-agent .talk-by:not(:has(.talk-reply-button)) { display: none; }
 .talk-turn { display: flex; min-width: 0; max-width: 100%; }
 .talk-turn.is-agent { flex-direction: column; align-items: stretch; gap: var(--chat-inside); width: 100%; }
-.talk-reply-button { display: grid; place-items: center; align-self: flex-start; width: 32px; height: 32px; color: var(--label-2); border-radius: var(--r-round); }
-.talk-reply-button svg { width: 18px; height: 18px; }
-.talk-reply-button:hover, .talk-reply-button:focus-visible { color: var(--accent); background: var(--fill); }
-.stack .talk-reply-button { width: var(--hit); height: var(--hit); }
+.talk-reply-button { position: relative; flex: none; }
+.talk-turn > .talk-reply-button { align-self: flex-start; margin-top: calc(-1 * var(--chat-inside)); }
+.stack .talk-reply-button::after { content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: var(--hit); height: var(--hit); }
+/* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
+@media (hover: hover) {
+  [data-layout="wide"] :is(.talk-turn, .talk-by):is(:hover, :focus-within) > .talk-reply-button,
+  [data-layout="wide"] .talk-by:has(+ .talk-turn:is(:hover, :focus-within)) > .talk-reply-button { color: var(--label); }
+}
 .is-agent > .talk-lines > .talk-turn + .talk-turn { margin-top: calc(var(--chat-related) - var(--chat-inside)); }
 /* What is read: 16 px on every layout, lines of 25.28 px, letters 0.32 px closer; code and tables keep their own. */
 .talk-bubble { min-width: 0; max-width: 100%; color: var(--label); font-size: var(--text-read); line-height: 1.58; letter-spacing: -0.02em; overflow-wrap: anywhere; }
@@ -64,8 +70,8 @@
 .talk-turn[data-state="unsent"] > :is(.talk-bubble, .talk-sent) { opacity: 0.88; }
 .talk-unsent { display: flex; align-items: center; gap: 4px; margin-top: -4px; }
 .talk-unsent .text-button { min-width: 44px; min-height: 44px; padding: 0 8px; font-size: var(--text-small); }
-.talk-time { color: var(--label-2); font-size: 11.5px; }
-.stack .talk-time { font-size: var(--text-small); }
+.talk-time, .talk-reply-button { color: var(--label-2); font-size: 11.5px; }
+.stack :is(.talk-time, .talk-reply-button) { font-size: var(--text-small); }
 
 .talk-typing { display: flex; gap: 4px; padding: 8px 0; }
 .md + .talk-typing { padding-bottom: 0; }

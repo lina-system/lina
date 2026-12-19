@@ -17,7 +17,10 @@ test("a numbered reply changes only the older list's to-do", async ({ page }, in
     expect(older?.id).toBeTruthy();
     const answers = page.getByTestId("talk-reply");
     await expect(answers.last()).toContainText("Water the plants");
-    await answers.filter({ hasText: "Call the plumber" }).getByRole("button", { name: "답장" }).click();
+    const morning = page.getByTestId("talk-group").filter({ hasText: "Call the plumber" });
+    const reply = morning.locator(".talk-by").getByRole("button", { name: "답장", exact: true });
+    await expect(reply).toHaveText("답장");
+    await reply.click();
     await expect(page.locator(".talk-target")).toContainText("Morning");
     await page.getByRole("textbox", { name: "메시지" }).fill("1 done");
     await page.screenshot({ path: info.outputPath("reply.png") });

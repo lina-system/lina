@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TalkSearch } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
-import { sidebarAgents, type Agent } from "../model";
+import { sidebarAgents } from "../model";
 import { useWorkSearch, WorkResults } from "./work-search";
 import { href, linkClick, navigate, type Route } from "../router";
 import { containsText } from "../text-match";
@@ -14,7 +14,6 @@ import { InstallLabel } from "../ui/install-label";
 import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
 import { navOrder } from "../ui/canon/nav-order";
-import { useSideNav } from "../ui/side-nav";
 import { APP_VERSION } from "../version";
 import { SEP, W } from "../words";
 import { GoalMenu } from "./goal-list";
@@ -112,19 +111,13 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
 }
 
 export function AppSidebar({ current }: { current?: Route }) {
-  const { model, wide } = useApp(), side = useSideNav(), [searching, setSearching] = useState(false);
+  const { model, wide } = useApp(), [searching, setSearching] = useState(false);
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); setSearching((open) => !open); } };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
-  const rail = useRef<HTMLDivElement>(null);
-  const active = current?.name === "talk" ? current.id : null;
-  useLayoutEffect(() => {
-    if (wide && active) rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
-  }, [wide, active]);
   const is = (name: Route["name"]) => current?.name === name;
-  const target = (a: Agent): Route => { const top = wide ? side.stackOf(a.id).at(-1) : undefined; return top ? { name: "talk", id: a.id, side: top } : { name: "talk", id: a.id }; };
   const menu = navOrder("m4");
   const links = {
     todo: <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />,
@@ -135,19 +128,21 @@ export function AppSidebar({ current }: { current?: Route }) {
   return (
     <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
       {wide ? <GoalMenu /> : <div class="sidebar-head"><a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark"><BrandIcon />{W.wordmark}</a><InstallLabel /></div>}
-      <div class="sidebar-scroll" ref={rail}>
+      <div class="sidebar-scroll">
         <ul class="nav-group">
           <li class="nav-row"><button type="button" title={W.search} aria-label={W.search} onClick={() => setSearching(true)} data-testid="chat-search"><span class="nav-icon"><SearchIcon /></span><span class="nav-label one-line">{W.search}</span></button></li>
           {menu.map((key) => key === "todo" || key === "desk" ? links[key] : null)}
         </ul>
-        <div class="nav-talk-head"><h2 class="nav-head">{W.talk}</h2>{wide ? null : <GoalMenu />}</div>
-        <ul class="nav-group nav-agents" aria-label={W.agents}>
-          {sidebarAgents(model).map((agent) => (
-            <NavRow key={agent.id} to={target(agent)} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
-              <span class="lines nav-lines"><TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id)} running={model.running.has(agent.id)} /><TalkPreview agent={agent.id} unseen={model.unseen.has(agent.id)} /></span>
-            </NavRow>
-          ))}
-        </ul>
+        {!wide && <>
+          <div class="nav-talk-head"><h2 class="nav-head">{W.talk}</h2><GoalMenu /></div>
+          <ul class="nav-group nav-agents" aria-label={W.agents}>
+            {sidebarAgents(model).map((agent) => (
+              <NavRow key={agent.id} to={{ name: "talk", id: agent.id }} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
+                <span class="lines nav-lines"><TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id)} running={model.running.has(agent.id)} /><TalkPreview agent={agent.id} unseen={model.unseen.has(agent.id)} /></span>
+              </NavRow>
+            ))}
+          </ul>
+        </>}
       </div>
       <footer class="sidebar-foot" data-testid="sidebar-foot">
         <ul class="nav-group" aria-label={W.environment}>{menu.map((key) => key === "settings" || key === "nodes" ? links[key] : null)}</ul>

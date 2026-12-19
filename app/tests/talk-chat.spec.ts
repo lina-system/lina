@@ -92,7 +92,7 @@ test.describe("core-backed chat window", () => {
     expect(boxes.share).toBeGreaterThan(0.99);
     expect(boxes.font).toMatch(/mono/i);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
-    if (!phoneViewport(page)) await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText("오늘 정리");
+    if (!phoneViewport(page)) await expect(page.getByTestId("goal-talk-0").getByTestId("talk-preview")).toHaveText("오늘 정리");
     expect(await talk.getByTestId("talk-group").evaluateAll((all) => all.map((g) => [g.classList.contains("is-mine") ? "me" : "agent", g.querySelectorAll(".talk-turn").length, g.querySelectorAll(".mark").length, g.querySelectorAll("[data-testid=talk-time]").length].join(":")))).toEqual(["me:1:0:0", "agent:2:1:1", "me:1:0:0", "agent:1:1:1"]);
     await page.screenshot({ path: info.outputPath(`talk-markdown-${info.project.name}.png`) });
     await reply.locator(".md-table").scrollIntoViewIfNeeded();
@@ -182,7 +182,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     const phone = phoneViewport(page);
     const openAgent = async (index: number) => {
       if (phone && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
-      await page.getByTestId(`nav-talk-${index}`).getByRole("link").click();
+      await page.getByTestId(`${phone ? "nav" : "goal"}-talk-${index}`).getByRole("link").click();
       await expectVisible(page.getByTestId("agent-talk"));
     };
     await page.clock.install();

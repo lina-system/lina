@@ -268,8 +268,8 @@ export const ROUND9_WORD = { talkWith: (name: string) => `${name} 대화` };
 export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowRead: "읽기 허용", allowEdit: "편집 허용", revoke: "회수", canRead: "읽기", canEdit: "편집", unchecked: "확인 안 됨", fileReplaced: "파일 바뀜", goalResult: "목표 결과", notOwnerDevice: "이 기기에서는 바꿀 수 없음", shareAll: "모두 적용", shareSome: "일부만 적용", shareNone: "적용 안 됨", cannotSave: "저장할 수 없음", view: "도구", views: "도구", originals: "원본", noAccess: "권한 없음", unsupported: "미지원", all: "전체", add: "추가", save: "저장", conflict: "저장 충돌", saveFailed: "저장 실패", memo: "메모", gone: "열 수 없음" } as const;
 
 export const THREAD_WORD = {
-  list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기", show: "목표 열기", hide: "목표 닫기", pin: "목표 고정", unpin: "고정 해제",
-  decision: "내 결정", all: "전체", agents: "전체 에이전트", reset: "모든 에이전트", clear: "필터 해제", filter: "목표만 보기",
+  list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기",
+  decision: "내 결정", all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
   solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

@@ -107,6 +107,6 @@ test("a kind label stands above the reply the core attached it to, from the hist
   typeText(talk.getByRole("textbox") as HTMLTextAreaElement, "로그인 고쳐 줘요");
   await waitFor(() => expect((talk.getByRole("button", { name: "보내기" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(talk.getByRole("button", { name: "보내기" }));
-  await waitFor(() => expect(talk.getAllByTestId("talk-reply").some((r) => r.textContent === "끝나면 알려 줄게요.")).toBe(true), { timeout: 8_000 });
+  await waitFor(() => expect(talk.getAllByTestId("talk-reply").some((r) => r.querySelector(".talk-bubble")?.textContent === "끝나면 알려 줄게요.")).toBe(true), { timeout: 8_000 });
   expect(talk.getAllByTestId("kind-label").map((l) => [l.textContent, l.nextElementSibling?.textContent])).toEqual([["처리하기", expect.any(String)], ["코드 작업", "로그인 문제를 고칠게요."]]);
 });

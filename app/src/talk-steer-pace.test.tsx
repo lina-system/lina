@@ -307,7 +307,7 @@ describe("stop, steer and after-this queue", () => {
     sRel.agentTalkHistory = async (a) => { const r = await rRel(a); if (r.kind === "data") r.data.messages = [{ id: "run", role: "user", content: `${APP_FIRST_LINE}\n진행 중`, timestamp: 1, state: "running" }]; return r; };
     sRel.agentTalk = async () => steerOk("u-steer");
     const { v: vSteer, b: bSteer } = await openTalk(sRel);
-    const preview = () => vSteer.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const preview = () => vSteer.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     await waitFor(() => expect(bSteer.getByTestId("doing-line").textContent).toBe("답하는 중"));
     expect(bSteer.getByTestId("talk-stop")).toBeTruthy();
     sendMsg(bSteer, "방향을 바꿔");
@@ -332,7 +332,7 @@ describe("paced bubble arrival and sidebar row sync", () => {
   const silent = async function* (): AsyncGenerator<AgentTalkEvent> { yield started("u-later"); await new Promise(() => {}); };
   const after = (root: HTMLElement, msg: string) => {
     const rows = [...root.querySelectorAll("[data-testid=talk-mine], [data-testid=talk-reply], .talk-card")];
-    return rows.slice(rows.findIndex((r) => r.textContent === msg) + 1).map((r) => (r.matches(".talk-card") ? "card" : r.querySelector("[data-testid=talk-live]") ? "…" : (r.textContent ?? "")));
+    return rows.slice(rows.findIndex((r) => r.textContent === msg) + 1).map((r) => (r.matches(".talk-card") ? "card" : r.querySelector("[data-testid=talk-live]") ? "…" : (r.querySelector(".talk-bubble")?.textContent ?? "")));
   };
   const watch = async (root: HTMLElement, msg: string, ms: number) => {
     const seen: { at: number; shown: string[] }[] = [];
@@ -446,7 +446,7 @@ describe("paced bubble arrival and sidebar row sync", () => {
 
     const sRow = new SyntheticSource(); vi.spyOn(sRow, "agentTalk").mockImplementation(async () => stream(threeAtOnce));
     const { v: vRow, b: bRow, root: rRow } = await openTalk(sRow);
-    const row = () => vRow.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const row = () => vRow.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     sendMsg(bRow, "세 줄로 답해 주세요");
     const rows: string[] = [];
     for (let at = 0; at <= 6_000; at += TICK_MS) {
@@ -460,7 +460,7 @@ describe("paced bubble arrival and sidebar row sync", () => {
 
     const sLeave = new SyntheticSource(); vi.spyOn(sLeave, "agentTalk").mockImplementation(async () => stream(threeAtOnce));
     const { v: vLeave, b: bLeave, root: rLeave } = await openTalk(sLeave);
-    const rowL = () => vLeave.getByTestId("nav-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
+    const rowL = () => vLeave.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     sendMsg(bLeave, "세 줄로 답해 주세요");
     expect((await watch(rLeave(), "세 줄로 답해 주세요", 1_000)).at(-1)?.shown).toEqual([ONE, "…"]);
     expect(rowL()).toBe(ONE);

@@ -77,20 +77,53 @@ test("a goal correction has its own receipt and checked file in ordinary chat", 
   await expect(question.locator(".item-card-answer")).toHaveText("친구까지");
 });
 
+test("the face row sits below the tabs and every group offers chat, status and a one-line preview when available", async ({ page }) => {
+  const phone = phoneViewport(page);
+  await page.goto(`${APP}&chats=demo#/talk`);
+  await openList(page);
+  const filters = list(page).locator(".goal-filters button");
+  await expect(filters).toHaveCount(4);
+  expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
+  await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
+  const tabs = (await list(page).locator(".goal-tabs").boundingBox())!;
+  for (const button of await filters.all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(tabs.y + tabs.height);
+    if (phone) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await expect(list(page).locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
+  const first = list(page).getByTestId("goal-talk-0");
+  await expect(first.locator(".goal-agent-state")).toHaveText("진행 중");
+  await expect(first.getByTestId("talk-wait")).toBeVisible();
+  await expect(first.getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+  await expect(first.getByTestId("talk-preview")).toHaveCSS("white-space", "nowrap");
+  await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");
+  if (!phone) {
+    await page.getByLabel("메뉴 접기").click();
+    await page.reload();
+    await expect(page.getByLabel("메뉴 펼치기")).toHaveAttribute("aria-expanded", "false");
+    await expect(list(page)).toHaveCount(0);
+    await page.getByLabel("메뉴 펼치기").click();
+    await page.reload();
+    await expect(first).toBeVisible();
+  }
+});
+
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   const field = page.locator(".agent-talk-form textarea");
   await field.fill("ordinary");
   await openList(page);
   if (!phoneViewport(page)) {
-    await page.getByLabel("메뉴 펼치기").click();
-    await page.getByLabel("고정 해제", { exact: true }).click();
-    await page.getByTestId("nav-talk-1").getByRole("link").click();
+    await expect(page.getByLabel(/^(목표 고정|고정 해제|목표 닫기|목표 열기)$/)).toHaveCount(0);
+    await list(page).getByRole("link", { name: "Mirel 대화" }).click();
+    await expect(page.getByTestId("agent-talk-name")).toHaveText("Mirel");
     await expect(list(page)).toBeVisible();
+    await expect(page.getByLabel("메뉴 접기")).toHaveAttribute("aria-expanded", "true");
     await page.getByLabel("메뉴 접기").click();
-    await page.getByLabel("목표 닫기").click();
     await expect(list(page)).toHaveCount(0);
-    await page.getByLabel("목표 열기").click();
+    await expect(page.getByLabel("메뉴 펼치기")).toHaveAttribute("aria-expanded", "false");
+    await page.getByLabel("메뉴 펼치기").click();
   }
   await list(page).getByRole("button", { name: /^내 결정/ }).click();
   await expect(goal(page, "G12")).toHaveCount(0);
@@ -101,6 +134,8 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   await list(page).getByLabel("Pesk 펼치기").click();
   await list(page).getByLabel("Pesk 목표만 보기").click();
   await expect(goal(page, "G2")).toHaveCount(0);
+  await expect(list(page).getByLabel("Pesk 필터 해제")).toHaveAttribute("aria-pressed", "true");
+  await expect(list(page).getByText("모든 에이전트")).toHaveCount(0);
   const open = await related(page, "G1");
   await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 보기");
   await open.click();
@@ -279,10 +314,11 @@ test("a narrow goal list returns to the previous scroll position and the full De
   await page.setViewportSize({ width: 320, height: 520 });
   await page.goto(`${APP}#/threads`);
   const main = page.locator(".phone-main");
-  await goal(page, "G11").scrollIntoViewIfNeeded();
+  const last = list(page).locator(".goal-row a").last();
+  await last.scrollIntoViewIfNeeded();
   const position = await main.evaluate(el => el.scrollTop);
   expect(position).toBeGreaterThan(0);
-  await goal(page, "G11").click();
+  await last.click();
   await expect(page.getByTestId("goal-thread")).toBeVisible();
   await backToList(page);
   await expect.poll(() => main.evaluate(el => el.scrollTop)).toBe(position);
@@ -380,7 +416,8 @@ test("a goal row is one line with its state at the right, 35 px tall and 48 px o
   expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 35)));
   expect(rows.filter(row => !row.beside).map(row => row.id), "rows whose state is not beside the title").toEqual([]);
   expect(long.lines, "lines of the long title").toBeGreaterThan(1);
-  expect(await findClippedText(list(page))).toEqual([]);
+  // Message previews alone use a single ellipsized line. Goal titles must wrap in full.
+  expect(await findClippedText(list(page), ".talk-preview")).toEqual([]);
 });
 
 test("the goal list is 270 px wide, 244 px in a window up to 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
@@ -409,6 +446,7 @@ test("holding a goal or Space previews links until release and restores a previo
   await expect(panel).toHaveCount(0);
   if (!phoneViewport(page)) {
     // A native WebKit link drag can swallow pointerup and the next pointerdown.
+    await page.getByLabel("메뉴 접기").click();
     await page.getByLabel("메뉴 펼치기").click();
     for (let attempt = 0; attempt < 2; attempt++) {
       await row.hover();

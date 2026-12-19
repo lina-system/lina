@@ -36,7 +36,7 @@ describe("screen rules (lina#68)", () => {
 
   test("an agent's real message keeps its own words in the chat list while the labels around it stay neutral", async () => {
     const view = await openApp("#/talk", { wide: true });
-    const preview = await waitFor(() => within(view.getByTestId("nav-talk-0")).getByTestId("talk-preview"));
+    const preview = await waitFor(() => within(view.getByTestId("goal-talk-0")).getByTestId("talk-preview"));
     expect(preview.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   });
 
