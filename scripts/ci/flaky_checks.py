@@ -140,11 +140,12 @@ def _issues(api: Api, repo: str, title: str, state: str) -> list[dict]:
 def _open_once(api: Api, repo: str, body: dict, state: str) -> tuple[dict, bool]:
     """The oldest bot issue titled ``body["title"]`` in ``state``, opened when there is none, and whether this call
     opened it. Recorders of two trees can both find none and both open one; each then keeps the oldest and closes its
-    own, so one issue remains."""
+    own, so one issue remains. GitHub lists a new issue only seconds after creating it, so ``mine`` counts even when
+    the list omits it."""
     if found := _issues(api, repo, body["title"], state):
         return found[0], False
     mine = api(f"repos/{repo}/issues", method="POST", body=body)
-    oldest = _issues(api, repo, body["title"], state)[0]
+    oldest = min([*_issues(api, repo, body["title"], state), mine], key=lambda issue: issue["number"])
     if oldest["number"] != mine["number"]:
         api(f"repos/{repo}/issues/{mine['number']}", method="PATCH", body={"state": "closed", "state_reason": "not_planned"})
     return oldest, oldest["number"] == mine["number"]
