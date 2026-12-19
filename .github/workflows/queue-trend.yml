@@ -1,0 +1,41 @@
+name: Merge queue duration
+
+on:
+  schedule:
+    - cron: '43 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  report:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: merge-queue-duration
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/ci-stages.yml
+            scripts/ci/queue_trend.py
+            scripts/ci/flaky_checks.py
+            scripts/ci/nightly_issue.py
+
+      - name: Install the stage file reader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/queue-venv"
+          "$RUNNER_TEMP/queue-venv/bin/pip" install --quiet ruamel.yaml==0.18.16
+
+      - name: Report merge queue duration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/queue-venv/bin/python" -m scripts.ci.queue_trend'

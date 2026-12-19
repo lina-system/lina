@@ -14,6 +14,9 @@ budgets:
   push: 30
   schedule: 60
 
+# Observed elapsed time in minutes, independent of the longest job chain.
+merge_group_percentiles: {p50: 6, p90: 12}
+
 jobs:
   detect: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
   lint: {stages: [pull_request, merge_group, schedule], minutes: 2}
