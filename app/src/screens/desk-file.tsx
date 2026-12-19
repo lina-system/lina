@@ -28,7 +28,7 @@ export function DeskFileScreen(props: FileProps) {
 }
 
 function FileView({ repo, run, path, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
-  const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
+  const { store, wide } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
   const lookup = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
   useEffect(() => {
@@ -44,7 +44,7 @@ function FileView({ repo, run, path, read, head = true, reload, notice }: FilePr
   const content = file?.ok && (file.kind === "bytes" ? file.blob : file.url);
   return (
     <article class="detail desk-file" data-testid="screen-file">
-      <Header title={head ? name : null}
+      <Header title={head && wide ? name : null}
         above={repo ? <p class="file-path" data-testid="file-path">{[repo, ...path.slice(0, Math.max(cut, 0)).split("/").filter(Boolean)].join(" › ")}</p> : null}
         line={file?.ok ? <>{[sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP)}{state ? <>{SEP}<span class="file-state" data-state={state} data-testid="file-state">{FILE_VERSION_WORD[state]}</span></> : null}</> : null} />
       {notice && <p role="alert">{notice}</p>}

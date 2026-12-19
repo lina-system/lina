@@ -8,9 +8,11 @@
 }
 .scenario-entry { color: var(--accent); }
 .scenario-entry:hover { background: var(--hover); }
-.scenario-catalog, .scenario-detail { width: min(100%, 1140px); margin-inline: auto; padding: var(--inset) var(--inset) 40px; overflow-wrap: anywhere; }
+.scenario-catalog, .scenario-detail { width: min(100%, 1140px); margin-inline: auto; padding-inline: var(--inset); overflow-wrap: anywhere; }
+.scenario-catalog > .empty, .scenario-detail > .empty { padding: 0; }
+.scenario-catalog input + .empty { margin-top: var(--list-start); }
 .scenario-catalog input { width: 100%; min-height: var(--touch-min); border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); padding-inline: var(--gap); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); }
-.scenario-catalog h2, .scenario-detail h3 { margin: 24px 0 var(--gap); font-size: var(--heading); }
+.scenario-catalog h2, .scenario-detail h3 { margin: var(--heading-before) 0 var(--heading-after); font-size: var(--heading); }
 .scenario-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
 .scenario-tile { display: flex; flex-direction: column; min-height: var(--touch-min); gap: 8px; padding-bottom: var(--inset); border: var(--line) solid var(--separator); border-radius: var(--r-item); background: var(--bg); overflow: hidden; }
 .scenario-tile:hover { border-color: var(--accent); }

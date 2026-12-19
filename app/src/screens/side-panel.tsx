@@ -54,14 +54,13 @@ function Activity({ agent }: { agent: string }) {
   );
 }
 
+function AgentHeading({ agent }: { agent: string }) {
+  return <div class="side-agent" data-testid="side-agent"><AgentMark id={agent} /><h2 class="side-title one-line">{agentName(useApp().model, agent)}</h2></div>;
+}
+
 function Body({ agent, top }: { agent: string; top: SideItem }) {
   switch (top.kind) {
-    case "agent": return (
-      <>
-        <section class="side-agent" data-testid="side-agent"><AgentMark id={agent} /><h2>{agentName(useApp().model, agent)}</h2></section>
-        <AgentWork agent={agent} />
-      </>
-    );
+    case "agent": return <AgentWork agent={agent} />;
     case "notebook": return <Notebook key={agent} agent={agent} />;
     case "entry": return <Notebook key={agent} agent={agent} id={top.id} />;
     case "automations": return <Automations agent={agent} />;
@@ -75,19 +74,23 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
 }
 
 export function SidePanel({ agent, form, drag, handle }: { agent: string; form: "aside" | "sheet" | "page"; drag?: ReturnType<typeof useSheetDrag>; handle?: ComponentChildren }) {
-  const { model } = useApp(), side = useSideNav(), stack = side.stackOf(agent), top = stack[stack.length - 1], title = useTitle(top ?? { kind: "agent" });
+  const { model, wide } = useApp(), side = useSideNav(), stack = side.stackOf(agent), top = stack[stack.length - 1], title = useTitle(top ?? { kind: "agent" });
   useDismiss(Boolean(top), () => side.close(agent), { preventDefault: true, skip: (e) => Boolean((e.target as Element | null)?.closest?.("input, textarea, select") || document.querySelector(".popover, [data-testid=report-lightbox], [data-testid=search-palette]")) });
   if (!top) return null;
+  const phone = !wide && form === "page", root = stack.length === 1;
   const content = (
     <>
-      <header class="side-head" data-testid="side-head">
-        {stack.length > 1 ? <button type="button" class="tool side-back" aria-label={W.back} onClick={() => side.back(agent)} data-testid="side-back"><BackIcon /></button> : null}
-        <h2 class="side-title one-line" data-testid="side-title">{title}</h2>
+      <header class={phone ? "navbar" : "side-head"} data-testid="side-head">
+        {(!root || phone) && <button type="button" class="tool side-back" aria-label={W.back} onClick={() => root ? side.close(agent) : side.back(agent)} data-testid={root ? "side-close" : "side-back"}><BackIcon /></button>}
+        {top.kind === "agent" && phone ? <AgentHeading agent={agent} /> : <h2 class="side-title one-line" data-testid="side-title">{title}</h2>}
         {form === "sheet" && drag ? <button type="button" class="tool" aria-label={drag.height === "full" ? W.sheetShorter : W.sheetTaller} onClick={drag.toggle} data-testid="side-expand"><ExpandIcon open={drag.height === "full"} /></button> : null}
         {form === "page" && innerWidth < 600 && <SearchButton />}
-        <CloseButton onClose={() => side.close(agent)} testid="side-close" />
+        {(!phone || !root) && <CloseButton onClose={() => side.close(agent)} testid="side-close" />}
       </header>
-      <FromPanel><div class="side-body" data-testid="side-body" key={screenOf(top)}><Body agent={agent} top={top} /></div></FromPanel>
+      <FromPanel><div class="side-body" data-testid="side-body" key={screenOf(top)}>
+        {top.kind === "agent" && !phone && <AgentHeading agent={agent} />}
+        <Body agent={agent} top={top} />
+      </div></FromPanel>
     </>
   );
   if (form === "aside") return <aside class="pane side-panel" aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form="aside" data-frame="panel">{handle}{content}</aside>;

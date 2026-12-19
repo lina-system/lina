@@ -27,13 +27,14 @@
 .canon-share-actions button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 8px; padding: 12px 4px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .canon-share-actions .canon-icon { width: 24px; height: 24px; }
 
-.canon-share-page { padding-inline: 16px; background: var(--bg-2); }
+.canon-share-page { padding-inline: var(--inset); }
+.canon-share-page .canon-preview { margin-bottom: var(--control-gap); }
 [data-layout="phone"] .canon-faces { justify-content: flex-start; gap: 6px; }
-[data-layout="phone"] .canon-share-actions { margin-top: 15px; border-radius: var(--r-card); background: var(--bg); }
+[data-layout="phone"] .canon-share-actions { margin-top: var(--control-gap); border-radius: var(--r-card); background: var(--bg); }
 [data-layout="phone"] .canon-share-actions button { padding-block: 16px; }
 
 .split[data-lina-mode="full"] { --sidebar-width: var(--nav-width); }
-.split.is-talk .toolbar, .navbar.is-talk { background: var(--bar); }
+.split.is-talk .toolbar { background: var(--bar); }
 .split.is-talk .talk-head { gap: 10px; }
 
 /* The phone's root menu: the brand, plain rows on the page, the conversations under their head beside the way to the

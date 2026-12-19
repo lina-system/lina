@@ -1,5 +1,7 @@
 /* What a file is linked to: one full-width row each, its title over the kind of thing it is. */
 .file-context { margin-bottom: 18px; }
+.stack .file-context { margin-bottom: var(--list-start); }
+.stack .file-context-head { margin-block: var(--heading-before) var(--heading-after); }
 .file-context-head { margin: 28px 0 4px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .file-context:not(:has(.file-link)) > .file-context-head { display: none; }
 .file-link { position: relative; display: flex; align-items: center; gap: 12px; min-height: var(--row-tall); padding: 10px 12px; border-bottom: var(--line) solid var(--separator); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }

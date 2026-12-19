@@ -1,4 +1,9 @@
-.desk-search { min-width: 0; margin-bottom: 18px; }
+.desk-search { min-width: 0; }
+.desk-search + .desk-filter { margin-top: var(--control-gap); }
+.desk-search + .desk-recent { margin-top: 18px; }
+.stack .desk-recent { margin-top: var(--heading-before); }
+.stack .desk-search-form { padding-block: 0; }
+.stack .desk-search-list { padding-top: var(--list-start); }
 .desk-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 8px var(--inset) 10px; }
 .desk-search-form > .note.is-inline { flex: 1 1 120px; }
 .desk-search .desk-search-form .note.is-inline input { height: var(--touch-min); border-radius: var(--r-block); padding-inline: var(--gap); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }

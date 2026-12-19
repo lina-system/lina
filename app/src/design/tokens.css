@@ -3,6 +3,11 @@
 
   /* BEGIN tokens.json: written by `node scripts/design-tokens.mjs` from docs/design/tokens.json; edit the JSON. */
   --nav-width: 248px; /* layoutTrial.nav-width */
+  --control-gap: 12px; /* space.stack-gap */
+  --compact-gap: 4px; /* space.compact-gap */
+  --list-start: 12px; /* space.list-start */
+  --heading-before: 20px; /* space.heading-before */
+  --heading-after: 8px; /* space.heading-after */
   --soft: #d6eae2; /* light.accent-soft */
   --hover: #e5eeea; /* light.hover-bg */
   --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif; /* type.font */

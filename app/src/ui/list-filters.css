@@ -3,6 +3,6 @@
 .underline-tabs button[role=radio] { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: var(--touch-min); padding: 0 7px; border-radius: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); white-space: nowrap; }
 .underline-tabs button[aria-checked=true] { color: var(--accent); font-weight: var(--w-strong); }
 .underline-tabs button[aria-checked=true]::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 2px; background: var(--accent); }
-.stack .underline-tabs { flex: none; margin-inline: 16px; border-bottom: var(--line) solid var(--separator); }
+.stack .underline-tabs { flex: none; margin-inline: var(--inset); }
 .stack .underline-tabs button { flex: 1; gap: 5px; }
 .stack .underline-tabs button[aria-checked=true]::after { left: 8px; right: 8px; }

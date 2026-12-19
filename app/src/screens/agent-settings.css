@@ -1,5 +1,7 @@
 .agent-settings { --field: var(--control); display: grid; gap: var(--gap); padding: 14px var(--inset) var(--gap); }
 .settings .agent-settings { padding-inline: 0; }
+.stack .agent-settings { padding-top: 0; gap: var(--control-gap); }
+.stack .side-body > .agent-settings { padding-top: var(--control-gap); }
 .agent-settings-head { display: flex; align-items: center; gap: var(--gap); }
 .agent-settings .agent-settings-head .mark { width: 48px; height: 48px; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .agent-settings-head button { margin-left: auto; min-height: var(--hit, 36px); }

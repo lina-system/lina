@@ -2,6 +2,8 @@
 .agent-work > section + section { margin-top: 18px; border-top: var(--line) solid var(--separator); }
 .agent-work h3 { margin: 24px 0 8px; color: var(--label-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .agent-work > section:first-child > h3 { margin-top: 18px; }
+.phone-page .agent-work > section > h3 { margin-block: var(--heading-before) var(--heading-after); }
+.phone-page .agent-work > section + section { margin-top: var(--heading-before); }
 .side-body .agent-work .rows { margin: 0; padding: 0; overflow: visible; border-radius: 0; background: none; list-style: none; }
 .side-body .agent-work .row .lines::before { content: none; }
 .side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: 12px; min-height: 0; padding: 12px 10px; border-radius: var(--r-block); }

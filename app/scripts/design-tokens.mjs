@@ -7,6 +7,11 @@ import path from "node:path";
 // a design change is one edit to the JSON and `--check` fails when the stylesheet no longer matches it.
 export const ROLES = [
   ["nav-width", "layoutTrial.nav-width"],
+  ["control-gap", "space.stack-gap"],
+  ["compact-gap", "space.compact-gap"],
+  ["list-start", "space.list-start"],
+  ["heading-before", "space.heading-before"],
+  ["heading-after", "space.heading-after"],
   ["soft", "light.accent-soft"],
   ["hover", "light.hover-bg"],
   ["font-sans", "type.font"],

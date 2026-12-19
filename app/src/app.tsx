@@ -57,7 +57,7 @@ export function titleOf(route: Route, model: Model, store: Store): string {
     case "feed": case "article": return W.feed;
     case "scenario": case "scenarios": return W.scenarios;
     case "talk": return model.names.get(route.id) ?? W.talk;
-    case "setting": return route.page === "me" ? W.me : settingTitle(route.page);
+    case "setting": return route.page === "me" ? W.me : route.page === "device" ? W.nodes : settingTitle(route.page, store.get("settings")?.settings, model.names);
     case "goal": case "item": {
       const item = store.get("item", route.id) ?? model.items.get(route.id);
       if (!item) return route.name === "goal" ? W.goals : W.todo;
@@ -309,7 +309,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
 function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
   const { model, store, page } = useApp(), side = useSideNav(), mainRef = useRef<HTMLElement>(null);
   const frame = isFrame(route), root: Route = WORK_ONLY ? { name: "todos" } : { name: "settings" };
-  const parent = parentOf(route, stack, root), isRoot = !page && tabRoot(route);
+  const parent = parentOf(route, stack, root);
   const goalList = !WORK_ONLY && homeList(route);
   const talkAgent = route.name === "talk" ? route.id : null, sideOpen = route.name === "talk" && Boolean(route.side);
   const panel = route.name === "todos" && route.panel?.kind === "chat" ? route.panel : null;
@@ -324,20 +324,17 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
 
   return (
     <div class="stack" data-rail={rail || undefined} data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
-      {(
-        <header class={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}>
-          {route.name === "thread" ? <><button type="button" class="tool" aria-label={W.back} onClick={goBack} data-testid="back"><BackIcon /></button><ThreadHead route={route} /></>
-            : goalList ? <h1 class="toolbar-name" data-testid="screen-title">{W.home}</h1>
-            : panel ? <TodoPanelHead panel={panel} bar />
-            : talkAgent ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={goBack} data-testid="chat-back"><BackIcon /></button><TalkHead agent={talkAgent} /></>
-            : tabRoot(route) ? <h1 class="toolbar-name" data-testid="screen-title">{titleOf(route, model, store)}</h1>
-            : <button type="button" class="back" onClick={goBack} data-testid="back"><BackIcon /><span class="one-line">{titleOf(parent, model, store)}</span></button>}
-          {frame && <h1 class="toolbar-name one-line" data-testid="screen-title">{titleOf(route, model, store)}</h1>}
-          <div class="toolbar-tools"><InstallLabel />{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</div>
-        </header>
-      )}
+      <header class={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}>
+        {!tabRoot(route) && !panel && <button type="button" class="tool chat-back" aria-label={conversation ? W.back : undefined} onClick={goBack} data-testid={talkAgent ? "chat-back" : "back"}>
+          <BackIcon />{!conversation && <span class="visually-hidden">{titleOf(parent, model, store)}</span>}
+        </button>}
+        {route.name === "thread" ? <ThreadHead route={route} />
+          : panel ? <TodoPanelHead panel={panel} bar />
+          : talkAgent ? <TalkHead agent={talkAgent} />
+          : <h1 class="toolbar-name one-line" data-testid="screen-title">{goalList ? W.home : titleOf(route, model, store)}</h1>}
+        <div class="toolbar-tools"><InstallLabel />{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</div>
+      </header>
       <main class="phone-main" ref={mainRef} inert={sideOpen || !!page} data-testid={frame ? "detail-frame" : undefined} data-frame={frame ? "page" : undefined}>
-        {isList(route) && !frame && !panel && !tabRoot(route) ? <h1 class={isRoot ? "visually-hidden" : "large-title"} data-testid="screen-title">{titleOf(route, model, store)}</h1> : null}
         {frame ? <FrameBody key={href(route)} route={route} /> : panel ? <TodoPanelBody panel={panel} /> : <Screen route={route} />}
       </main>
       {!WORK_ONLY && (rail || (!conversation && !page)) && <AppSidebar rail={rail} />}
