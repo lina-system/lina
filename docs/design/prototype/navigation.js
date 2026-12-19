@@ -4,7 +4,8 @@ const host = $('#app'),
 let current,
   depth = 0,
   drag = null,
-  under = null
+  under = null,
+  rootPending = false
 function parse(route) {
   let [p, n, sub, pick] = route.split('/')
   if (p === 'goals') return { page: p, key: p, route: p }
@@ -22,7 +23,7 @@ function parse(route) {
   if (
     id == null ||
     !(
-      (collections[p] && sub === 'comments') ||
+      (collections[p] && ['comments', 'share'].includes(sub)) ||
       (p === 'talk' && (['assign', 'attach'].includes(sub) || isRun))
     )
   )
@@ -116,8 +117,8 @@ function animate(backwards) {
     setTimeout(() => old.remove(), 275)
   }
 }
-function transition(route, state, backwards = false) {
-  const finish = mobile.matches && !under ? animate(backwards) : null
+function transition(route, state, backwards = false, still = false) {
+  const finish = mobile.matches && !under && !still ? animate(backwards) : null
   draw(route, state)
   finish?.()
   if (under) {
@@ -129,27 +130,68 @@ function transition(route, state, backwards = false) {
     host.style.transition = ''
   }
 }
-function go(path, state = {}) {
+// History holds the way up, not the visit order. A page's ancestors sit below it, a sibling replaces it.
+function ancestors(route) {
+  const up = []
+  if (mobile.matches && route.page !== 'menu') up.push('menu')
+  if (route.page === 'goal') up.push(mobile.matches ? 'goals' : 'talk/' + goals[route.id].a)
+  else if (route.page === 'related') up.push('goals')
+  else if (route.page === 'original') up.push('feed/' + route.id)
+  else if (route.id != null && route.page !== 'talk') up.push(route.page)
+  if (route.sub) up.push(route.key)
+  if (route.pick) up.push(route.key + '/' + route.sub)
+  return up
+}
+function level(route) {
+  if (route.page === 'menu' || route.sub) return null
+  if (route.page === 'goal') return mobile.matches ? 'goal' : 'top'
+  if (route.id == null || route.page === 'talk') return 'top'
+  return route.page
+}
+function go(path, state = {}, { replace = false } = {}) {
   const route = parse(path)
   if (current.route === route.route) return
   const prev = capture()
   if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   stack[depth] = { route: current, ...prev }
-  stack.length = ++depth
-  history.pushState({ depth }, '', '#' + route.route)
+  const up = stack.slice(0, depth).findLastIndex((s) => s.route.route === route.route)
+  if (up >= 0) {
+    stack[up] = { ...stack[up], ...state, route: stack[up].route }
+    return history.go(up - depth)
+  }
+  if (route.page === 'menu' && depth) {
+    rootPending = true
+    return history.go(-depth)
+  }
+  // The goal list holds agents and goals, so opening one from it goes a level down.
+  const sibling =
+    replace || route.page === 'menu' || (current.page !== 'goals' && level(current) !== null && level(current) === level(route))
+  if (sibling) history.replaceState({ depth }, '', '#' + route.route)
+  else {
+    stack.length = ++depth
+    history.pushState({ depth }, '', '#' + route.route)
+  }
+  stack[depth] = { route }
   state.scroll = {
     '.rail': prev.scroll['.rail'] || [0, 0],
     ...(page === 'feed' && route.page === 'feed' ? { '.digest': prev.scroll['.digest'] || [0, 0] } : {}),
     ...state.scroll,
   }
-  transition(route, state)
+  transition(route, state, false, sibling)
 }
 function back() {
-  if (depth) history.back()
-  else go(mobile.matches ? 'menu' : 'desk')
+  if (depth) return history.back()
+  const up = ancestors(current).at(-1)
+  if (up) go(up, {}, { replace: true })
 }
 function sync() {
-  const route = parse(location.hash.slice(1))
+  let route = parse(location.hash.slice(1))
+  if (rootPending && (history.state?.depth ?? 0) === 0) {
+    rootPending = false
+    history.replaceState({ depth: 0 }, '', '#menu')
+    route = parse('menu')
+    stack[0] = { route }
+  }
   if (history.state?.depth === depth && current.route === route.route) return
   if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   drag = null
@@ -175,13 +217,7 @@ function boot() {
   fit()
   setTheme(false)
   const route = parse(location.hash.slice(1))
-  const ancestors = []
-  if (mobile.matches && route.page !== 'menu') ancestors.push('menu')
-  if (route.page === 'goal') ancestors.push(mobile.matches ? 'goals' : 'talk/' + goals[route.id].a)
-  else if (route.page === 'related') ancestors.push('goals')
-  else if (route.id != null && route.page !== 'talk' && route.page !== 'original') ancestors.push(route.page)
-  if (route.sub) ancestors.push(route.key)
-  for (const path of [...ancestors, route.route]) {
+  for (const path of [...ancestors(route), route.route]) {
     depth = stack.length
     history[depth ? 'pushState' : 'replaceState']({ depth }, '', '#' + path)
     stack.push({ route: parse(path) })

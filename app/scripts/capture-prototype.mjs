@@ -29,7 +29,7 @@ const views = {
     desk: 'desk',
     'feed-article': 'feed/0',
     'feed-list': 'feed',
-    'share-sheet': 'feed/0',
+    'share-page': 'feed/0/share',
     settings: 'settings',
     nodes: 'nodes',
     timeline: 'world/0',
@@ -53,7 +53,7 @@ try {
         await page.locator('[data-goal="0"]').hover()
         await page.locator('[data-g="link:0"]').click()
       }
-      if (['feed-share', 'share-sheet', 'talk-ref'].includes(name))
+      if (['feed-share', 'talk-ref'].includes(name))
         await page.locator('[data-do="share:feed/0"]').click()
       if (name === 'talk-ref') await page.locator('#share [data-do="sendCard:0"]').click()
       if (name === 'studio-a') {

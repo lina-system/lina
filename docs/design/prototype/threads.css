@@ -17,7 +17,6 @@
 #goal-layer {
   position: relative;
   z-index: 5;
-  --g-rail: 72px;
   --g-width: 342px;
 }
 #goal-board,
@@ -42,7 +41,7 @@
   min-height: 0;
 }
 .g-mini {
-  width: var(--g-rail);
+  width: 72px;
   flex: none;
   border-right: var(--border);
   overflow-y: auto;
@@ -60,7 +59,6 @@
   position: relative;
 }
 .g-mini nav,
-.g-faces,
 .g-end,
 .g-tools {
   display: flex;
@@ -75,17 +73,12 @@
 .g-tools > .g-icon {
   margin: 12px 0;
 }
-.g-mini nav,
-.g-faces {
+.g-mini nav {
   padding-bottom: 9px;
 }
-.g-faces,
 .g-end {
   border-top: var(--border);
   padding-top: 8px;
-}
-.g-faces {
-  margin: 0 auto;
 }
 .g-end {
   padding-bottom: 8px;
@@ -110,10 +103,6 @@
   background: var(--flat-select);
   color: var(--flat-ink);
   box-shadow: none;
-}
-#goal-board .g-profile[aria-pressed='true'] .face {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 .g-tree {
   flex: 1;
@@ -147,9 +136,6 @@
   width: 44px;
   min-height: 44px;
 }
-#goal-board [data-g='pin'][aria-pressed='true'] svg {
-  fill: var(--accent);
-}
 .g-switch {
   display: flex;
   margin: 0 12px 8px;
@@ -176,13 +162,27 @@
   color: var(--label);
   box-shadow: 0 1px 3px #0002;
 }
-.g-reset {
-  justify-content: flex-start;
-  margin: 0 8px;
-  min-height: 34px;
-  padding: 4px 6px;
-  font-size: 13px;
-  gap: 4px;
+/* One face row narrows the list to an agent. It looks the same on desktop and phone and starts at everyone. */
+.goal-people {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin: 0 8px 6px;
+  flex: none;
+}
+.goal-people button {
+  justify-self: center;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  color: var(--label-2);
+}
+.goal-people .face {
+  width: 28px;
+  height: 28px;
+}
+.goal-people [aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--accent);
 }
 .g-list {
   overflow: auto;
@@ -379,7 +379,7 @@
 }
 /* Open related work marks what it links by ink alone. */
 #goal-board .g-item.g-lit:not(.chosen) .g-row span,
-#goal-board :is(.g-chat, .g-profile).g-lit:not(.active) {
+#goal-board .g-chat.g-lit:not(.active) {
   color: var(--accent);
   font-weight: 650;
 }
@@ -401,7 +401,6 @@
     margin: 5px 0;
   }
   .g-mini nav button,
-  .g-faces button,
   .g-end button {
     min-height: 39px;
     height: 39px;
@@ -410,7 +409,6 @@
     width: 28px;
     height: 28px;
   }
-  .g-faces,
   .g-end {
     padding-block: 5px;
   }
@@ -421,38 +419,6 @@
 
 .g-tools > .g-resize {
   margin: 10px 0;
-}
-.g-mini:not(.g-wide) button > span {
-  display: none;
-}
-.g-mini.g-wide :is(nav, .g-end, .g-tools, .g-faces) {
-  width: 100%;
-}
-.g-mini.g-wide button {
-  display: grid;
-  grid-template-columns: 32px 1fr;
-  justify-items: center;
-  gap: 10px;
-  padding-inline: 8px;
-  width: calc(100% - 16px);
-  font-size: 14px;
-  font-weight: 520;
-}
-.g-mini.g-wide button > span {
-  justify-self: start;
-  white-space: nowrap;
-}
-.g-mini.g-wide .g-profile .face {
-  width: 26px;
-  height: 26px;
-}
-#goal-board .g-mini .g-all[aria-pressed='true'],
-#goal-board .g-mini .g-reopen {
-  background: var(--soft);
-  color: var(--accent);
-}
-#goal-board .g-mini .g-reopen {
-  margin-bottom: 7px;
 }
 .g-mini .g-end {
   flex: none;
@@ -468,7 +434,7 @@
   background: var(--accent-fill);
   color: var(--on-accent);
 }
-#goal-board .g-mini:not(.g-wide) .quiet-mark {
+#goal-board .g-mini .quiet-mark {
   position: absolute;
   right: 4px;
   bottom: 4px;
@@ -647,8 +613,7 @@
   .g-tools > .g-resize {
     margin: 6px 0;
   }
-  .g-end,
-  .g-faces {
+  .g-end {
     padding-block: 5px;
   }
   .g-mini nav {
@@ -769,32 +734,20 @@
     margin: auto;
     padding: 4px 0 max(20px, var(--safe-bottom));
   }
-  .goal-people {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(44px, 1fr));
-    margin: 4px auto 10px;
-    width: min(100%, 420px);
-    overflow-x: auto;
-    touch-action: pan-x pan-y;
-  }
-  .goal-people button {
-    min-height: 48px;
-    padding: 0;
-    justify-self: center;
-    width: 44px;
-    color: var(--label-2);
-  }
-  .goal-people .face {
-    width: 30px;
-    height: 30px;
-  }
-  .goal-people [aria-pressed='true'],
-  .phone-goals .g-switch [aria-pressed='true'] {
-    background: var(--soft);
-    color: var(--accent);
-  }
   .phone-goals .g-switch {
     margin: 0 16px 6px;
+  }
+  .phone-goals .goal-people {
+    margin: 4px auto 10px;
+    width: min(100%, 420px);
+  }
+  .phone-goals .goal-people button {
+    width: 44px;
+    min-height: 48px;
+  }
+  .phone-goals .goal-people .face {
+    width: 30px;
+    height: 30px;
   }
   .phone-goals .g-switch [aria-pressed='true'] {
     background: var(--tab-current);
@@ -802,7 +755,6 @@
     box-shadow: var(--shadow-knob);
   }
   .phone-goals .g-switch button,
-  .phone-goals .g-reset,
   .phone-goals .g-grouphead button {
     min-height: 44px;
   }

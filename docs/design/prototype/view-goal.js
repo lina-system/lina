@@ -20,7 +20,7 @@ const goalTalk = (() => {
   }
   function bubble(g, text, time = '') {
     return time
-      ? `<div class="turn"><div class="by">${portrait(g.a)}<b>${names[g.a]}</b><small>${esc(time)}</small></div><p>${esc(text)}</p></div>`
+      ? `<div class="turn"><div class="by">${portrait(g.a)}<b>${names[g.a]}</b><small>${esc(time)}</small>${replyMark()}</div><p>${esc(text)}</p></div>`
       : `<div class="mine">${esc(text)}</div>`
   }
   const goalLink = (g, label) =>
@@ -47,7 +47,7 @@ const goalTalk = (() => {
     const g = goals[id],
       rec = records[id],
       destination = g.title + '에 메시지'
-    return `<section class="workspace gt-view"><header class="gt-header">${btn('back', icon('back'), 'square', '뒤로')}<div class="gt-title"><h1>${g.title}</h1><small>${goalStatus(g)}</small></div>${btn('talk:' + g.a, portrait(g.a) + '<span class="keeper-name">' + names[g.a] + '</span>', 'gt-general', names[g.a] + ' 일반 대화')}${mobile.matches ? goalButton() + phoneMenu() : ''}</header><main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
+    return `<section class="workspace gt-view"><header class="gt-header">${btn('back', icon('back'), 'square', '뒤로')}<div class="gt-title"><h1>${g.title}</h1><small>${goalStatus(g)}</small></div>${btn('talk:' + g.a, portrait(g.a) + '<span class="keeper-name">' + names[g.a] + '</span>', 'gt-general', names[g.a] + ' 일반 대화')}${mobile.matches ? goalButton() + phoneMenu() : ''}</header><main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
   }
   document.addEventListener('input', (e) => {
     if (e.target.name === 'goalText' && current.page === 'goal') {
@@ -90,6 +90,7 @@ const goalTalk = (() => {
     if (current.page !== 'goal' || !value?.trim()) return
     const g = goals[current.id]
     records[g.id].draft = ''
+    if (replyTargets.delete('goal:' + g.id)) host.querySelector('#goal-send .chips').innerHTML = ''
     const additions = append(g, value.trim())
     host
       .querySelector('.gt-new')

@@ -38,13 +38,13 @@ function profileButton(label, cls = '') {
     profileName + ' 프로필' + (quiet ? ' · 방해 금지 켜짐' : ''),
   )
 }
-function profileRows() {
+function profileRows(page = false) {
   const dark = document.documentElement.classList.contains('dark')
   const scheme = [
     ['light', '라이트'],
     ['dark', '다크'],
   ]
-  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
+  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
     <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
     ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
@@ -68,6 +68,8 @@ const views = {
   settings: settingsView,
   nodes: nodesView,
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
+  // A phone opens the profile menu as a page, like every other menu.
+  profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
@@ -76,6 +78,7 @@ const common = {
     back()
   },
   unassign: () => oneShotGoals.delete(composerKey()),
+  unreply: () => replyTargets.delete(replyKey()),
   cite: () => composerAttachments().push('“' + agents[agent][2] + '”'),
   detach: (i) => composerAttachments().splice(i, 1),
   wait: () => (pinned = !pinned),
@@ -106,15 +109,19 @@ function modeButton() {
   if (options.get('scope') !== 'm4') return ''
   return btn('mode', `M4 출시 범위<i class="switch ${m4 ? 'on' : ''}"></i>`, 'mode')
 }
-function talk(a, i = null) {
+function talk(a, i = null, how) {
   remember(+a)
   target = i
   pinned = false
-  go('talk/' + a)
+  go('talk/' + a, {}, how)
 }
 function content(route) {
   const { page: p, id, sub, key } = route
   if (sub === 'comments') return comments(key)
+  if (sub === 'share') {
+    if (sharing?.key !== key) sharing = { ...item(key), route: key }
+    return `<div class="page sharePage">${sheet(key)}</div>`
+  }
   switch (p) {
     case 'menu':
       return `<div class="rootMenu">${depth && !under ? btn('back', icon('back') + '뒤로', 'menu-back') : ''}${menu()}</div>`
@@ -164,7 +171,9 @@ function screen(route) {
     title =
       sub === 'comments'
         ? '답글'
-        : p === 'talk'
+        : sub === 'share'
+          ? '공유'
+          : p === 'talk'
           ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || names[id]
           : id === 'studio'
             ? '스튜디오'
@@ -314,12 +323,14 @@ document.addEventListener('click', (e) => {
   const [k, i, j] = command.split(':')
   if (k === 'share') {
     sharing = reference(i)
+    if (mobile.matches) return go(i + '/share')
     dialog.innerHTML = sheet(i)
     dialog.showModal()
     positionShare()
     return
   }
   if (k === 'profile') {
+    if (mobile.matches) return go('profile')
     profileMenu.innerHTML = profileRows()
     profileMenu.showModal()
     positionProfile()
@@ -329,6 +340,11 @@ document.addEventListener('click', (e) => {
   if (profileMenu.open && !['quiet', 'theme'].includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
+  if (k === 'replyTo') {
+    replyTargets.set(replyKey(), e.target.closest('.turn').querySelector('p').textContent.split('\n')[0])
+    refresh()
+    return host.querySelector('textarea').focus({ preventScroll: true })
+  }
   if (k === 'mention') {
     const input = $('#comment input')
     input.value =
@@ -343,6 +359,7 @@ document.addEventListener('click', (e) => {
   }
   const before = current
   actions[k](i, j)
+  if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()
   if (before === current && !['back', 'attach', 'assign'].includes(k)) refresh()
   if (profileMenu.open) {
     profileMenu.innerHTML = profileRows()
@@ -397,6 +414,7 @@ function send(text) {
   const key = composerKey()
   const chosen = oneShotGoals.get(key)
   if (chosen && chosen.a !== agent) return
+  replyTargets.delete(key)
   const body = [...composerAttachments().splice(0), text].join('\n')
   if (chosen) {
     goalTalk.append(chosen, body)
