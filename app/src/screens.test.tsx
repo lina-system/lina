@@ -59,6 +59,27 @@ test("the desktop goal column stays visible across reloads and preserves group f
   }
 });
 
+test("the desktop rail remembers hiding and reopening the goal list across reloads", async () => {
+  const load = () => open("#/talk/ag-1", { wide: true });
+  try {
+    const initial = await load();
+    fireEvent.click(initial.getByLabelText("Pesk 접기"));
+    fireEvent.click(initial.getByTestId("toggle-goals"));
+    expect(initial.queryByTestId("goal-list")).toBeNull();
+    initial.unmount();
+
+    const hidden = await load();
+    expect(hidden.queryByTestId("goal-list")).toBeNull();
+    fireEvent.click(hidden.getByTestId("toggle-goals"));
+    hidden.unmount();
+
+    const reopened = await load();
+    expect(reopened.getByLabelText("Pesk 펼치기")).toBeTruthy();
+  } finally {
+    localStorage.removeItem("lina-app:goal-list");
+  }
+});
+
 test("Home keeps personal tasks accessible without a count when nothing needs attention", async () => {
   const source = new SyntheticSource();
   source.scene.rows.length = 0;

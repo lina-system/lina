@@ -34,6 +34,16 @@ function RecentFiles({ tree, pinned = false }: { tree: DeskTree; pinned?: boolea
 
 const columns = ["name", "author", "date", "size", "type"] as const;
 
+function filterNodes(nodes: readonly DeskNode[], type: string, author: string): DeskNode[] {
+  return nodes.flatMap<DeskNode>(node => {
+    if (node.kind === "file") {
+      return (!type || kindLabel(node.path) === type) && (!author || node.entry.changed_by?.name === author) ? [node] : [];
+    }
+    const children = filterNodes(node.children, type, author);
+    return children.length ? [{ ...node, children }] : [];
+  });
+}
+
 export function DeskScreen() {
   const [pins, setPins] = useState(() => readJson<string[]>("local", pinsKey, []));
   const [filters, setFilters] = useState(false), [type, setType] = useState(""), [author, setAuthor] = useState("");
@@ -62,7 +72,15 @@ export function DeskScreen() {
     <label>{label} <select value={value} onChange={e => change(e.currentTarget.value)}><option value="">{THREAD_WORD.all}</option>
       {[...new Set(values)].sort().map(name => name && <option key={name} value={name}>{name}</option>)}
     </select></label>;
-  const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(type || author ? { ...repo, entries: repo.entries.filter(entry => entry.kind === "file" && (!type || kindLabel(entry.path) === type) && (!author || entry.changed_by?.name === author)) } : repo, sort)} depth={depth} open={open} toggle={toggle} />;
+  const list = (repo: DeskRepo) => {
+    const nodes = deskNodes(repo, sort);
+    return { repo: repo.repo, nodes: filterCount ? filterNodes(nodes, type, author) : nodes };
+  };
+  const inbox = list(tree.inbox);
+  const areas = tree.areas.map(({ area, repos }) => ({
+    area, own: repos.length === 1 && repos[0].repo === area,
+    repos: repos.map(list).filter(r => !filterCount || r.nodes.length),
+  })).filter(a => !filterCount || a.repos.length);
   return (
     <Pins.Provider value={{ pins, toggle: pin }}><div class="list desk" data-testid="screen-desk">
       <DeskSearch>
@@ -82,16 +100,16 @@ export function DeskScreen() {
           {FILE_WORDS.columns[column]}{column === sort.column && (sort.direction === 1 ? " ↑" : " ↓")}
         </button>
       ))}</div>
-      <section class="list-section"><h2 class="section-head"><span>{W.deskInbox}</span></h2>{tree.inbox.entries.length ? <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul> : <p class="empty">{W.empty}</p>}</section>
-      {tree.areas.length ? (
+      <section class="list-section"><h2 class="section-head"><span>{W.deskInbox}</span></h2>{inbox.nodes.length ? <ul class="rows desk-tree"><Nodes {...inbox} depth={0} open={open} toggle={toggle} /></ul> : <p class="empty">{W.empty}</p>}</section>
+      {areas.length ? (
         <section class="list-section">
           <h2 class="section-head"><span>{W.deskAreas}</span></h2>
           <ul class="rows desk-tree">
-            {tree.areas.map(({ area, repos }) => {
-              const key = areaKey(area), own = repos.length === 1 && repos[0].repo === area;
+            {areas.map(({ area, repos, own }) => {
+              const key = areaKey(area);
               return (
-                <Folder key={key} name={area} depth={0} open={open.has(key)} empty={own ? deskNodes(repos[0]).length === 0 : repos.length === 0} onToggle={() => toggle(key)}>
-                  {own ? nodes(repos[0], 1) : repos.map((r) => <Folder key={repoKey(r.repo)} name={r.repo} depth={1} open={open.has(repoKey(r.repo))} empty={deskNodes(r).length === 0} onToggle={() => toggle(repoKey(r.repo))}>{nodes(r, 2)}</Folder>)}
+                <Folder key={key} name={area} depth={0} open={open.has(key)} empty={own ? repos[0].nodes.length === 0 : repos.length === 0} onToggle={() => toggle(key)}>
+                  {own ? <Nodes {...repos[0]} depth={1} open={open} toggle={toggle} /> : repos.map((r) => <Folder key={repoKey(r.repo)} name={r.repo} depth={1} open={open.has(repoKey(r.repo))} empty={r.nodes.length === 0} onToggle={() => toggle(repoKey(r.repo))}><Nodes {...r} depth={2} open={open} toggle={toggle} /></Folder>)}
                 </Folder>
               );
             })}

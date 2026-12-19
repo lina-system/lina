@@ -17,13 +17,12 @@ import { TalkNameLine, TalkPreview } from "./talk";
 import "./goal-list.css";
 
 const key = "lina-app:goal-list";
-const defaults = { folded: [] as string[] };
+const defaults = { folded: [] as string[], open: true };
 export function useGoalNavigation() {
   const [prefs, setPrefs] = useState(() => {
     const saved = readJson("local", key, defaults);
-    return { folded: Array.isArray(saved?.folded) ? saved.folded : [] };
+    return { folded: Array.isArray(saved?.folded) ? saved.folded : [], open: saved?.open !== false };
   });
-  const [open, setOpen] = useState(true);
   const owner = homeAgent();
   const [solo, setSolo] = useState<string | null>(null), [fold, setFold] = useState(false);
   const top = useRef(0);
@@ -38,7 +37,8 @@ export function useGoalNavigation() {
     if (agent) params.set("agent", agent);
     selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
   };
-  return { prefs, save, open, setOpen, owner, filter, solo, setSolo, fold, setFold, top };
+  const setOpen = (open: boolean) => save({ open });
+  return { prefs, save, open: prefs.open, setOpen, owner, filter, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;
