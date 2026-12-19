@@ -11,6 +11,8 @@ A scheduled check and a run started from the automation controls use the same ro
 
 A routine that has news can reply as usual. A person who writes during the check gets a separate turn. A routine's reply does not answer the person's earlier messages: a message that no reply followed is carried by the person's next turn. A quiet request leaves approval requests in place. Work one agent returns to another stays in the linked goal. The agent responsible for the main goal can still report its result.
 
+**Proposed design.** A goal may create a routine and a routine may open a goal. Completing a goal alone neither renews nor cancels the routine. Its own repeat and stop conditions govern the next check. Run registered checks on schedule within their permissions and reassess changed conditions each time. Mood gives no reason to skip or remove a check.
+
 ## Monitors
 
 To check a condition on a schedule, pass `condition` to `routine_set` along with the schedule and the action in `prompt`. The agent checks the condition at each scheduled time and on a manual run. It performs the action if the condition holds, reports `quiet` if it does not and reports `failed` if it cannot check. The agent page shows the condition and the next check time. The action stays private.
@@ -36,6 +38,8 @@ The scheduler reserves the occurrence before starting the script. Other routines
 Each agent can keep up to 20 routines, including paused ones. Removing a routine frees a place. Scheduled and manual runs of the same routine share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.
 
 `routine_set` records the schedule, time zone and prompt in a decision when it creates a routine. Undoing that decision pauses the original routine by ID. Creation opens no card. An action that needs approval still asks when the routine attempts it.
+
+It remains open when voluntary activity becomes a registered routine, who may change a user-defined routine and which pending runs or related goals a stop affects beyond the [scheduled pre-check](#scheduled-pre-checks).
 
 ## Run history
 
