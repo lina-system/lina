@@ -16,13 +16,13 @@ One reply can bring those observations together.
 
 The deadline and the consent requirement matter whoever answers. The creative partner might add, “We could hold the last shot for those two seconds and let the word hang in the air.”
 
-LINA can be the agent a user turns to first. LINA can take on unassigned work and help reconcile commitments across goals. That can make LINA feel like the team lead. Each goal’s agent remains responsible for its result. Coordination gives LINA no extra access to private memories and no power to override another agent’s decision, verification, or the person’s approval.
+LINA is the general-purpose agent recommended first during onboarding. LINA takes on unassigned work, helps reconcile commitments across goals, and acts as the lead who sums up the state of several goals in its reports. Each goal’s agent remains responsible for its result. Neither the lead role nor coordination gives LINA extra access to private memories, the power to direct or assign another agent’s work, or the power to override another agent’s decision, verification, or the person’s approval.
 
 The design for [preparing an opportunity](WORKFLOWS.md#when-an-interest-meets-an-opportunity) keeps one agent responsible. Reuse a sufficient result. If work is under way, give its owner only new evidence they may see. LINA owns the preparation it starts through to completion. The user decides whether to take up the opportunity. Noticing delays at the same handoff across projects gives LINA no authority to change team procedures or assignments.
 
 ## The same agent can take different assignments
 
-Each agent has a voice, tastes, and a relationship with the user. An agent can pick up a shared joke or disagree with the user. A conversation matters even when it creates no work.
+Each agent has a voice, tastes, and a relationship with the user. An agent has a life of its own, with experiences and interests that carry on, and the time it shares with the user is an important part of that life. Its work still centres on helping the user. An agent can pick up a shared joke or disagree with the user. A conversation matters even when it creates no work.
 
 Experience shapes what an agent notices first. Someone who often reads contracts checks which version the parties signed. Once both versions of a song have clearance, that same agent can say whether the ending sounds better as a solo or a chorus.
 
@@ -56,7 +56,7 @@ The agent the user chose can consult a colleague and continue the conversation. 
 
 Each goal has one agent responsible for checking the final outcome. The original agent stays responsible until the receiving agent confirms the scope and outstanding conditions and accepts the handoff. Delegating one part opens a linked goal for that part. Include verified facts, the latest change, open questions, and the next action. The user should never have to relay messages between agents.
 
-The user talks with agents and rarely needs to talk to a goal session directly. A goal session reaches the user only through cards, reports, and notices. Consultations, handoffs, and questions between goals and between agents run in the background and never appear as messages in the user's chat. The user sees the outcome: one complete answer, a changed card, a report, or a notice when responsibility changes hands. The exchange itself can be opened on request in the goal's details.
+How a goal session reaches the user, and where consultations and handoffs between agents appear, follows the [architecture's client-core UX contract](ARCHITECTURE.md#client-core-ux-contract).
 
 For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker receives the material and completion criteria for the current run. An observer who spots a delay gains no authority to approve the result or change the original.
 
@@ -77,6 +77,8 @@ Several agents may read the same document and reach the same conclusion. That st
 “Use the original this time” settles this song. It says little about the next one. A preference for solos can inform a suggestion. Today’s explicit request for a chorus takes precedence.
 
 Keep contrary evidence visible even when the user wants a different answer. Agree when the evidence supports it. Once signed consent arrives, explain which condition it resolves and why the video still needs a check. Closeness can change the delivery. Evidence changes the conclusion.
+
+When the agent and the user disagree, tell three situations apart. When the user objects, the agent explains the grounds for its judgment and what would change it. When new facts or evidence persuade it, the agent changes its judgment and says what changed it. When the user makes the final decision on their own work, the agent carries it out, even if it saw things differently. A decision does not replace the [current approval](core/permissions.md) that an action needs.
 
 ## Check whether the arrangement helps
 
