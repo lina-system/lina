@@ -50,6 +50,33 @@ for (const width of [600, 768, 1440]) {
   });
 }
 
+test("the released rail keeps Home’s count clear of the pill unless previewing rail-b", async ({ page }) => {
+  for (const look of ["", "&look=rail-b", "&look=unknown"]) {
+    await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      const home = page.getByTestId("nav-home"), count = page.getByTestId("home-count");
+      await expect(home).toHaveAttribute("aria-current", "page");
+      await expect(count).toBeVisible();
+      const pill = (await home.boundingBox())!, badge = (await count.boundingBox())!;
+      const mark = await home.evaluate(el => {
+        const bar = getComputedStyle(el, "::before");
+        return bar.content !== "none" && parseFloat(bar.width) > 0 && parseFloat(bar.height) > 0;
+      });
+      expect.soft(mark).toBe(look === "&look=rail-b");
+      if (look === "&look=rail-b") {
+        expect(badge.x + badge.width).toBeLessThanOrEqual(pill.x + pill.width);
+      } else {
+        await expect(home).toHaveCSS("border-radius", "10px");
+        expect(pill.width).toBe(42);
+        expect(badge.x - pill.x - pill.width).toBeGreaterThanOrEqual(2);
+        expect(badge.y + badge.height / 2).toBeLessThan(pill.y + pill.height / 2);
+        expect(badge.x + badge.width).toBeLessThanOrEqual(72);
+      }
+    }
+  }
+});
+
 test("Settings and Nodes retain Me’s visible rail indicator and Desk has the same destinations", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoSynthetic(page, "#/me");
@@ -60,8 +87,8 @@ test("Settings and Nodes retain Me’s visible rail indicator and Desk has the s
     await expect(rail.getByRole("button")).toHaveCount(4);
     const selected = rail.locator("[aria-current=page]");
     await expect(selected).toHaveAttribute("data-testid", `nav-${tab}`);
-    // The pale tint alone blends into the rail behind the avatar.
-    expect.soft(await selected.evaluate(el => getComputedStyle(el, "::before").backgroundColor), route).not.toBe("rgba(0, 0, 0, 0)");
+    expect.soft(await selected.evaluate(el => getComputedStyle(el).backgroundColor), route).not.toBe("rgba(0, 0, 0, 0)");
+    expect.soft(await selected.evaluate(el => getComputedStyle(el, "::before").content), route).toBe("none");
   }
   await page.getByTestId("toggle-goals").click();
   await expect(page.getByTestId("goal-list")).toBeVisible();

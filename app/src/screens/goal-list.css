@@ -15,7 +15,7 @@
 .app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-block); color: inherit; transition: background-color var(--motion); }
 .app-sidebar[data-mode=rail] button:hover { background: var(--hover); }
 .app-sidebar[data-mode=rail] :is(button[aria-current], .open-search[aria-expanded=true]) { background: var(--flat-select); color: var(--flat-ink); }
-.app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
+[data-look=rail-b] .app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
 .app-sidebar[data-mode=rail] button > .icon { width: 19px; height: 19px; stroke-width: 1.65; }
 .app-sidebar[data-mode=rail] .rail-head, .app-sidebar[data-mode=rail] .rail-head button { flex: none; height: var(--toolbar); width: 44px; border-radius: var(--r-ctl); }
 .app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
@@ -171,8 +171,9 @@
 
 .tab-badge { position: absolute; top: 1px; right: 5px; color: inherit; font-size: var(--t-meta); font-weight: var(--w-strong); font-variant-numeric: tabular-nums; }
 .app-sidebar[data-mode=bar] .tab-badge { min-width: var(--lh-meta); padding-inline: var(--compact-gap); line-height: var(--lh-meta); border-radius: var(--r-pill); background: var(--flat-select); color: var(--flat-ink); }
-.app-sidebar[data-mode=rail] button:has(.tab-badge) { display: flex; justify-content: center; gap: var(--compact-gap); }
-.app-sidebar[data-mode=rail] .tab-badge { position: static; line-height: var(--lh-meta); }
+.app-sidebar[data-mode=rail] .tab-badge { top: 3px; left: calc(100% + 2px); right: auto; font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-regular); }
+[data-look=rail-b] .app-sidebar[data-mode=rail] button:has(.tab-badge) { display: flex; justify-content: center; gap: var(--compact-gap); }
+[data-look=rail-b] .app-sidebar[data-mode=rail] .tab-badge { position: static; font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }

@@ -35,6 +35,8 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
     });
 
     if (typeof window !== "undefined") {
+      const look = params.get("look");
+      if (look === "rail-b") document.documentElement.dataset.look = look;
       const expose = (name: string, desc: PropertyDescriptor) => Object.defineProperty(window, name, { configurable: true, ...desc });
       expose("__linaScene", { get: () => structuredClone(synthetic.scene) });
       expose("__linaPush", { get: () => ({ enabled: synthetic.push.enabled, subscriptions: [...synthetic.push.subscriptions.values()].map((b) => structuredClone(b)), saves: synthetic.push.saves, removes: synthetic.push.removes }) });
