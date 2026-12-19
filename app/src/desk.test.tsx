@@ -29,6 +29,27 @@ test("recent files open the same tree entry without preloading other files", asy
   await waitFor(() => expect(read).toHaveBeenCalledWith("studio", "notes/mix/take-1.txt"));
 });
 
+test("Desk filters keep only the folders leading to matching files", async () => {
+  const app = await openApp("#/desk");
+  const desk = within(await app.findByTestId("screen-desk"));
+  const folder = (name: string) => desk.getByRole("button", { name });
+  fireEvent.click(folder("필터"));
+  const type = desk.getByRole("combobox", { name: "종류" });
+  const author = desk.getByRole("combobox", { name: "수정자" });
+  fireEvent.change(type, { target: { value: "TXT" } });
+  fireEvent.click(folder("studio"));
+  expect(desk.queryByRole("button", { name: "notes" })).toBeTruthy();
+  fireEvent.click(folder("notes"));
+  fireEvent.click(folder("mix"));
+  expect(desk.getByRole("link", { name: "take-1.txt" })).toBeTruthy();
+  expect(desk.queryByRole("button", { name: "media" })).toBeNull();
+  fireEvent.change(author, { target: { value: "Owner" } });
+  expect(desk.queryByRole("button", { name: "notes" })).toBeNull();
+  fireEvent.change(type, { target: { value: "" } });
+  expect(desk.getByRole("link", { name: "plan.md" })).toBeTruthy();
+  expect(desk.queryByRole("button", { name: "mix" })).toBeNull();
+});
+
 test("sorting file sizes keeps each link in its open folder", async () => {
   const source = new SyntheticSource();
   const read = source.read.bind(source);

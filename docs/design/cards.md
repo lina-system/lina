@@ -58,7 +58,7 @@ In the [proposed opportunity workflow](../core/goals.md#preparing-an-opportunity
 
 The core attaches the composed kind label only where the agent commits ([ARCHITECTURE.md](../ARCHITECTURE.md#client-core-ux-contract)). The client shows it as received.
 
-- **Place.** At the agent's left edge, directly above the item it belongs to: the reply, the goal card, or the approval-floor card.
+- **Place.** At the agent's left edge, directly above the reply, goal card or approval-floor card it belongs to. A docked approval keeps the label inside its surface, aligned with the text.
 - **Shape.** A small flat pill on one line: the action phrase in short secondary text on a tint, with no border. It looks the same for every label, with no icon or color of its own.
 - **No picker.** The label is display only. Nothing on it opens a menu or changes the selection.
 - **Turns with a label:**

@@ -38,20 +38,33 @@ describe("nodes screen", () => {
     const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 }, reported = machineRow("새 노드", "ag-1", 1_700_000_000, 1, 0, []);
     expect([joinStep(invite, [{ ...reported, seenAt: null, os: null, arch: null, cpus: null, memory: null }]).kind, joinStep(invite, [reported]).kind]).toEqual(["invited", "joined"]);
   });
-  test("Desk precedes conversations and the footer holds settings, nodes and the owner, and the nodes row opens the screen at both widths", async () => {
+  test("both layouts reach nodes from the same four destinations", async () => {
     for (const wide of [true, false]) {
       const view = await openApp("#/talk", { wide });
-      const foot = view.getByTestId("sidebar-foot");
-      const menu = view.getByTestId("sidebar");
-      const entries = [...menu.querySelectorAll<HTMLElement>('[data-testid="chat-search"], [data-testid^="nav-"]:not([data-testid="nav-count"]), [data-testid="person"]')].map((el) => el.dataset.testid);
-      expect(entries).toEqual(["chat-search", "nav-todos", "nav-desk", ...view.getAllByTestId(/^nav-talk-/).map((row) => row.dataset.testid), "nav-settings", "nav-nodes", "person"]);
-      expect([...foot.querySelectorAll("li")].map((li) => li.getAttribute("data-testid"))).toEqual(["nav-settings", "nav-nodes"]);
-      fireEvent.click(within(foot).getByRole("link", { name: W.nodes }));
-      await waitFor(() => expect(view.getByTestId("screen-nodes")).toBeTruthy());
-      expect(window.location.hash).toBe("#/nodes");
-      if (wide) expect(view.getByTestId("nav-nodes").classList.contains("is-current")).toBe(true);
+      const bar = view.getByTestId(wide ? "rail" : "tab-bar");
+      expect([...bar.querySelectorAll("button")].map(el => el.dataset.testid)).toEqual(["nav-home", "nav-feed", "nav-desk", "nav-settings"]);
+      fireEvent.click(view.getByTestId("nav-settings"));
+      fireEvent.click(await within(view.getByTestId("screen-me")).findByRole("link", { name: W.nodes }));
+      await view.findByTestId("screen-nodes");
+      expect(window.location.hash).toBe("#/settings/device");
+      expect(view.getByTestId("nav-settings").getAttribute("aria-current")).toBe("page");
       await act(async () => cleanup());
     }
+  });
+
+  test("phone join and node actions return to their parent by Back and Escape", async () => {
+    const view = await openApp("#/nodes", { wide: false });
+    fireEvent.click(await view.findByTestId("node-join"));
+    expect(view.getByTestId("node-sheet").dataset.frame).toBe("page");
+    expect(view.queryByRole("dialog")).toBeNull();
+    fireEvent.click(view.getByTestId("node-close"));
+    await waitFor(() => expect(view.queryByTestId("node-sheet")).toBeNull());
+    fireEvent.click(view.getAllByTestId("node-row")[0].querySelector("a")!);
+    fireEvent.click(await view.findByTestId("node-rename"));
+    expect(view.getByTestId("node-action-sheet").dataset.frame).toBe("page");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("node-action-sheet")).toBeNull());
+    expect(view.getByTestId("device-page")).toBeTruthy();
   });
 
   test("lists the work nodes with their connection and each failing tool's failure, and a row opens the node's page", async () => {

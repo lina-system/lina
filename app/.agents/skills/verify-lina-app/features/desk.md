@@ -31,18 +31,17 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 
 ## How to get to it (user POV)
 
-Choose Desk in the sidebar or follow a file link under `#/desk/`.
+Choose `데스크` on the wide rail or the phone's floating tab bar, or follow a file link under `#/desk/`.
 
 ## Driving it with verify.mjs
-
-- Open Review queue from the Desk and type a draft. `tests/view-refresh.spec.ts` also opens it from chat and a goal, saves from a second browser page, reconnects after a 501-position gap and releases an older read last.
 
 Preconditions: `verify.mjs doctor` reports a healthy synthetic instance.
 
 Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 
-- **Inbox.** Select `quote.pdf` and check that a page appears.
-- **Folders.** Open `#/desk/studio/notes/mix/take-1.txt`. Check for `vocal -3 dB`. Close the preview and check that `take-1.txt` remains visible.
+- **Draft.** Open Review queue from the Desk and type a draft. Go back and reopen the tool. Check that the draft remains. `tests/view-refresh.spec.ts` also opens it from chat and a goal, saves from a second browser page, reconnects after a 501-position gap and releases an older read last.
+- **Inbox.** From `홈`, choose the `데스크` tab. Select `quote.pdf` in the inbox and check that a PDF page appears.
+- **Folders.** Open `#/desk/studio/notes/mix/take-1.txt`. Check for `vocal -3 dB`. Use Back before the title to return to `데스크`. Check that the preview closes and `take-1.txt` remains visible in its folder.
 - **Retry.** Open `media` and select `session.wav`. Retry and check that the missing address message returns.
 - **Context.** Search for `Backup schedule` to find `brain/client.md`. Search for `contract.pdf` and distinguish `home` from `inbox`. Open `inbox/G3/contract.pdf`, check its final mark and follow the link to the citing page. From the file, visit the goal and the linked to-do in turn. In each detail, select the second result and follow its original file link back to the inbox PDF.
 

@@ -27,6 +27,18 @@ export function stateLabel(state: WorkState, reason?: string | null): string {
 }
 
 export const SEP = " · ";
+
+export const FEED_WORD = {
+  compose: "글쓰기", publish: "게시", photo: "사진",
+  title: "피드", view: "피드 보기", timeline: "타임라인", articles: "아티클",
+  minutes: (n: number) => `${n}분`, mark: "밑줄", unmark: "밑줄 해제", note: "메모",
+  newPosts: "새 글", since: "지난번 이후", original: "원문 열기",
+} as const;
+
+export const SCENARIO_WORD = {
+  title: "시나리오", search: "시나리오 검색", mine: "내 시나리오", official: "공식",
+  example: "결과 예시", inputs: "필요한 재료", steps: "실행 단계", agent: "추천 에이전트", start: "대화로 시작",
+} as const;
 const JUST_NOW = "방금";
 export const CRUMB = " › ";
 
@@ -103,8 +115,8 @@ export const W = {
   } as Readonly<Record<string, string>>,
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
-  tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
-  todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
+  home: "홈", feed: FEED_WORD.title, scenarios: SCENARIO_WORD.title, tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
+  recentScreens: "최근 항목", pinned: "핀 고정", filterFiles: "필터", groupBy: "묶기", todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
   prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,
   evidenceKind: { approval_mail: "결재 메일", sent_mail: "보낸 메일", approval_notice: "결재 알림" }, checkEvidence: (count: number) => `근거 있는 ${count}건 확인`, checkWith: (title: string) => `${title} 함께 확인`,
@@ -112,7 +124,7 @@ export const W = {
     const last = name.charCodeAt(name.length - 1) - 0xac00;
     return `${name}${last >= 0 && last < 11172 && last % 28 ? "과" : "와"} 대화 ›`;
   },
-  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", quickAddField: "할 일",
+  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", assignee: "담당", quickAddField: "할 일",
   save: "저장", errTextMax: (n: number) => `글은 ${n}자까지`, saveFailed: "저장하지 못함 · 다시 시도",
   errGuide: (rules: string, subject: string) => `글쓰기 규칙 · ${rules} 없는 ${subject}만 저장됨`,
   errGuideAny: (subject: string) => `글쓰기 규칙에 맞지 않는 ${subject} · 번호, 명령·옵션, 경로, 내부 이름, 괄호, 앞의 '이름: ' 꼬리표는 뺌`,
@@ -268,8 +280,8 @@ export const ROUND9_WORD = { talkWith: (name: string) => `${name} 대화` };
 export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowRead: "읽기 허용", allowEdit: "편집 허용", revoke: "회수", canRead: "읽기", canEdit: "편집", unchecked: "확인 안 됨", fileReplaced: "파일 바뀜", goalResult: "목표 결과", notOwnerDevice: "이 기기에서는 바꿀 수 없음", shareAll: "모두 적용", shareSome: "일부만 적용", shareNone: "적용 안 됨", cannotSave: "저장할 수 없음", view: "도구", views: "도구", originals: "원본", noAccess: "권한 없음", unsupported: "미지원", all: "전체", add: "추가", save: "저장", conflict: "저장 충돌", saveFailed: "저장 실패", memo: "메모", gone: "열 수 없음" } as const;
 
 export const THREAD_WORD = {
-  list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기", show: "목표 열기", hide: "목표 닫기", pin: "목표 고정", unpin: "고정 해제",
-  decision: "내 결정", all: "전체", agents: "전체 에이전트", reset: "모든 에이전트", clear: "필터 해제", filter: "목표만 보기",
+  list: "목표 목록", showList: "목표 목록 펼치기", hideList: "목표 목록 접기", expand: "메뉴 펼치기", collapse: "메뉴 접기",
+  decision: WORK_GROUP.todo, all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
   solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
-  noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
+  noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

@@ -60,6 +60,8 @@ for (const phone of [false, true]) {
     const s = stats(html),
       detail = /^scenario\/\d+$/.test(path)
     maxActions = Math.max(maxActions, s.max)
+    // The phone's top-left slot holds one button: the menu on home, Back below it. Never both on one screen.
+    if (phone) assert(!(html.includes('data-do="go:menu"') && html.includes('data-do="back"')), path + ' shows menu and Back')
     assert.equal(s.count, detail ? 1 : 0, path + ' conversation buttons')
     if (detail) assert(html.includes('대화로 시작'))
     assert(s.max <= 4, path + ' actions ' + s.max)
@@ -72,7 +74,7 @@ for (const phone of [false, true]) {
     if (path.startsWith('world')) assert(!/<img/.test(html), path)
     if (path.startsWith('desk') || path.startsWith('talk')) assert(!/studio\.jpg/.test(html), path)
     if (path.startsWith('feed') || path.startsWith('original')) {
-      const expected = path === 'original/0' || path === 'feed/0' || (!phone && path === 'feed')
+      const expected = ['original/0', 'feed/0', 'feed/0/share'].includes(path) || (!phone && path === 'feed')
       assert.equal((html.match(/<img\b/g) || []).length, Number(expected), path)
     }
     if (path.startsWith('feed') || path.startsWith('original'))
@@ -83,7 +85,7 @@ for (const phone of [false, true]) {
     for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
       assert(
         run(`Object.hasOwn(actions,'${action}')`) ||
-          ['share', 'dismiss', 'mention', 'note', 'profile'].includes(action),
+          ['share', 'dismiss', 'mention', 'note', 'profile', 'replyTo'].includes(action),
         action,
       )
     return s
@@ -104,15 +106,12 @@ for (const phone of [false, true]) {
       ? ['search', 'todo', 'desk', 'feed']
       : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
     if (phone || m4) {
-      assert.deepEqual(links, [
-        ...top,
-        ...(phone && !m4 ? ['goals'] : []),
-        ...Array(6).fill('talk'),
-        'settings',
-        'nodes',
-      ])
+      // The phone menu is a page of destinations under home; agents live in the home list. M4 keeps its old menu.
+      const listsAgents = m4
+      assert.deepEqual(links, [...top, ...(listsAgents ? Array(6).fill('talk') : []), 'settings', 'nodes'])
       onlyInProfile(html, path)
-      assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
+      if (listsAgents) assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화<\/h4>/)
+      else assert.doesNotMatch(html, /<h4>대화|data-do="go:goals"/)
     } else {
       const rail = run('goalSidebar.mini()')
       const tree = run('goalSidebar.tree()')
@@ -129,8 +128,30 @@ for (const phone of [false, true]) {
         [0, 1, 2, 3, 4, 5],
       )
       assert.equal((tree.match(/data-g="show:/g) || []).length, 8)
-      assert.match(rail, /data-g="reset"[^>]+aria-pressed="true"/)
-      assert.match(tree, /data-g="pin"[^>]+aria-pressed="true"/)
+      // The rail has no faces. The face filter sits above the goal list, and the list has no pin or close.
+      assert.doesNotMatch(rail, /data-(?:do="talk|g="(?:owner|reset))/)
+      assert.equal((rail.match(/class="face"/g) || []).length, 1, 'rail faces')
+      assert.doesNotMatch(tree, /data-g="(?:pin|close|open)"/)
+      assert.match(rail, /data-g="width"[^>]+aria-expanded="true"/)
+    }
+    if (phone && !m4) {
+      const goalsPage = run(`current=parse('home');screen(current)`)
+      assert.equal(run(`parse('goals').route`), 'home')
+      // Home is the first page: no way back, the menu button on top, each agent's state and last line.
+      assert.doesNotMatch(goalsPage, /data-do="back"/)
+      assert.match(goalsPage, /<header><button type="button" data-do="go:menu"[^>]*>[^]*?<\/button><h1/)
+      assert.equal((goalsPage.match(/class="g-last"/g) || []).length, 6)
+      assert.equal(run(`parse('').route`), 'home')
+      assert.deepEqual(
+        [...goalsPage.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
+        [0, 1, 2, 3, 4, 5],
+      )
+      // The phone list starts with the same face row as the desktop list.
+      const row = (html) => html.match(/<div class="goal-people">[^]*?<\/div>/)[0]
+      assert.equal(row(goalsPage), row(run('mobile.matches=false;goalSidebar.tree()')))
+      run('mobile.matches=true')
+      assert.match(row(goalsPage), /data-g="reset"[^>]+aria-pressed="true"/)
+      assert.equal((row(goalsPage).match(/data-g="owner:\d"/g) || []).length, 6)
     }
     assert(!html.includes('data-do="layout:'))
   }
@@ -141,8 +162,30 @@ for (const phone of [false, true]) {
   assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
   assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
   if (phone) {
-    for (const path of ['goals', 'related/1']) check(path, run(`current=parse('${path}');screen(current)`))
+    for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
+    // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.
+    const sharePage = run(`current=parse('feed/0/share');screen(current)`)
+    check('feed/0/share', sharePage)
+    assert.match(sharePage, /<h1[^>]*>공유<\/h1>[^]*data-do="sendCard:0"/)
+    assert.doesNotMatch(sharePage + run(`sheet('feed/0')`), /class="(?:handle|cancel)"/)
+    assert.doesNotMatch(run('views.profile()'), /data-do="dismiss"/)
   }
+  // Back climbs the hierarchy. Siblings share a level and replace each other.
+  const up = (path) => JSON.parse(run(`JSON.stringify(ancestors(parse('${path}')))`))
+  // On a phone home is the root: conversations and goals sit under it, the menu's destinations under the menu.
+  assert.deepEqual(up('talk/2'), phone ? ['home'] : [])
+  assert.deepEqual(up('goal/1'), phone ? ['home'] : [])
+  assert.deepEqual(up('menu'), phone ? ['home'] : [])
+  assert.deepEqual(up('feed/0/share'), [...(phone ? ['home', 'menu'] : []), 'feed', 'feed/0'])
+  const same = (a, b) => run(`parentOf(parse('${a}'))===parentOf(parse('${b}'))`)
+  assert(same('talk/0', 'talk/3') && same('talk/0', 'goal/1') && same('desk/0', 'desk/2') && same('todo', 'feed'))
+  assert(!same('desk', 'desk/0') && !same('feed/0', 'feed/0/comments'))
+  if (phone) assert(!same('talk/0', 'todo'))
+  // A desktop opens on a conversation, not on Desk.
+  if (!phone) assert.equal(run(`parse('').route`), 'talk/0')
+  // Reply is a small word directly after the time.
+  assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
+  assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   for (const id of run('goals.map(g=>g.id)')) {
     const html = run(`current=parse('goal/${id}');screen(current)`)
     check('goal/' + id, html)

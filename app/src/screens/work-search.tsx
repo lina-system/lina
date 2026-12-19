@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { WorkMatch } from "../api/client";
 import { navigate } from "../router";
-import { ActivityIcon, DoneIcon, FileIcon, NoteIcon, ReportIcon, TargetIcon } from "../ui/icons";
+import { ActivityIcon, DoneIcon, FileIcon, NoteIcon, ReportIcon } from "../ui/icons";
 import { agentName, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import { SEP, WORK_GROUP } from "../words";
@@ -29,10 +29,10 @@ export function useWorkSearch(text: string) {
 }
 
 const group = ({ kind }: WorkMatch) => kind === "run" || kind === "report" ? "result" : kind;
-const KIND_ICON = { goal: TargetIcon, todo: DoneIcon, idea: NoteIcon, task: ActivityIcon, card: DoneIcon, result: ReportIcon, file: FileIcon } as const satisfies Record<ReturnType<typeof group>, unknown>;
+const KIND_ICON = { goal: null, todo: DoneIcon, idea: NoteIcon, task: ActivityIcon, card: DoneIcon, result: ReportIcon, file: FileIcon } as const satisfies Record<ReturnType<typeof group>, unknown>;
 const key = (hit: WorkMatch) => "id" in hit ? hit.id : hit.kind === "idea" ? hit.path : hit.kind === "file" ? `${hit.run}/${hit.path}` : hit.run;
 
-export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[]; onClose: () => void }) {
+export function WorkResults({ matches }: { matches: readonly WorkMatch[] }) {
   const open = useOpen(), { model, store } = useApp();
   const pending = useRef<WorkMatch | null>(null);
   useEffect(() => () => { pending.current = null; }, [matches]);
@@ -47,11 +47,9 @@ export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[
       const history = await store.source.agentTalkHistory(hit.agent);
       if (pending.current !== hit) return;
       if (history.kind === "data" && history.data.messages.some((m) => m.role === "assistant" && m.ref?.kind === "item" && m.ref.id === hit.id)) {
-        onClose();
         return navigate({ name: "todos", panel: { kind: "chat", agent: hit.agent, card: hit.id } });
       }
     }
-    onClose();
     switch (hit.kind) {
       case "idea": return navigate({ name: "file", repo: "brain", path: hit.path });
       case "file": return open({ kind: "result", run: hit.run, path: hit.path });
@@ -63,10 +61,13 @@ export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[
       case "task": case "todo": case "card": return open({ kind: "item", id: hit.id });
     }
   };
-  return <>{Array.from(groups).flatMap(([kind, rows]) => rows.map((hit) => {
-    const from = hit.kind === "file" ? hit.source : "agent" in hit ? agentName(model, hit.agent) : "", Icon = KIND_ICON[kind];
-    return <li key={`${hit.kind}:${key(hit)}`}><button type="button" class="search-row" data-testid="search-row" data-kind={kind} onClick={() => void pick(hit)}>
-      <Icon /><span class="search-lines"><span class="title one-line">{hit.title}</span><span class="sub one-line">{[WORK_GROUP[kind], from].filter(Boolean).join(SEP)}</span></span>
-    </button></li>;
-  }))}</>;
+  return <>{Array.from(groups).flatMap(([kind, rows]) => [
+    <li class="search-heading" key={kind}><h2>{WORK_GROUP[kind]}</h2></li>,
+    ...rows.map((hit) => {
+      const from = hit.kind === "file" ? hit.source : "agent" in hit ? agentName(model, hit.agent) : "", Icon = KIND_ICON[kind];
+      return <li key={`${hit.kind}:${key(hit)}`}><button type="button" class="search-row" data-testid="search-row" data-kind={kind} onClick={() => void pick(hit)}>
+        {Icon && <Icon />}<span class="search-lines"><span class="title wrap-line">{hit.title}</span><span class="sub one-line">{[WORK_GROUP[kind], from].filter(Boolean).join(SEP)}</span></span>
+      </button></li>;
+    }),
+  ])}</>;
 }

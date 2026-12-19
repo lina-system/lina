@@ -2,7 +2,7 @@ import type { Notice, PushSubscriptionRequest } from "./api/client";
 import type { Source } from "./data/source";
 import { noticeLine } from "./model/notice";
 import { href } from "./router";
-import { isStandalone } from "./swipe-back";
+import { isStandalone } from "./standalone";
 import { W } from "./words";
 
 export interface PushSubscriptionLike { readonly endpoint: string; toJSON(): PushSubscriptionJSON; unsubscribe(): Promise<boolean>; }

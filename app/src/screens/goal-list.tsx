@@ -2,43 +2,46 @@ import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { conversationItems } from "../api/client";
 import { readJson, writeJson } from "../data/storage";
+import { sidebarAgents } from "../model";
 import { goalCounts } from "../model/card";
 import { readingOf, type GoalLine } from "../model/items";
-import { href, linkClick, type Route } from "../router";
-import { BackIcon, ChevronIcon, CloseIcon, DockIcon, LinkIcon, PeopleIcon, PinIcon, TargetIcon } from "../ui/icons";
+import { href, linkClick, selectTab, homeAgent, type Route } from "../router";
+import { ChevronIcon, CloseIcon, DoneIcon, LinkIcon, PeopleIcon } from "../ui/icons";
+import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
-import { SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
+import { PageHeader } from "../ui/page-header";
+import { useSideNav } from "../ui/side-nav";
+import { READING_WORD, SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
 import { GoalPlan } from "./goal-plan";
+import { TalkNameLine, TalkPreview } from "./talk";
 import "./goal-list.css";
 
 const key = "lina-app:goal-list";
-const defaults = { pinned: true, hidden: false, expanded: false, folded: [] as string[] };
+const defaults = { folded: [] as string[], open: true };
 export function useGoalNavigation() {
-  const [prefs, setPrefs] = useState(() => readJson("local", key, defaults) ?? defaults);
-  const [open, setOpen] = useState(!prefs.hidden || prefs.pinned);
-  const [owner, setOwner] = useState<string | null>(null), [mine, setMine] = useState(false);
+  const [prefs, setPrefs] = useState(() => {
+    const saved = readJson("local", key, defaults);
+    return { folded: Array.isArray(saved?.folded) ? saved.folded : [], open: saved?.open !== false };
+  });
+  const owner = homeAgent();
   const [solo, setSolo] = useState<string | null>(null), [fold, setFold] = useState(false);
   const top = useRef(0);
   const save = (patch: Partial<typeof defaults>) => {
     const next = { ...prefs, ...patch };
     writeJson("local", key, next); setPrefs(next);
   };
-  const show = (visible: boolean) => { setOpen(visible); save({ hidden: !visible && !prefs.pinned }); };
-  const filter = (id: string | null) => { setOwner(owner === id ? null : id); setFold(false); setSolo(null); top.current = 0; };
-  return { prefs, save, open, show, owner, filter, mine, setMine, solo, setSolo, fold, setFold, top };
+  const filter = (id: string | null) => {
+    const agent = id === owner ? null : id;
+    setFold(false); setSolo(null); top.current = 0;
+    const params = new URLSearchParams();
+    if (agent) params.set("agent", agent);
+    selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
+  };
+  const setOpen = (open: boolean) => save({ open });
+  return { prefs, save, open: prefs.open, setOpen, owner, filter, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;
-
-export function GoalMenu() {
-  const { wide } = useApp(), nav = useGoals();
-  if (!wide) return <a class="goal-menu" aria-label={T.list} title={T.list} href={href({ name: "threads" })} onClick={linkClick}><TargetIcon /><span>{W.goals}</span></a>;
-  const { expanded } = nav.prefs;
-  return <div class="goal-menu">
-    <button type="button" aria-label={expanded ? T.collapse : T.expand} title={expanded ? T.collapse : T.expand} aria-expanded={expanded} onClick={() => nav.save({ expanded: !expanded })}><span class="nav-icon"><DockIcon open={expanded} /></span><span class="nav-label">{T.collapse}</span></button>
-    {!nav.open && <button type="button" aria-label={T.show} title={T.show} onClick={() => nav.show(true)}><span class="nav-icon"><TargetIcon /></span><span class="nav-label">{W.goals}</span></button>}
-  </div>;
-}
 
 // A press held this long peeks at the row's related work; a pointer that moves further first is scrolling or dragging.
 const HOLD_MS = 360, HOLD_SLOP_PX = 9;
@@ -54,6 +57,7 @@ const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingCl
 function Row({ goal, decision, active, related, preview }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; preview: (held: Held | null) => void }) {
   const { solo, setSolo } = useGoals(), { id, agent, title, item } = goal;
   const linked = solo === id, focus = () => setSolo(linked ? null : id);
+  const relatedButton = useRef<HTMLButtonElement>(null);
   const timer = useRef(0), held = useRef(false), start = useRef({ x: 0, y: 0 });
   const cancel = () => window.clearTimeout(timer.current);
   const release = () => { cancel(); preview(null); };
@@ -73,28 +77,34 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
         }, HOLD_MS);
       }}
       onPointerMove={e => { if (!held.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > HOLD_SLOP_PX) cancel(); }}
-      onPointerUp={release} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
+      onPointerUp={() => {
+        release();
+        if (held.current) relatedButton.current?.focus({ preventScroll: true });
+      }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
       onDragStart={e => { cancel(); if (held.current) e.preventDefault(); }} onDragEnd={release}
       onContextMenu={e => { if (held.current) e.preventDefault(); }} onBlur={release}
       onKeyDown={e => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(heldAt(id, e.currentTarget)); } }}
       onKeyUp={e => { if (e.key === " ") { e.preventDefault(); release(); } }}
-      onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e); }}>
+      onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e, "home"); }}>
       <span class="wrap-line">{title}</span><small class={decision ? "is-decision" : ""}>{decision ? T.decision : goalProgress(item)}</small>
     </a>
-    <button type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
+    <button ref={relatedButton} type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
   </div>;
 }
 
 export function GoalList({ route }: { route: Route }) {
-  const { model, wide, store } = useApp(), nav = useGoals(), { owner, mine, prefs, solo } = nav;
+  const { model, wide, store, page } = useApp(), nav = useGoals(), { owner, prefs, solo } = nav;
+  const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner, mine]);
+  useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner]);
   const needs = new Set(model.todos.rows.map(todo => todo.goal_id));
   const decision = (g: GoalLine) => g.item.on_person || needs.has(g.id);
-  const groups = model.agentGoals.filter(g => owner === null || owner === g.agent.id);
-  const all = groups.flatMap(g => g.goals), waiting = all.filter(decision), shown = mine ? waiting : all;
+  const goalsByAgent = new Map(model.agentGoals.map(g => [g.agent.id, g.goals]));
+  const groups = sidebarAgents(model).filter(a => owner === null || owner === a.id)
+    .map(agent => ({ agent, goals: goalsByAgent.get(agent.id) ?? [] }));
+  const shown = groups.flatMap(g => g.goals);
   const pinned = shown.find(g => g.id === solo), held = shown.find(g => g.id === preview?.id), selected = held ?? pinned;
   const related = (goal: GoalLine) => new Set([goal.id, goal.item.goal.follows, ...goal.item.goal.followed_by]);
   const links = selected && related(selected);
@@ -106,7 +116,7 @@ export function GoalList({ route }: { route: Route }) {
   useLayoutEffect(() => {
     if (!solo && !preview) return;
     const release = () => setPreview(null);
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") { if (preview) release(); else nav.setSolo(null); } };
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { if (preview) release(); else nav.setSolo(null); } };
     window.addEventListener("keydown", close);
     window.addEventListener("blur", release);
     return () => { window.removeEventListener("keydown", close); window.removeEventListener("blur", release); };
@@ -120,33 +130,42 @@ export function GoalList({ route }: { route: Route }) {
       <GoalPlan item={goal.item} />
     </section>;
   };
-  const tabs = <div class="goal-tabs">{[false, true].map(value => <button type="button" aria-pressed={mine === value} onClick={() => { nav.setMine(value); nav.setSolo(null); nav.top.current = 0; }}>{value ? T.decision : T.all} <small>{(value ? waiting : all).length}</small></button>)}</div>;
-  return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list">
-    {wide && <div class="goals-head"><h2>{W.goals}</h2>{tabs}
-      <button type="button" aria-label={prefs.pinned ? T.unpin : T.pin} title={prefs.pinned ? T.unpin : T.pin} aria-pressed={prefs.pinned} onClick={() => nav.save({ pinned: !prefs.pinned })}><PinIcon /></button>
-      <button type="button" aria-label={T.hide} title={T.hide} onClick={() => nav.show(false)}><CloseIcon /></button>
-    </div>}
-    <div class="goal-filters">
+  const count = waitingCount(model);
+  const faces = <div class="goal-filters">
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
-    </div>
-    {!wide && tabs}
-    {owner && <button type="button" class="goal-reset" onClick={() => nav.filter(null)}><BackIcon />{T.reset}</button>}
+    </div>;
+  return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list" inert={page === "search"}>
+    {wide && <PageHeader kind="goals-head"><h2>{W.home}</h2></PageHeader>}
+    {faces}
+    <a class="home-todos" data-testid="home-todos" href={href({ name: "todos" })} onClick={event => linkClick(event, "home")}
+      aria-current={route.name === "todos" ? "page" : undefined}>
+      <DoneIcon /><span>{T.decision}</span>{count > 0 && <small>{count}</small>}
+    </a>
     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
       {pinned && panel(pinned, false)}
       {held && panel(held, true)}
-      {groups.map(({ agent: { id, name }, goals }) => {
-        const rows = mine ? goals.filter(decision) : goals;
-        if (!rows.length) return null;
+      {groups.map(({ agent: { id, name, index }, goals: rows }) => {
         const folded = owner === id ? nav.fold : prefs.folded.includes(id);
+        const top = wide ? side.stackOf(id).at(-1) : undefined;
+        const running = model.running.has(id), waiting = model.todos.waitingSince.has(id);
         return <section key={id} class="goal-group">
-          <div class="goal-agent"><button type="button" class="goal-fold" aria-expanded={!folded} aria-label={`${name} ${folded ? T.unfold : T.fold}`} onClick={() => owner === id ? nav.setFold(!folded) : nav.save({ folded: toggle(prefs.folded, id) })}><ChevronIcon /></button>
-            <a href={href({ name: "talk", id })} onClick={linkClick} aria-label={`${name} ${W.talk}`} aria-current={route.name === "talk" && route.id === id ? "page" : undefined}><AgentMark id={id} /><b class="one-line">{name}</b><small>{rows.length}</small></a>
+          <div class="goal-agent" data-testid={`goal-talk-${index}`}>
+            <button type="button" class="goal-fold" aria-expanded={!folded} aria-label={`${name} ${folded ? T.unfold : T.fold}`} onClick={() => owner === id ? nav.setFold(!folded) : nav.save({ folded: toggle(prefs.folded, id) })}><ChevronIcon /></button>
+            <a href={href({ name: "talk", id, side: top })} onClick={e => linkClick(e, "home")} aria-label={`${name} ${W.talk}`} aria-current={route.name === "talk" && route.id === id ? "page" : undefined}>
+              <AgentMark id={id} />
+              <span class="goal-agent-title">
+                <TalkNameLine name={name} nameClass="goal-agent-name" waiting={waiting} running={running} />
+                <span class="goal-agent-state">{running ? STATE_WORD.in_progress : waiting ? READING_WORD.ceiling : STATE_WORD.waiting}</span>
+                <small>{rows.length}</small>
+              </span>
+              <TalkPreview agent={id} unseen={model.unseen.has(id)} />
+            </a>
           </div>
           {!folded && <div class="goal-branch">{rows.map(goal => <Row key={goal.id} goal={goal} preview={setPreview} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
-      {!(mine ? waiting : all).length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : mine ? T.noDecision : T.noGoal}</p>}
+      {!shown.length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>}
     </div>
   </nav>;
 }

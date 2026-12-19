@@ -2,22 +2,24 @@ import type { ComponentChildren } from "preact";
 
 function Icon({ children, size = 18 }: { children: ComponentChildren; size?: number }) {
   return (
-    <svg class="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+    <svg class="icon icon-stroke" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke)" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
       {children}
     </svg>
   );
 }
 
 export const BrandIcon = () => <svg class="icon" width="28" height="28" viewBox="0 0 28 28" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9" /></svg>;
+export const FeedIcon = () => <Icon><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h4v4H7zM15 9h2m-2 4h2M7 16h10" /></Icon>;
+export const HomeIcon = () => <Icon><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z" /></Icon>;
 export const DoneIcon = () => <Icon><path d="M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9M8 11l4 4 9-11" /></Icon>;
+export const CalendarIcon = () => <Icon><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v4m10-4v4M3 10h18" /></Icon>;
 export const SlidersIcon = () => <Icon><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></Icon>;
 export const CheckIcon = () => <Icon size={18}><path d="m5.5 12.5 4 4 9-9" /></Icon>;
 export const BellIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0" /></Icon>;
 export const MenuIcon = () => <Icon size={22}><path d="M4.5 7h15M4.5 12h15M4.5 17h15" /></Icon>;
-export const DockIcon = ({ open }: { open: boolean }) => <Icon><path d={`M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18${open ? "m7-12-3 3 3 3" : "m4-12 3 3-3 3"}`} /></Icon>;
+export const DockIcon = () => <Icon><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" /></Icon>;
 export const TargetIcon = () => <Icon><path d="M21 12a9 9 0 1 1-9-9M16 12a4 4 0 1 1-4-4M12 12l9-9m-4 0v4h4" /></Icon>;
 export const PeopleIcon = () => <Icon><path d="M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1" /></Icon>;
-export const PinIcon = () => <Icon><path d="M15 3l6 6-2 1-4 4-1 5-9-9 5-1 4-4zM9 15l-6 6" /></Icon>;
 export const CloseIcon = () => <Icon><path d="M6 6l12 12M6 18 18 6" /></Icon>;
 export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)" d="M9.5 16.5H7a4.5 4.5 0 0 1 0-9h2.5M14.5 7.5H17a4.5 4.5 0 0 1 0 9h-2.5M8.5 12h7" /></Icon>;
 export const QuietIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0M4 3.5l16 17" /></Icon>;

@@ -2,7 +2,7 @@
 
 ## Platforms
 
-Desktop side panel and phone bottom sheet.
+Desktop side panel and full-screen phone page.
 
 ## Intended behavior
 

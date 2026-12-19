@@ -1,7 +1,24 @@
 import { expect, test } from "@playwright/test";
-import { LIST_ROUTES, serveCore, withToken } from "./helpers";
+import { gotoSynthetic, LIST_ROUTES, serveCore, withToken } from "./helpers";
 
 test.use({ serviceWorkers: "block" });
+
+test("PDF preview keeps a single file title and frames the page on a large display", async ({ page }) => {
+  await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+  const file = page.getByTestId("screen-file"), canvas = file.locator("canvas");
+  await expect(canvas).toBeVisible();
+  await expect(page.getByRole("heading", { name: "quote.pdf" })).toHaveCount(1);
+  if (page.viewportSize()!.width >= 1024) {
+    const preview = await file.locator(".desk-preview").boundingBox();
+    expect((await canvas.boundingBox())!.width).toBeLessThan(preview!.width - 32);
+    const row = page.locator(".desk-file-row:has([aria-current])");
+    const pin = await row.locator(".desk-pin").boundingBox();
+    const author = await row.locator(".desk-author").boundingBox();
+    const name = await row.locator(".desk-name").boundingBox();
+    expect(author!.x).toBe(name!.x);
+    expect(pin!.x).toBeGreaterThanOrEqual(author!.x + author!.width);
+  }
+});
 
 for (const [code, message] of [["address_expired", "파일 주소 만료"], ["address_refused", "파일 접근 거절"], ["unknown", "읽기 실패"]] as const) {
   test(`temporary PDF address returns ${code}`, async ({ page }) => {

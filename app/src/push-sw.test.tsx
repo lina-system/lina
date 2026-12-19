@@ -176,7 +176,7 @@ describe("push notifications and bell notices", () => {
       [{ kind: "reply", target: "G2", hash: "#/talk?card=G2", tag: "reply:G2:n1" }, chatOf("G2")],
       [{ kind: "blocked", target: "k-101", hash: "#/talk?card=k-101", tag: "blocked:k-101" }, chatOf("k-101")],
       [{ kind: "question", target: "k-102-ask", hash: "#/talk?card=k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
-      [{ kind: "ask", target: "gone", hash: "#/talk?card=gone", tag: "ask:gone:1" }, `#/talk/${src2.scene.agents.agents[0].id}`],
+      [{ kind: "ask", target: "gone", hash: "#/talk?card=gone", tag: "ask:gone:1" }, "#/talk"],
     ] as const) {
       await act(async () => dev.open(req));
       await waitFor(() => expect(window.location.hash).toBe(hash));
@@ -201,6 +201,7 @@ describe("push notifications and bell notices", () => {
     const dev1 = browser();
     const v1 = render(<App store={new Store(s1)} pushHost={dev1.host} />);
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
+    fireEvent.click(v1.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(v1)).getByTestId("bell"));
     const lines1 = () => within(v1.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
     await waitFor(() => expect(lines1()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 툴이 실패하기 시작했어요."]));
@@ -244,6 +245,7 @@ describe("push notifications and bell notices", () => {
     const one = vi.spyOn(sMany, "markNoticeRead");
     const devPush = browser();
     const vMany = await open(sMany, devPush.host);
+    fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     expect(within(vMany.getByTestId("notices")).queryByTestId("push-row")).toBeNull();
     const linesM = () => within(vMany.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
@@ -274,6 +276,9 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(pushRow(vMany).dataset.state).toBe("on"));
     act(() => sMany.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-00000000000b", agent: "a-2", kind: "secret_write", sentence: "", data: { action: "change", title: "배포 토큰", vault: "작업" }, item_id: "G2", at: Math.floor(Date.now() / 1000) }));
     await waitFor(() => expect(devPush.shown).toHaveLength(1));
+    fireEvent.click(vMany.getByTestId("nav-settings"));
+    fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
+    await waitFor(() => expect(linesM()[0]).toBe("비밀 정보 변경 · 배포 토큰"));
     const firstLine = within(vMany.getByTestId("notices")).getAllByTestId("notice-line")[0];
     await waitFor(() => expect(firstLine.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
     expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2", navigate: "#/talk?card=G2" });
@@ -311,6 +316,36 @@ describe("service worker & PWA manifest", () => {
     return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
   }
   const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
+
+  test.each(["app", "app-next"])("sw.js reuses only successful font subsets under /%s/ offline", async (base) => {
+    const scope = `https://hub.example/${base}/`;
+    const listeners = new Map<string, (e: object) => void>();
+    const saved = new Map<string, Response>();
+    const cache = {
+      match: async (req: Request) => saved.get(req.url),
+      put: async (req: Request, res: Response) => saved.set(req.url, res),
+    };
+    const network = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response("subset")).mockRejectedValue(new Error("offline"));
+    runInNewContext(readFileSync("public/sw.js", "utf8"), {
+      self: { registration: { scope }, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) },
+      URL, console, fetch: network, caches: { open: async () => cache },
+    });
+    function get(url: string) {
+      let result: Promise<Response> | undefined;
+      listeners.get("fetch")!({ request: new Request(url), respondWith: (p: Promise<Response>) => (result = p) });
+      return result!;
+    }
+    const path = "fonts/pretendard/woff2-dynamic-subset/PretendardVariable.subset.1.woff2";
+    expect((await get(scope + path)).status).toBe(404);
+    expect(await (await get(scope + path)).text()).toBe("subset");
+    expect(await (await get(scope + path)).text()).toBe("subset");
+    expect(network).toHaveBeenCalledTimes(2);
+    for (const url of [`${scope}index.html`, `${scope}other.woff2`, `https://hub.example/other/${path}`]) {
+      saved.set(url, new Response("unrelated"));
+      await expect(get(url)).rejects.toThrow("offline");
+    }
+  });
 
   test("sw.js network fetch, push deduplication, close, readable filter, client close & focus", async () => {
     const listeners = new Map<string, (e: object) => void>();

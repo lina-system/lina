@@ -14,22 +14,22 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 
 - The screen is `#/nodes`. It is a table of the work nodes, one row each: the node's name, how many tasks it runs out of its limit (`1 / 2`), whether it takes work (`켜짐`, `꺼짐`), and its state. The state says whether it is connected (`연결됨`) or not (`연결 끊김`), then names each tool that fails and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기` as its state and leaves the two middle cells empty. With no node the screen holds `노드 없음` and the add button. The screen opens no to-do and no card for a failing tool.
 - Only a checked `signed_in` reads `로그인됨`. An unchecked result reads `로그인 여부 미확인`. An active request with an ID offers `로그인 취소`. Without an ID the pending button stays disabled. Cancellation leaves the tool ready for a separate retry.
-- A node row opens `#/settings/device/<name>` in the right pane on desktop and a bottom sheet on phones. The node list stays in place. Back closes the detail.
-- One button, `노드 추가`, opens a sheet over the screen. The sheet asks for a name. `코드 받기` asks the core for a single-use code and the sheet then shows the command `lina-node join <this origin> <code>`, a copy button (`복사`) and how long the code is good for (`10분 동안 유효`). The node is listed at once as `참여 대기`.
-- When the machine runs the command, the core says so and the sheet turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
-- A refusal is shown in words under the name and the sheet stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 보기만 가능` (403, not the owner's device).
-- The sheet closes with `취소` or `닫기`, with Escape, and with a tap on the dimmed screen. Closing it leaves an invited node listed as `참여 대기`.
+- A node row opens `#/settings/device/<name>` in the desktop pane or a full-screen phone page. Back returns to the list.
+- One button, `노드 추가`, opens the join form. The form asks for a name. `코드 받기` asks the core for a single-use code and the form then shows the command `lina-node join <this origin> <code>`, a copy button (`복사`) and how long the code is good for (`10분 동안 유효`). The node is listed at once as `참여 대기`.
+- When the machine runs the command, the core says so and the form turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
+- A refusal is shown in words under the name and the form stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 보기만 가능` (403, not the owner's device).
+- On a phone use Back or the edge swipe. A desktop dialog closes with `취소`, `닫기`, Escape or a click outside. An invited node stays listed as `참여 대기`.
 - A waiting node's row also opens its page. A node's page holds its owner's changes, one row each: `노드 이름` and `맡은 에이전트` with `편집`, `토큰` with `교체`, and `노드` with `제거`. They are off on a device that may not change the settings.
-- `노드 이름` `편집` opens a sheet with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
-- `교체` and `제거` open a sheet that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the sheet into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
-- A refused change is shown in words in the sheet and the page stays: `이 기기에서는 보기만 가능` (403), `찾을 수 없음` (404), `이미 있는 이름` (409), `이름이 올바르지 않음` and `없는 에이전트` (400).
+- `노드 이름` `편집` opens a form with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
+- `교체` and `제거` open a form that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the form into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
+- A refused change is shown in words in the form and the page stays: `이 기기에서는 보기만 가능` (403), `찾을 수 없음` (404), `이미 있는 이름` (409), `이름이 올바르지 않음` and `없는 에이전트` (400).
 - The sidebar's footer shows Nodes next to Settings above the user (sidebar.md). The work-only install has no nodes screen.
 
 ## Sub-features
 
 - `nodes-list` the work nodes with their connection and each failing tool
 - `nodes-open` a row opens the node's page
-- `nodes-join` the sheet: name, command with code and time, copy
+- `nodes-join` the form: name, command with code and time, copy
 - `nodes-joined` the joined state with what the node measured
 - `nodes-refused` the route's refusals in words
 - `nodes-change` a node's page: name, keeper, new token, removal, and their refusals
@@ -51,21 +51,22 @@ Preconditions:
 - **Open.** The first row's link opens `#/settings/device/<name>`; the browser's back returns to `#/nodes`.
 - **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
 - **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.
-- **Change.** `닫기`, the `새 노드` row, `node-rename`, the name `다른 노드`, `node-save`: the address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
-- **Rejoin.** After the renewed node takes its token, its previous poll time remains visible in the record. The sheet stays on `참여 대기` without measurements until the first new report, then shows `참여함` and the measurements.
+- **Change.** Close the joined form with `닫기` on desktop or Back on a phone. Check that `새 노드` visibly reads `연결됨`. Open that row, select `node-rename`, enter `다른 노드` and press `node-save`. The address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
+- **Rejoin.** After the renewed node takes its token, its previous poll time remains visible in the record. The form stays on `참여 대기` without measurements until the first new report, then shows `참여함` and the measurements.
 - **Remove.** `닫기`, `node-remove`, the name typed, `node-confirm`: the address is `#/nodes` and no row reads `다른 노드`.
+- **Phone Back.** The full-page form hides the node list. Invite `대기 노드` and go Back immediately to see its row reading `참여 대기` before the node joins.
 - **Footer.** The sidebar feature's footer step opens the screen from the sidebar's footer.
-- **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`; the last screenshot shows the joined sheet.
+- **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`. The last phone screenshot shows the waiting row.
 
 ## Gotchas
 
 - The synthetic join takes 2.5 seconds after the invite; a step that reads the joined state waits for `data-step` `joined` instead of a fixed time.
 - A page load starts the scene again: the invited node is gone after a reload.
-- On a phone the sheet rises from the bottom; on a wide window it stands in the middle of the screen. Its open animation is still running for a moment, so a screenshot taken at once can show it half drawn.
-- The core lists the node with `joined: false` the moment the invite is made and `joined: true` when the node takes its token. The sheet waits for `reported: true` because `seenAt` can belong to the previous registration.
+- Node forms use `data-frame="page"` on a phone and a centered dialog on desktop. Wait for the transition before measuring.
+- The core lists the node with `joined: false` the moment the invite is made and `joined: true` when the node takes its token. The form waits for `reported: true` because `seenAt` can belong to the previous registration.
 
 ## Not goals
 
-- No step in the sheet for how the node shares its machine; a later issue adds it.
+- No step in the form for how the node shares its machine; a later issue adds it.
 - No removing, renaming or turning off a node on the list itself; the node's page holds those.
 - No file machines or the person's own devices on this screen; the settings screen lists them.

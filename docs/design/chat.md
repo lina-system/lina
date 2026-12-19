@@ -20,7 +20,7 @@ drawn page.
   same x as the face.
 - Where a wide window's pane leaves 48 px beside a full column (a pane 856 px wide or more), the face hangs in the gutter
   left of the column and the name starts at the column's edge.
-- The name row is 28 px tall and holds the name and the time of the reply. The owner's messages show no time; the day
+- The name row is 28 px tall and grows to 44 px for a phone reply button. The owner's messages show no time; the day
   label dates them.
 - A turn that continues after a card does not repeat the face and the name.
 
@@ -35,21 +35,21 @@ drawn page.
 
 ## Spacing
 
-Spacing has three steps, measured from box to box: 16 px when the speaker changes, 7 px between related blocks, 2 px
+Spacing has three steps, measured from box to box: 16 px when the speaker changes, 8 px between related blocks, 4 px
 inside one answer.
 
 | Between | Space |
 | --- | --- |
 | The owner's message and the agent's turn, a day label and a turn | 16 px |
-| A turn and the card after it, two messages in a row from the same speaker | 7 px |
-| The name row, the tool steps and the text of one answer | 2 px |
+| A turn and the card after it, two messages in a row from the same speaker | 8 px |
+| The name row, the tool steps and the text of one answer | 4 px |
 | Paragraphs inside a reply | 8 px |
-| A table or code block and the text around it | 7 px, and 16 px between two of them |
+| A table or code block and the text around it | 8 px, and 16 px between two of them |
 
-What is read, the owner's message and the agent's reply, is 16 px at every width with 25.28 px lines and letters 0.32 px
-closer (`--text-read`); code and tables keep their own spacing. From text edge to text edge that gives 34 px from a
-question to the answerer's name, 9 px from a tool step to the answer and 10 to 11 px from an answer to the card after
-it; the engines differ by under 1 px.
+The owner's message and the agent's reply use the [body size](web-app.md#app-adoption) with −0.01em letter spacing.
+On desktop that is 15 px with 24 px lines. On a phone it is 16 px with 26 px lines. The composer's field follows
+the same scale. Sender names use secondary text at weight 600. The time and reply action use the metadata size.
+Code and tables keep their own spacing.
 
 ## Corners
 
@@ -64,7 +64,7 @@ it; the engines differ by under 1 px.
 ## Composer
 
 - The composer is one surface the column's width, under the thread. On a wide window it stands in the page: the thread
-  ends 6 px above it and it keeps 22 px to the bottom of the window. It is solid there, the raised surface with a field
+  ends 8 px above it and it keeps 22 px to the bottom of the window. It is solid there, the raised surface with a field
   edge that takes the accent colour while the field has the focus. On a phone it floats 8 px above the bottom strip and
   the thread scrolls under it (Glass, below).
 - A slim row runs across its top, ruled off from the field. When an agent works on a goal it holds the goal's name in the
@@ -105,8 +105,8 @@ it; the engines differ by under 1 px.
   a wide window both are solid, and nothing in the app is glass.
 - Each pane has a strong blur (24 px), a tint, a thin low-alpha rim and a highlight. Chromium also bends what passes
   behind the pane at its rounded edge (refraction). Safari and iPhone get the blur, the rim and the highlight.
-- The thread shows through a pane only blurred and tinted. Around the panes, in the gaps between them, at their rounded
-  corners and in the strip below the composer, the page stays: nothing of the thread shows there.
+- The page backs the entire floating layer, including the gaps between panes and the strip below the composer.
+  Messages scrolling underneath stay hidden even when the browser draws no blur.
 - The tint keeps words behind a pane at most 1.5:1 against it, also where a browser draws no blur, and under half of
   the contrast of the composer's progress row, its faintest own words. Text behind never competes with the pane's own.
 - Reduced transparency and more contrast turn both panes into the solid surface: no blur, no rim, an opaque fill.
@@ -138,7 +138,7 @@ it; the engines differ by under 1 px.
 
 - When the owner has scrolled up, a round button returns to the newest message and counts what arrived meanwhile.
 - It is 44 px, the page colour with a thin edge, and sits at the column's right edge, 8 px above the controls: above a
-  docked approval card, else above the composer. It never overlaps the composer.
+  docked approval card, else above the composer. Its own row keeps it clear of the transcript and composer.
 
 ## What waits on the owner
 
@@ -195,7 +195,8 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
 - **Approval card.** What it is for in small words, the item under it, who asks and where, then two buttons, approving
   first.
 - **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small flat pill, a
-  tint with no edge, sits 8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
+  tint with no edge, sits 8 px above the reply or card it belongs to, at the same left edge. A docked approval keeps
+  the label inside its card, with the same 4 px gap as its other lines. A turn without
   one draws nothing in its place.
 
 ## Words

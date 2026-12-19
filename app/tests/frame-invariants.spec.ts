@@ -1,0 +1,252 @@
+import { expect, test } from "@playwright/test";
+import { gotoSynthetic, serveCore } from "./helpers";
+
+test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
+
+test("Home groups stay flat and settings family sections are raised", async ({ page }) => {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/talk", "&chats=demo");
+    const groups = page.locator(".goal-group");
+    await expect(groups.first()).toBeVisible();
+    for (const group of await groups.all()) {
+      await expect(group).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(group).toHaveCSS("box-shadow", "none");
+    }
+    for (const [route, selector] of [
+      ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-controls, .me-screen .rows"],
+      ["settings", ".settings-index .rows"], ["settings/agents", ".settings-page .rows"],
+      ["nodes", ".nodes > .rows"], ["scenarios", ".scenario-catalog .empty"],
+      ["talk/ag-1/me", ".agent-work .rows"],
+    ]) {
+      await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
+      const sections = page.locator(selector);
+      await expect(sections.first(), route).toBeVisible();
+      for (const section of await sections.all()) {
+        if (route === "scenarios") {
+          await expect(section).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+          await expect(section).toHaveCSS("border-radius", "0px");
+          await expect(section).toHaveCSS("box-shadow", "none");
+          continue;
+        }
+        await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
+        await expect(section).toHaveCSS("border-radius", "16px");
+        await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
+      }
+    }
+  }
+});
+
+test("the desktop frame keeps its geometry, two shadows and quieter dividers", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+    const list = page.getByTestId("goal-list");
+    await expect(list.locator(".goal-branch").first()).toBeVisible();
+    expect(await list.boundingBox()).toEqual({ x: 72, y: 10, width: 270, height: 880 });
+    const surface = await list.evaluate(el => {
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      function alpha(color: string) {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1).data[3] / 255;
+      }
+      return {
+        shadow: getComputedStyle(el.parentElement!, "::before").boxShadow,
+        edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
+        frameEdge: alpha(getComputedStyle(el.parentElement!, "::before").boxShadow.match(/^[^(]+\([^)]+\)/)![0]),
+        divider: alpha(getComputedStyle(el).borderRightColor),
+        guide: alpha(getComputedStyle(el.querySelector(".goal-branch")!).borderLeftColor),
+      };
+    });
+    expect(surface.edge).toBeCloseTo(0.10, 2);
+    expect(surface.frameEdge).toBeCloseTo(colorScheme === "dark" ? 0.22 : 0.10, 2);
+    expect(surface.divider).toBeCloseTo(0.08, 2);
+    expect(surface.guide).toBeCloseTo(0.08, 2);
+    expect(surface.shadow).toContain("0px 1px 2px");
+    expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
+    if (colorScheme === "dark") {
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(43, 56, 56)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
+    }
+  }
+});
+
+for (const width of [390, 768, 1440]) {
+  test(`row labels share the page inset at ${width}`, async ({ page }, info) => {
+    test.skip(info.project.name !== (width === 390 ? "phone" : "wide"));
+    await page.setViewportSize({ width, height: 900 });
+    for (const [route, selectors] of [
+      ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
+      ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
+      ["scenarios", [".scenario-catalog .empty"]],
+      ["desk", [".desk .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
+      ["feed", [".feed-tools button:first-child", ".feed-scroll .empty"]],
+    ] as const) {
+      if (route === "feed") {
+        await serveCore(page);
+        await page.goto("/app/#/feed");
+      } else await gotoSynthetic(page, `#/${route}`);
+      const pane = (await page.locator(".phone-main, .list-pane").boundingBox())!;
+      const layered = ["me", "settings", "scenarios"].includes(route);
+      const columnInset = layered ? Math.max(0, (pane.width - 850) / 2)
+        : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
+      for (const selector of selectors) {
+        const insideCard = layered && selector !== ".settings-head span";
+        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
+        const labels = page.locator(selector);
+        await expect(labels.first()).toBeVisible();
+        const positions = await labels.evaluateAll(nodes => nodes.map(node => {
+          if (node instanceof SVGElement) return node.getBoundingClientRect().left;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect().left;
+        }));
+        expect.soft(positions.filter(x => Math.abs(x - edge) > 1), `${route} ${selector} expected x=${edge}`).toEqual([]);
+      }
+    }
+  });
+}
+
+for (const width of [600, 768, 1440]) {
+  test(`search fills the window and leaves the rail usable at ${width}`, async ({ page }, info) => {
+    test.skip(info.project.name !== "wide");
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/desk");
+    const search = page.getByTestId("search-palette");
+    for (const shortcut of [null, "Control+k", "Meta+k"]) {
+      if (shortcut) await page.keyboard.press(shortcut);
+      else await page.getByTestId("chat-search").click();
+      await expect(search.getByRole("textbox")).toBeFocused();
+      expect(await search.boundingBox()).toEqual({ x: 72, y: 10, width: width - 82, height: 880 });
+      await page.getByTestId("nav-desk").click({ trial: true });
+      if (shortcut) await page.keyboard.press("Escape");
+      else await page.getByTestId("search-close").click();
+      await expect(search).toHaveCount(0);
+      await expect(page).toHaveURL(/#\/desk$/);
+    }
+  });
+}
+
+test("the rail keeps Home’s count inside the pill and clear of the pane", async ({ page }) => {
+  for (const look of ["", "&look=rail-b", "&look=unknown"]) {
+    await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
+    for (const width of [1440, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(page.locator(".split .app-sidebar")).toBeVisible();
+      const home = page.getByTestId("nav-home"), count = page.getByTestId("home-count");
+      await expect(home).toHaveAttribute("aria-current", "page");
+      await expect(count).toBeVisible();
+      const pill = (await home.boundingBox())!, badge = (await count.boundingBox())!;
+      const mark = await home.evaluate(el => {
+        const bar = getComputedStyle(el, "::before");
+        return bar.content !== "none" && parseFloat(bar.width) > 0 && parseFloat(bar.height) > 0;
+      });
+      expect.soft(mark).toBe(look === "&look=rail-b");
+      await expect(home).toHaveCSS("border-radius", "10px");
+      expect(pill.width).toBe(42);
+      expect(badge.x).toBeGreaterThanOrEqual(pill.x);
+      expect(badge.y).toBeGreaterThanOrEqual(pill.y);
+      expect(badge.y + badge.height).toBeLessThanOrEqual(pill.y + pill.height);
+      expect(badge.x + badge.width).toBeLessThanOrEqual(pill.x + pill.width);
+      expect(badge.x + badge.width).toBeLessThan(72);
+    }
+  }
+});
+
+test("quick-add shares both edges with the task groups at 390", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/todos", "&todos=prepared");
+  const form = (await page.locator(".quick-add-form").boundingBox())!;
+  const cards = page.locator(".todo-section > .rows");
+  await expect(cards.first()).toBeVisible();
+  for (const card of await cards.all()) {
+    const box = (await card.boundingBox())!;
+    expect([box.x, box.x + box.width]).toEqual([form.x, form.x + form.width]);
+  }
+});
+
+test("Me groups the profile row with its controls", async ({ page }) => {
+  await gotoSynthetic(page, "#/me");
+  await expect(page.getByTestId("person")).toBeVisible();
+  expect(await page.getByTestId("person").evaluate(el => el.closest(".me-controls.group-card") !== null)).toBe(true);
+});
+
+test("a current timeline has no new-post prompt", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed");
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  expect(await page.getByText("새 글", { exact: true }).count()).toBe(0);
+});
+
+test("Desk filter shares the search button shape and height", async ({ page }) => {
+  await gotoSynthetic(page, "#/desk");
+  const search = page.locator(".desk-search-form button[type=submit]");
+  const filter = page.locator(".desk-filter-toggle");
+  await expect(search).toBeVisible();
+  await expect(filter).toHaveClass(/\bsettings-save\b/);
+  expect((await filter.boundingBox())!.height).toBe((await search.boundingBox())!.height);
+});
+
+test("Settings and Nodes retain Me’s visible rail indicator and Desk has the same destinations", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/me");
+  const rail = page.getByTestId("rail");
+  for (const [route, tab] of [["me", "settings"], ["settings", "settings"], ["nodes", "settings"], ["settings/device", "settings"], ["desk", "desk"]]) {
+    await gotoSynthetic(page, `#/${route}`);
+    await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "false");
+    await expect(rail.getByRole("button")).toHaveCount(4);
+    const selected = rail.locator("[aria-current=page]");
+    await expect(selected).toHaveAttribute("data-testid", `nav-${tab}`);
+    expect.soft(await selected.evaluate(el => getComputedStyle(el).backgroundColor), route).not.toBe("rgba(0, 0, 0, 0)");
+    expect.soft(await selected.evaluate(el => getComputedStyle(el, "::before").content), route).toBe("none");
+  }
+  await page.getByTestId("toggle-goals").click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
+});
+
+test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
+  await gotoSynthetic(page, "#/desk");
+  const title = page.getByTestId("screen-title");
+  await expect(title).toHaveText("데스크");
+  await expect(title).toHaveCSS("font-size", "23px");
+  await expect(page.locator(".desk-search input")).toBeVisible();
+  await expect(page.locator(".desk-search + .desk-recent .canon-ref").first()).toBeVisible();
+  const columns = page.locator(".desk-recent + .desk-scroll .desk-columns");
+  await expect(columns.getByRole("button")).toHaveCount(5);
+  await expect(columns).toHaveCSS("border-top-width", "1px");
+  await expect(page.locator(".desk-scroll + [data-testid=desk-views] .view-list")).toBeVisible();
+  await expect(page.locator(".desk .underline-tabs, .desk .group-card")).toHaveCount(0);
+  const toggle = page.locator(".desk-filter-toggle"), selects = page.locator(".desk-filter select");
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(selects).toHaveCount(2);
+  const [value] = await selects.first().selectOption({ index: 1 });
+  await toggle.press("Space");
+  await expect(selects).toHaveCount(0);
+  await expect(toggle).toContainText("(1)");
+  await toggle.click();
+  await expect(selects.first()).toHaveValue(value);
+});
+
+test("task grouping uses the Feed switch and keeps keyboard selection", async ({ page }) => {
+  await gotoSynthetic(page, "#/todos", "&todos=prepared");
+  const tabs = page.locator(".todo-head .underline-tabs").getByRole("radio");
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.first()).toHaveAttribute("aria-checked", "true");
+  await tabs.first().press("ArrowRight");
+  await expect(tabs.last()).toBeFocused();
+  await expect(tabs.last()).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("todo-group-today")).toHaveCount(0);
+  await tabs.first().click();
+  await expect(page.getByTestId("todo-group-today")).toBeVisible();
+});
+
+test("Scenarios returns to Me from a desktop direct link", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/scenarios");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("screen-me")).toBeVisible();
+});

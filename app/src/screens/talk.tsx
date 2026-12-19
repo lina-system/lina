@@ -220,27 +220,18 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
   useResize(() => [controls.current, turnsOf()], () => {
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
+    // The scrollport must clear the whole stack, including the jump while reading up.
+    chat.closest<HTMLElement>(".stack")?.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
+    chat.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
   }, []);
-  return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
-}
-
-function DockedApproval({ id, label }: { id: string; label?: string }) {
-  const dock = useRef<HTMLDivElement>(null);
-  useResize(() => dock.current, () => {
-    const card = dock.current, host = card?.closest<HTMLElement>(".agent-talk");
-    if (!card || !host) return;
-    const layout = host.closest<HTMLElement>(".stack") ?? host;
-    layout.style.setProperty("--chat-docked", `${card.getBoundingClientRect().height + 16}px`);
-  }, []);
   useLayoutEffect(() => {
-    const host = dock.current?.closest<HTMLElement>(".agent-talk");
-    const layout = host?.closest<HTMLElement>(".stack") ?? host;
-    return () => { layout?.style.removeProperty("--chat-docked"); };
+    const stack = controls.current?.closest<HTMLElement>(".stack");
+    return () => { stack?.style.removeProperty("--chat-controls-height"); };
   }, []);
-  return <div class="talk-dock" ref={dock} data-testid="talk-dock">{label ? <KindLabel text={label} /> : null}<ItemCard id={id} docked /></div>;
+  return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
 
 export function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
@@ -252,7 +243,9 @@ export function threadLayout(lines: readonly ThreadLine[], store: Store, now: nu
     return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [{ item, label: part.line.label }] : [];
   }).sort((a, b) => b.item.since - a.item.since || (a.item.id < b.item.id ? 1 : -1))[0];
   const docked = waiting?.item.id;
-  const approval = docked ? <DockedApproval id={docked} label={waiting.label} /> : null;
+  const approval = docked ? <div class="talk-dock" data-testid="talk-dock">
+    <ItemCard id={docked} docked dockLabel={waiting.label ? <KindLabel text={waiting.label} /> : null} />
+  </div> : null;
   return { parts, docked, itemOf, approval };
 }
 
@@ -328,7 +321,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current) {
       if (!springing.current) pin(scroller);
-    } else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
+    } else if (topMessage.current?.element.isConnected) {
+      scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
+      // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
+      lastTop.current = scroller.scrollTop;
+    }
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
@@ -381,6 +378,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);
   const jump = away ? <button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button> : null;
+  const replyButton = ({ id, text, state }: ThreadLine) => onReply && id && text && (state === "kept" || state === "done") && (
+    <button type="button" class="talk-reply-button" onClick={() => onReply({ id, text: plainLine(referencesAsSummaries(text)) })}>
+      {W.talkReply}
+    </button>
+  );
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
@@ -400,9 +402,10 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                   <div class="talk-by">
                     <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>
                     {part.at !== null && <time class="talk-time" data-testid="talk-time" dateTime={new Date(part.at * 1000).toISOString()}>{clock(part.at)}</time>}
+                    {replyButton(part.lines[0])}
                   </div>
                 )}
-                {part.lines.map((line) => line.mine ? (
+                {part.lines.map((line, index) => line.mine ? (
                   <div key={line.key} class="talk-turn is-mine" data-testid="talk-mine" data-search-hit={message && line.id === message.id ? "" : undefined} data-state={line.state === "sending" || line.state === "stopped" || line.state === "unsent" ? line.state : undefined} role={line.state === "unsent" ? "group" : undefined} aria-label={line.state === "unsent" ? W.talkUnsentTurn : undefined}>
                     {line.text ? <div class="talk-bubble">{line.text}</div> : null}
                     {line.attached?.length ? <SentAttachments agent={agent} shown={line.attached} /> : null}
@@ -415,12 +418,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                   <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" data-search-hit={message && line.id === message.id ? "" : undefined} aria-busy={line.state === "streaming" ? "true" : undefined}>
                     {line.label ? <KindLabel text={line.label} /> : null}
                     <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
-                    {onReply && line.id && line.text && (line.state === "kept" || line.state === "done") && (
-                      <button type="button" class="talk-reply-button" aria-label={W.talkReply} title={W.talkReply}
-                        onClick={() => line.id && onReply({ id: line.id, text: plainLine(referencesAsSummaries(line.text)) })}>
-                        <TalkSvg d="M10 5 3 12l7 7M3 12h11a7 7 0 0 1 7 7" />
-                      </button>
-                    )}
+                    {index > 0 && replyButton(line)}
                   </div>
                 ))}
                 {after && part.lines.some((line) => line.key === after.key) ? after.line : null}
@@ -536,7 +534,7 @@ export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?:
   }, [agent, store, changes]);
   const box = outbox(store.source, agent), text = boxGoing(box, true) ? doingWord(box.turns) : box.lastLine;
   if (!text && !unseen) return null;
-  return <span class="talk-preview-line">{text && <span class="sub one-line talk-preview" data-testid="talk-preview">{text}</span>}{unseen && <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" />}</span>;
+  return <span class="talk-preview-line">{text && <span class="sub talk-preview" data-testid="talk-preview" title={text}>{text}</span>}{unseen && <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" />}</span>;
 }
 
 export function useTurnWord(agent: string): string | null {
@@ -1271,8 +1269,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   );
   return (
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
+      <WaitingBar key={agent} agent={agent} lines={shown} />
       <div class="agent-talk-turns">
-        <WaitingBar key={agent} agent={agent} lines={shown} />
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
           : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}

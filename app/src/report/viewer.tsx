@@ -55,7 +55,7 @@ export function CardReports({ id }: { id: string }) {
 type TextSize = "s" | "m" | "l";
 const SIZE_KEY = "lina.report.size", WIDTH_KEY = "lina.report.width", MIN_WIDTH = 320, CHAT_ROOM = 360, CLOSE_SHARE = 0.25, SWITCH_PX = 28;
 const savedSize = (): TextSize => { const v = readStorage(SIZE_KEY); return v === "s" || v === "l" ? v : "m"; };
-const savedWidth = (): number => { const n = Number(readStorage(WIDTH_KEY)); return Number.isFinite(n) && n >= MIN_WIDTH ? n : 380; };
+const savedWidth = (): number => { const n = Number(readStorage(WIDTH_KEY)); return Number.isFinite(n) && n >= MIN_WIDTH ? n : innerWidth >= 1440 ? 380 : 340; };
 export const useEscape = (close: (() => void) | undefined) =>
   useDismiss(Boolean(close), () => close?.(), { preventDefault: true, skip: () => Boolean(document.querySelector(".popover, [data-testid=report-lightbox]")) });
 

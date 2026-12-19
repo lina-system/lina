@@ -7,14 +7,18 @@ test.use({ serviceWorkers: "block" });
 
 const list = (page: Page) => page.getByTestId("goal-list");
 const openList = async (page: Page) => {
-  if (phoneViewport(page)) await page.getByRole("link", { name: "목표 목록" }).click();
+  if (phoneViewport(page) && await page.getByTestId("chat-back").count()) await page.getByTestId("chat-back").click();
   await expect(list(page)).toBeVisible();
 };
 const goal = (page: Page, id: string) => list(page).locator(`[data-goal="${id}"] a`);
-// With a pointer the related-work button shows once the pointer is on its goal.
 const related = async (page: Page, id: string) => {
   const row = list(page).locator(`[data-goal="${id}"]`);
-  await row.hover();
+  await goal(page, id).hover();
+  if (phoneViewport(page)) {
+    await page.mouse.down();
+    await expect(list(page).locator(".goal-solo[data-preview]")).toBeVisible();
+    await page.mouse.up();
+  }
   return row.getByRole("button");
 };
 const backToList = async (page: Page) => {
@@ -77,30 +81,128 @@ test("a goal correction has its own receipt and checked file in ordinary chat", 
   await expect(question.locator(".item-card-answer")).toHaveText("친구까지");
 });
 
+test("Home opens personal tasks in the body or pushes a page with Back, including legacy addresses", async ({ page }) => {
+  await page.goto(`${APP}&todos=prepared#/talk`);
+  const row = page.getByTestId("home-todos"), tasks = page.getByTestId("screen-todos");
+  await expect(row).toHaveAccessibleName(/^내 할 일 \d+$/);
+  await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
+  await expect(list(page).getByRole("radiogroup")).toHaveCount(0);
+  await expect(list(page).getByText("전체", { exact: true })).toHaveCount(0);
+  await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
+  await row.click();
+  await expect(tasks).toBeVisible();
+  const grouping = tasks.getByRole("radiogroup");
+  await expect(grouping).toHaveCount(1);
+  await expect(grouping).toHaveAccessibleName("묶기");
+  await expect(grouping.getByRole("radio")).toHaveText(["날짜", "목표"]);
+  await expect(tasks.getByText("전체", { exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/todos$/);
+  expect(await page.evaluate(() => history.state.i)).toBe(1);
+  if (phoneViewport(page)) {
+    await expect(list(page)).toHaveCount(0);
+    await expect(page.getByTestId("back")).toHaveText("홈");
+    await page.getByTestId("back").click();
+    await expect(row).toBeVisible();
+    await expect(page).toHaveURL(/#\/talk$/);
+  } else {
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".content").getByTestId("screen-todos")).toBeVisible();
+    await expect(page.getByTestId("agent-talk")).toHaveCount(0);
+  }
+  for (const address of ["talk?view=mine", "todos"]) {
+    await page.goto(`${APP}&todos=prepared&direct=${address.length}#/${address}`);
+    await expect(page).toHaveURL(/#\/todos$/);
+    await expect(tasks.getByTestId("todo-quick-add")).toBeVisible();
+    if (phoneViewport(page)) {
+      await page.getByTestId("back").click();
+      await expect(row).toBeVisible();
+    } else await expect(row).toHaveAttribute("aria-current", "page");
+  }
+});
+
+test("Feed draws only the selected radio's accent underline without pushing history", async ({ page }) => {
+    await page.goto(`${APP}#/feed?view=timeline`);
+    const tabs = page.getByRole("radiogroup", { name: "피드 보기", exact: true });
+    const radios = tabs.getByRole("radio");
+    await expect(radios).toHaveCount(2);
+    await expect(radios.first()).toHaveText("타임라인");
+    await expect(radios.last()).toHaveText("아티클");
+    const depth = await page.evaluate(() => history.length);
+    for (const active of [0, 1, 0]) {
+      if (active !== 0 || await radios.last().isChecked()) await radios.nth(active).click();
+      await expect(radios.nth(active)).toBeChecked();
+      const marks = await radios.evaluateAll(buttons => buttons.map(button => {
+        const style = getComputedStyle(button), line = getComputedStyle(button, "::after");
+        const probe = document.createElement("span");
+        probe.style.color = "var(--accent)";
+        button.appendChild(probe);
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        return { background: style.backgroundColor, radius: style.borderRadius,
+          mark: line.content === "none" ? null : [line.backgroundColor === accent, line.height, line.bottom, line.left, line.right] };
+      }));
+      const inset = phoneViewport(page) ? "8px" : "6px";
+      expect(marks).toEqual([0, 1].map(i => ({ background: "rgba(0, 0, 0, 0)", radius: "0px",
+        mark: active === i ? [true, "2px", "0px", inset, inset] : null })));
+      expect(await page.evaluate(() => history.length)).toBe(depth);
+    }
+});
+
+test("the face row sits above personal tasks and every group offers chat, status and a message preview when available", async ({ page }) => {
+  const phone = phoneViewport(page);
+  await page.goto(`${APP}&chats=demo#/talk`);
+  await openList(page);
+  const filters = list(page).locator(".goal-filters button");
+  await expect(filters).toHaveCount(4);
+  expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
+  await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
+  expect((await filters.first().boundingBox())!.x).toBe((await list(page).boundingBox())!.x + 16);
+  const tasks = (await list(page).getByTestId("home-todos").boundingBox())!;
+  for (const button of await filters.all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(tasks.y);
+    if (phone) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await expect(list(page).locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
+  const first = list(page).getByTestId("goal-talk-0");
+  await expect(first.locator(".goal-agent-state")).toHaveText("진행 중");
+  await expect(first.getByTestId("talk-wait")).toBeVisible();
+  await expect(first.getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+  await expect(first.getByTestId("talk-preview")).toHaveAttribute("title", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+  await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");
+  if (!phone) {
+    await expect(page.getByLabel("메뉴 접기")).toHaveCount(0);
+    await page.reload();
+    await expect(first).toBeVisible();
+  }
+});
+
 test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   const field = page.locator(".agent-talk-form textarea");
   await field.fill("ordinary");
   await openList(page);
   if (!phoneViewport(page)) {
-    await page.getByLabel("메뉴 펼치기").click();
-    await page.getByLabel("고정 해제", { exact: true }).click();
-    await page.getByTestId("nav-talk-1").getByRole("link").click();
+    await expect(page.getByLabel(/^(목표 고정|고정 해제|목표 닫기|목표 열기)$/)).toHaveCount(0);
+    await list(page).getByRole("link", { name: "Mirel 대화" }).click();
+    await expect(page.getByTestId("agent-talk-name")).toHaveText("Mirel");
     await expect(list(page)).toBeVisible();
-    await page.getByLabel("메뉴 접기").click();
-    await page.getByLabel("목표 닫기").click();
-    await expect(list(page)).toHaveCount(0);
-    await page.getByLabel("목표 열기").click();
+    await expect(page.getByTestId("rail")).toBeVisible();
   }
-  await list(page).getByRole("button", { name: /^내 결정/ }).click();
-  await expect(goal(page, "G12")).toHaveCount(0);
-  await list(page).getByRole("button", { name: /^전체 [0-9]/ }).click();
+  await list(page).getByTestId("home-todos").click();
+  await expect(page.getByTestId("todo-quick-add")).toBeVisible();
+  if (phoneViewport(page)) {
+    await expect(goal(page, "G12")).toHaveCount(0);
+    await page.getByTestId("back").click();
+  }
   await expect(goal(page, "G12")).toBeVisible();
   await list(page).getByLabel("Pesk 접기").click();
   await expect(goal(page, "G1")).toHaveCount(0);
   await list(page).getByLabel("Pesk 펼치기").click();
   await list(page).getByLabel("Pesk 목표만 보기").click();
   await expect(goal(page, "G2")).toHaveCount(0);
+  await expect(list(page).getByLabel("Pesk 필터 해제")).toHaveAttribute("aria-pressed", "true");
+  await expect(list(page).getByText("모든 에이전트")).toHaveCount(0);
   const open = await related(page, "G1");
   await expect(open).toHaveAccessibleName("릴리스 노트 정리 · 관련 작업 보기");
   await open.click();
@@ -279,10 +381,11 @@ test("a narrow goal list returns to the previous scroll position and the full De
   await page.setViewportSize({ width: 320, height: 520 });
   await page.goto(`${APP}#/threads`);
   const main = page.locator(".phone-main");
-  await goal(page, "G11").scrollIntoViewIfNeeded();
+  const last = list(page).locator(".goal-row a").last();
+  await last.scrollIntoViewIfNeeded();
   const position = await main.evaluate(el => el.scrollTop);
   expect(position).toBeGreaterThan(0);
-  await goal(page, "G11").click();
+  await last.click();
   await expect(page.getByTestId("goal-thread")).toBeVisible();
   await backToList(page);
   await expect.poll(() => main.evaluate(el => el.scrollTop)).toBe(position);
@@ -292,31 +395,30 @@ test("a narrow goal list returns to the previous scroll position and the full De
   expect(await date.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
-for (const [name, hash, shown] of [["goal list", "#/threads", "goal-list"], ["goal thread", "#/threads/ag-1/G1", "goal-thread"]] as const) test(`on a phone the ${name}'s header ends with a menu icon that pushes the root menu, and back returns to the ${name}`, async ({ page }) => {
+for (const [name, hash, shown] of [["goal list", "#/threads", "goal-list"], ["goal thread", "#/threads/ag-1/G1", "goal-thread"]] as const) test(`phone ${name} puts search on the correct surface and never shows a menu`, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${APP}${hash}`);
-  const bar = page.locator(".navbar"), menu = bar.getByRole("link", { name: "메뉴" }), screen = page.getByTestId(shown);
-  await expect(screen).toBeVisible();
-  const [edge, back, icon] = [(await bar.boundingBox())!, (await bar.getByTestId("back").boundingBox())!, (await menu.boundingBox())!];
-  // A 44 px icon at the header's right end, level with the back control, with no words of its own.
-  expect({ wide: icon.width, tall: icon.height, level: Math.abs(back.y - icon.y) < 0.5, fromEnd: Math.round(edge.x + edge.width - icon.x - icon.width), words: (await menu.innerText()).trim() }).toEqual({ wide: 44, tall: 44, level: true, fromEnd: 8, words: "" });
-  await menu.click();
-  await expect(page).toHaveURL(/#\/talk$/);
-  await expect(page.getByTestId("sidebar")).toBeVisible();
-  await expect(screen).toHaveCount(0);
+  await expect(page.getByTestId(shown)).toBeVisible();
+  await expect(page.locator(".navbar .menu-button")).toHaveCount(0);
+  const root = shown === "goal-list";
+  await expect(page.getByTestId("tab-bar")).toHaveCount(root ? 1 : 0);
+  await expect(page.getByTestId("back")).toHaveCount(root ? 0 : 1);
+  const button = page.locator(root ? ".app-sidebar" : ".navbar").getByRole("button", { name: "검색" });
+  await button.click();
+  await expect(page.getByTestId("search-palette").getByRole("textbox")).toBeFocused();
   await page.goBack();
   await expect.poll(() => new URL(page.url()).hash).toBe(hash);
-  await expect(screen).toBeVisible();
+  await expect(page.getByTestId(shown)).toBeVisible();
 });
 
-test("at 320 px a goal thread's title has all the room its header's five buttons leave", async ({ page }) => {
+test("at 320 px a goal thread's title has all the room its header's four buttons leave", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(`${APP}#/threads/ag-1/G1`);
   const bar = page.locator(".navbar"), title = bar.getByRole("heading");
   await expect(title).toBeVisible();
   const buttons = await bar.locator("a, button:not(h1 *)").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().width));
-  expect(buttons).toEqual([44, 44, 44, 44, 44]);
-  expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(320 - 5 * 44 - 8);
+  expect(buttons).toEqual([44, 44, 44, 44]);
+  expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(320 - 4 * 44 - 8);
 });
 
 test("reading a goal preserves the ordinary chat's message position", async ({ page }) => {
@@ -343,24 +445,105 @@ test("reading a goal preserves the ordinary chat's message position", async ({ p
   await expect.poll(top).toBeCloseTo(1600, 0);
 });
 
-test("the related-work button shows on the chosen goal, under the pointer and with the keyboard on its row, and a phone always shows it", async ({ page }) => {
+test("the full goal row opens its thread and related work appears on hover, keyboard focus or a phone hold", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}${phone ? "#/threads" : "#/threads/ag-1/G1"}`);
   await expect(list(page)).toBeVisible();
   const shown = (id: string) => list(page).locator(`[data-goal="${id}"] > button`).evaluate(el => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none");
+  await page.mouse.move(0, 0);
+  for (const id of ["G1", "G2", "G12"]) {
+    expect(await shown(id), id).toBe(false);
+    expect(await goal(page, id).evaluate(a => a.getBoundingClientRect().width === a.parentElement!.getBoundingClientRect().width)).toBe(true);
+  }
   if (phone) {
-    for (const id of ["G1", "G2", "G12"]) expect(await shown(id), id).toBe(true);
+    await related(page, "G2");
+    await expect.poll(() => shown("G2")).toBe(true);
+    expect(await shown("G1")).toBe(false);
     return;
   }
-  await page.mouse.move(0, 0);
-  await expect.poll(() => shown("G1"), "the chosen goal").toBe(true);
-  await expect.poll(() => shown("G2"), "a goal that is not chosen").toBe(false);
   await list(page).locator('[data-goal="G2"]').hover();
   await expect.poll(() => shown("G2"), "under the pointer").toBe(true);
   await page.mouse.move(0, 0);
   await expect.poll(() => shown("G2"), "after the pointer left").toBe(false);
   await goal(page, "G2").focus();
   await expect.poll(() => shown("G2"), "with the keyboard on its row").toBe(true);
+});
+
+test("todo titles fit their rows without clipping or reaching the next title", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${APP}&todos=many&finished=many&chat=long#/todos`);
+  const titles = page.locator(".todo-line .title");
+  await expect(titles.filter({ hasText: "카드 번호" })).toBeVisible();
+  const rows = await titles.evaluateAll(all => all.map(title => {
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const box = title.closest(".todo-line")!.getBoundingClientRect();
+    const text = range.getBoundingClientRect();
+    return { title: title.textContent, fits: title.scrollHeight <= title.clientHeight + 1 && text.top >= box.top && text.bottom <= box.bottom };
+  }));
+  expect(rows.filter(row => !row.fits)).toEqual([]);
+});
+
+test("synthetic last messages and todo goal tags fit in full at phone and desktop widths", async ({ page }, info) => {
+  for (const width of [390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    // The desktop task list leaves the first preview's unread dot in place, reducing its available width.
+    await page.goto(`${APP}&chats=demo&todos=prepared${width === 390 ? "#/talk" : "#/todos"}`);
+    const first = list(page).getByTestId("goal-talk-0").getByTestId("talk-preview");
+    await expect(first).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+    await expect(list(page).getByTestId("goal-talk-2").getByTestId("talk-preview")).toHaveText("금요일까지 정리해서 올릴게요.");
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const previews = await list(page).getByTestId("talk-preview").evaluateAll(all => all.map(el => {
+      const box = el.getBoundingClientRect(), row = el.closest("a")!.getBoundingClientRect();
+      const name = el.closest("a")!.querySelector(".goal-agent-title")!.getBoundingClientRect();
+      return { text: el.textContent, lines: box.height / parseFloat(getComputedStyle(el).lineHeight),
+        fits: Math.abs(box.left - name.left) <= 1 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && box.top >= name.bottom && box.bottom <= row.bottom };
+    }));
+    expect.soft(previews.filter(p => !p.fits || p.lines > 2), `previews at ${width}`).toEqual([]);
+    await page.goto(`${APP}&chats=demo&todos=many&chat=long#/todos`);
+    const tag = page.locator(".todo-goal").filter({ hasText: "결제 화면 개편" }).first();
+    await expect(tag).toHaveText("결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리");
+    expect(await tag.getAttribute("title")).toBe(await tag.textContent());
+    const clipped = await page.locator(".todo-goal").evaluateAll(tags => tags.filter(el => {
+      const box = el.getBoundingClientRect(), row = el.closest("button")!, title = row.querySelector(".title")!.getBoundingClientRect();
+      return el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1 ||
+        box.right > row.getBoundingClientRect().right || (box.top < title.bottom && box.left < title.right);
+    }).map(el => el.textContent));
+    expect.soft(clipped, `tags at ${width}`).toEqual([]);
+    await page.screenshot({ path: info.outputPath(`todos-${width}.png`) });
+  }
+});
+
+test("phone todo controls and goal rename have real 44px targets", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [hash, selector, required] of [["#/todos", ".todo-line button, .quick-add-form :is(input, select, button)", ".todo-line button.is-checkbox"], ["#/threads/ag-1/G1", ".thread-title button", ".thread-title button.detail-title-edit"]]) {
+    await page.goto(`${APP}&todos=many${hash}`);
+    const controls = page.locator(selector);
+    await expect(page.locator(required).first()).toBeVisible();
+    expect.soft(await controls.evaluateAll(all => [...new Set(all.filter(el => {
+      const box = el.getBoundingClientRect();
+      return Math.min(box.width, box.height) < 44;
+    }).map(el => el.className))])).toEqual([]);
+  }
+});
+
+test("quick add keeps the title primary beside compact assignee and date controls", async ({ page }) => {
+  await page.goto(`${APP}#/todos`);
+  const form = page.getByTestId("todo-quick-add"), title = form.getByRole("textbox", { name: "할 일", exact: true });
+  const date = form.getByLabel("마감일"), agent = form.getByRole("combobox");
+  await expect(title).toBeVisible();
+  for (const field of [date, agent]) {
+    const box = (await field.boundingBox())!, input = (await title.boundingBox())!;
+    expect(box.width).toBeLessThan(input.width);
+    expect(box.width).toBeLessThanOrEqual(88);
+    expect(Math.abs(box.y - input.y)).toBeLessThan(1);
+  }
+  await agent.selectOption({ index: 1 });
+  await date.fill("2027-12-19");
+  await expect(form).toContainText("12월 19일");
+  await expect(date).toHaveValue("2027-12-19");
+  await date.fill("");
+  await expect(form).not.toContainText("12월 19일");
 });
 
 test("a goal row is one line with its state at the right, 35 px tall and 48 px on a phone, and a title too long for the line wraps whole", async ({ page }) => {
@@ -380,17 +563,18 @@ test("a goal row is one line with its state at the right, 35 px tall and 48 px o
   expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 35)));
   expect(rows.filter(row => !row.beside).map(row => row.id), "rows whose state is not beside the title").toEqual([]);
   expect(long.lines, "lines of the long title").toBeGreaterThan(1);
-  expect(await findClippedText(list(page))).toEqual([]);
+  // Real messages can exceed two lines. Goal titles must wrap in full.
+  expect(await findClippedText(list(page), ".talk-preview")).toEqual([]);
 });
 
-test("the goal list is 270 px wide, 244 px in a window up to 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
+test("the goal list is 270 px wide and 244 px through 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
-  for (const [width, wide] of [[901, 244], [960, 244], [1120, 244], [1121, 270], [1440, 270]] as const) {
+  for (const [width, wide] of [[900, 244], [1119, 244], [1120, 244], [1121, 270], [1440, 270], [1600, 270]] as const) {
     await page.setViewportSize({ width, height: 720 });
     await page.goto(`${APP}#/threads/ag-1/G1`);
     await expect(list(page)).toBeVisible();
-    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .goal-tabs")!.getBoundingClientRect().height }));
-    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 59 });
+    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelectorAll(".underline-tabs").length }));
+    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 0 });
   }
 });
 
@@ -409,7 +593,7 @@ test("holding a goal or Space previews links until release and restores a previo
   await expect(panel).toHaveCount(0);
   if (!phoneViewport(page)) {
     // A native WebKit link drag can swallow pointerup and the next pointerdown.
-    await page.getByLabel("메뉴 펼치기").click();
+    await page.mouse.click(8, 8);
     for (let attempt = 0; attempt < 2; attempt++) {
       await row.hover();
       await page.mouse.down();

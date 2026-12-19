@@ -7,15 +7,46 @@ import path from "node:path";
 // a design change is one edit to the JSON and `--check` fails when the stylesheet no longer matches it.
 export const ROLES = [
   ["nav-width", "layoutTrial.nav-width"],
+  ["control-gap", "space.stack-gap"],
+  ["compact-gap", "space.compact-gap"],
+  ["list-start", "space.list-start"],
+  ["heading-before", "space.heading-before"],
+  ["heading-after", "space.heading-after"],
   ["soft", "light.accent-soft"],
   ["hover", "light.hover-bg"],
-  ["heading", "type.heading-size"],
+  ["font-sans", "type.font"],
+  ...["meta", "sub", "label", "body", "title"].flatMap((role) => [
+    [`t-${role}`, `type.desktop.${role}.size`],
+    [`lh-${role}`, `type.desktop.${role}.line`],
+    [`phone-t-${role}`, `type.phone.${role}.size`],
+    [`phone-lh-${role}`, `type.phone.${role}.line`],
+  ]),
+  ["w-regular", "type.body-weight"],
+  ["w-strong", "type.heading-weight"],
+  ["t-large-title", "type.large-title"],
+  ["ls-small", "type.small-tracking"],
+  ["ls-label", "type.tracking"],
+  ["ls-body", "type.tracking"],
+  ["ls-title", "type.heading-tracking"],
   ["label", "light.text"],
   ["label-2", "light.muted"],
   ["bg", "light.surface"],
   ["bg-2", "light.canvas"],
   ["raised", "light.raised"],
+  ["talk-ground", "light.talk-ground"],
+  ["talk-bubble", "light.talk-bubble"],
+  ["talk-raised", "light.talk-raised"],
+  ["talk-card-shadow", "light.talk-card-shadow"],
+  ["talk-composer-shadow", "light.talk-composer-shadow"],
   ["separator", "light.divider"],
+  ["flat-select", "light.flat-select"],
+  ["card-raised", "light.card-raised"],
+  ["card-shadow", "light.card-shadow"],
+  ["flat-ink", "light.flat-ink"],
+  ["flat-rule", "light.flat-rule"],
+  ["edge", "light.edge"],
+  ["frame-shadow", "light.frame-shadow"],
+  ["pane-divider-opacity", "shape.pane-divider-opacity"],
   ["accent", "light.accent"],
   ["accent-fill", "light.accent-fill"],
   ["on-accent", "light.on-accent"],
@@ -24,11 +55,17 @@ export const ROLES = [
   ["ring", "light.ring"],
   ["error-text", "light.error-text"],
   ["field-line-width", "shape.divider-width"],
+  ["tab-underline", "shape.tab-underline"],
+  ["icon-stroke", "shape.icon-stroke"],
+  ["group-inset", "shape.group-inset"],
   ["ring-width", "interaction.ring-width"],
   ["ring-offset", "interaction.ring-offset"],
   ["focus-inner", "interaction.focus-inner"],
   ["touch-min", "interaction.touch-min"],
   ["motion-duration", "interaction.duration"],
+  ["motion-enter-duration", "interaction.enter-duration"],
+  ["motion-easing", "interaction.easing"],
+  ["motion-reduced", "reducedMotion.duration"],
 ];
 
 export const BEGIN = "  /* BEGIN tokens.json: written by `node scripts/design-tokens.mjs` from docs/design/tokens.json; edit the JSON. */";
@@ -37,6 +74,7 @@ export const END = "  /* END tokens.json */";
 // The dark values are written once, under the system's scheme. The profile menu can choose dark on a light system, so
 // the same values are written again under the root's data-theme, between these markers.
 const SYSTEM_DARK = /@media \(prefers-color-scheme: dark\) \{\n  :root:not\(\[data-theme="light"\]\) \{\n([\s\S]*?)\n  \}\n\}/;
+const DARK_BEGIN = "    /* BEGIN dark tokens.json */", DARK_END = "    /* END dark tokens.json */";
 export const CHOSEN_BEGIN = "/* BEGIN chosen dark: written by `node scripts/design-tokens.mjs` from the system's dark block above; edit that one. */";
 export const CHOSEN_END = "/* END chosen dark */";
 
@@ -73,8 +111,11 @@ function chosenDark(css) {
 export function render(tokens, css) {
   const json = region(css);
   const light = css.slice(0, json.start) + block(tokens) + css.slice(json.end);
-  const chosen = region(light, CHOSEN_BEGIN, CHOSEN_END);
-  return light.slice(0, chosen.start) + chosenDark(light) + light.slice(chosen.end);
+  const dark = region(light, DARK_BEGIN, DARK_END);
+  const values = Object.entries(tokens.dark).map(([name, value]) => `    --${name}: ${value};`);
+  const system = light.slice(0, dark.start) + [DARK_BEGIN, ...values, DARK_END].join("\n") + light.slice(dark.end);
+  const chosen = region(system, CHOSEN_BEGIN, CHOSEN_END);
+  return system.slice(0, chosen.start) + chosenDark(system) + system.slice(chosen.end);
 }
 
 /** Each app property whose stylesheet value differs from what the JSON gives it. */

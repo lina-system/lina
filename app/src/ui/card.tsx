@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Item } from "../api/client";
 import { Glass } from "../kit/glass";
@@ -44,7 +45,7 @@ export function CardMark({ card }: { card: Card }) {
  */
 export interface CardQuote { readonly quoted: boolean; readonly toggle: () => void }
 
-export function ItemCard({ id, docked = false, selected = false, quote }: { id: string; docked?: boolean; selected?: boolean; quote?: CardQuote }) {
+export function ItemCard({ id, docked = false, dockLabel, selected = false, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
   const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen();
   // The docked card is glass only on a phone, where the thread scrolls under it; on a wide window it is a flat panel.
@@ -72,6 +73,7 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
       <div class="item-card-row">
         {asks ? null : <CardMark card={card} />}
         <span class="item-card-text">
+          {dockLabel}
           {card.above ? <span class="item-card-above one-line">{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}

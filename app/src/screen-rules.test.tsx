@@ -36,7 +36,7 @@ describe("screen rules (lina#68)", () => {
 
   test("an agent's real message keeps its own words in the chat list while the labels around it stay neutral", async () => {
     const view = await openApp("#/talk", { wide: true });
-    const preview = await waitFor(() => within(view.getByTestId("nav-talk-0")).getByTestId("talk-preview"));
+    const preview = await waitFor(() => within(view.getByTestId("goal-talk-0")).getByTestId("talk-preview"));
     expect(preview.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   });
 
@@ -67,7 +67,7 @@ describe("screen rules (lina#68)", () => {
   });
 
   test.each([true, false])("every kind of detail opens in the one frame, wide=%s", async (wide) => {
-    const form = wide ? "panel" : "sheet";
+    const form = wide ? "panel" : "page";
     for (const hash of ["#/goals/G1", "#/items/k-101", "#/items/T3", "#/todos?detail=T2", "#/talk/ag-1/items/G1", "#/talk/ag-1/items/k-101"]) {
       const view = await openApp(hash, { wide, waitDetail: false });
       const frames = await waitFor(() => { const found = view.container.querySelectorAll("[data-frame]"); expect(found.length).toBe(1); return found; });

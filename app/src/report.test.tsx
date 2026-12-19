@@ -12,7 +12,7 @@ import { imagesOnly, Markdown, plainLine } from "./markdown";
 import { parseBlock } from "./report/blocks";
 import { ownImage, ReportBody } from "./report/body";
 import { messageParts, referencesAsSummaries, reportOfPage } from "./report/reference";
-import { href, isFrame, parse } from "./router";
+import { currentPath, href, isFrame, parse } from "./router";
 import { setWide, typeText } from "./test/helpers";
 
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 
 describe("report viewer, references, versions, inspector and live report card", () => {
-  const stack = () => (window.history.state as { stack?: string[] } | null)?.stack ?? [window.location.hash];
+  const stack = currentPath;
   const openRep = async (hash: string, wide: boolean, prepare: (s: SyntheticSource) => void = () => {}) => {
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: wide && !q.includes("prefers-color-scheme"), media: q, addEventListener() {}, removeEventListener() {} }));
     window.history.replaceState(null, "", `/app/${hash}`);
@@ -127,7 +127,7 @@ describe("report viewer, references, versions, inspector and live report card", 
     expect([...vNeg.getByTestId("report").querySelectorAll(".chart")].map((c) => c.getAttribute("data-kind"))).toEqual(["bar", "line"]);
   });
 
-  test("inspector width clamping, narrow sheet fallback, phone half/full sheets, Esc priority and live images/versions", async () => {
+  test("inspector width clamping, narrow sheet fallback, phone pages, Esc priority and live images/versions", async () => {
     window.localStorage.setItem("lina.report.width", "680");
     for (const [room, expectSheet] of [[1039.5, false], [680.4, true], [681, false]] as const) {
       const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -144,7 +144,7 @@ describe("report viewer, references, versions, inspector and live report card", 
         fireEvent.click(talk.getAllByTestId("report-card")[0]);
         if (expectSheet) {
           const frame = await waitFor(() => view.getByTestId("side-panel"));
-          expect([frame.getAttribute("data-form"), frame.getAttribute("role"), frame.getAttribute("data-height")]).toEqual(["sheet", "dialog", "half"]);
+          expect([frame.getAttribute("data-form"), frame.getAttribute("role"), frame.getAttribute("data-height")]).toEqual(["page", null, null]);
           expect(view.queryByTestId("side-resize")).toBeNull();
           fireEvent.click(within(frame).getByTestId("side-close"));
           await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());
@@ -173,13 +173,14 @@ describe("report viewer, references, versions, inspector and live report card", 
     await waitFor(() => expect(vPh.getAllByTestId("report-card")).toHaveLength(2));
     fireEvent.click(vPh.getAllByTestId("report-card")[0]);
     const sh = await waitFor(() => vPh.getByTestId("side-panel"));
-    expect([sh.getAttribute("data-form"), sh.dataset.height]).toEqual(["sheet", "half"]);
-    fireEvent.dblClick(vPh.getByTestId("side-grab"));
-    expect(vPh.getByTestId("side-panel").dataset.height).toBe("full");
+    expect([sh.dataset.form, sh.dataset.frame, sh.dataset.height]).toEqual(["page", "page", undefined]);
+    expect(vPh.queryByTestId("side-grab")).toBeNull();
+    expect(vPh.queryByTestId("side-expand")).toBeNull();
+    expect(await within(sh).findByTestId("report")).toBeTruthy();
     fireEvent.click(vPh.getByTestId("side-close"));
     await waitFor(() => expect(vPh.queryByTestId("side-panel")).toBeNull());
     fireEvent.click(vPh.getAllByTestId("report-card")[1]);
-    await waitFor(() => expect(vPh.getByTestId("side-panel").dataset.height).toBe("half"));
+    await waitFor(() => expect(vPh.getByTestId("side-panel").dataset.frame).toBe("page"));
     vPh.unmount();
 
     const released: string[] = [];

@@ -24,8 +24,7 @@ function menu() {
       page === k ? 'active' : '',
     )
   return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
-    <nav>${top.map(link).join('')}</nav><h4>대화${mobile.matches && !m4 ? goalButton() : ''}</h4>
-    <div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>
+    <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
 // Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
@@ -38,13 +37,13 @@ function profileButton(label, cls = '') {
     profileName + ' 프로필' + (quiet ? ' · 방해 금지 켜짐' : ''),
   )
 }
-function profileRows() {
+function profileRows(page = false) {
   const dark = document.documentElement.classList.contains('dark')
   const scheme = [
     ['light', '라이트'],
     ['dark', '다크'],
   ]
-  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
+  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
     <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
     ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
@@ -68,6 +67,8 @@ const views = {
   settings: settingsView,
   nodes: nodesView,
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
+  // A phone opens the profile menu as a page, like every other menu.
+  profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
@@ -76,6 +77,7 @@ const common = {
     back()
   },
   unassign: () => oneShotGoals.delete(composerKey()),
+  unreply: () => replyTargets.delete(replyKey()),
   cite: () => composerAttachments().push('“' + agents[agent][2] + '”'),
   detach: (i) => composerAttachments().splice(i, 1),
   wait: () => (pinned = !pinned),
@@ -106,18 +108,22 @@ function modeButton() {
   if (options.get('scope') !== 'm4') return ''
   return btn('mode', `M4 출시 범위<i class="switch ${m4 ? 'on' : ''}"></i>`, 'mode')
 }
-function talk(a, i = null) {
+function talk(a, i = null, how) {
   remember(+a)
   target = i
   pinned = false
-  go('talk/' + a)
+  go('talk/' + a, {}, how)
 }
 function content(route) {
   const { page: p, id, sub, key } = route
   if (sub === 'comments') return comments(key)
+  if (sub === 'share') {
+    if (sharing?.key !== key) sharing = { ...item(key), route: key }
+    return `<div class="page sharePage">${sheet(key)}</div>`
+  }
   switch (p) {
     case 'menu':
-      return `<div class="rootMenu">${depth && !under ? btn('back', icon('back') + '뒤로', 'menu-back') : ''}${menu()}</div>`
+      return `<div class="rootMenu">${m4 && depth && !under ? btn('back', icon('back') + '뒤로', 'menu-back') : ''}${menu()}</div>`
     case 'desk':
       return id == null ? desk() : `<div class="fileDetail">${inspector(files[id])}</div>`
     case 'world':
@@ -138,19 +144,17 @@ function content(route) {
       return views[p](id)
   }
 }
-function goalButton() {
-  return btn('go:goals', icon('goal') + '목표', 'phone-goals-link', '목표 목록')
-}
+// The top-left slot holds one button: the menu on home, Back everywhere below it.
 function phoneMenu() {
   return btn('go:menu', icon('menu'), 'square', '메뉴')
 }
 function screen(route) {
-  if (!mobile.matches && ['menu', 'goals'].includes(route.page)) return screen(parse('desk'))
-  if (route.page === 'goals' || route.page === 'related') {
+  if (!mobile.matches && ['menu', 'home'].includes(route.page)) return screen(parse('home'))
+  if (route.page === 'home' || route.page === 'related') {
     page = route.page
-    const list = page === 'goals'
+    const list = page === 'home'
     const title = list ? '목표' : '연결 보기'
-    return `<section class="workspace"><header>${btn('back', icon('back'), 'square', '뒤로')}<h1>${title}</h1>${mobile.matches ? phoneMenu() : ''}</header><main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
+    return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header><main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
   }
   if (route.page === 'goal') {
     page = 'goal'
@@ -164,7 +168,9 @@ function screen(route) {
     title =
       sub === 'comments'
         ? '답글'
-        : p === 'talk'
+        : sub === 'share'
+          ? '공유'
+          : p === 'talk'
           ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || names[id]
           : id === 'studio'
             ? '스튜디오'
@@ -172,12 +178,13 @@ function screen(route) {
               ? labels[p]
               : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
   const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick ? composer(route) : ''
-  const root = p === 'menu',
+  // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
+  const root = p === 'menu' && m4,
     // A settings or node page names its way back in its own column.
     showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || sub || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? (!m4 ? goalButton() : '') + phoneMenu() : modeButton()}</header>`}<main>${!root && large && mobile.matches ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
   )
 }
 function copyLink(key) {
@@ -314,12 +321,14 @@ document.addEventListener('click', (e) => {
   const [k, i, j] = command.split(':')
   if (k === 'share') {
     sharing = reference(i)
+    if (mobile.matches) return go(i + '/share')
     dialog.innerHTML = sheet(i)
     dialog.showModal()
     positionShare()
     return
   }
   if (k === 'profile') {
+    if (mobile.matches) return go('profile')
     profileMenu.innerHTML = profileRows()
     profileMenu.showModal()
     positionProfile()
@@ -329,6 +338,11 @@ document.addEventListener('click', (e) => {
   if (profileMenu.open && !['quiet', 'theme'].includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
+  if (k === 'replyTo') {
+    replyTargets.set(replyKey(), e.target.closest('.turn').querySelector('p').textContent.split('\n')[0])
+    refresh()
+    return host.querySelector('textarea').focus({ preventScroll: true })
+  }
   if (k === 'mention') {
     const input = $('#comment input')
     input.value =
@@ -343,6 +357,7 @@ document.addEventListener('click', (e) => {
   }
   const before = current
   actions[k](i, j)
+  if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()
   if (before === current && !['back', 'attach', 'assign'].includes(k)) refresh()
   if (profileMenu.open) {
     profileMenu.innerHTML = profileRows()
@@ -397,6 +412,7 @@ function send(text) {
   const key = composerKey()
   const chosen = oneShotGoals.get(key)
   if (chosen && chosen.a !== agent) return
+  replyTargets.delete(key)
   const body = [...composerAttachments().splice(0), text].join('\n')
   if (chosen) {
     goalTalk.append(chosen, body)

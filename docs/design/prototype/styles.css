@@ -195,7 +195,8 @@ aside {
 .brand svg {
   color: var(--accent);
 }
-/* The profile menu, opened from the owner's button: do-not-disturb and the scheme are set here and nowhere else. */
+/* The profile menu, opened from the owner's button: do-not-disturb and the scheme are set here and nowhere else.
+   A phone opens the same rows as a pushed page. */
 #profile-menu {
   position: fixed;
   inset: auto;
@@ -213,7 +214,7 @@ aside {
 #profile-menu::backdrop {
   background: transparent;
 }
-#profile-menu :is(button, .pm-mode) {
+:is(#profile-menu, .menuPage) :is(button, .pm-mode) {
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -228,38 +229,38 @@ aside {
   font-weight: 540;
   white-space: nowrap;
 }
-#profile-menu > button {
+:is(#profile-menu, .menuPage) > button {
   width: 100%;
 }
-#profile-menu button:hover {
+:is(#profile-menu, .menuPage) button:hover {
   background: var(--hover);
 }
-#profile-menu .pm-top {
+:is(#profile-menu, .menuPage) .pm-top {
   display: flex;
   align-items: center;
   margin-bottom: 5px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--separator);
 }
-#profile-menu .pm-top button:first-child {
+:is(#profile-menu, .menuPage) .pm-top button:first-child {
   flex: 1;
   min-height: 58px;
 }
-#profile-menu .pm-top .face {
+:is(#profile-menu, .menuPage) .pm-top .face {
   width: 33px;
   height: 33px;
 }
-#profile-menu strong {
+:is(#profile-menu, .menuPage) strong {
   font-size: 15px;
   font-weight: 660;
 }
-#profile-menu .icon {
+:is(#profile-menu, .menuPage) .icon {
   width: 18px;
   height: 18px;
   flex: none;
   color: var(--label-2);
 }
-#profile-menu :is(.pm-top button:first-child, button[data-do^='go'], [role='switch']) > :last-child {
+:is(#profile-menu, .menuPage) :is(.pm-top button:first-child, button[data-do^='go'], [role='switch']) > :last-child {
   margin-left: auto;
 }
 #profile-menu .pm-mode {
@@ -2089,42 +2090,44 @@ aside h4 {
   width: 50px;
   height: 50px;
 }
+/* Share opens as a popover beside its button on a desktop and as a pushed page on a phone. Nothing rises from below. */
 #share {
-  border: 0;
-  border-radius: 26px 26px 0 0;
-  margin: auto auto 0;
-  padding: 10px 16px max(14px, var(--safe-bottom));
-  background: var(--bg-2);
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 446px;
+  max-height: calc(100dvh - 24px);
+  padding: 14px;
+  border: var(--border);
+  border-radius: 18px;
+  background: var(--bg);
   color: var(--label);
-  width: min(100%, 530px);
-  max-width: 100%;
-  box-shadow: var(--shadow-float);
-}
-@media (max-width: 900px) {
-  #share[open] {
-    animation: rise 0.26s cubic-bezier(0.32, 0.72, 0, 1);
-  }
+  box-shadow: 0 10px 38px rgb(0 0 0 / 0.18);
 }
 #share::backdrop {
-  background: var(--scrim);
+  background: transparent;
 }
-.handle {
-  margin: auto auto 14px;
-  width: 36px;
-  height: 5px;
-  border-radius: 12px;
-  background: var(--label-3);
+#share .faces {
+  gap: 4px;
+  justify-content: space-between;
 }
-.shareActions,
-.cancel {
+.shareActions {
   width: 100%;
-  background: var(--bg);
+  background: var(--bg-2);
   border-radius: 16px;
   margin-top: 15px;
   display: flex;
 }
-.cancel {
-  font-size: 17px;
+#share .shareActions {
+  margin-top: 10px;
+  border-radius: 12px;
+}
+#share .shareActions button {
+  padding-block: 12px;
+}
+.sharePage {
+  max-width: 600px;
+  margin: auto;
 }
 .shareActions button {
   flex: 1;
@@ -2250,11 +2253,6 @@ aside h4 {
 }
 .tile .art {
   height: auto;
-}
-@keyframes rise {
-  from {
-    transform: translate3d(0, 100%, 0);
-  }
 }
 @keyframes flash {
   from {
@@ -2431,39 +2429,6 @@ aside h4 {
   flex: none;
   margin-left: auto;
 }
-@media (min-width: 900.01px) {
-  #share {
-    position: fixed;
-    inset: auto;
-    margin: 0;
-    width: 446px;
-    max-height: calc(100dvh - 24px);
-    padding: 14px;
-    border: var(--border);
-    border-radius: 18px;
-    background: var(--bg);
-    box-shadow: 0 10px 38px rgb(0 0 0 / 0.18);
-  }
-  #share::backdrop {
-    background: transparent;
-  }
-  #share .handle,
-  #share .cancel {
-    display: none;
-  }
-  #share .faces {
-    gap: 4px;
-    justify-content: space-between;
-  }
-  #share .shareActions {
-    margin-top: 10px;
-    border-radius: 12px;
-    background: var(--bg-2);
-  }
-  #share .shareActions button {
-    padding-block: 12px;
-  }
-}
 .studioLog .mine {
   margin: 0 0 14px auto;
 }
@@ -2533,4 +2498,40 @@ aside h4 {
   .sharePreview small {
     font-size: 11px;
   }
+}
+
+/* Reply is a word beside the time, no larger than the time. A desktop shows it fully under the pointer or focus. */
+.by .reply-mark {
+  position: relative;
+  min-height: 0;
+  padding: 0 2px;
+  background: none;
+  box-shadow: none;
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+@media (max-width: 900px) {
+  .by .reply-mark {
+    font-size: 13px;
+  }
+}
+.by .reply-mark::after {
+  content: '';
+  position: absolute;
+  inset: -12px -8px;
+}
+/* Muted at rest still meets text contrast; the pointer or focus brings it to full text color. */
+@media (hover: hover) and (min-width: 900.01px) {
+  .turn:is(:hover, :focus-within) .reply-mark {
+    color: var(--label);
+  }
+}
+.chips .reply-chip {
+  max-width: 100%;
+}
+.menuPage {
+  max-width: 600px;
+  margin: auto;
+  padding: 12px;
 }

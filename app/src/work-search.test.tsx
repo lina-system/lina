@@ -49,8 +49,9 @@ test("the current response owns the rows even when older work finishes later", a
 
 test("a file opens the artifact belonging to the matching run, and back returns to the chat list", async () => {
   const source = new SyntheticSource(), load = vi.spyOn(source, "runFile");
-  const type = await palette(source), before = location.hash;
+  const type = await palette(source);
   type("기록 요");
+  const before = location.hash;
   fireEvent.click(await screen.findByText("백업 기록 요약"));
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.any(String), "백업 기록 요약"));
   expect(screen.queryByTestId("search-palette")).toBeNull();
@@ -62,8 +63,9 @@ test("a file opens the artifact belonging to the matching run, and back returns 
 test("work and conversation matches share one list, and each opens and comes back", async () => {
   const source = new SyntheticSource(), agent = source.scene.agents.agents[0].id;
   vi.spyOn(source, "searchTalk").mockResolvedValue({ kind: "data", at: 0, data: { matches: [{ agent, session_id: `app-${agent}`, id: "msg-1", timestamp: 1765000000, preview: "기록 요약 보냈어요" }] } });
-  const type = await palette(source), before = location.hash;
+  const type = await palette(source);
   type("기록 요");
+  const before = location.hash;
   await screen.findByText("기록 요약 보냈어요");
   await screen.findByText("백업 기록 요약");
   expect(kinds().at(-1)).toEqual(["talk", "대화"]);
@@ -72,8 +74,7 @@ test("work and conversation matches share one list, and each opens and comes bac
   expect(screen.queryByTestId("search-palette")).toBeNull();
   history.back();
   await waitFor(() => expect(location.hash).toBe(before));
-  fireEvent.click(screen.getByTestId("chat-search"));
-  fireEvent.input(screen.getByRole("textbox", { name: "검색" }), { target: { value: "기록 요" } });
+  expect((screen.getByRole("textbox", { name: "검색" }) as HTMLInputElement).value).toBe("기록 요");
   fireEvent.click(await screen.findByText("백업 기록 요약"));
   await waitFor(() => expect(location.hash).not.toBe(before));
   history.back();
