@@ -1,11 +1,18 @@
 .agent-work { padding: 0 var(--inset); }
+.side-body:has(> .side-agent + .agent-work) { background: var(--talk-ground); }
+/* Pushed pages share the phone's ground. Define the raised edge on the card itself. */
+.phone-page .agent-work .group-card { box-shadow: inset 0 0 0 var(--line) var(--separator), var(--card-shadow); }
+.side-body .agent-work .group-card { margin-inline: 0; padding-inline: var(--inset); }
 .agent-work h3 { margin: var(--section-top) 0 var(--section-bottom); color: var(--label-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .side-activity { padding-inline: var(--inset); }
-.side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: 12px; min-height: 0; padding: 12px 10px; border-radius: var(--r-block); }
+.side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: var(--control-gap); min-height: 0; padding: var(--control-gap) 0; border-radius: var(--r-block); }
 .agent-work .row > .row-button:hover { background: var(--hover); }
 .agent-work .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
 .agent-work .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .agent-work .row-button > :first-child:not(.lines) { flex: none; width: 18px; height: 18px; }
+/* Unknown progress stays a dash. Give it the same ink and span as the neighbouring goal marks. */
+.agent-work .item-card-ring-dash { stroke: var(--accent); transform-origin: center; transform: scaleX(1.75); }
+.agent-work .item-card-mark.is-done { background: var(--accent); border: 0; mask: var(--check) center / contain no-repeat; }
 .agent-work .row-button > .icon { color: var(--accent); }
 .side-body .agent-work .disclosure { color: var(--label-2); }
 .agent-work .disclosure > .icon { width: 15px; height: 15px; }

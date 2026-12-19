@@ -417,8 +417,143 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
 test.describe("conversation surfaces", () => {
   test.use({ serviceWorkers: "block", viewport: SIZES[2].viewport });
 
+  for (const width of [390, 768, 1440]) {
+    test(`${width}: transcript viewport ends at approval without a jump row`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : width === 768 ? 1024 : 900 });
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
+      if (width === 390) await page.addStyleTag({ content: ":root { --safe-top: 47px; --safe-bottom: 34px }" });
+      const dock = page.locator(".talk-dock"), pane = page.locator(width < 900 ? ".phone-main" : ".agent-talk-turns");
+      await expect(dock.locator(".kind-label")).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await pane.evaluate(el => { el.scrollTop = 0; });
+      await expect(page.getByTestId("talk-jump")).toBeVisible();
+      await settledAnimations(page);
+      const spacing = await dock.evaluate(el => {
+        const box = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+        const label = box(".kind-label"), card = box(".item-card");
+        const title = el.querySelector(".item-card-title")!;
+        return {
+          top: label.top - card.top, left: label.left - card.left,
+          title: title.getBoundingClientRect().top + parseFloat(getComputedStyle(title).paddingTop) - label.bottom,
+          status: box(".item-card-status span").top - box(".item-card-command").bottom,
+        };
+      });
+      expect.soft(spacing.top).toBe(spacing.left);
+      expect.soft(spacing.title).toBe(8);
+      expect.soft(spacing.status).toBeGreaterThanOrEqual(8);
+      for (const fraction of [0, 0.5, 0.9]) {
+        await pane.evaluate((el, at) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * at; }, fraction);
+        await settledAnimations(page);
+        const viewport = await pane.boundingBox(), approval = await dock.boundingBox();
+        const gap = approval!.y - viewport!.y - viewport!.height;
+        expect.soft(gap, `viewport at ${fraction}`).toBeGreaterThanOrEqual(0);
+        expect.soft(gap, `jump at ${fraction}`).toBeLessThanOrEqual(8);
+      }
+      await page.getByTestId("talk-jump").click();
+      await expect(page.getByTestId("talk-jump")).toBeHidden();
+      const last = (await page.locator("ol.talk").boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual((await dock.boundingBox())!.y);
+    });
+  }
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`${colorScheme}: conversation choices keep one filled primary and a quiet alternative`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize(SIZES[0].viewport);
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared&chat=long");
+      const dock = page.locator(".talk-dock");
+      await expect(dock).toBeVisible();
+      for (const group of [dock, page.locator(".talk-card:has(.item-card-star)").first()]) {
+        const buttons = group.locator(".item-card-tile");
+        const primary = await buttons.first().evaluate(el => {
+          const style = getComputedStyle(el);
+          return [style.backgroundColor, style.borderTopColor];
+        });
+        expect.soft(primary[0]).toBe(primary[1]);
+        await expect.soft(buttons.nth(1)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      }
+    });
+  }
+
+  for (const width of [390, 1440]) {
+    test(`${width}: conversation chrome separates the scrolling transcript from the waiting bar and input`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme: "dark" });
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
+      const bar = page.getByTestId("talk-waiting");
+      await expect(bar).toBeVisible();
+      const details = await bar.evaluate(el => {
+        const box = el.getBoundingClientRect(), pane = el.parentElement!.getBoundingClientRect();
+        const form = document.querySelector(".agent-talk-form")!;
+        const bubble = getComputedStyle(document.querySelector(".is-mine .talk-bubble")!).backgroundColor;
+        return {
+          width: pane.width - box.width, inset: el.querySelector("strong")!.getBoundingClientRect().left - box.left,
+          fade: getComputedStyle(el).boxShadow, date: getComputedStyle(document.querySelector(".talk-day")!, "::before").content,
+          input: getComputedStyle(form, "::before").borderColor, bottom: parseFloat(getComputedStyle(form).paddingBottom),
+          bubbleChannels: bubble.match(/\d+/g)!.map(Number),
+        };
+      });
+      expect.soft(details.width).toBeCloseTo(0);
+      expect.soft(details.inset).toBeGreaterThanOrEqual(16);
+      expect.soft(details.fade).not.toBe("none");
+      expect.soft(details.date).not.toBe("none");
+      expect.soft(details.input).not.toBe("rgba(0, 0, 0, 0)");
+      expect.soft(details.bottom).toBeGreaterThanOrEqual(8);
+      const [red, green] = details.bubbleChannels;
+      expect.soft(green - red).toBeGreaterThanOrEqual(12);
+    });
+  }
+
+  test("conversation cards align marks, prepared details and actions on tablet", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
+    const rows = page.locator(".talk-card .item-card.is-row");
+    await expect(rows.first()).toBeVisible();
+    const offsets = await rows.evaluateAll(cards => cards.map(card =>
+      card.querySelector(".item-card-title")!.getBoundingClientRect().left - card.getBoundingClientRect().left));
+    expect.soft(new Set(offsets).size).toBe(1);
+    const prepared = page.locator(".talk-card .item-card:has(.prepared-file)").last();
+    const spaces = await prepared.evaluate(card => {
+      const box = (selector: string) => card.querySelector(selector)!.getBoundingClientRect();
+      return [box(".item-card-title").top - card.getBoundingClientRect().top, box(".prepared").top - box(".item-card-status").bottom];
+    });
+    expect.soft(Math.min(...spaces)).toBeGreaterThanOrEqual(8);
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared&chat=long");
+    const button = page.locator(".talk-dock .item-card-tile").first();
+    await expect(button).toBeVisible();
+    expect.soft((await button.boundingBox())!.width).toBeLessThan((await page.locator(".talk-dock").boundingBox())!.width / 3);
+    await expect.soft(page.locator(".talk-dock .item-card")).toHaveCSS("border-top-width", "0px");
+    await expect.soft(page.locator(".talk-card .item-card-tiles").first()).toHaveCSS("padding-bottom", "16px");
+  });
+
+  test("conversation inspector aligns grouped cards and preserves narrow status text", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo&todos=prepared");
+    const body = page.getByTestId("side-body");
+    await expect(body.locator(".item-card-ring.is-unknown")).toBeVisible();
+    const panel = await body.evaluate(el => {
+      const left = (selector: string) => el.querySelector(selector)!.getBoundingClientRect().left;
+      const dash = el.querySelector(".item-card-ring-dash")!;
+      return {
+        ground: getComputedStyle(el).backgroundColor, chat: getComputedStyle(document.querySelector(".agent-talk-turns")!).backgroundColor,
+        edge: left(".group-card") - left("h3"), divider: left(".row") - left(".item-card-ring"),
+        dash: dash.getBoundingClientRect().width, ink: getComputedStyle(dash).stroke,
+      };
+    });
+    expect.soft(panel.ground).toBe(panel.chat);
+    expect.soft(panel.edge).toBe(0);
+    expect.soft(panel.divider).toBe(0);
+    expect.soft(panel.dash).toBeGreaterThanOrEqual(12);
+    expect.soft(panel.ink).not.toContain("rgba");
+    for (const selector of [".talk-waiting button span", ".talk-card .item-card-status span"]) {
+      const text = page.locator(selector);
+      await expect(text.first()).toBeVisible();
+      expect.soft(await text.evaluateAll(nodes => nodes.filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.textContent))).toEqual([]);
+    }
+  });
+
   for (const width of [390, 768, 1024, 1440]) {
-    test(`${width}: the jump button clears visible messages and the dock contains its label`, async ({ page }) => {
+    test(`${width}: the jump floats inside a stable column and the dock contains its label`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
       const label = page.locator(".talk-dock .kind-label");
@@ -431,24 +566,31 @@ test.describe("conversation surfaces", () => {
       expect.soft(contained, "label inside the painted approval card").toBe(true);
       const pane = page.locator(width < 900 ? ".phone-main" : ".agent-talk-turns");
       const jump = page.getByTestId("talk-jump");
+      const column = () => page.locator("ol.talk, .talk-dock, .agent-talk-form").evaluateAll(nodes => nodes.map(el => {
+        const { left, right } = el.getBoundingClientRect();
+        return { left, right };
+      }));
+      await expect(jump).toBeHidden();
+      const atEnd = await column();
+      expect(atEnd).toHaveLength(3);
       await pane.evaluate(el => { el.scrollTop = 0; });
       await expect(jump).toBeVisible();
       for (const fraction of [0, 0.25, 0.5, 0.75, 0.9]) {
         await pane.evaluate((el, at) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * at; }, fraction);
         await settledAnimations(page);
-        const overlaps = await jump.evaluate(button => {
-          const b = button.getBoundingClientRect();
-          // The desktop scrollport clips the thread. On phones the opaque sticky backing hides the rest.
-          const edge = document.querySelector(".stack")
-            ? document.querySelector(".talk-controls")!.getBoundingClientRect().top
-            : document.querySelector(".agent-talk-turns")!.getBoundingClientRect().bottom;
-          return [...document.querySelectorAll(".talk :is(.talk-bubble, .talk-card, .report-card)")].filter(el => {
-            const r = el.getBoundingClientRect();
-            return Math.max(b.left, r.left) < Math.min(b.right, r.right) && Math.max(b.top, r.top) < Math.min(b.bottom, r.bottom, edge);
-          }).map(el => el.className);
-        });
-        expect.soft(overlaps, `jump at ${fraction}`).toEqual([]);
+        expect(await column(), `column at ${fraction}`).toEqual(atEnd);
+        const b = (await jump.boundingBox())!;
+        expect(b.width).toBeGreaterThanOrEqual(40);
+        expect(b.width).toBeLessThanOrEqual(44);
+        expect(b.height).toBe(b.width);
+        expect(Math.abs(b.x + b.width - atEnd[0].right)).toBeLessThanOrEqual(1);
+        expect((await page.locator(".talk-dock").boundingBox())!.y - b.y - b.height).toBeCloseTo(8);
       }
+      await jump.click();
+      await expect(jump).toBeHidden();
+      await expect.poll(() => pane.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThanOrEqual(1);
+      expect(await column()).toEqual(atEnd);
+      await expect(page.locator(".talk .talk-bubble").last()).toBeInViewport({ ratio: 1 });
     });
   }
 
