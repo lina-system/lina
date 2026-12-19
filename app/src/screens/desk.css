@@ -13,7 +13,10 @@
 .desk-cards .canon-ref-text > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .desk-cards .canon-ref-text .canon-ref-line { white-space: normal; overflow-wrap: anywhere; }
 .desk-cards .canon-ref-text :is(small, .canon-ref-line) { display: block; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.desk .rows.view-list { margin: 0 var(--inset) var(--inset); border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bg); }
+.desk .rows.view-list { margin: 0 0 var(--inset); border-block: var(--line) solid var(--separator); border-radius: 0; background: var(--bg); }
+.desk .view-list .desk-row { padding-inline: var(--inset); gap: 6px; min-height: var(--touch-min); }
+.desk .view-list .row + .row { border-top: var(--line) solid var(--separator); }
+.desk .view-list .desk-name { font-weight: var(--w-strong); }
 .desk-scroll { margin-top: var(--heading-before); overflow-x: auto; background: var(--bg); }
 .desk-table { --pin-width: 32px; --desk-columns: 2fr 1fr 1.2fr 0.8fr 0.9fr; }
 .stack .desk-table { --pin-width: var(--touch-min); }
@@ -26,7 +29,6 @@
 .desk-columns { border-block: var(--line) solid var(--separator); }
 .desk-tree { border-bottom: var(--line) solid var(--separator); }
 .desk-columns button { min-height: var(--control); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); color: var(--accent); }
-.desk-columns + .list-section .section-head { margin-top: calc(var(--section-top) - (var(--control) - var(--ink-height)) / 2 - var(--line)); }
 .desk-columns button[aria-pressed=true] { color: var(--label); font-weight: var(--w-strong); }
 .stack .desk-columns button, .stack .desk .desk-table .desk-row { min-height: var(--touch-min); }
 .desk-author { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -37,17 +39,19 @@
 .desk .desk-tree button.desk-row { padding-inline: calc(var(--inset) + min(var(--depth), 5) * 14px) var(--inset); gap: 6px; font-weight: var(--w-strong); }
 /* A narrow Desk folds each file into two lines: the name and its date, then who, the kind and the size. */
 @container (width <= 660px) {
-  .desk-table { --desk-columns: minmax(0, 1fr) 3.5em 7em; }
-  .desk .desk-table .desk-entry { row-gap: var(--compact-gap); align-items: center; min-height: 62px; padding-block: var(--heading-after); }
+  .desk-table { --date-width: 7em; --desk-columns: minmax(0, 1fr) 3.5em var(--pin-width) var(--date-width); }
+  .desk .desk-table .desk-entry { row-gap: var(--compact-gap); align-items: center; min-height: 62px; padding-block: var(--heading-after); padding-right: var(--inset); }
+  .desk-table .desk-pin { right: calc(var(--inset) + var(--date-width)); height: var(--touch-min); font-size: var(--t-sub); }
+  .desk-table .desk-columns { display: flex; justify-content: space-between; padding-right: var(--inset); }
+  .desk-table .desk-columns button { min-width: var(--touch-min); white-space: nowrap; }
   .desk-entry > * { font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); color: var(--label-2); }
   .desk-columns, .desk .desk-table .desk-entry { column-gap: var(--compact-gap); font-size: var(--t-sub); }
   .desk-columns button, .desk-entry > * { justify-content: flex-end; padding: 0; }
-  .desk-entry .desk-name { color: inherit; }
-  :is(.desk-entry, .desk-columns) > :first-child { grid-area: 1 / 1 / 2 / 3; justify-content: flex-start; }
-  :is(.desk-entry, .desk-columns) > :nth-child(2) { grid-area: 2 / 1; justify-content: flex-start; }
-  :is(.desk-entry, .desk-columns) > :nth-child(3) { grid-area: 1 / 3; }
-  :is(.desk-entry, .desk-columns) > :nth-child(4) { grid-area: 2 / 3; }
-  :is(.desk-entry, .desk-columns) > :nth-child(5) { grid-area: 2 / 2; }
+  .desk-entry .desk-name { grid-area: 1 / 1 / 2 / 3; justify-content: flex-start; color: inherit; }
+  .desk-entry > :nth-child(2) { grid-area: 2 / 1; justify-content: flex-start; }
+  .desk-entry > :nth-child(3) { grid-area: 1 / 4; }
+  .desk-entry > :nth-child(4) { grid-area: 2 / 4; }
+  .desk-entry > :nth-child(5) { grid-area: 2 / 2; }
 }
 .detail.desk-file { padding: 28px; min-width: 0; max-width: 100%; }
 .desk-file .detail-head { gap: 4px; margin-bottom: var(--inset); }

@@ -420,8 +420,8 @@ export function SettingPage({ page }: { page: string }) {
   const { edits, model, settings, store, selected, wide } = useSettings(), parent = settingParent(page), [kind] = pageParts(page);
   return (
     <article class={`detail settings settings-page${kind === "device" ? " node-page" : ""}`} data-testid={kind === "device" ? "device-page" : "setting-page"} data-page={page} data-revision={edits.view?.revision.id}>
-      {wide && kind !== "device" && <Link href={href(parent)} class="crumb settings-crumb"><BackIcon />{parent.name === "setting" ? settingTitle(parent.page, settings) : W.settings}</Link>}
-      <header class="detail-head" hidden={!wide}><h1 class="detail-title">{settingTitle(page, settings, model.names)}</h1></header>
+      {wide && kind !== "device" && parent.name === "setting" && <Link href={href(parent)} class="crumb settings-crumb"><BackIcon />{settingTitle(parent.page, settings)}</Link>}
+      <header class="detail-head" hidden={!wide || kind !== "device"}><h1 class="detail-title">{settingTitle(page, settings, model.names)}</h1></header>
       {showsModels(page) && <StaleNote />}
       {edits.view ? <SettingPageBody key={selected} page={page} /> : <><Pending />{kind === "devices" && store.status("settings") !== "pending" ? <ThisDeviceGroup /> : null}{kind === "advanced" ? <VersionGroup /> : null}</>}
     </article>

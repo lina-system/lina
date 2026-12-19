@@ -9,6 +9,7 @@ import { href, linkClick, selectTab, homeAgent, type Route } from "../router";
 import { ChevronIcon, CloseIcon, DoneIcon, LinkIcon, PeopleIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
+import { PageHeader } from "../ui/page-header";
 import { useSideNav } from "../ui/side-nav";
 import { READING_WORD, SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
 import { GoalPlan } from "./goal-plan";
@@ -135,7 +136,7 @@ export function GoalList({ route }: { route: Route }) {
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
     </div>;
   return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list" inert={page === "search"}>
-    {wide && <div class="goals-head"><h2>{W.home}</h2></div>}
+    {wide && <PageHeader kind="goals-head"><h2>{W.home}</h2></PageHeader>}
     {faces}
     <a class="home-todos" data-testid="home-todos" href={href({ name: "todos" })} onClick={event => linkClick(event, "home")}
       aria-current={route.name === "todos" ? "page" : undefined}>

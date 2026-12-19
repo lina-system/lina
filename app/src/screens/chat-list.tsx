@@ -9,6 +9,7 @@ import { activeTab, back, currentPath, homeList, href, linkClick, navigate, open
 import { containsText } from "../text-match";
 import { dateClock } from "../time";
 import { BackIcon, ChatIcon, DockIcon, DoneIcon, SearchIcon } from "../ui/icons";
+import { PageHeader } from "../ui/page-header";
 import { useGoals } from "./goal-list";
 import { destinations } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
@@ -94,10 +95,10 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
   const names = new Map(model.agents.map((a) => [a.id, a.name])), talks = conversation && remote?.kind === "found" ? remote.matches.filter((m) => names.has(m.agent)) : [];
   return (
       <div class="search-palette" role="dialog" aria-label={W.search} data-testid="search-palette" data-search>
-        <div class="search-bar"><button type="button" class="tool" aria-label={W.back} onClick={onClose} data-testid="search-close"><BackIcon /></button><KoreanInput label={W.search} value={text} onValue={value => { if (!value.trim()) setChip(0); setText(value);
+        <PageHeader kind="search-bar"><button type="button" class="tool chat-back" aria-label={W.back} onClick={onClose} data-testid="search-close"><BackIcon /></button><KoreanInput label={W.search} value={text} onValue={value => { if (!value.trim()) setChip(0); setText(value);
           const [base, query] = location.hash.split("?"), params = new URLSearchParams(query);
           if (value) params.set("q", value); else { params.delete("q"); params.delete("scope"); }
-          navigate(`${base}?${params}`, { replace: true }); }} inline autoFocus /></div>
+          navigate(`${base}?${params}`, { replace: true }); }} inline autoFocus /></PageHeader>
         {text.trim() && <ListFilters name={W.search} labels={chips} className="search-chips" active={chip} onPick={index => {
           const [base, query] = location.hash.split("?"), params = new URLSearchParams(query);
           params.set("scope", String(index)); setChip(index);
@@ -105,8 +106,10 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         }} />}
         {rows.length || matches.length || talks.length ? (
           <ul class="search-list" ref={list}>
-            {rows.map((a) => <li key={a.id}><button type="button" class="search-row" data-testid="search-row" data-kind="agent" onClick={() => { navigate({ name: "talk", id: a.id }); }}><AgentMark id={a.id} /><span class="search-lines"><span class="title one-line">{a.name}</span><span class="sub">{W.agents}</span></span></button></li>)}
+            {rows.length > 0 && <li class="search-heading"><h2>{W.agents}</h2></li>}
+            {rows.map((a) => <li key={a.id}><button type="button" class="search-row" data-testid="search-row" data-kind="agent" onClick={() => { navigate({ name: "talk", id: a.id }); }}><AgentMark id={a.id} /><span class="search-lines"><span class="title wrap-line">{a.name}</span></span></button></li>)}
             <WorkResults matches={matches} />
+            {talks.length > 0 && <li class="search-heading"><h2>{W.talk}</h2></li>}
             {talks.map((m) => <li key={`${m.agent}:${m.session_id}:${m.id}`}><TalkRow match={m} name={names.get(m.agent) ?? ""} onPick={() => void pick(m)} /></li>)}
           </ul>
         ) : null}
@@ -179,8 +182,10 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
       else if (top < last || !top) delete nav.dataset.shrunk;
       last = top;
     };
-    main.addEventListener("scroll", onScroll, true);
-    return () => main.removeEventListener("scroll", onScroll, true);
+    // Pushed phone pages are siblings of the main scroll container.
+    const stack = main.parentElement!;
+    stack.addEventListener("scroll", onScroll, true);
+    return () => stack.removeEventListener("scroll", onScroll, true);
   }, [wide, active, address]);
   const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0);
   const cancel = () => window.clearTimeout(hold.current);
@@ -194,7 +199,7 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
   };
   return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
     {wide && <>
-      <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon open={listOpen} /></button></div>
+      <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon /></button></div>
       <SearchButton />
     </>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>

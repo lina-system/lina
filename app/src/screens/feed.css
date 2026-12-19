@@ -1,5 +1,4 @@
 :root { --feed-width: 690px; }
-.content:has(.list-pane > .feed-list) .toolbar { padding-inline-start: calc(var(--inset) + max(0px, (100% - var(--feed-width)) / 2)); }
 .list-pane:has(> .feed-list, > .feed-reading) { padding-block: 0; }
 .feed-list, .feed-reading {
   display: grid;

@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { back } from "../router";
 import { W } from "../words";
 import { BackIcon } from "./icons";
+import { PageHeader } from "./page-header";
 import { useDismiss } from "./parts";
 
 // Portal out of the inert opener, but stay inside the stack's view transition.
@@ -23,10 +24,10 @@ export function PhonePage({ title, testid, step, children, onBack = back, onScro
   }, [host]);
   return host && createPortal(
     <section class="phone-page" aria-label={title} data-testid={testid} data-frame="page" data-step={step}>
-      <header class="navbar">
-        <button ref={button} type="button" class="tool" aria-label={W.back} onClick={onBack} data-testid={closeId ?? "page-back"}><BackIcon /></button>
+      <PageHeader kind="navbar">
+        <button ref={button} type="button" class="tool chat-back" aria-label={W.back} onClick={onBack} data-testid={closeId ?? "page-back"}><BackIcon /></button>
         <h1 class="toolbar-name one-line">{title}</h1>
-      </header>
+      </PageHeader>
       <div class={`phone-page-body ${bodyClass}`} onScroll={onScroll}>{children}</div>
     </section>, host,
   );

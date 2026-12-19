@@ -61,10 +61,13 @@ export function WorkResults({ matches }: { matches: readonly WorkMatch[] }) {
       case "task": case "todo": case "card": return open({ kind: "item", id: hit.id });
     }
   };
-  return <>{Array.from(groups).flatMap(([kind, rows]) => rows.map((hit) => {
-    const from = hit.kind === "file" ? hit.source : "agent" in hit ? agentName(model, hit.agent) : "", Icon = KIND_ICON[kind];
-    return <li key={`${hit.kind}:${key(hit)}`}><button type="button" class="search-row" data-testid="search-row" data-kind={kind} onClick={() => void pick(hit)}>
-      {Icon && <Icon />}<span class="search-lines"><span class="title one-line">{hit.title}</span><span class="sub one-line">{[WORK_GROUP[kind], from].filter(Boolean).join(SEP)}</span></span>
-    </button></li>;
-  }))}</>;
+  return <>{Array.from(groups).flatMap(([kind, rows]) => [
+    <li class="search-heading" key={kind}><h2>{WORK_GROUP[kind]}</h2></li>,
+    ...rows.map((hit) => {
+      const from = hit.kind === "file" ? hit.source : "agent" in hit ? agentName(model, hit.agent) : "", Icon = KIND_ICON[kind];
+      return <li key={`${hit.kind}:${key(hit)}`}><button type="button" class="search-row" data-testid="search-row" data-kind={kind} onClick={() => void pick(hit)}>
+        {Icon && <Icon />}<span class="search-lines"><span class="title wrap-line">{hit.title}</span><span class="sub one-line">{[WORK_GROUP[kind], from].filter(Boolean).join(SEP)}</span></span>
+      </button></li>;
+    }),
+  ])}</>;
 }

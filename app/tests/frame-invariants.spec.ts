@@ -56,11 +56,13 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
       return {
         shadow: getComputedStyle(el.parentElement!, "::before").boxShadow,
         edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
+        frameEdge: alpha(getComputedStyle(el.parentElement!, "::before").boxShadow.match(/^[^(]+\([^)]+\)/)![0]),
         divider: alpha(getComputedStyle(el).borderRightColor),
         guide: alpha(getComputedStyle(el.querySelector(".goal-branch")!).borderLeftColor),
       };
     });
     expect(surface.edge).toBeCloseTo(0.10, 2);
+    expect(surface.frameEdge).toBeCloseTo(colorScheme === "dark" ? 0.22 : 0.10, 2);
     expect(surface.divider).toBeCloseTo(0.08, 2);
     expect(surface.guide).toBeCloseTo(0.08, 2);
     expect(surface.shadow).toContain("0px 1px 2px");

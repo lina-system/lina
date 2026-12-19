@@ -85,8 +85,12 @@ test("Home branches start at the parent name and end at the counts", async ({ pa
 test("Search aligns all results and highlights only the open search on the rail", async ({ page }) => {
   await gotoSynthetic(page, "#/?page=search", fixture);
   await expect(page.locator(".search-row[data-kind=goal]").first()).toBeVisible();
-  const starts = await page.locator(".search-lines").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().left));
+  await expect(page.locator(".search-heading h2")).toHaveText(["에이전트", "목표"]);
+  const starts = await page.locator(".search-row > :first-child, .search-heading h2").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().left));
   expect.soft(new Set(starts).size).toBe(1);
+  const names = await page.locator('[data-kind="agent"] .search-lines').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().left));
+  expect.soft(new Set(names).size).toBe(1);
+  expect.soft(names[0]).toBeGreaterThan(starts[0]);
   const field = (await page.locator(".search-bar input").boundingBox())!;
   expect.soft(field.height).toBeLessThanOrEqual(44);
   expect.soft(field.width).toBeLessThanOrEqual(850);

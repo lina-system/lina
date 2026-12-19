@@ -2,7 +2,11 @@
 .split[data-rail] { --rail: 72px; --rail-box: 42px; --rail-item: clamp(34px, (100dvh - 131px) / 17, 44px); --goals: 0px; --sidebar-width: calc(var(--rail) + var(--goals)); position: relative; grid-template-columns: var(--rail) minmax(0, 1fr); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) 0; background: var(--sidebar); }
 .split[data-rail]:has(> .goal-list) { --goals-wide: 270px; --goals: var(--goals-wide); grid-template-columns: var(--rail) var(--goals) minmax(0, 1fr); }
 @media (max-width: 1120px) { .split[data-rail]:has(> .goal-list) { --goals-wide: 244px; } }
-.split[data-rail]::before { content: ""; position: absolute; inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame); box-shadow: 0 0 0 var(--line) var(--edge), var(--frame-shadow); pointer-events: none; }
+:is(.split, .stack)[data-rail]::before {
+  --frame-edge: light-dark(var(--edge), color-mix(in srgb, var(--label) 22%, transparent));
+  content: ""; position: absolute; inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame);
+  box-shadow: 0 0 0 var(--line) var(--frame-edge), var(--frame-shadow); pointer-events: none;
+}
 .split[data-rail] > .content { overflow: hidden; border-radius: var(--r-frame); background: var(--bg); }
 .split[data-rail]:has(> .goal-list) > .content { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .split[data-rail] > .side-sheet { right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-right-radius: var(--r-frame); }
@@ -26,7 +30,6 @@
 /* A tablet keeps its single scroll owner within the desktop mat. */
 .stack[data-rail] { --rail: 72px; --navbar: var(--toolbar); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); }
 .stack[data-rail][data-layout=phone] { background: var(--sidebar); }
-.stack[data-rail]::before { content: ""; position: absolute; inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame); box-shadow: 0 0 0 var(--line) var(--edge), var(--frame-shadow); pointer-events: none; }
 .stack[data-rail] > .app-sidebar { position: absolute; inset: var(--frame-inset) auto var(--frame-inset) 0; }
 .stack[data-rail] > .navbar { border-top-left-radius: var(--r-frame); border-top-right-radius: var(--r-frame); }
 .stack[data-rail] > .phone-main { border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
@@ -37,11 +40,14 @@
   --bar-bottom: calc(var(--phone-end) + var(--control-gap));
   --scroll-end: calc(var(--bar-bottom) + var(--bar-height) + var(--control-gap));
 }
-.stack:has(> .app-sidebar[data-mode=bar]) > .phone-main { clip-path: inset(0 0 calc(var(--scroll-end) - var(--compact-gap))); }
+.stack:has(> .app-sidebar[data-mode=bar]) :is(.phone-main, .phone-page-body, .phone-page > .side-body) {
+  mask-image: linear-gradient(to bottom, var(--label) calc(100% - var(--scroll-end)), transparent calc(100% - var(--scroll-end) + var(--control-gap)));
+}
+.stack:has(> .app-sidebar[data-mode=bar]) > .phone-page { z-index: 3; }
+.stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 8px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 60px; --bar-icon: 20px; }
 .app-sidebar[data-mode=bar][data-shrunk] .destinations button { gap: 2px; }
-.app-sidebar[data-mode=bar][data-shrunk] .tab-badge { right: 10px; }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height var(--motion), width var(--motion); }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search)::before { content: ""; position: absolute; inset: 0; padding: 1px; border-radius: var(--r-pill); pointer-events: none; background: var(--glass-rim); mask: linear-gradient(var(--bg) 0 0) content-box, linear-gradient(var(--bg) 0 0); mask-composite: exclude; }
 .app-sidebar[data-mode=bar] .destinations { flex: 1; gap: 2px; padding: 4px; align-items: stretch; }
@@ -177,6 +183,9 @@
 
 .tab-badge { position: absolute; top: 1px; right: 5px; min-width: var(--lh-meta); padding-inline: var(--compact-gap); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); font-variant-numeric: tabular-nums; border-radius: var(--r-pill); background: var(--flat-select); color: var(--flat-ink); }
 .app-sidebar[data-mode=rail] .tab-badge { top: 0; right: var(--line); color: inherit; box-shadow: 0 0 0 var(--line) var(--sidebar); }
+.app-sidebar[data-mode=bar] .destinations button:has(.tab-badge) { display: grid; grid-template-columns: auto auto; align-content: center; column-gap: var(--compact-gap); }
+.app-sidebar[data-mode=bar] .tab-badge { position: static; grid-area: 1 / 2; align-self: start; }
+.app-sidebar[data-mode=bar] .destinations button:has(.tab-badge) > span { grid-column: 1 / -1; }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }

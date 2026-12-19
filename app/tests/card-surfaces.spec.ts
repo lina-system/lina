@@ -106,23 +106,39 @@ test("recent file scrollers show whole cards before scrolling", async ({ page })
   }
 });
 
-test("narrow Desk sort keys occupy the same columns and lines as file values", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await gotoSynthetic(page, "#/desk");
+for (const width of [390, 1440]) test(`narrow Desk at ${width} has one sort line and two aligned file lines`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 844 });
+  await gotoSynthetic(page, width === 390 ? "#/desk" : "#/desk/inbox/quote.pdf");
+  await expect(page.locator(".desk-entry").first()).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
   const boxes = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(el => {
     const range = document.createRange();
     range.selectNodeContents(el);
     const ink = range.getBoundingClientRect();
     return { x: el.getBoundingClientRect().x, left: ink.left, right: ink.right, y: ink.y, height: ink.height };
   }));
-  const keys = await boxes(".desk-columns button"), values = await boxes(".desk-entry:first-of-type > *");
+  const keys = await boxes(".desk-columns button"), values = await boxes(".desk-entry > *");
   expect(keys).toHaveLength(5);
   for (const [index, key] of keys.entries()) {
-    expect.soft(key.x).toBe(values[index].x);
-    const edge = index < 2 ? "left" : "right";
-    expect.soft(Math.abs(key[edge] - values[index][edge])).toBeLessThanOrEqual(1);
+    expect.soft(key.y).toBeCloseTo(keys[0].y, 0);
+    if (index) expect.soft(key.left).toBeGreaterThan(keys[index - 1].right);
     expect.soft(key.height).toBeLessThan(24);
-    expect.soft(key.y > keys[0].y + 1).toBe(values[index].y + values[index].height / 2 > values[0].y + values[0].height / 2 + 1);
+    expect.soft(values[index].y + values[index].height / 2 > values[0].y + values[0].height / 2 + 1).toBe([1, 3, 4].includes(index));
+  }
+  expect.soft(values[0].x).toBe(keys[0].x);
+  expect.soft(values[1].x).toBe(keys[0].x);
+  expect.soft(values[2].right).toBeCloseTo(values[3].right, 0);
+  expect.soft(values[2].right).toBeCloseTo(keys[4].right, 0);
+  const pin = (await page.locator(".desk-pin").first().boundingBox())!;
+  expect.soft(pin.x + pin.width).toBeLessThanOrEqual(values[2].left);
+  const gap = await page.locator(".desk-columns").evaluate(el =>
+    el.nextElementSibling!.querySelector("h2")!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
+  expect.soft(gap).toBeGreaterThanOrEqual(16);
+  await expect.soft(page.getByTestId("view-row").first().locator("svg")).toBeVisible();
+  if (width === 1440) {
+    const filter = page.locator(".desk-filter-toggle"), download = page.locator(".desk-download").first();
+    await expect.soft(download).toHaveCSS("border-radius", await filter.evaluate(el => getComputedStyle(el).borderRadius));
+    expect.soft((await download.boundingBox())!.height).toBe((await filter.boundingBox())!.height);
   }
 });
 

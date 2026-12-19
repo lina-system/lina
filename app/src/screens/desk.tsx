@@ -99,7 +99,7 @@ export function DeskScreen() {
         </section>
       ) : null}
       </div></div>
-      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
+      {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} desk /></section> : null}
     </div></Pins.Provider>
   );
 }

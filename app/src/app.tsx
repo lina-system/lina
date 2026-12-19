@@ -36,6 +36,7 @@ import { slideMotion } from "./stack-motion";
 import { TokenEntry } from "./token-entry";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { BackIcon } from "./ui/icons";
+import { PageHeader } from "./ui/page-header";
 import { InstallLabel } from "./ui/install-label";
 import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
@@ -209,13 +210,29 @@ function lastListIn(stack: readonly string[], tab: Tab): Route | null {
   for (let i = stack.length - 2; i >= 0; i -= 1) { const r = parse(stack[i]); if (isList(r) && tabOf(r) === tab) return r; }
   return null;
 }
-function parentOf(route: Route, stack: readonly string[], root: Route): Route {
+function parentOf(route: Route, stack: readonly string[]): Route {
   if (stack.length > 1) return parse(stack[stack.length - 2]);
-  if (route.name === "settings") return { name: "setting", page: "me" };
+  if (route.name === "settings" || route.name === "nodes" || route.name === "scenarios" || (route.name === "setting" && route.page === "device")) return { name: "setting", page: "me" };
   if (route.name === "article") return { name: "feed" };
   if (route.name === "scenario") return { name: "scenarios" };
   if (route.name === "todos") return route.panel || WORK_ONLY ? { name: "todos" } : { name: "talks" };
-  return isList(route) ? root : route.name === "setting" ? settingParent(route.page) : defaultListFor(route);
+  return route.name === "setting" ? settingParent(route.page) : defaultListFor(route);
+}
+
+function PageBack({ stack }: { stack: readonly string[] }) {
+  const { model, store, page } = useApp(), side = useSideNav();
+  // A wide Home can show the first conversation without pushing it on the tab's path.
+  const route = parse(stack[stack.length - 1]);
+  if (tabRoot(route)) return null;
+  const parent = parentOf(route, stack), conversation = route.name === "talk" || route.name === "thread";
+  const goBack = () => {
+    if (route.name === "talk" && route.side && !page) return side.close(route.id);
+    if (stack.length > 1) back();
+    else navigate(page ? route : parent, { replace: true, direction: "pop" });
+  };
+  return <button type="button" class="tool chat-back" aria-label={conversation ? W.back : undefined} onClick={goBack} data-testid={route.name === "talk" ? "chat-back" : "back"}>
+    <BackIcon />{!conversation && <span class="visually-hidden">{titleOf(parent, model, store)}</span>}
+  </button>;
 }
 
 type Pane = RefObject<HTMLElement | null>;
@@ -242,7 +259,7 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
   }, [keys.list, keys.detail, keys.main]);
 }
 
-function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
+function WideFrame({ route, tab, title, titleNode, tools, stack, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
   const goals = useGoals(), { page } = useApp();
   const showList = !WORK_ONLY && activeTab() === "home" && goals.open;
   return (
@@ -250,7 +267,11 @@ function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, 
       <aside class="sidebar"><Sidebar current={route} /></aside>
       {showList && <GoalList route={route} />}
       <div class="content" inert={page === "search"}>
-        <header class="toolbar"><div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div><div class="toolbar-tools"><InstallLabel />{tools}</div></header>
+        <PageHeader kind="toolbar">
+          {stack && <PageBack stack={stack} />}
+          <div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div>
+          <div class="toolbar-tools"><InstallLabel />{tools}</div>
+        </PageHeader>
         <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}>{children}</div>
       </div>
       {after}
@@ -259,7 +280,7 @@ function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, 
   );
 }
 
-function TalkShell({ route, drawn }: { route: Route; drawn: boolean }) {
+function TalkShell({ route, drawn, stack }: { route: Route; drawn: boolean; stack: readonly string[] }) {
   const { model, store } = useApp(), side = useSideNav(), agent = route.name === "talk" ? route.id : null, panes = useRef<HTMLDivElement>(null), inspector = useInspectorWidth(panes);
   const previous = useRef(route), target = route.name === "talk" ? route.message : undefined;
   const held = target && !drawn && previous.current.name === "talk" && previous.current.id !== agent ? previous.current : null;
@@ -267,7 +288,7 @@ function TalkShell({ route, drawn }: { route: Route; drawn: boolean }) {
   const beside = inspector.fits;
   const open = agent !== null && side.stackOf(agent).length > 0, title = titleOf(route, model, store);
   return (
-    <WideFrame route={route} tab="talk" titleNode={agent ? <TalkHead agent={agent} /> : <ToolbarName title={title} />} tools={agent ? <TalkPanelButton agent={agent} /> : null} panesRef={panes} panesClass="talk-panes" panesStyle={open && beside ? { "--inspector": `${inspector.width}px` } : undefined}>
+    <WideFrame route={route} tab="talk" stack={stack} titleNode={agent ? <TalkHead agent={agent} /> : <ToolbarName title={title} />} tools={agent ? <TalkPanelButton agent={agent} /> : null} panesRef={panes} panesClass="talk-panes" panesStyle={open && beside ? { "--inspector": `${inspector.width}px` } : undefined}>
       <section class="pane talk-pane" inert={open && !beside} aria-label={title}>
         {held && <AgentTalk key={held.id} agent={held.id} card={held.card} message={held.message} suspended />}
         {agent ? <AgentTalk key={agent} agent={agent} card={route.name === "talk" ? route.card : undefined} message={target} /> : <NoChat />}
@@ -292,9 +313,8 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   const listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLElement>(null);
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
-    <WideFrame route={listRoute} title={titleOf(listRoute.name === "setting" && listRoute.page !== "me" ? { name: "settings" } : listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
-      tools={WORK_ONLY ? <Bell /> : listRoute.name === "scenarios" || listRoute.name === "scenario"
-        ? <button type="button" class="tool" aria-label={W.back} data-testid="back" onClick={() => stack.length > 1 ? back() : navigate(parentOf(listRoute, stack, { name: "setting", page: "me" }), { replace: true })}><BackIcon /></button> : null}
+    <WideFrame route={listRoute} stack={WORK_ONLY ? undefined : stack} title={titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
+      tools={WORK_ONLY ? <Bell /> : null}
       panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
       <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
@@ -311,37 +331,29 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
 }
 
 function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
-  const { model, store, page } = useApp(), side = useSideNav(), mainRef = useRef<HTMLElement>(null);
-  const frame = isFrame(route), root: Route = WORK_ONLY ? { name: "todos" } : { name: "settings" };
-  const parent = parentOf(route, stack, root);
+  const { model, store, page } = useApp(), mainRef = useRef<HTMLElement>(null);
+  const frame = isFrame(route);
   const goalList = !WORK_ONLY && homeList(route);
   const talkAgent = route.name === "talk" ? route.id : null, sideOpen = route.name === "talk" && Boolean(route.side);
   const panel = route.name === "todos" && route.panel?.kind === "chat" ? route.panel : null;
   const conversation = !!talkAgent || !!panel || route.name === "thread";
   useScrollKeeping({ main: mainRef }, { list: "", detail: "", main: href(talkAgent ? { name: "talk", id: talkAgent } : route) }, scroll);
-  const goBack = () => {
-    if (talkAgent && sideOpen && !page) return side.close(talkAgent);
-    if (stack.length > 1) back();
-    else navigate(page ? route : parent, { replace: true, direction: "pop" });
-  };
   const rail = useMedia("(min-width: 600px)", window.innerWidth >= 600) && !WORK_ONLY;
 
   return (
     <div class="stack" data-rail={rail || undefined} data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
-      <header class={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}>
-        {!tabRoot(route) && !panel && <button type="button" class="tool chat-back" aria-label={conversation ? W.back : undefined} onClick={goBack} data-testid={talkAgent ? "chat-back" : "back"}>
-          <BackIcon />{!conversation && <span class="visually-hidden">{titleOf(parent, model, store)}</span>}
-        </button>}
+      <PageHeader kind={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}>
+        {!panel && <PageBack stack={stack} />}
         {route.name === "thread" ? <ThreadHead route={route} />
           : panel ? <TodoPanelHead panel={panel} bar />
           : talkAgent ? <TalkHead agent={talkAgent} />
           : <h1 class="toolbar-name one-line" data-testid="screen-title">{goalList ? W.home : titleOf(route, model, store)}</h1>}
         <div class="toolbar-tools"><InstallLabel />{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</div>
-      </header>
+      </PageHeader>
       <main class="phone-main" ref={mainRef} inert={sideOpen || !!page} data-testid={frame ? "detail-frame" : undefined} data-frame={frame ? "page" : undefined}>
         {frame ? <FrameBody key={href(route)} route={route} /> : panel ? <TodoPanelBody panel={panel} /> : <Screen route={route} />}
       </main>
-      {!WORK_ONLY && (rail || (!conversation && !page)) && <AppSidebar rail={rail} />}
+      {!WORK_ONLY && (rail || ((!conversation || sideOpen) && page !== "search")) && <AppSidebar rail={rail} />}
       <footer class="bottombar"><span /><Freshness /><span /></footer>
       {talkAgent && sideOpen ? <SidePanel agent={talkAgent} form="page" /> : null}
       {!WORK_ONLY && <SearchLayer />}
@@ -406,7 +418,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
-      {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+      {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
     </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }

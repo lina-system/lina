@@ -3,10 +3,11 @@
    where the pane leaves room beside the column. Under the thread stand the controls, the column's width: the waiting
    approval card, then the composer. Spacing has three steps: 16 when the speaker changes, 8 between related blocks, 4
    inside one answer. */
+:root { --chat-col: 760px; --chat-inset: 32px; }
 .agent-talk {
-  --chat-col: 760px; --chat-face: 26px; --chat-top: 22px; --chat-dock: var(--control-gap); --chat-below: 22px;
+  --chat-face: 26px; --chat-top: 22px; --chat-dock: var(--control-gap); --chat-below: 22px;
   --chat-speaker: 16px; --chat-related: 8px; --chat-inside: 4px;
-  --chat-inset: 32px; --chat-gutter: var(--chat-inset);
+  --chat-gutter: var(--chat-inset);
   --chat-page: var(--talk-ground); --chat-card: var(--talk-raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
   --chat-field: color-mix(in srgb, var(--chat-card) 75%, var(--soft));
   --choice-bg: var(--accent-fill); --choice-ink: var(--on-accent);
