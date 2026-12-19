@@ -16,6 +16,7 @@ use uuid::Uuid;
 pub(crate) type Fleet = HashMap<Uuid, Offer>;
 
 struct Node {
+    stable: bool,
     facts: Facts,
     live: Live,
     active: u64,
@@ -105,6 +106,7 @@ impl Queue {
             let id: Uuid = row.get(0);
             let report = &fleet[&id];
             let node = nodes.entry(id).or_insert_with(|| Node {
+                stable: report.stable,
                 facts: row.get::<_, Json<Facts>>(1).0,
                 live: report.live.clone(),
                 active: 0,
@@ -188,6 +190,8 @@ impl Queue {
         };
         let run: Uuid = candidate.get("run_id");
         let aged: bool = candidate.get("aged");
+        let former: Option<Uuid> = candidate.get("requeue_from");
+        let repeated = candidate.get::<_, i32>("requeue_count") >= 2;
         let mut best = None;
         let mut wait_warm = false;
         for row in self.eligible.remove(&run).unwrap_or_default() {
@@ -195,6 +199,7 @@ impl Queue {
             let node = &self.nodes[&id];
             let live = &node.live;
             if live.pressure != Pressure::Ok
+                || (repeated && !node.stable)
                 || live.disk_mib.is_none_or(|disk| disk < size.disk_mib)
             {
                 continue;
@@ -212,7 +217,7 @@ impl Queue {
                 continue;
             }
             let needed = size.memory_mib.saturating_sub(card.map_or(0, host_share));
-            let warm: bool = row.get("warm");
+            let warm = row.get::<_, bool>("warm") && Some(id) != former;
             let idle = live.idle_memory_mib.unwrap_or(node.facts.memory);
             if live.avail_memory_mib < needed
                 || (!gpu && live.avail_cpus <= 0.0)
@@ -230,6 +235,7 @@ impl Queue {
             let cpu = (live.avail_cpus - if gpu { 0.0 } else { size.parallelism }).max(0.0)
                 / f64::from(node.facts.cpus.max(1));
             let score = (
+                Some(id) != former,
                 warm,
                 gpu || node.facts.gpus.is_empty(),
                 memory.min(cpu),
@@ -242,7 +248,7 @@ impl Queue {
                 best = Some(score);
             }
         }
-        let Some((warm, _, _, _, here, id, card)) = best else {
+        let Some((_, warm, _, _, _, here, id, card)) = best else {
             return Ok(None);
         };
         if wait_warm && !warm {

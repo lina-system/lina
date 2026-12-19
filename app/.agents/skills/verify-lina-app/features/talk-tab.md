@@ -10,6 +10,8 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 
 ## Intended behavior
 
+- On a completed agent message, `답장` shows the message above the field. `답장 취소` keeps the typed words. Sending and retrying carry the selected message id in `reply_to`, so a numbered answer can update an older list without touching a newer one (lina#1715).
+
 - Opening `/app/` with no hash opens the chat list. On a phone the list is the whole screen and no chat is drawn; on a wide window the list stands beside the conversation of the agent set as `lina_agent`, else the first agent's (`src/first-screen.test.tsx`). `#/` and an address the app does not know open the same; a direct item address opens its detail. The work-only install starts on work.
 - The talk route lists no ledger to-dos beside the conversation or above it.
 - There is no tab bar and no menu button in the full app: the chat list is the one navigation (lina-app#514). On a phone its head holds the logo, the wordmark `LINA` (it opens `#/todos`) and the install chip; a wide window's rail has no wordmark and starts with the fold control. Under it stand the rows `검색` (it opens the search; Control+K does too), `할 일` with the open count and `데스크`, then the agents' conversations; the foot (`설정`, `노드` and the owner's button, which opens the profile menu with the notices, do-not-disturb and the light or dark choice) stays in view while the rows scroll. The search lists the agents, the agents' open goals and the person's open to-dos, filters as typed, a goal opens that agent's chat with the goal in its sidebar, and a to-do opens the to-do list with its keeper's chat in the panel, at the to-do's card (`#/todos?chat=<agent>&card=<id>`, the card in view); Escape or `닫기` closes it.
@@ -78,6 +80,8 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 - A question or an approval the agent put to the person is its to-do's card in that agent's window, `/app/#/talk/<agent>`, where it was asked.
 
 ## Driving it with verify.mjs
+
+- Choose `답장` on the first agent message, type `1 done`, cancel and check the words remain. Select the message again and send. The target clears. `tests/numbered-reply.spec.ts` checks both lists on the owner's disposable core.
 
 Preconditions:
 

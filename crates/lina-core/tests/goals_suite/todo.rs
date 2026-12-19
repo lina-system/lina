@@ -16,6 +16,91 @@ async fn detail(s: &Store, id: Uuid) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn numbered_reply_to_an_older_message() {
+    let db = db_init("numbered_reply", &["alpha"]);
+    let s = store(&db, 1).await;
+    let morning = open_todo(&s, "alpha", new_todo(None, None, "Call the plumber"))
+        .await
+        .unwrap();
+    let evening = open_todo(&s, "alpha", new_todo(None, None, "Water the plants"))
+        .await
+        .unwrap();
+    let port = std::env::var("LINA_TEST_REPLY_PORT")
+        .ok()
+        .map(|port| port.parse::<u16>().unwrap());
+    let mut args = crate::server::owner_args(&crate::tmp_dir("numbered_reply"));
+    if port.is_some() {
+        args.extend([
+            "--app".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/dist").into(),
+        ]);
+    }
+    let magpie = Magpie::start(vec![]);
+    let core = Core::start_with_args(
+        &db,
+        &magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let path = "/agents/alpha/talk";
+    let send = async |body: Value| {
+        crate::api_req(
+            Method::POST,
+            &core,
+            path,
+            Some(crate::server::TOKEN),
+            Some(OWNER_ADDRESS),
+        )
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    };
+    // Feed the stand-in two separate turns so the core records the lists and their message ids.
+    for (id, text) in [
+        ("am", "Morning:\n1. Call the plumber"),
+        ("pm", "Evening:\n1. Water the plants"),
+    ] {
+        let line = json!({"type":"message","id":id,"message":{"role":"assistant","content":[{"type":"text","text":text}]}});
+        let frames = json!([{"type":"piece","answer":"1","text":text},{"type":"line","line":line.to_string()}]);
+        send(json!({"parts":[{"type":"text","text":format!("await:{frames}")}]})).await;
+    }
+    assert_eq!(todo_row(&s, morning).await.0, "open");
+    assert_eq!(todo_row(&s, evening).await.0, "open");
+    if let Some(port) = port {
+        let origin = core.agents.strip_suffix("/api/lina/agents").unwrap();
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .unwrap()
+            .post(format!("http://127.0.0.1:{port}/"))
+            .json(&json!({"origin":origin,"owner":OWNER_ADDRESS,"token":crate::server::TOKEN}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 204);
+    } else {
+        let (_, history) = api_json(&core, Method::GET, path, Some(OWNER_ADDRESS), None).await;
+        let older = history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| {
+                m["role"] == "assistant" && m["content"].as_str().unwrap().starts_with("Morning")
+            })
+            .unwrap();
+        send(json!({"parts":[{"type":"text","text":"1 done"}],"reply_to":older["id"]})).await;
+    }
+    assert_eq!(todo_row(&s, morning).await.0, "done");
+    assert_eq!(todo_row(&s, evening).await.0, "open");
+}
+
+#[tokio::test]
 async fn an_open_to_do_s_detail_carries_no_awaited_value() {
     let db = db_init("todo_detail", &["alpha"]);
     let s = store(&db, 1).await;

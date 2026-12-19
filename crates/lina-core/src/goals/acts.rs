@@ -90,10 +90,15 @@ str_enum!(enum State [Clone, Copy] {
 /// What Permissions says of an act that may begin (lina#572, lina#607). The record keeps no list of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
+    Refused(&'static str),
     /// The act may go out now. `floor`: it is on the approval floor, and this spent the person's approval of it.
-    Go { floor: bool },
+    Go {
+        floor: bool,
+    },
     /// It waits for the person's answer on this to-do.
-    Wait { todo: TodoId },
+    Wait {
+        todo: TodoId,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,15 +111,20 @@ pub struct NewAct<'a> {
 /// The core's answer to a run that declares an act.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Begun {
+    Refused(&'static str),
     /// The act is recorded as started: the run acts, then reports with [`act_end`].
     Go,
     /// An earlier run did it. The run does not act and goes on from the stored result.
-    Done { result: Option<String> },
+    Done {
+        result: Option<String>,
+    },
     /// It was begun and nobody knows how it ended. The run does not act and ends as blocked.
     OutcomeUnknown,
     /// It waits for the person's approval on this to-do. Nothing is recorded; the run does not act and ends as
     /// blocked.
-    Wait { todo: TodoId },
+    Wait {
+        todo: TodoId,
+    },
 }
 
 /// What the run says of an act it began. Its word that the act failed is not proof that nothing went out: a call that
@@ -174,6 +184,7 @@ pub async fn act_begin(
         Some(row) if row.get::<_, &str>(0) == "done" => Begun::Done { result: row.get(1) },
         Some(row) if row.get::<_, &str>(0) != "failed" => Begun::OutcomeUnknown,
         _ => match permissions(tx, &key).await? {
+            Standing::Refused(reason) => Begun::Refused(reason),
             Standing::Wait { todo } => Begun::Wait { todo },
             Standing::Go { floor } => {
                 let summary = redact::stored(new.summary);
@@ -212,6 +223,7 @@ pub async fn act_end(
     let Some(act) = query_opt_col(tx, END, &[&run.0, &key, &state.as_str(), &result]).await? else {
         return Ok(Reported::NotStarted);
     };
+    super::spend::settle_checkout(tx, act).await?;
     event(tx, Kind::Act, act).await?;
     Ok(Reported::Recorded)
 }
@@ -247,6 +259,12 @@ async fn settle_row(
     if !exec_hit(tx, sql, &[&act, &state.as_str(), &result, &attempt]).await? {
         return Ok(false);
     }
+    // A person's answer runs as the keeper. Only the core can settle paid_calls.
+    let core = AgentId::new("");
+    crate::store::within(tx, &core, async || {
+        super::spend::settle_checkout(tx, act).await
+    })
+    .await?;
     event(tx, Kind::Act, act).await?;
     Ok(true)
 }

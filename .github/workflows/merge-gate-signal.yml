@@ -8,7 +8,7 @@ name: Merge gate signal
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
-    branches: [dev]
+    branches: [dev, main]
 
 permissions: {}
 

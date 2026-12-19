@@ -74,8 +74,10 @@ pub enum Outcome {
 pub enum Verdict {
     /// It fetches: it passes, and no line is kept.
     Read,
-    /// It sends to the core, the model gateway or a declared host.
+    /// It sends to a service of the core or matches a declared, card-free operation.
     Listed,
+    Act(&'static str),
+    Unsupported,
     /// It sends anywhere else: the core is asked, and no answer is refuse.
     Ask,
 }
@@ -258,7 +260,7 @@ impl Sends {
         *to == self.core || self.model.as_ref() == Some(to) || self.files.as_ref() == Some(to)
     }
 
-    pub fn verdict(&self, to: &Origin, sends: bool) -> Verdict {
+    fn destination(&self, to: &Origin, sends: bool) -> Verdict {
         if !sends {
             Verdict::Read
         } else if self.own(to) || self.declared.contains(to) {
@@ -278,19 +280,47 @@ impl Sends {
         target: &str,
         headers: &[(&str, &str)],
     ) -> Verdict {
-        let is_listed = self.own(to) || self.declared.contains(to);
-        if sends(method, body) {
-            return if is_listed {
-                Verdict::Listed
-            } else {
-                Verdict::Ask
-            };
+        let send = sends(method, body);
+        match self.destination(to, send || read_carries_data(target, headers)) {
+            Verdict::Listed if !send => Verdict::Read,
+            Verdict::Listed if !self.own(to) => kit_write(to, method, target, headers),
+            verdict => verdict,
         }
-        if !is_listed && read_carries_data(target, headers) {
-            Verdict::Ask
-        } else {
-            Verdict::Read
+    }
+}
+
+fn kit_write(to: &Origin, method: &str, target: &str, headers: &[(&str, &str)]) -> Verdict {
+    use kits::Write;
+
+    // The claim names hosts. Never combine rights when more than one kit names a host.
+    let mut kits = kits::bundled()
+        .iter()
+        .filter(|kit| kit.outbound.iter().any(|h| h.as_str() == to.host));
+    let Some(kit) = kits.next() else {
+        return Verdict::Unsupported;
+    };
+    if kits.next().is_some() || method != "POST" {
+        return Verdict::Unsupported;
+    }
+    let mut host = false;
+    let mut length = false;
+    for &(name, value) in headers {
+        match name.to_ascii_lowercase().as_str() {
+            "host" if !host => host = true,
+            "content-length" if !length && value.bytes().all(|b| b.is_ascii_digit()) => {
+                length = true
+            }
+            "accept" | "accept-encoding" | "authorization" | "content-type" | "cookie"
+            | "connection" | "user-agent" | "expect" => {}
+            _ => return Verdict::Unsupported,
         }
+    }
+    match target {
+        "/upload" if kit.writes.contains(&Write::Upload) => Verdict::Listed,
+        "/mail" if kit.writes.contains(&Write::MailSend) => Verdict::Act("mail_send"),
+        "/messages" if kit.writes.contains(&Write::MessageSend) => Verdict::Act("message_send"),
+        "/orders" if kit.writes.contains(&Write::OrderPlace) => Verdict::Act("order_place"),
+        _ => Verdict::Unsupported,
     }
 }
 
@@ -365,8 +395,8 @@ mod tests {
             (https("api.example.com:8443"), Verdict::Ask), (http("api.example.com"), Verdict::Ask), (http("api.example.com:443"), Verdict::Ask),
             (http("127.0.0.1:3426"), Verdict::Ask), (https("127.0.0.1:3425"), Verdict::Ask), (http("core.example.net"), Verdict::Ask),
         ] {
-            assert_eq!(sends.verdict(&to, true), verdict, "{to:?}");
-            assert_eq!(sends.verdict(&to, false), Verdict::Read, "{to:?}");
+            assert_eq!(sends.destination(&to, true), verdict, "{to:?}");
+            assert_eq!(sends.destination(&to, false), Verdict::Read, "{to:?}");
         }
         assert!(sends.own(&http("127.0.0.1:3425")) && sends.own(&https("core.example.net")) && !sends.own(&https("api.example.com")));
     }
