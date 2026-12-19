@@ -10,6 +10,8 @@ In the [product design](../ARCHITECTURE.md#work-knowledge-and-client-contract), 
 
 The [Information Feed](https://github.com/lina-system/lina/issues/807) combines eligible news from agents for each person, ranked by interest. Test each surface with the other disabled. Reading, sharing, or removing an item on one must leave the other surface's reading position and content intact. [Quoting an item](talk.md#message-destinations) prepares a draft. Check current access before resolving the source again.
 
+Indirect curation of this kind may become a source of revenue in the long term. That is noted only as a possibility: no design or issue covers it.
+
 ## Agents and settings
 
 - **[Schema](../store.md#schemas).** `world.agents` stores each agent's identity and runtime settings. `world.person` stores the owner profile, including the default keeper agent `lina_agent`. `world.tastes` stores per-agent tastes.
