@@ -124,6 +124,7 @@ test("the rail keeps Home’s count inside the pill and clear of the pane", asyn
     await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
     for (const width of [1440, 1024]) {
       await page.setViewportSize({ width, height: 900 });
+      await expect(page.locator(".split .app-sidebar")).toBeVisible();
       const home = page.getByTestId("nav-home"), count = page.getByTestId("home-count");
       await expect(home).toHaveAttribute("aria-current", "page");
       await expect(count).toBeVisible();

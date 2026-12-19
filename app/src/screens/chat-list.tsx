@@ -143,7 +143,7 @@ export function SearchButton() {
 
 export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
   const active = activeTab(), goals = useGoals();
-  const { model, store, wide: split } = useApp();
+  const { model, store, wide: split, page } = useApp();
   const path = currentPath();
   const address = path[path.length - 1];
   const listOpen = active === "home" && (split ? goals.open : homeList(parse(address)));
@@ -198,7 +198,7 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
       <SearchButton />
     </>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>
-      {destinations.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+      {destinations.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
         onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
         onClick={() => { if (!recent) selectTab(id); }}><Icon />{!wide && <span>{label}</span>}{id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button>)}
     </div>

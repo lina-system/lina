@@ -21,7 +21,7 @@ export interface FeedArticle {
   url?: string;
   /** Contributions belong to the same article id, never separate recommendations. */
   shares: readonly (PostMessage & { kind: "reply" | "quote" })[];
-  hero?: { url: string; alt: string };
+  hero?: { url: string; alt: string; document?: boolean };
   quote?: PostMessage & { id: string };
   replies: readonly PostMessage[];
 }

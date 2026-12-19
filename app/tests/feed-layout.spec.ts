@@ -1,0 +1,126 @@
+import { expect, test } from "@playwright/test";
+import { gotoSynthetic } from "./helpers";
+
+test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
+
+const fixture = "&chats=demo&todos=prepared";
+
+test("compact phone tabs keep breathing room around the icon and Home count", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/feed", fixture);
+  await page.locator(".feed-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(page.getByTestId("sidebar")).toHaveAttribute("data-shrunk", "");
+  const feed = page.getByTestId("nav-feed");
+  const pill = (await feed.boundingBox())!, badge = (await page.getByTestId("home-count").boundingBox())!;
+  expect.soft(pill.x - badge.x - badge.width).toBeGreaterThanOrEqual(12);
+  expect.soft((await feed.locator("svg").boundingBox())!.y - pill.y).toBeGreaterThanOrEqual(6);
+});
+
+test("Home and the conversation share one header surface and bottom edge", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", fixture);
+  const heads = await page.locator(".goals-head, .toolbar").evaluateAll(nodes =>
+    nodes.map(node => [node.getBoundingClientRect().bottom, getComputedStyle(node).backgroundColor]));
+  expect(heads).toHaveLength(2);
+  expect(heads[0]).toEqual(heads[1]);
+});
+
+test("closed memos have no box and expanded memos clear the next paragraph and phone bar", async ({ page }) => {
+  for (const width of [390, 768]) {
+    await page.setViewportSize({ width, height: 844 });
+    await gotoSynthetic(page, "#/feed/a/studio", width === 390 ? fixture : "&chats=demo&todos=many&finished=many&chat=long");
+    if (width === 390) await page.addStyleTag({ content: ":root { --safe-top: 47px; --safe-bottom: 34px }" });
+    const reader = page.locator(".feed-reader");
+    await expect(reader.locator("details[open] textarea")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const edge = width === 390 ? (await page.getByTestId("tab-bar").boundingBox())!.y : 844;
+    const closed = reader.locator("details:not([open]) textarea");
+    expect.soft(await closed.evaluateAll(nodes => nodes.filter(n => n.getClientRects().length).length)).toBe(0);
+    const sections = reader.locator("section");
+    for (const section of [sections.nth(1), sections.last()]) {
+      await section.locator("summary").click();
+      await expect(section.locator("textarea")).toBeVisible();
+      const gap = await section.evaluate(el => {
+        const memo = el.querySelector("textarea")!;
+        memo.style.height = "152px";
+        const next = el.nextElementSibling?.querySelector("p");
+        return (next ?? el).getBoundingClientRect()[next ? "top" : "bottom"] - memo.getBoundingClientRect().bottom;
+      });
+      expect.soft(gap).toBeGreaterThanOrEqual(0);
+      const button = (await section.locator("button").boundingBox())!;
+      expect.soft((await section.locator("summary").boundingBox())!.y).toBe(button.y);
+    }
+    await reader.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const box = (await sections.last().locator("textarea").boundingBox())!;
+    expect.soft(box.y + box.height).toBeLessThanOrEqual(edge - 11);
+  }
+});
+
+test("Home branches start at the parent name and end at the counts", async ({ page }) => {
+  for (const width of [390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/", fixture);
+    await expect(page.locator(".goal-branch").first()).toBeVisible();
+    const pane = page.locator(width < 900 ? ".stack .goal-list" : ".split > .goal-list");
+    await expect(pane).toBeVisible();
+    const edge = await pane.locator(".home-todos small").evaluate(el => el.getBoundingClientRect().right);
+    const frame = (await page.locator(".phone-main, .split > .goal-list").first().boundingBox())!;
+    expect.soft(Math.abs(edge - (frame.x + frame.width - 16))).toBeLessThanOrEqual(1);
+    for (const group of await pane.locator(".goal-group:has(.goal-row)").all()) {
+      const name = (await group.locator(".goal-agent-name").boundingBox())!;
+      expect.soft((await group.locator(".goal-row .wrap-line").first().boundingBox())!.x).toBeGreaterThanOrEqual(name.x);
+      const ends = await group.locator("small").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
+      expect.soft(ends.every(x => Math.abs(x - edge) <= 1)).toBe(true);
+      expect.soft(await group.locator(".goal-row a").evaluateAll(links => links.every(link => {
+        const title = link.querySelector("span")!.getBoundingClientRect(), status = link.querySelector("small")!.getBoundingClientRect();
+        return status.left - title.right >= 12 && status.top < title.top + 8;
+      }))).toBe(true);
+    }
+  }
+});
+
+test("Search aligns all results and highlights only the open search on the rail", async ({ page }) => {
+  await gotoSynthetic(page, "#/?page=search", fixture);
+  await expect(page.locator(".search-row[data-kind=goal]").first()).toBeVisible();
+  const starts = await page.locator(".search-lines").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().left));
+  expect.soft(new Set(starts).size).toBe(1);
+  const field = (await page.locator(".search-bar input").boundingBox())!;
+  expect.soft(field.height).toBeLessThanOrEqual(44);
+  expect.soft(field.width).toBeLessThanOrEqual(850);
+  if (page.viewportSize()!.width >= 600) {
+    const search = page.getByTestId("chat-search"), home = page.getByTestId("nav-home");
+    const button = (await search.boundingBox())!;
+    expect.soft((await home.boundingBox())!.y - button.y - button.height).toBeCloseTo(12, 0);
+    await expect.soft(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", { timeout: 500 });
+    const badge = (await home.locator("small").boundingBox())!;
+    const tile = (await home.boundingBox())!;
+    expect(badge.x + badge.width).toBeLessThan(tile.x + tile.width);
+  }
+});
+
+test("Feed titles, reply spacing and scroll extent follow the reading column", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/feed", fixture);
+  const title = (await page.getByTestId("screen-title").boundingBox())!;
+  const post = (await page.locator(".feed-post").first().boundingBox())!;
+  expect.soft(title.x).toBeCloseTo(post.x, 0);
+  const source = page.locator(".feed-strand:has(.feed-source) + .feed-strand").first();
+  expect.soft(await source.evaluate(el => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(20);
+  const scroll = (await page.locator(".feed-scroll").boundingBox())!;
+  expect.soft(scroll.y + scroll.height).toBe(890);
+});
+
+test("Article headings, covers and the selected summary stay legible in the split list", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await gotoSynthetic(page, "#/feed?view=articles", fixture);
+  const day = (await page.locator(".feed-day").first().boundingBox())!;
+  const first = page.locator(".feed-story").first();
+  expect.soft((await first.locator("h3").boundingBox())!.y - day.y - day.height).toBeLessThanOrEqual(8);
+  const cover = page.locator('.feed-story[href$="/ridge"] img');
+  await expect.soft(cover).toHaveCSS("object-fit", "contain", { timeout: 500 });
+  expect.soft(await cover.evaluate(el => parseFloat(getComputedStyle(el).borderWidth))).toBeGreaterThan(0);
+  await first.click();
+  await expect(page.locator(".feed-reader")).toBeVisible();
+  expect.soft(await first.getAttribute("aria-current")).toBe("page");
+  expect.soft(await first.locator("p").evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+});

@@ -44,7 +44,11 @@ function Message({ message }: { message: PostMessage }) {
   </div>;
 }
 
-function Post({ post }: { post: Article | TimelinePost }) {
+function Cover({ hero }: Pick<Article, "hero">) {
+  return hero ? <img class={hero.document ? "feed-document" : undefined} src={hero.url} alt={hero.alt} /> : null;
+}
+
+function Post({ post, selected }: { post: Article | TimelinePost; selected?: string }) {
   const article = "title" in post;
   return <article class="feed-post">
     <div class="feed-strand">
@@ -52,8 +56,8 @@ function Post({ post }: { post: Article | TimelinePost }) {
       <div>
         <Message message={article ? { ...post, text: post.reason } : post} />
         {post.quote && <blockquote><Message message={post.quote} /></blockquote>}
-        {article && <a class="feed-source" href={articleHref(post.id)} onClick={linkClick}>
-          {post.hero && <img src={post.hero.url} alt={post.hero.alt} />}
+        {article && <a class="feed-source" href={articleHref(post.id)} onClick={linkClick} aria-current={post.id === selected ? "page" : undefined}>
+          <Cover hero={post.hero} />
           <strong>{post.title}</strong>
           <span>{[post.source, post.day, post.time].join(SEP)}</span>
         </a>}
@@ -127,7 +131,7 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
     <div class="sub">{[article.source, article.author, article.day, article.time, F.minutes(article.minutes)].join(SEP)}</div>
     <h2>{article.title}</h2>
     <p><AgentMark id={article.agent} /> {article.reason}</p>
-    {article.hero && <img src={article.hero.url} alt={article.hero.alt} />}
+    <Cover hero={article.hero} />
     {article.paragraphs.map(p => <Paragraph key={p.id} id={p.id} text={p.text} annotations={annotations} />)}
     {article.url && /^https?:\/\//i.test(article.url) && <a href={article.url} target="_blank" rel="noopener noreferrer">{F.original}</a>}
   </article>;
@@ -140,7 +144,9 @@ function useNewPosts(posts: readonly { postedAt: number }[], lastVisit?: number)
   return seen && latest > seen ? () => setSeen(latest) : undefined;
 }
 
-function Timeline({ articles }: { articles: readonly Article[] }) {
+type FeedItems = { articles: readonly Article[]; selected?: string };
+
+function Timeline({ articles, selected }: FeedItems) {
   const { store } = useApp();
   const timeline = useService(store.source.readTimeline, store.refreshes);
   const daily = timeline?.kind === "data" ? timeline.data.posts : [];
@@ -149,7 +155,7 @@ function Timeline({ articles }: { articles: readonly Article[] }) {
   const posts = useMemo(() => interleave(articles, daily), [articles, daily]);
   return <FeedList view="timeline" count={posts.length}
     showNew={newShares || newDaily ? () => { state.lastTimeline = undefined; newShares?.(); newDaily?.(); } : undefined}>
-    {posts.map(post => <Post key={`${"title" in post ? "article" : "daily"}:${post.id}`} post={post} />)}
+    {posts.map(post => <Post key={`${"title" in post ? "article" : "daily"}:${post.id}`} post={post} selected={selected} />)}
   </FeedList>;
 }
 
@@ -195,7 +201,7 @@ function FeedList({ view, count, children, showNew }: {
   </div>;
 }
 
-function Articles({ articles }: { articles: readonly Article[] }) {
+function Articles({ articles, selected }: FeedItems) {
   const state = readingState(useApp().store);
   const [lastVisit] = useState(state.lastArticle);
   useLayoutEffect(() => {
@@ -205,8 +211,8 @@ function Articles({ articles }: { articles: readonly Article[] }) {
   return <FeedList view="articles" count={articles.length}>
     {articles.map((item, index) => <div key={item.id}>
       {item.day !== articles[index - 1]?.day && <h2 class="feed-day">{item.day}</h2>}
-      <a class="feed-story" href={articleHref(item.id)} onClick={linkClick}>
-        {item.hero && <img src={item.hero.url} alt={item.hero.alt} />}
+      <a class="feed-story" href={articleHref(item.id)} onClick={linkClick} aria-current={item.id === selected ? "page" : undefined}>
+        <Cover hero={item.hero} />
         <h3>{item.title}</h3>
         <p>{item.summary}</p>
         <span class="sub">{[item.source, item.day].join(SEP)}<AgentMark id={item.agent} />
@@ -218,8 +224,8 @@ function Articles({ articles }: { articles: readonly Article[] }) {
   </FeedList>;
 }
 
-function Browse({ view, articles }: { view: FeedView; articles: readonly Article[] }) {
-  return view === "timeline" ? <Timeline articles={articles} /> : <Articles articles={articles} />;
+function Browse({ view, ...items }: FeedItems & { view: FeedView }) {
+  return view === "timeline" ? <Timeline {...items} /> : <Articles {...items} />;
 }
 
 function useArticles() {
@@ -236,7 +242,7 @@ export function FeedArticle({ id }: { id: string }) {
   const articles = useArticles(), article = articles.find(item => item.id === id);
   return <div class="feed-reading" data-testid="screen-feed-article">
     {article ? <>
-      {wide && <Browse view={state.view} articles={articles} />}
+      {wide && <Browse view={state.view} articles={articles} selected={id} />}
       <Reader key={id} article={article} state={state} />
     </> : <p class="empty">{W.empty}</p>}
   </div>;

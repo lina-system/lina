@@ -7,6 +7,7 @@ const studio = {
   alt: "햇살이 드는 녹음실 창가에 세워 둔 기타와 건반",
 };
 const snow = {
+  document: true,
   url: new URL("../../../docs/design/prototype/snow0.png", import.meta.url).href,
   alt: "겨울 산행 기록 ‘눈이 내린 능선’의 첫 장",
 };
