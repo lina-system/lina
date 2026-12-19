@@ -1,0 +1,67 @@
+"""Every CI job has a declared stage and expected time, and no stage passes its budget (.github/ci-stages.yml).
+
+A job added or moved without its row, or a stage whose longest chain of jobs grows past its budget, fails here, so CI
+cannot slowly grow back (docs/development/ci.md#stages-and-budgets).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from ruamel.yaml import YAML
+
+from tests.ci import _gha_expr as gha
+
+_REPO = Path(__file__).resolve().parents[2]
+_JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
+_DECLARED = YAML(typ="safe").load((_REPO / ".github/ci-stages.yml").read_text(encoding="utf-8"))
+_STAGES = ("pull_request", "merge_group", "push", "schedule")
+_LANES = {lane: "true" for lane in ("core", "macos", "helper", "ci_scripts", "app", "contract", "engine", "library",
+                                     "browser", "talk")}
+
+
+def started(event: str) -> set[str]:
+    """The jobs an event starts when every lane is on, the dependencies succeed and nothing passed before."""
+    ctx = {"github": {"event_name": event},
+           "needs": {**{name: {"result": "success"} for name in _JOBS},
+                     "detect": {"result": "success", "outputs": {**_LANES, "dev_red_fix": "false", "tested": "[]"}}},
+           "__status__": {"cancelled": False, "always": True}}
+    return {name for name, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
+
+
+def longest_chain(event: str) -> tuple[int, list[str]]:
+    jobs, running, memo = _DECLARED["jobs"], started(event), {}
+
+    def chain(name: str) -> tuple[int, list[str]]:
+        if name not in memo:
+            needs = _JOBS[name].get("needs", [])
+            before = max((chain(n) for n in ([needs] if isinstance(needs, str) else needs) if n in running),
+                         default=(0, []))
+            memo[name] = (before[0] + jobs[name]["minutes"], [*before[1], name])
+        return memo[name]
+
+    return max(chain(name) for name in running)
+
+
+def test_every_job_has_one_row_with_its_stages_and_expected_minutes():
+    assert set(_DECLARED["jobs"]) == set(_JOBS)
+    for name, row in _DECLARED["jobs"].items():
+        assert set(row["stages"]) <= set(_STAGES), name
+        assert 0 < row["minutes"] <= _JOBS[name]["timeout-minutes"], name
+
+
+@pytest.mark.parametrize("event", _STAGES)
+def test_the_declared_stages_are_the_events_that_start_each_job(event):
+    declared = {name for name, row in _DECLARED["jobs"].items() if event in row["stages"]}
+    assert started(event) == declared
+
+
+@pytest.mark.parametrize("event", _STAGES)
+def test_no_stage_passes_its_budget(event):
+    minutes, chain = longest_chain(event)
+    assert minutes <= _DECLARED["budgets"][event], f"{event}: {minutes} min along {' -> '.join(chain)}"
+
+
+def test_a_pull_request_runs_no_macos_job():
+    assert not {name for name in started("pull_request") if "macos" in str(_JOBS[name]["runs-on"])}

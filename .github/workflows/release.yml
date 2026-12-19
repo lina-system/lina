@@ -114,14 +114,16 @@ jobs:
           echo "prerelease=$LINA_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
       # The macOS checks run only in CI's nightly and manual runs (docs/development/ci.md#nightly-run).
-      - name: Dev's nightly CI is green and a full CI run passed on the tagged commit
+      - name: The trunk's nightly CI is green and a full CI run passed on the tagged commit
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          # The nightly runs on the default branch, so after the rename it reads main's runs, not dev's last ones.
+          TRUNK: ${{ github.event.repository.default_branch }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
             --jq .workflow_runs > "$RUNNER_TEMP/tag-runs.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=dev&event=schedule&per_page=20" \
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$TRUNK&event=schedule&per_page=20" \
             --jq .workflow_runs > "$RUNNER_TEMP/nightly-runs.json"
           python3 scripts/release/ci_passed.py --tag-runs "$RUNNER_TEMP/tag-runs.json" \
             --nightly-runs "$RUNNER_TEMP/nightly-runs.json"

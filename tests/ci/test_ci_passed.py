@@ -1,4 +1,4 @@
-"""scripts/release/ci_passed.py: a release tag waits for a green nightly on dev and a full CI run of its commit."""
+"""scripts/release/ci_passed.py: a release tag waits for a green nightly on the trunk and a full CI run of its commit."""
 
 from __future__ import annotations
 
@@ -38,6 +38,12 @@ def test_a_red_nightly_blocks_even_a_green_commit_and_a_cancelled_one_does_not_c
     tag = [run("workflow_dispatch", "success")]
     assert "nightly CI run is red" in problem(tag, [run("schedule", "failure"), run("schedule", "success")])
     assert problem(tag, [run("schedule", None, "in_progress"), run("schedule", "cancelled"), *GREEN]) is None
+
+
+# After the trunk is renamed, its first nightly has not run yet: a green commit still waits for one.
+@pytest.mark.parametrize("nightly", [[], [run("schedule", None, "in_progress"), run("schedule", "cancelled")]])
+def test_a_trunk_with_no_finished_nightly_blocks_the_release(nightly):
+    assert "no nightly CI run has finished" in problem([run("workflow_dispatch", "success")], nightly)
 
 
 def test_a_running_full_run_is_named_and_unreadable_runs_fail():
