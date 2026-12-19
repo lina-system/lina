@@ -1,0 +1,64 @@
+name: Auto revert
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [dev]
+
+permissions: {}
+
+jobs:
+  investigate:
+    if: >-
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.head_branch == 'dev' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    concurrency: dev-failure-${{ github.event.workflow_run.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      # workflow_run's SHA is the default branch, never the triggering branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/ci/auto_revert.py
+            scripts/ci/revert_run.py
+            scripts/ci/nightly_issue.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.revert_run investigate
+      - id: app
+        if: steps.check.outputs.pull != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.LINA_APP_CLIENT_ID }}
+          private-key: ${{ secrets.LINA_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose the revert
+        if: steps.check.outputs.pull != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ISSUE: ${{ steps.check.outputs.issue }}
+          PULL: ${{ steps.check.outputs.pull }}
+        run: python3 -m scripts.ci.revert_run publish
+      - name: Report incomplete investigation or publication
+        if: failure() && steps.check.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ steps.check.outputs.issue }}
+        run: |
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" \
+            --body "Could not verify or publish a clean revert. Check $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID before manual recovery."

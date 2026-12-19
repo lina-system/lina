@@ -119,6 +119,12 @@ At 17:17 UTC the Release workflow runs on `dev` as well: the whole release build
 - **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly CI run on dev is red" or "CI: the nightly Release run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run of the same workflow closes it.
 - **A release:** the Release workflow fails a tag while the trunk's last finished nightly run is red or none has finished yet (the trunk is the default branch, `dev` or `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
 
+### Automatic revert proposals
+
+After the first failed `dev` push or nightly CI attempt, `auto-revert.yml` records the failure in a push issue or the existing nightly issue. It retries failed jobs once only if the previous run of the same kind passed on the merge's first parent, one merged PR matches and `dev` still points at that merge. Store migrations always need manual recovery. An ambiguous history, a later change that may depend on the merge, a flaky retry or a failed publication leaves the reason on the issue.
+
+If the same jobs fail again, the repository App opens a draft `dev-red-fix` PR restoring the first parent's tree. Check the linked attempts and coordinate with the [repair owner](delivery.md#when-dev-turns-red). A maintainer verifies that the failure is fixed and normal PR checks are green before marking it ready and [enqueueing it](delivery.md#enqueue). If the failing job skipped, verify it separately. The workflow never approves, enqueues or pushes to `dev`.
+
 ### macOS jobs run in the merge queue
 
 `platform_lane()` in `scripts/ci/classify_changes.py` sets both `macos` and `arm64`. Queue entries run Rust tests on macOS and Clippy and Rust tests on Linux arm64 for these changes, or when detection fails. Each job can reuse its own successful result on the same tree. Both run nightly, on manual runs and on repair PRs labeled `dev-red-fix` or `main-red-fix`. Both skip ordinary PRs and pushes.
