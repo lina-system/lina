@@ -50,11 +50,11 @@ function TodoItemRow({ testid, id, mark, title, expanded, onClick, trail, error,
   );
 }
 
-export function TodoListScreen({ owner }: { owner?: string | null } = {}) {
+export function TodoListScreen() {
   const { model, store } = useApp(), openItem = useOpen(), actions = useActions(), cardFor = useCards(), [opened, setOpened] = useState<string | null>(null);
   const { agents, finished } = model.todoList, [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
   const [byGoal, setByGoal] = useState(false);
-  const groups = owner ? model.todoList.groups.map(group => ({ ...group, rows: group.rows.filter(row => row.keeper === owner) })).filter(group => group.rows.length) : model.todoList.groups;
+  const groups = model.todoList.groups;
   const mine = groups.flatMap((group) => group.rows);
   const sections = byGoal ? groupByGoal(mine) : groups.map((group) => ({ ...group, title: GROUP_WORD[group.id] }));
   const withEvidence = mine.filter((row) => row.item.todo.evidence && row.item.todo.endable).map((row) => row.id), picked = withEvidence.filter((id) => !leftOut.has(id));

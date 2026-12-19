@@ -5,8 +5,8 @@ import "./list-filters.css";
 export const waitingCount = (model: Model) => model.todoList.groups.reduce((n, group) =>
   n + group.rows.filter(row => row.kind === "question" || row.dueToday).length, 0);
 
-export function ListFilters({ name, labels, active, onPick, count, className = "underline-tabs", activeRef }: {
-  name: string; labels: readonly string[]; active: number; onPick(index: number, keyboard: boolean): void; count?: number; className?: string; activeRef?: RefObject<HTMLButtonElement | null>;
+export function ListFilters({ name, labels, active, onPick, className = "underline-tabs", activeRef }: {
+  name: string; labels: readonly string[]; active: number; onPick(index: number, keyboard: boolean): void; className?: string; activeRef?: RefObject<HTMLButtonElement | null>;
 }) {
   return <div class={className} role="radiogroup" aria-label={name}>
     {labels.map((label, index) => <button key={label} ref={index === active ? activeRef : undefined} type="button" role="radio" aria-checked={index === active} tabIndex={index === active ? 0 : -1}
@@ -16,6 +16,6 @@ export function ListFilters({ name, labels, active, onPick, count, className = "
         e.preventDefault();
         (e.currentTarget.parentElement?.children[(index + by + labels.length) % labels.length] as HTMLButtonElement)?.focus();
         onPick((index + by + labels.length) % labels.length, true);
-      }} onClick={event => onPick(index, event.detail === 0)}>{label}{index === 1 && count !== undefined && <small>{count}</small>}</button>)}
+      }} onClick={event => onPick(index, event.detail === 0)}>{label}</button>)}
   </div>;
 }

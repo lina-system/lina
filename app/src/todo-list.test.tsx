@@ -80,7 +80,8 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(within(list).getByRole("combobox", { name: W.assignee })).toBeTruthy();
     expect(view.getByTestId("home-count").textContent).toBe(String(buildModel(view.store.input(), nowSeconds()).todoList.groups.flatMap(g => g.rows).filter(r => r.kind === "question" || r.dueToday).length));
     expect(view.getByTestId("nav-feed").querySelector("small")).toBeNull();
-    fireEvent.click(view.getByRole("radio", { name: "전체" }));
+    expect(view.getByTestId("home-todos").getAttribute("aria-current")).toBe("page");
+    expect(view.getByTestId("home-todos").querySelector("small")?.textContent).toBe(view.getByTestId("home-count").textContent);
     await waitFor(() => expect([...view.container.querySelectorAll(".goal-row")].map(el => el.getAttribute("data-goal")).sort()).toEqual(["G1", "G10", "G11", "G12", "G2", "G3", "G5", "G6"]));
   });
 

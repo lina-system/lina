@@ -59,7 +59,18 @@ test("the desktop goal column stays visible across reloads and preserves group f
   }
 });
 
-test("both goal lists keep the chat link for an agent with no goals, even under 내 할 일", async () => {
+test("Home keeps personal tasks accessible without a count when nothing needs attention", async () => {
+  const source = new SyntheticSource();
+  source.scene.rows.length = 0;
+  const view = await open("#/talk", { wide: false, source });
+  expect(view.queryByTestId("home-count")).toBeNull();
+  const row = view.getByTestId("home-todos");
+  expect(row.textContent).toBe("내 할 일");
+  fireEvent.click(row);
+  await view.findByTestId("todo-quick-add");
+});
+
+test("Home keeps the chat link for an agent with no goals and a separate personal task row", async () => {
   for (const wide of [true, false]) {
     const source = new SyntheticSource();
     source.scene.agents.agents.push({ id: "empty", name: "Empty", specialty: "", color: null, model: null, reasoning_effort: null });
@@ -68,13 +79,18 @@ test("both goal lists keep the chat link for an agent with no goals, even under 
     expect(list.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true");
     expect(list.getByLabelText("Empty 대화").querySelector("small")?.textContent).toBe("0");
     fireEvent.click(list.getByLabelText("Empty 목표만 보기"));
-    fireEvent.click(list.getByRole("radio", { name: /^내 할 일/ }));
+    expect(list.queryByRole("radiogroup")).toBeNull();
+    fireEvent.click(list.getByTestId("home-todos"));
     await v.findByTestId("todo-quick-add");
+    if (!wide) {
+      expect(v.queryByTestId("goal-list")).toBeNull();
+      fireEvent.click(v.getByTestId("back"));
+      await v.findByTestId("goal-list");
+    }
     list = within(v.getByTestId("goal-list"));
-    if (wide) expect(list.getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["#/talk/empty"]);
-    else expect(list.queryByRole("link")).toBeNull();
+    expect(list.getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["#/todos", "#/talk/empty"]);
     fireEvent.click(list.getByLabelText("Empty 필터 해제"));
-    expect(list.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(v.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true"));
     v.unmount();
   }
 });
@@ -157,7 +173,7 @@ describe("freshness, navigation, split view & retired addresses", () => {
 
   test("phone back button, folded wide split view, and retired addresses across widths", async () => {
     const vPhone = await open("#/todos", { wide: false });
-    expect([vPhone.getByTestId("screen-title").textContent, vPhone.queryByTestId("back")]).toEqual(["홈", null]);
+    expect([vPhone.getByTestId("screen-title").textContent, vPhone.getByTestId("back").textContent]).toEqual(["내 할 일", "홈"]);
     expect(vPhone.getByTestId("screen-todos")).toBeTruthy();
     vPhone.unmount();
 

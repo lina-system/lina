@@ -1611,13 +1611,16 @@ const drivers = {
       check(await tabs.locator("button").count() === 4, "missing destinations");
       check(!await page.locator(".menu-button, .navbar .back").count(), "extra root control");
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
-      await page.getByRole("radio", { name: /^내 할 일/ }).click();
+      const tasks = page.getByTestId("home-todos");
+      check(!await page.getByTestId("goal-list").getByRole("radiogroup").count(), "unexpected Home filter");
+      check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
+      await tasks.click();
       await page.getByTestId("todo-quick-add").waitFor();
-      check(await page.getByTestId("home-count").innerText() === await page.locator(".underline-tabs small").innerText(), "different counts");
+      check(wide ? await tasks.getAttribute("aria-current") === "page" : !await tasks.count(), "wrong task layout");
       return new URL(page.url()).hash;
     });
     await step("selection, search and browser Back", async () => {
-      await page.getByRole("radio", { name: "전체" }).click();
+      await page.goBack();
       await page.getByTestId("goal-talk-1").getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
       check(!await page.getByTestId("tab-bar").count(), "tab bar over chat");

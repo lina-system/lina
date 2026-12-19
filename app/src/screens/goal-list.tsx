@@ -6,19 +6,18 @@ import { sidebarAgents } from "../model";
 import { goalCounts } from "../model/card";
 import { readingOf, type GoalLine } from "../model/items";
 import { href, linkClick, selectTab, homeAgent, type Route } from "../router";
-import { ChevronIcon, CloseIcon, LinkIcon, PeopleIcon } from "../ui/icons";
-import { ListFilters, waitingCount } from "../ui/list-filters";
+import { ChevronIcon, CloseIcon, DoneIcon, LinkIcon, PeopleIcon } from "../ui/icons";
+import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
 import { useSideNav } from "../ui/side-nav";
 import { READING_WORD, SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
-import { TodoListScreen } from "./todo-list";
 import { GoalPlan } from "./goal-plan";
 import { TalkNameLine, TalkPreview } from "./talk";
 import "./goal-list.css";
 
 const key = "lina-app:goal-list";
 const defaults = { folded: [] as string[] };
-export function useGoalNavigation(mine: boolean) {
+export function useGoalNavigation() {
   const [prefs, setPrefs] = useState(() => {
     const saved = readJson("local", key, defaults);
     return { folded: Array.isArray(saved?.folded) ? saved.folded : [] };
@@ -31,15 +30,14 @@ export function useGoalNavigation(mine: boolean) {
     const next = { ...prefs, ...patch };
     writeJson("local", key, next); setPrefs(next);
   };
-  const choose = (personal: boolean, agent: string | null) => {
+  const filter = (id: string | null) => {
+    const agent = id === owner ? null : id;
     setFold(false); setSolo(null); top.current = 0;
     const params = new URLSearchParams();
-    if (personal) params.set("view", "mine");
     if (agent) params.set("agent", agent);
     selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
   };
-  const filter = (id: string | null) => choose(mine, id === owner ? null : id);
-  return { prefs, save, open, setOpen, owner, filter, choose, mine, solo, setSolo, fold, setFold, top };
+  return { prefs, save, open, setOpen, owner, filter, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;
@@ -89,19 +87,19 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
   </div>;
 }
 
-export function GoalList({ route, body = false }: { route: Route; body?: boolean }) {
-  const { model, wide, store } = useApp(), nav = useGoals(), { owner, mine, prefs, solo } = nav;
+export function GoalList({ route }: { route: Route }) {
+  const { model, wide, store } = useApp(), nav = useGoals(), { owner, prefs, solo } = nav;
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner, mine]);
+  useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner]);
   const needs = new Set(model.todos.rows.map(todo => todo.goal_id));
   const decision = (g: GoalLine) => g.item.on_person || needs.has(g.id);
   const goalsByAgent = new Map(model.agentGoals.map(g => [g.agent.id, g.goals]));
   const groups = sidebarAgents(model).filter(a => owner === null || owner === a.id)
     .map(agent => ({ agent, goals: goalsByAgent.get(agent.id) ?? [] }));
-  const all = groups.flatMap(g => g.goals), waiting = all.filter(decision), shown = mine ? waiting : all;
+  const shown = groups.flatMap(g => g.goals);
   const pinned = shown.find(g => g.id === solo), held = shown.find(g => g.id === preview?.id), selected = held ?? pinned;
   const related = (goal: GoalLine) => new Set([goal.id, goal.item.goal.follows, ...goal.item.goal.followed_by]);
   const links = selected && related(selected);
@@ -127,19 +125,22 @@ export function GoalList({ route, body = false }: { route: Route; body?: boolean
       <GoalPlan item={goal.item} />
     </section>;
   };
-  const tabs = <ListFilters name={W.home} labels={[T.all, T.decision]} active={mine ? 1 : 0} count={waitingCount(model)} onPick={index => nav.choose(index === 1, owner)} />;
+  const count = waitingCount(model);
   const faces = <div class="goal-filters">
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
     </div>;
-  return <><nav class={body && mine ? "goal-list todo-tabs" : "goal-list"} aria-label={W.goals} data-testid="goal-list">
-    {wide ? <div class="goals-head"><h2>{W.home}</h2>{tabs}</div> : tabs}
+  return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list">
+    {wide && <div class="goals-head"><h2>{W.home}</h2></div>}
     {faces}
-    {!(body && mine) &&     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
+    <a class="home-todos" data-testid="home-todos" href={href({ name: "todos" })} onClick={event => linkClick(event, "home")}
+      aria-current={route.name === "todos" ? "page" : undefined}>
+      <DoneIcon /><span>{T.decision}</span>{count > 0 && <small>{count}</small>}
+    </a>
+    <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
       {pinned && panel(pinned, false)}
       {held && panel(held, true)}
-      {groups.map(({ agent: { id, name, index }, goals }) => {
-        const rows = mine ? goals.filter(decision) : goals;
+      {groups.map(({ agent: { id, name, index }, goals: rows }) => {
         const folded = owner === id ? nav.fold : prefs.folded.includes(id);
         const top = wide ? side.stackOf(id).at(-1) : undefined;
         const running = model.running.has(id), waiting = model.todos.waitingSince.has(id);
@@ -161,7 +162,7 @@ export function GoalList({ route, body = false }: { route: Route; body?: boolean
           {!folded && <div class="goal-branch">{rows.map(goal => <Row key={goal.id} goal={goal} preview={setPreview} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
-      {!(mine ? waiting : all).length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : mine ? T.noDecision : T.noGoal}</p>}
-    </div>}
-  </nav>{body && mine && <TodoListScreen owner={owner} />}</>;
+      {!shown.length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>}
+    </div>
+  </nav>;
 }

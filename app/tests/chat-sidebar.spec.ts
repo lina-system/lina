@@ -624,8 +624,9 @@ test.describe("talk goals and long layout", () => {
       await expectVisible(list.getByTestId("nav-home"));
       await expect(list.getByTestId("nav-settings")).toBeInViewport();
       await page.screenshot({ path: info.outputPath("talk-list-390.png") });
-      await page.getByRole("radio", { name: /^내 할 일/ }).click();
-      await expect(page).toHaveURL(/#\/talk\?view=mine$/);
+      await page.getByTestId("home-todos").click();
+      await expect(page).toHaveURL(/#\/todos$/);
+      await expect(page.getByTestId("todo-quick-add")).toBeVisible();
     });
   });
 });

@@ -161,10 +161,9 @@ type Paths = Partial<Record<Destination, readonly string[]>>;
 let paths: Paths = {}, active: Destination = "home";
 export const activeTab = () => active;
 export const tabFor = (route: Route): Destination => route.name === "feed" || route.name === "article" ? "feed" : route.name === "desk" || route.name === "file" || route.name === "view" ? "desk" : tabOf(route) === "status" || route.name === "scenario" || route.name === "scenarios" ? "settings" : "home";
-export const homeList = (route: Route) => route.name === "talks" || route.name === "threads" || (route.name === "todos" && !route.panel);
+export const homeList = (route: Route) => route.name === "talks" || route.name === "threads" || (WORK_ONLY && route.name === "todos" && !route.panel);
 export const tabRoot = (route: Route) => homeList(route) || route.name === "feed" || route.name === "desk" || (route.name === "setting" && route.page === "me");
 export const homeAgent = () => new URLSearchParams(paths.home?.[0]?.split("?")[1]).get("agent");
-export const showingTodos = () => parse(paths.home?.[0] ?? "").name === "todos";
 export const currentPath = () => paths[active] ?? [currentHash()];
 const depthOf = (tab: Destination, stack: readonly string[]) => stack.length - (tab === "home" ? 1 : 0);
 let ownBack = false, shownDepth = 0;
@@ -190,7 +189,7 @@ function remember(tab: Destination, stack: readonly string[]) {
 function externalAddress(hash: string) {
   if (WORK_ONLY && isHiddenInWork(parse(hash, false).name)) return "#/";
   const route = parse(hash);
-  return route.name === "feed" && !pageOf(hash) ? href(route) : hash;
+  return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : hash;
 }
 function startSession() {
   shownDepth = history.state?.i ?? 0;

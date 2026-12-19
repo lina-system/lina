@@ -512,7 +512,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     const sheet = vPhone.getByTestId("detail-frame");
     expect(sheet.dataset.frame).toBe("page");
     expect(within(sheet).queryByRole("button", { name: "닫기" })).toBeNull();
-    expect(vPhone.getAllByRole("button", { name: "할 일" })).toHaveLength(1);
+    expect(vPhone.getAllByRole("button", { name: "내 할 일" })).toHaveLength(1);
     expect(sheet.querySelector(".detail-head [data-testid=frame-close]")).toBeNull();
     vPhone.unmount();
 

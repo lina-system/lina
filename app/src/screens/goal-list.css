@@ -44,7 +44,6 @@
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search, button > .icon, .tab-face .mark) { transition: none; }
 }
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-main { padding-bottom: calc(var(--phone-end) + 88px); scroll-padding-bottom: calc(var(--phone-end) + 88px); }
-.stack .goal-list.todo-tabs { min-height: 0; }
 
 .goal-list { display: flex; flex-direction: column; min-width: 0; background: var(--bg-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--separator); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -52,11 +51,14 @@
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-agent a, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding: 0 8px 0 18px; border-bottom: var(--line) solid var(--separator); }
-.goals-head > .underline-tabs { align-self: stretch; margin-left: auto; }
-.goal-agent [aria-current] { color: var(--flat-ink); background: var(--flat-select); }
+.home-todos { display: flex; align-items: center; flex: none; gap: 9px; min-height: 35px; padding: 0 9px; margin: 4px 9px 0; transition: background-color var(--motion); }
+.home-todos .icon { width: 19px; height: 19px; }
+.home-todos small { margin-left: auto; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
+.stack .home-todos { position: sticky; top: 0; z-index: 1; min-height: var(--touch-min); margin: 0; padding-inline: var(--inset); background: var(--bg); }
+@media (hover: hover) { .home-todos:not([aria-current]):hover { background: var(--hover); } }
+.goal-list .home-todos[aria-current], .goal-agent [aria-current] { color: var(--flat-ink); background: var(--flat-select); }
 @media (max-width: 1120px) {
   .goals-head { gap: 4px; padding-left: 14px; }
-  .split .goals-head .underline-tabs button { padding-inline: 5px; }
 }
 .goal-filters { flex: none; gap: 2px; padding: 8px 10px 4px; overflow-x: auto; scrollbar-width: none; }
 .goal-filters button { width: 36px; border-radius: var(--r-block); color: var(--label); }

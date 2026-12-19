@@ -97,12 +97,12 @@ test("a pending request and a change of screen leave the original conversation i
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await expect(field).toHaveValue("");
   await expect(photo).toHaveCount(0);
-  await page.getByRole("radio", { name: /^내 할 일/ }).click();
+  await page.getByTestId("home-todos").click();
   await page.setViewportSize({ width: 390, height: 844 });
   const request = page.locator('[data-testid=todo-row][data-id="T16"]');
   await request.locator(".row-button").tap();
   await expect(request.getByRole("link", { name: "quote.pdf" })).toHaveAttribute("href", "#/desk/inbox/quote.pdf");
-  await page.getByRole("radio", { name: "전체" }).click();
+  await page.getByTestId("back").click();
   await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await page.getByTestId("talk-panel").tap();
@@ -203,7 +203,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
       await expect(page.getByTestId("nav-home")).toHaveCSS("width", "42px");
     }
     await expect(page.getByTestId("goal-list")).toBeVisible();
-    await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".underline-tabs small").innerText());
+    await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".home-todos small").innerText());
     await settledAnimations(page);
     await page.screenshot({ path: info.outputPath(`navigation-${theme}-${width}.png`) });
   }
@@ -222,7 +222,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
   await expect(page.getByTestId("tab-bar")).toHaveCount(0);
   await page.getByTestId("chat-back").click();
   await expect(page.getByTestId("goal-list")).toBeVisible();
-  await page.getByRole("radio", { name: /^내 할 일/ }).click();
+  await page.getByTestId("home-todos").click();
   await expect(page.getByTestId("todo-quick-add")).toBeVisible();
   await expect(page.getByTestId("todo-group-today")).toBeVisible();
   await page.getByTestId("nav-settings").click();

@@ -77,14 +77,46 @@ test("a goal correction has its own receipt and checked file in ordinary chat", 
   await expect(question.locator(".item-card-answer")).toHaveText("친구까지");
 });
 
-test("Home and Feed draw only the selected radio's accent underline without pushing history", async ({ page }) => {
-  for (const [route, name, first, second] of [["talk", "홈", "전체", "내 할 일"], ["feed?view=timeline", "피드 보기", "타임라인", "아티클"]]) {
-    await page.goto(`${APP}#/${route}`);
-    const tabs = page.getByRole("radiogroup", { name, exact: true });
+test("Home opens personal tasks in the body or pushes a page with Back, including legacy addresses", async ({ page }) => {
+  await page.goto(`${APP}&todos=prepared#/talk`);
+  const row = page.getByTestId("home-todos"), tasks = page.getByTestId("screen-todos");
+  await expect(row).toHaveAccessibleName(/^내 할 일 \d+$/);
+  await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
+  await expect(list(page).getByRole("radiogroup")).toHaveCount(0);
+  await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
+  await row.click();
+  await expect(tasks).toBeVisible();
+  await expect(page).toHaveURL(/#\/todos$/);
+  expect(await page.evaluate(() => history.state.i)).toBe(1);
+  if (phoneViewport(page)) {
+    await expect(list(page)).toHaveCount(0);
+    await expect(page.getByTestId("back")).toHaveText("홈");
+    await page.getByTestId("back").click();
+    await expect(row).toBeVisible();
+    await expect(page).toHaveURL(/#\/talk$/);
+  } else {
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".content").getByTestId("screen-todos")).toBeVisible();
+    await expect(page.getByTestId("agent-talk")).toHaveCount(0);
+  }
+  for (const address of ["talk?view=mine", "todos"]) {
+    await page.goto(`${APP}&todos=prepared&direct=${address.length}#/${address}`);
+    await expect(page).toHaveURL(/#\/todos$/);
+    await expect(tasks.getByTestId("todo-quick-add")).toBeVisible();
+    if (phoneViewport(page)) {
+      await page.getByTestId("back").click();
+      await expect(row).toBeVisible();
+    } else await expect(row).toHaveAttribute("aria-current", "page");
+  }
+});
+
+test("Feed draws only the selected radio's accent underline without pushing history", async ({ page }) => {
+    await page.goto(`${APP}#/feed?view=timeline`);
+    const tabs = page.getByRole("radiogroup", { name: "피드 보기", exact: true });
     const radios = tabs.getByRole("radio");
     await expect(radios).toHaveCount(2);
-    await expect(radios.first()).toHaveText(first);
-    await expect(radios.last()).toContainText(second);
+    await expect(radios.first()).toHaveText("타임라인");
+    await expect(radios.last()).toHaveText("아티클");
     const depth = await page.evaluate(() => history.length);
     for (const active of [0, 1, 0]) {
       if (active !== 0 || await radios.last().isChecked()) await radios.nth(active).click();
@@ -104,10 +136,9 @@ test("Home and Feed draw only the selected radio's accent underline without push
         mark: active === i ? [true, "2px", "0px", inset, inset] : null })));
       expect(await page.evaluate(() => history.length)).toBe(depth);
     }
-  }
 });
 
-test("the face row sits below the tabs and every group offers chat, status and a one-line preview when available", async ({ page }) => {
+test("the face row sits above personal tasks and every group offers chat, status and a one-line preview when available", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}&chats=demo#/talk`);
   await openList(page);
@@ -115,10 +146,10 @@ test("the face row sits below the tabs and every group offers chat, status and a
   await expect(filters).toHaveCount(4);
   expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
   await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
-  const tabs = (await list(page).locator(".underline-tabs").boundingBox())!;
+  const tasks = (await list(page).getByTestId("home-todos").boundingBox())!;
   for (const button of await filters.all()) {
     const box = (await button.boundingBox())!;
-    expect(box.y).toBeGreaterThanOrEqual(tabs.y + tabs.height);
+    expect(box.y + box.height).toBeLessThanOrEqual(tasks.y);
     if (phone) expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
   }
   await expect(list(page).locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
@@ -147,9 +178,12 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
     await expect(list(page)).toBeVisible();
     await expect(page.getByTestId("rail")).toBeVisible();
   }
-  await list(page).getByRole("radio", { name: /^내 할 일/ }).click();
-  await expect(goal(page, "G12")).toHaveCount(0);
-  await list(page).getByRole("radio", { name: "전체" }).click();
+  await list(page).getByTestId("home-todos").click();
+  await expect(page.getByTestId("todo-quick-add")).toBeVisible();
+  if (phoneViewport(page)) {
+    await expect(goal(page, "G12")).toHaveCount(0);
+    await page.getByTestId("back").click();
+  }
   await expect(goal(page, "G12")).toBeVisible();
   await list(page).getByLabel("Pesk 접기").click();
   await expect(goal(page, "G1")).toHaveCount(0);
@@ -447,8 +481,8 @@ test("the goal list is 270 px wide and 244 px through 1120 px, and its head is o
     await page.setViewportSize({ width, height: 720 });
     await page.goto(`${APP}#/threads/ag-1/G1`);
     await expect(list(page)).toBeVisible();
-    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .underline-tabs")!.getBoundingClientRect().height }));
-    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 59 });
+    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelectorAll(".underline-tabs").length }));
+    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 0 });
   }
 });
 

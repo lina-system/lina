@@ -116,7 +116,7 @@ describe("a card that went ahead on its recommendation", () => {
     vi.spyOn(src, "agentTalkHistory").mockResolvedValue({ kind: "data", data: history, at: 1 });
     const answer = vi.spyOn(src, "answer");
     const v = await openApp("#/talk/ag-1", { source: src });
-    expect(v.getByTestId("goal-list").querySelector(".underline-tabs button:last-child small")?.textContent).toBe("4");
+    expect(v.getByTestId("home-todos").querySelector("small")?.textContent).toBe("4");
     expect(v.getByTestId("home-count").textContent).toBe("4");
     const card = await waitFor(() => within(v.getByTestId("agent-talk")).getByTestId("item-card"));
     expect(card.classList.contains("is-folded")).toBe(false);

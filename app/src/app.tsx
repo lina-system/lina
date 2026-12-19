@@ -13,7 +13,7 @@ import { itemAgent } from "./model/items";
 import { heldQuestion, todoTitle } from "./model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, showingTodos, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -41,7 +41,7 @@ import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
-import { REPORT_WORD, SEP, W, VIEW_WORD } from "./words";
+import { REPORT_WORD, SEP, W, VIEW_WORD, WORK_GROUP } from "./words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
 const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
@@ -49,7 +49,7 @@ const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
 export function titleOf(route: Route, model: Model, store: Store): string {
   switch (route.name) {
     case "home": return W.tabWork;
-    case "todos": return route.panel?.kind === "detail" ? titleOf({ name: "item", id: route.panel.id }, model, store) : W.todos;
+    case "todos": return route.panel?.kind === "detail" ? titleOf({ name: "item", id: route.panel.id }, model, store) : WORK_ONLY ? W.todos : WORK_GROUP.todo;
     case "settings": case "desk": case "nodes": return W[route.name];
     case "threads": return W.goals;
     case "thread": return model.items.get(route.id)?.title ?? W.goals;
@@ -110,11 +110,10 @@ function wantsFor(route: Route, store: Store): Want {
 }
 
 function Screen({ route }: { route: Route }) {
-  const { wide } = useApp(), goals = useGoals();
   if (WORK_ONLY && (route.name === "talks" || route.name === "talk" || route.name === "settings" || route.name === "setting" || route.name === "report")) return <TodoListScreen />;
   switch (route.name) {
-    case "home": case "todos": return WORK_ONLY || wide ? <TodoListScreen owner={goals.owner} /> : <GoalList route={route} body />;
-    case "talks": case "threads": return <GoalList route={route} body />;
+    case "home": case "todos": return <TodoListScreen />;
+    case "talks": case "threads": return <GoalList route={route} />;
     case "thread": return <GoalThread key={href(route)} route={route} />;
     case "feed": return <FeedScreen view={route.view} />;
     case "article": return <FeedArticle id={route.id} />;
@@ -215,7 +214,7 @@ function parentOf(route: Route, stack: readonly string[], root: Route): Route {
   if (route.name === "settings") return { name: "setting", page: "me" };
   if (route.name === "article") return { name: "feed" };
   if (route.name === "scenario") return { name: "scenarios" };
-  if (route.name === "todos" && route.panel) return { name: "todos" };
+  if (route.name === "todos") return route.panel || WORK_ONLY ? { name: "todos" } : { name: "talks" };
   return isList(route) ? root : route.name === "setting" ? settingParent(route.page) : defaultListFor(route);
 }
 
@@ -351,7 +350,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
 export function App({ store, pushHost, label = null }: { store: Store; pushHost?: PushHost; label?: AppLabel | null }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
-  const goals = useGoalNavigation(showingTodos()), roomy = wide;
+  const goals = useGoalNavigation(), roomy = wide;
   useLayoutEffect(() => {
     const animate = slideMotion();
     onStackMotion((direction, apply) => {

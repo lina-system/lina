@@ -274,7 +274,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     vList.unmount();
 
     const vWideTodo = await openSynth("#/todos", true);
-    expect(within(vWideTodo.container.querySelector(".toolbar") as HTMLElement).getByTestId("screen-title").textContent).toBe("할 일");
+    expect(within(vWideTodo.container.querySelector(".toolbar") as HTMLElement).getByTestId("screen-title").textContent).toBe("내 할 일");
     vWideTodo.unmount();
 
     const chipIn = (el: Element) => { const c = el.querySelector<HTMLElement>("[data-testid=install-label]")!; expect(c, "chip in the head").toBeTruthy(); return c; };

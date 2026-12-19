@@ -286,7 +286,8 @@ test.describe("bottom strip and detail frame", () => {
       test("a list screen ends above the strip whether it shows or not", async ({ page }) => {
         for (const query of ["", "&live=down"]) {
           await gotoSynthetic(page, "#/todos", `&todos=many${query}`, query ? "연결 중" : "");
-          await expect(page.getByRole("radio", { name: /^내 할 일/ })).toBeChecked();
+          await expect(page.getByTestId("screen-title")).toHaveText("내 할 일");
+          await expect(page.getByTestId("back")).toHaveText("홈");
           await page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight));
           const [row, top] = [(await page.locator(".phone-main .list > *").last().boundingBox())!, await stripTop(page)];
           const bar = (await page.getByTestId("tab-bar").boundingBox())!;
@@ -320,8 +321,7 @@ test("on a phone the bottom bar never covers the last row of #/todos brought int
   test.skip(!phoneViewport(page), "phone layout only");
   await page.setViewportSize({ width: 390, height: 480 });
   await gotoSynthetic(page, "#/todos", "&todos=many");
-  const fold = page.getByRole("button", { name: /^내 할 일/ });
-  if (await fold.count()) await fold.first().click();
+  await expect(page.getByTestId("screen-todos")).toBeVisible();
   const last = page.locator(".phone-main [data-testid=todo-row], .phone-main [data-testid=goal-row]").last();
   for (const bring of [() => last.evaluate((r) => r.scrollIntoView({ block: "end" })), () => page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight))]) {
     await bring();
