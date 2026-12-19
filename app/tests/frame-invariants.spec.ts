@@ -53,7 +53,9 @@ for (const width of [390, 768, 1440]) {
         await serveCore(page);
         await page.goto("/app/#/feed");
       } else await gotoSynthetic(page, `#/${route}`);
-      const edge = (await page.locator(".phone-main, .list-pane").boundingBox())!.x + 16;
+      const pane = (await page.locator(".phone-main, .list-pane").boundingBox())!;
+      const columnInset = route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
+      const edge = pane.x + columnInset + 16;
       for (const selector of selectors) {
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();

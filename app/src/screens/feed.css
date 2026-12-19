@@ -16,8 +16,7 @@
 .feed-reader button { min-width: var(--touch-min); min-height: var(--touch-min); color: var(--label-2); }
 .feed-list:has(> .feed-new) { grid-template-rows: auto auto minmax(0, 1fr); }
 .feed-new, .feed-since { display: grid; place-items: center; color: var(--accent); border-bottom: var(--line) solid var(--separator); min-height: var(--touch-min); }
-.feed-day { display: flex; align-items: center; justify-content: space-between; min-height: var(--touch-min); font-size: var(--text-body); }
-.feed-day button { color: var(--label-2); min-height: var(--touch-min); min-width: var(--touch-min); }
+.feed-day { display: flex; align-items: center; min-height: var(--touch-min); font-size: var(--text-body); }
 .feed-scroll, .feed-reader { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--inset) 32px; }
 .phone-main:has(> .feed-list, > .feed-reading > .feed-reader) { padding-bottom: 0; scroll-padding-bottom: 0; }
 .stack :is(.feed-scroll, .feed-reader) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
@@ -45,6 +44,7 @@
 .feed-story { display: flow-root; }
 .feed-story img { aspect-ratio: 16 / 9; margin-bottom: var(--gap); }
 @media (min-width: 900px) {
+  .feed-list { justify-items: center; }
   .feed-story img { float: right; width: 112px; aspect-ratio: 1; margin: 0 0 var(--gap) var(--gap); }
 }
 .feed-story h3 { margin: 0; font-size: var(--heading); }

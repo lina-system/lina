@@ -204,9 +204,7 @@ function Articles({ articles }: { articles: readonly Article[] }) {
   const boundary = articles.reduce((last, item, i) => lastVisit !== undefined && item.postedAt > lastVisit ? i : last, -1);
   return <FeedList view="articles" count={articles.length}>
     {articles.map((item, index) => <div key={item.id}>
-      {item.day !== articles[index - 1]?.day && <h2 class="feed-day">{item.day}
-        {index === 0 && <button type="button" disabled aria-label={F.filterLabel}>{F.filter}</button>}
-      </h2>}
+      {item.day !== articles[index - 1]?.day && <h2 class="feed-day">{item.day}</h2>}
       <a class="feed-story" href={articleHref(item.id)} onClick={linkClick}>
         {item.hero && <img src={item.hero.url} alt={item.hero.alt} />}
         <h3>{item.title}</h3>

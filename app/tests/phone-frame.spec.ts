@@ -4,9 +4,18 @@ import { gotoSynthetic, serveCore } from "./helpers";
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
 test("Feed aligns the new-post control with the list and the reply line with its face", async ({ page }) => {
+  async function checkColumn() {
+    const pane = (await page.locator(".feed-list").boundingBox())!;
+    for (const element of await page.locator(".feed-tools, .feed-new, .feed-scroll").all()) {
+      const box = (await element.boundingBox())!;
+      expect.soft(box.width).toBe(Math.min(pane.width, 690));
+      expect.soft(box.x + box.width / 2).toBeCloseTo(pane.x + pane.width / 2, 0);
+    }
+  }
   await gotoSynthetic(page, "#/feed?view=timeline");
   const fresh = page.getByRole("button", { name: "새 글", exact: true });
   await expect(fresh).toBeVisible();
+  await checkColumn();
   expect.soft((await fresh.boundingBox())!.width).toBe((await page.locator(".feed-scroll").boundingBox())!.width);
   const strand = page.locator(".feed-strand:has(+ .feed-strand)").first();
   expect.soft(await strand.evaluate(el => {
@@ -17,6 +26,8 @@ test("Feed aligns the new-post control with the list and the reply line with its
   await expect(fresh).toHaveCount(0);
   await page.getByRole("radio", { name: "아티클" }).click();
   await expect(page.getByText("지난번 이후")).toBeVisible();
+  await checkColumn();
+  await expect(page.locator(".feed-list button")).toHaveText(["타임라인", "아티클"]);
   await page.locator(".feed-story").first().click();
   await expect(page.locator(".feed-copy u")).toBeVisible();
   await expect(page.locator(".feed-reader details[open] textarea")).not.toHaveValue("");
