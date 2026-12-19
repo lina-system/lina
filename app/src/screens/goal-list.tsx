@@ -56,6 +56,7 @@ const heldAt = (id: string, row: Element): Held => ({ id, low: row.getBoundingCl
 function Row({ goal, decision, active, related, preview }: { goal: GoalLine; decision: boolean; active: boolean; related: boolean; preview: (held: Held | null) => void }) {
   const { solo, setSolo } = useGoals(), { id, agent, title, item } = goal;
   const linked = solo === id, focus = () => setSolo(linked ? null : id);
+  const relatedButton = useRef<HTMLButtonElement>(null);
   const timer = useRef(0), held = useRef(false), start = useRef({ x: 0, y: 0 });
   const cancel = () => window.clearTimeout(timer.current);
   const release = () => { cancel(); preview(null); };
@@ -75,7 +76,10 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
         }, HOLD_MS);
       }}
       onPointerMove={e => { if (!held.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > HOLD_SLOP_PX) cancel(); }}
-      onPointerUp={release} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
+      onPointerUp={() => {
+        release();
+        if (held.current) relatedButton.current?.focus({ preventScroll: true });
+      }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
       onDragStart={e => { cancel(); if (held.current) e.preventDefault(); }} onDragEnd={release}
       onContextMenu={e => { if (held.current) e.preventDefault(); }} onBlur={release}
       onKeyDown={e => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(heldAt(id, e.currentTarget)); } }}
@@ -83,7 +87,7 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
       onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e, "home"); }}>
       <span class="wrap-line">{title}</span><small class={decision ? "is-decision" : ""}>{decision ? T.decision : goalProgress(item)}</small>
     </a>
-    <button type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
+    <button ref={relatedButton} type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
   </div>;
 }
 

@@ -106,7 +106,7 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
   ) : <CardMark card={card} />;
   return (
     <TodoItemRow testid="todo-row" id={row.id} mark={mark} title={row.title} expanded={question ? undefined : open} onClick={question ? talk : onToggle} error={open && decision ? undefined : actions.cardError(row.id)}
-      trail={<>{decision ? <span class="todo-kind" data-testid="todo-kind">{card.approval ? W.approvalAsked : W.ask}</span> : null}{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
+      trail={<>{decision ? <span class="todo-kind" data-testid="todo-kind">{card.approval ? W.approvalAsked : W.ask}</span> : null}{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal" title={row.goal.title}>{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
       {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
       {open ? (
         <div class="decision-panel" data-testid="todo-open">

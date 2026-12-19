@@ -80,11 +80,11 @@
 .goal-agent small { margin-left: auto; font-variant-numeric: tabular-nums; }
 .goal-agent [aria-current] :is(.goal-agent-state, small, .talk-preview) { color: inherit; }
 .goal-branch { margin-left: 13px; padding-left: 6px; border-left: var(--line) solid var(--flat-rule); }
-.goal-row { margin-block: 1px; border-radius: var(--r-row); transition: background-color var(--motion); }
-.goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 1; min-width: 0; gap: 5px; min-height: 35px; padding: 4px 5px 4px 12px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.goal-row { position: relative; margin-block: 1px; border-radius: var(--r-row); transition: background-color var(--motion); }
+.goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 1; min-width: 0; gap: 5px; min-height: 35px; padding: 4px 37px 4px 12px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .goal-row small { color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); white-space: nowrap; }
 .goal-row .is-decision { color: var(--orange-text); font-weight: var(--w-regular); }
-.goal-row > button { width: 30px; margin-right: 2px; transition: opacity var(--motion); }
+.goal-row > button { position: absolute; right: 2px; width: 30px; opacity: 0; pointer-events: none; transition: opacity var(--motion); }
 /* The chosen goal: the flat tint over the whole row, its status and its related-work button in the same ink. */
 .goal-row:has(> [aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-row:has(> [aria-current]) :is(small, button) { color: inherit; }
@@ -95,9 +95,8 @@
   .goal-list :is(.goal-fold, .goal-filters button, .goal-agent a):not([aria-pressed=true], [aria-current]):hover, .goal-row:not(:has(> [aria-current])):hover { background: var(--hover); }
   .goal-row > button[aria-pressed=false]:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
 }
-/* With a pointer the related-work button shows on the chosen goal, under the pointer or with the keyboard on its row.
-   Touch has no hover, so there it always shows. */
-@media (not (pointer: coarse)) { .split .goal-row:not(:hover, :focus-within, :has(> [aria-current])) > button[aria-pressed=false] { opacity: 0; pointer-events: none; } }
+/* The link owns the whole row until hover, keyboard focus or a held press reveals related work. */
+.split .goal-row:is(:hover, :focus-within) > button, .stack .goal-row > button:focus { opacity: 1; pointer-events: auto; }
 
 /* Related work: beside the list on a wide window, so the rows keep their place. A held row shows the same sheet until release. */
 .goal-solo { position: relative; display: grid; gap: 6px; padding: 12px 12px 14px; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); overflow-wrap: anywhere; }
@@ -145,16 +144,16 @@
 .stack .goal-list .goal-agent a { min-height: var(--touch-min); padding-inline: 0 10px; }
 .stack .goal-agent .mark { width: 22px; height: 22px; }
 .stack .goal-row { margin-block: 2px; border-radius: var(--r-ctl); }
-.stack .goal-row a { gap: 6px; min-height: 48px; padding: 6px 2px 6px 9px; }
-.stack .goal-row > button { width: var(--touch-min); margin: 0; }
+.stack .goal-row a { gap: 6px; min-height: 48px; padding: 6px 10px 6px 9px; }
+.stack .goal-row:has(> button:focus) a { padding-right: calc(var(--touch-min) + 2px); }
+.stack .goal-row > button { width: var(--touch-min); right: 0; }
 /* On a phone the state stands under the title, and the title's touch area reaches down over it. */
 /* Five 44 px buttons share this header, so nothing between them takes room from the title. */
 .stack .thread-head, .stack .thread-head + .toolbar-tools { gap: 0; }
 @media (max-width: 360px) { .stack .navbar:has(> .thread-head) { padding-inline: calc(4px + var(--safe-left)) calc(4px + var(--safe-right)); } }
 .stack .thread-title { flex-direction: column; align-items: flex-start; gap: 0; }
 .stack .thread-title > h1 { width: 100%; max-width: 100%; }
-.stack .thread-title .detail-title-edit { position: relative; }
-.stack .thread-title .detail-title-edit::after { content: ""; position: absolute; inset: -4px 0 -18px; }
+.stack .thread-title .detail-title-edit { position: relative; width: 100%; min-height: var(--touch-min); padding-bottom: var(--lh-meta); margin-bottom: calc(-1 * var(--lh-meta)); }
 .stack .thread-head a { min-width: var(--touch-min); min-height: var(--touch-min); }
 .stack .thread-head .tool { color: var(--accent); }
 .stack .thread-keeper { padding: 0 8px; }

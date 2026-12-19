@@ -11,10 +11,14 @@ const openList = async (page: Page) => {
   await expect(list(page)).toBeVisible();
 };
 const goal = (page: Page, id: string) => list(page).locator(`[data-goal="${id}"] a`);
-// With a pointer the related-work button shows once the pointer is on its goal.
 const related = async (page: Page, id: string) => {
   const row = list(page).locator(`[data-goal="${id}"]`);
-  await row.hover();
+  await goal(page, id).hover();
+  if (phoneViewport(page)) {
+    await page.mouse.down();
+    await expect(list(page).locator(".goal-solo[data-preview]")).toBeVisible();
+    await page.mouse.up();
+  }
   return row.getByRole("button");
 };
 const backToList = async (page: Page) => {
@@ -83,9 +87,12 @@ test("Home opens personal tasks in the body or pushes a page with Back, includin
   await expect(row).toHaveAccessibleName(/^내 할 일 \d+$/);
   await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
   await expect(list(page).getByRole("radiogroup")).toHaveCount(0);
+  await expect(list(page).getByText("전체", { exact: true })).toHaveCount(0);
   await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
   await row.click();
   await expect(tasks).toBeVisible();
+  await expect(tasks.getByRole("radiogroup")).toHaveCount(0);
+  await expect(tasks.getByText("전체", { exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(/#\/todos$/);
   expect(await page.evaluate(() => history.state.i)).toBe(1);
   if (phoneViewport(page)) {
@@ -158,6 +165,8 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(first.getByTestId("talk-wait")).toBeVisible();
   await expect(first.getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByTestId("talk-preview")).toHaveCSS("white-space", "nowrap");
+  await expect(first.getByTestId("talk-preview")).toHaveCSS("text-overflow", "ellipsis");
+  await expect(first.getByTestId("talk-preview")).toHaveAttribute("title", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");
   if (!phone) {
     await expect(page.getByLabel("메뉴 접기")).toHaveCount(0);
@@ -434,24 +443,89 @@ test("reading a goal preserves the ordinary chat's message position", async ({ p
   await expect.poll(top).toBeCloseTo(1600, 0);
 });
 
-test("the related-work button shows on the chosen goal, under the pointer and with the keyboard on its row, and a phone always shows it", async ({ page }) => {
+test("the full goal row opens its thread and related work appears on hover, keyboard focus or a phone hold", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}${phone ? "#/threads" : "#/threads/ag-1/G1"}`);
   await expect(list(page)).toBeVisible();
   const shown = (id: string) => list(page).locator(`[data-goal="${id}"] > button`).evaluate(el => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none");
+  await page.mouse.move(0, 0);
+  for (const id of ["G1", "G2", "G12"]) {
+    expect(await shown(id), id).toBe(false);
+    expect(await goal(page, id).evaluate(a => a.getBoundingClientRect().width === a.parentElement!.getBoundingClientRect().width)).toBe(true);
+  }
   if (phone) {
-    for (const id of ["G1", "G2", "G12"]) expect(await shown(id), id).toBe(true);
+    await related(page, "G2");
+    await expect.poll(() => shown("G2")).toBe(true);
+    expect(await shown("G1")).toBe(false);
     return;
   }
-  await page.mouse.move(0, 0);
-  await expect.poll(() => shown("G1"), "the chosen goal").toBe(true);
-  await expect.poll(() => shown("G2"), "a goal that is not chosen").toBe(false);
   await list(page).locator('[data-goal="G2"]').hover();
   await expect.poll(() => shown("G2"), "under the pointer").toBe(true);
   await page.mouse.move(0, 0);
   await expect.poll(() => shown("G2"), "after the pointer left").toBe(false);
   await goal(page, "G2").focus();
   await expect.poll(() => shown("G2"), "with the keyboard on its row").toBe(true);
+});
+
+test("todo titles fit their rows without clipping or reaching the next title", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${APP}&todos=many&finished=many&chat=long#/todos`);
+  const titles = page.locator(".todo-line .title");
+  await expect(titles.filter({ hasText: "카드 번호" })).toBeVisible();
+  const rows = await titles.evaluateAll(all => all.map(title => {
+    const range = document.createRange();
+    range.selectNodeContents(title);
+    const box = title.closest(".todo-line")!.getBoundingClientRect();
+    const text = range.getBoundingClientRect();
+    return { title: title.textContent, fits: title.scrollHeight <= title.clientHeight + 1 && text.top >= box.top && text.bottom <= box.bottom };
+  }));
+  expect(rows.filter(row => !row.fits)).toEqual([]);
+});
+
+test("a long todo goal tag ellipsizes beside the title and retains its full text", async ({ page }) => {
+  await page.goto(`${APP}&todos=many#/todos`);
+  const tag = page.locator(".todo-goal").filter({ hasText: "결제 화면 개편" }).first();
+  await expect(tag).toBeVisible();
+  await expect(tag).toHaveCSS("white-space", "nowrap");
+  await expect(tag).toHaveCSS("text-overflow", "ellipsis");
+  expect(await tag.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el.scrollWidth > el.clientWidth && box.left >= el.previousElementSibling!.getBoundingClientRect().right &&
+      box.right <= el.nextElementSibling!.getBoundingClientRect().left;
+  })).toBe(true);
+  expect(await tag.getAttribute("title")).toBe(await tag.textContent());
+});
+
+test("phone todo controls and goal rename have real 44px targets", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [hash, selector] of [["#/todos", ".todo-line button, .quick-add-form :is(input, select, button)"], ["#/threads/ag-1/G1", ".thread-title button"]]) {
+    await page.goto(`${APP}&todos=many${hash}`);
+    const controls = page.locator(selector);
+    await expect(controls.first()).toBeVisible();
+    expect.soft(await controls.evaluateAll(all => [...new Set(all.filter(el => {
+      const box = el.getBoundingClientRect();
+      return Math.min(box.width, box.height) < 44;
+    }).map(el => el.className))])).toEqual([]);
+  }
+});
+
+test("quick add keeps the title primary beside compact assignee and date controls", async ({ page }) => {
+  await page.goto(`${APP}#/todos`);
+  const form = page.getByTestId("todo-quick-add"), title = form.getByRole("textbox", { name: "할 일", exact: true });
+  const date = form.getByLabel("마감일"), agent = form.getByRole("combobox");
+  await expect(title).toBeVisible();
+  for (const field of [date, agent]) {
+    const box = (await field.boundingBox())!, input = (await title.boundingBox())!;
+    expect(box.width).toBeLessThan(input.width);
+    expect(box.width).toBeLessThanOrEqual(88);
+    expect(Math.abs(box.y - input.y)).toBeLessThan(1);
+  }
+  await agent.selectOption({ index: 1 });
+  await date.fill("2027-12-19");
+  await expect(form).toContainText("12월 19일");
+  await expect(date).toHaveValue("2027-12-19");
+  await date.fill("");
+  await expect(form).not.toContainText("12월 19일");
 });
 
 test("a goal row is one line with its state at the right, 35 px tall and 48 px on a phone, and a title too long for the line wraps whole", async ({ page }) => {

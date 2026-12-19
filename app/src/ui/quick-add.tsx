@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { KoreanInput } from "../korean-input";
 import { quickAddKeeper } from "../model/todos";
 import { writeError } from "../screens/write-error";
+import { dayLabel } from "../time";
 import { W } from "../words";
-import { PlusIcon } from "./icons";
+import { CalendarIcon, PlusIcon } from "./icons";
 import { ErrorLine, useApp } from "./parts";
 
 export function QuickAddForm() {
@@ -36,7 +37,10 @@ export function QuickAddForm() {
         {store.get("agents")?.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
       </select>
       <span class="quick-add-end">
-        <label class="note is-inline quick-add-due"><span class="visually-hidden">{W.due}</span><input type="date" value={due} onInput={(e) => setDue(e.currentTarget.value)} /></label>
+        <label class="quick-add-due" title={due || W.due}>
+          <span aria-hidden="true">{due ? dayLabel(due) : <CalendarIcon />}</span>
+          <input type="date" aria-label={W.due} value={due} onInput={(e) => setDue(e.currentTarget.value)} />
+        </label>
         <button type="submit" class="tool quick-add-submit" aria-label={W.save} title={W.save} disabled={!text.trim() || !store.get("agents")?.agents.length}><PlusIcon /></button>
       </span>
       <ErrorLine line={error ?? undefined} />
