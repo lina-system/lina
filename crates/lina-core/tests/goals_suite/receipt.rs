@@ -254,7 +254,7 @@ async fn a_background_summary_counts_only_for_the_goal_it_summarizes() {
     let _core = Core::start(&db, &magpie);
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while o
-            .query_opt("SELECT 1 FROM talk.summaries LIMIT 1", &[])
+            .query_opt("SELECT 1 FROM memory.summaries LIMIT 1", &[])
             .await
             .unwrap()
             .is_none()

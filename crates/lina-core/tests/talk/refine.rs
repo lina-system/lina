@@ -25,7 +25,7 @@ async fn tell(core: &Core, turns: impl IntoIterator<Item = usize>) {
 type Node = (i64, i32, i64, i64, String);
 
 async fn summaries(db: &Database, count: usize) -> Vec<Node> {
-    let q = "SELECT summary_id, depth, from_turn, to_turn, text FROM talk.summaries ORDER BY summary_id";
+    let q = "SELECT summary_id, depth, from_turn, to_turn, text FROM memory.summaries ORDER BY summary_id";
     until("summaries", || async {
         let rows = db_rows(db, q).await;
         (rows.len() >= count).then(|| {
@@ -245,6 +245,6 @@ async fn summary_fallbacks_rollup_kill_recovery_and_nonblocking() {
             &say(&core, "6번째 이야기를 해 주세요.").await,
             "run.completed done",
         );
-        assert!(db_cnt(&db, "talk.summaries").await == 0);
+        assert!(db_cnt(&db, "memory.summaries").await == 0);
     }
 }

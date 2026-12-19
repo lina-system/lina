@@ -59,45 +59,27 @@ pub(crate) const REPLIES: &str = "SELECT t.conversation_id, t.seq, m.message_id,
 
 pub(crate) const EMBEDDABLE: &str =
     "SELECT 'msg' AS kind, message_id AS item_id, content AS body, coalesce(ts, observed_at) AS at
-     FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL
-     UNION ALL SELECT 'sum', summary_id, text, made_at FROM talk.summaries";
+     FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL";
 
-// Summary storage moves to memory in lina#1917. Memory chooses which ranges to summarize.
-pub(crate) const UNCOVERED_TURNS: &str = "WITH marked AS (
-        SELECT t.turn_id, t.conversation_id, t.seq, t.state,
-            EXISTS (SELECT FROM talk.summaries AS s
-                    WHERE s.conversation_id = t.conversation_id AND s.depth = 0
-                        AND int8range(s.from_turn, s.to_turn, '[]') @> t.seq) AS covered
-        FROM talk.turns AS t
-    ), placed AS (
-        SELECT *, coalesce(lag(covered) OVER (PARTITION BY conversation_id ORDER BY seq), false) AS after_cover FROM marked
-    )
-    SELECT p.conversation_id, p.seq, p.state IN ('complete', 'failed', 'interrupted'), p.after_cover,
-        (SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)
-         FROM talk.messages AS m WHERE m.turn_id = p.turn_id)::bigint
-    FROM placed AS p WHERE NOT p.covered ORDER BY p.conversation_id, p.seq";
+pub(crate) const TURNS: &str = "SELECT turn_id, conversation_id, seq, state FROM talk.turns";
+pub(crate) const TURN_SIZE: &str = "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
+         FROM talk.messages AS m WHERE m.turn_id = p.turn_id";
+pub(crate) const GAP: &str = "SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
+            WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL";
+pub(crate) const DATES: &str = "SELECT to_char(min(t.created_at), 'YYYY-MM-DD') || ' to ' || to_char(max(t.created_at), 'YYYY-MM-DD')
+         FROM talk.turns AS t
+         WHERE t.conversation_id = s.conversation_id AND t.seq BETWEEN s.from_turn AND s.to_turn";
+pub(crate) const SUMMARY_MESSAGES: &str = "SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
+                    || coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
+                                                   || (c.call -> 'function' ->> 'arguments'), '')
+                                 FROM jsonb_array_elements(m.tool_calls) AS c (call)), ''),
+                    E'\\n\\n' ORDER BY t.seq, m.message_id)
+             FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
+             WHERE t.conversation_id = s.conversation_id AND t.turn_id = ANY(s.turn_ids)
+                 AND m.forgotten_at IS NULL";
 
 /// A routine prompt or goal digest must keep its speaker in the summary.
 pub(crate) const MESSAGES: &str = "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
         coalesce(m.content, ''), m.tool_calls, m.message_id::text || ':' || m.xmin::text
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
-
-pub(crate) const SUMMARY_NODES: &str = "WITH marked AS (
-        SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text, s.summary_id::text || ':' || s.xmin::text AS revision,
-            EXISTS (SELECT FROM talk.summaries AS up
-                    WHERE up.conversation_id = s.conversation_id AND up.depth = s.depth + 1
-                        AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
-        FROM talk.summaries AS s
-    ), placed AS (
-        SELECT *,
-            coalesce(lag(held) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn), false) AS after_held,
-            lag(to_turn) OVER (PARTITION BY conversation_id, depth ORDER BY from_turn) AS prev_to
-        FROM marked
-    )
-    SELECT conversation_id, depth, from_turn, to_turn, text,
-        after_held OR EXISTS (
-            SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-            WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL
-        ) AS broken, revision
-    FROM placed WHERE NOT held ORDER BY conversation_id, depth, from_turn";
