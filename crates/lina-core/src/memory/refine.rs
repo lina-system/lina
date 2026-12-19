@@ -24,7 +24,7 @@ use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::quoted::{self, Quoted};
 use crate::services::Services;
 use crate::store::{self, AgentId, StoreError, Transaction};
-use crate::talk;
+use crate::talk::records;
 
 const AGENTS: &str = "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
 const CURRENT_AGENT: &str = "SELECT public.lina_current_agent()";
@@ -125,7 +125,7 @@ pub(in crate::memory) async fn current_agent(
     tx: &Transaction<'_>,
 ) -> Result<Option<(AgentId, ModelSpec)>, StoreError> {
     let agent = AgentId::new(tx.query_one(CURRENT_AGENT, &[]).await?.get::<_, String>(0));
-    Ok(talk::agent(tx, &agent)
+    Ok(records::agent(tx, &agent)
         .await?
         .map(|row| (agent, ModelSpec::from_row(&row))))
 }

@@ -11,6 +11,7 @@ use crate::memory::refine::{self, ModelSpec, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::permissions::redact;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
+use crate::talk::records::{ACTIVITY, OWNER_TURNS, REPLIES};
 
 const DUE: usize = 1_500;
 const LEAST: usize = 4;
@@ -19,31 +20,26 @@ const BATCH: usize = 12_000;
 const CONTEXT: i32 = 2_000;
 const TOO_LONG: &str = "too long for the model";
 
-const CHARS: &str = "char_length(coalesce(m.content, ''))";
-const HEARD: &str = "(SELECT max(coalesce(heard.ts, heard.observed_at))
-    FROM talk.messages AS heard WHERE heard.conversation_id = t.conversation_id::text)";
-const PAST: &str = "m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
-    AND t.state IN ('complete', 'failed', 'interrupted')
-    AND t.seq > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
-                          WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)
-    AND NOT EXISTS (SELECT FROM talk.turns AS running
-                    WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq
-                        AND running.state NOT IN ('complete', 'failed', 'interrupted'))";
+const PAST: &str = "t.seq > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
+    WHERE mark.refiner = 'person' AND mark.subject = t.conversation_id::text), 0)";
+
+fn heard_sql() -> String {
+    format!(
+        "(SELECT max(h.at) FROM ({ACTIVITY}) AS h WHERE h.conversation_id = t.conversation_id::text)"
+    )
+}
 
 fn said_sql() -> String {
     format!(
-        "SELECT t.conversation_id, t.seq, m.message_id, coalesce(m.content, ''),
-            to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'),
-            coalesce((SELECT left(a.content, $2)
-                      FROM talk.messages AS a JOIN talk.turns AS earlier ON earlier.turn_id = a.turn_id
-                      WHERE earlier.conversation_id = t.conversation_id AND a.role = 'assistant'
-                          AND a.forgotten_at IS NULL AND coalesce(a.content, '') <> ''
-                          AND (earlier.seq, a.message_id) < (t.seq, m.message_id)
-                      ORDER BY earlier.seq DESC, a.message_id DESC LIMIT 1), ''),
-            {CHARS},
-            coalesce({HEARD} <= now() - ($3::bigint * interval '1 second'), false)
-        FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-        WHERE {PAST} ORDER BY t.conversation_id, t.seq, m.message_id"
+        "SELECT t.conversation_id, t.seq, t.message_id, coalesce(t.content, ''),
+            to_char(t.at AT TIME ZONE $1::text, 'YYYY-MM-DD'),
+            coalesce((SELECT left(a.content, $2) FROM ({REPLIES}) AS a
+                      WHERE a.conversation_id = t.conversation_id
+                          AND (a.seq, a.message_id) < (t.seq, t.message_id)
+                      ORDER BY a.seq DESC, a.message_id DESC LIMIT 1), ''),
+            t.chars, coalesce({heard} <= now() - ($3::bigint * interval '1 second'), false)
+        FROM ({OWNER_TURNS}) AS t WHERE {PAST} ORDER BY t.conversation_id, t.seq, t.message_id",
+        heard = heard_sql()
     )
 }
 
@@ -51,13 +47,13 @@ fn wait_sql() -> String {
     format!(
         "SELECT extract(epoch FROM min(heard) + ($1::bigint * interval '1 second') - now())::float8
         FROM (
-            SELECT {HEARD} AS heard, t.past
-            FROM (SELECT t.conversation_id, sum({CHARS})::bigint AS past
-                  FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
+            SELECT {heard} AS heard
+            FROM (SELECT t.conversation_id, sum(t.chars) AS past FROM ({OWNER_TURNS}) AS t
                   WHERE {PAST} GROUP BY t.conversation_id) AS t
             WHERE t.past >= $2 AND t.past < $3
-                AND {HEARD} > coalesce($4::timestamptz, now()) - ($1::bigint * interval '1 second')
-        ) AS waiting"
+                AND {heard} > coalesce($4::timestamptz, now()) - ($1::bigint * interval '1 second')
+        ) AS waiting",
+        heard = heard_sql()
     )
 }
 

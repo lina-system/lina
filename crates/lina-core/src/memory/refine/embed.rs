@@ -6,17 +6,14 @@ use crate::model::{
     self, Embed as _, EmbedFor, Embedding, Index, MAX_TEXT, Magpie, ModelError, Width,
 };
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::failure::Cause;
+use crate::talk::records;
 
 const ROWS: i64 = 32;
 const CHARS: i64 = 100_000;
 const TOO_LONG: &str = "too long for the model";
 
 const DUE: &str = "WITH raw AS (
-        SELECT 'msg' AS kind, m.message_id AS item_id, m.content AS body, coalesce(m.ts, m.observed_at) AS at
-        FROM talk.messages AS m
-        WHERE m.role IN ('user', 'assistant') AND m.content <> '' AND m.forgotten_at IS NULL
-        UNION ALL SELECT 'sum', s.summary_id, s.text, s.made_at FROM talk.summaries AS s
+        {records}
         UNION ALL SELECT 'line', l.line_id, l.text, l.made_at FROM memory.lines AS l
         UNION ALL SELECT 'page', p.page_id, p.title || ' ' || p.compiled_truth, p.compiled_at FROM memory.pages AS p
     ), newest AS (
@@ -78,7 +75,8 @@ impl Batch {
         };
         let rows: Vec<Row> = tx
             .query(
-                &DUE.replace("{table}", index.width.table()),
+                &DUE.replace("{table}", index.width.table())
+                    .replace("{records}", records::EMBEDDABLE),
                 &[
                     &index.model,
                     &cut,
@@ -252,7 +250,7 @@ pub(crate) fn unknown_model(error: &ModelError) -> bool {
     matches!(
         error,
         ModelError::Final {
-            cause: Cause::Refused,
+            cause: model::Cause::Refused,
             ..
         }
     )

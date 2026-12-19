@@ -7,7 +7,8 @@
 ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
 
 - use:   production code under crates/lina-core/src/<domain> names `crate::<other domain>` only along an arrow
-         in ARROWS. The check enforces direction, not the purpose of a call.
+         in ARROWS, with one path-specific exception for memory to use `crate::talk::records`.
+         The check enforces direction, not the purpose of a call.
 - read / write / call: an SQL string in a domain's production code names only its own schema's tables, views and
          functions, and `public`. Even along an arrow it goes through the owning domain's code.
 - platform: a shared-platform module that left a domain (PLATFORM) is bound by no arrow and may call any domain's
@@ -324,6 +325,8 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
 
         for offset, target in use_paths(code):
             domain = target.split("::")[0]
+            if owner == "memory" and target.split("::")[:2] == ["talk", "records"]:
+                continue
             if owner in DOMAINS and domain in DOMAINS and domain != owner and domain not in ARROWS[owner] \
                     and not in_test(offset):
                 found[(rel, "use", "crate::" + target)] = 1

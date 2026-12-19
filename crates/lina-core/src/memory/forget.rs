@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::forge::Git;
 use crate::memory::pages;
 use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::talk::records;
 
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
@@ -20,8 +21,6 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
-const FORGET_MSG: &str =
-    "SELECT outcome, conversation_id, affected_pages FROM memory.forget_message($1, $2, $3)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
 const FORGET_PAGE: &str =
@@ -408,7 +407,7 @@ async fn run_tx(
                 tx.query_one(FORGET_LINE, &[id, message, person, &expected_line])
                     .await?
             }
-            TargetRef::Message(uid) => tx.query_one(FORGET_MSG, &[uid, message, person]).await?,
+            TargetRef::Message(uid) => records::forget(tx, uid, (*message, person)).await?,
             TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
             TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
             TargetRef::Page(slug) => {

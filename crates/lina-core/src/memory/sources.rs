@@ -10,7 +10,7 @@ use tokio_postgres::types::ToSql;
 use crate::large_files::POINTER_LIMIT;
 use crate::permissions::redact;
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::Turn;
+use crate::talk::records::Turn;
 
 /// DB computes sha256/bytes so stored body never disagrees with its metadata; sources_once deduplicates repeats.
 const KEEP_WHOLE: &str = "INSERT INTO memory.sources AS s (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body,

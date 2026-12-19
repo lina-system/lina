@@ -6,6 +6,7 @@ use tokio_postgres::error::SqlState;
 use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner, extract};
 use crate::model::{Magpie, Purpose};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::talk::records;
 
 const LINES: i64 = 30;
 const SAID: i64 = 10;
@@ -23,14 +24,11 @@ const EXTERNAL: &str = "SELECT l.line_id, l.confirmed, to_char(l.at, 'YYYY-MM-DD
             array_agg(s.message_id ORDER BY s.message_id) FILTER (WHERE s.channel) AS channels,
             array_agg(coalesce(m.content, '')) FILTER (WHERE NOT s.channel) AS raw
         FROM memory.promotion_sources(l.line_id) s
-        LEFT JOIN talk.messages m ON NOT s.channel AND m.message_id = s.message_id
+        LEFT JOIN ({messages}) m ON NOT s.channel AND m.message_id = s.message_id
     ) src ORDER BY l.at, l.line_id";
-/// Selects the newest version per base uid (`uid#digest`) before applying forgotten/name/limit filters.
 const SAID_SQL: &str = "SELECT m.message_id, 'msg:' || m.uid,
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $1::text, 'YYYY-MM-DD'), left(coalesce(m.content, ''), $3)
-    FROM (SELECT DISTINCT ON (split_part(v.uid, '#', 1)) v.* FROM talk.messages AS v
-          WHERE v.agent_id = public.lina_current_agent() AND v.speaker = 'owner' AND v.grade = 'owner'
-          ORDER BY split_part(v.uid, '#', 1), v.message_id DESC) AS m
+    FROM ({owner}) AS m
     WHERE m.forgotten_at IS NULL AND char_length(btrim($2::text)) >= 2
         AND strpos(memory.fold(coalesce(m.content, '')), memory.fold(btrim($2::text))) > 0
     ORDER BY coalesce(m.ts, m.observed_at) DESC, m.message_id DESC LIMIT $4";
@@ -87,11 +85,13 @@ impl Refiner for Promote {
             return Ok(None);
         };
         tx.execute(REPEATED, &[]).await?;
+        let external = EXTERNAL.replace("{messages}", records::MESSAGE_TEXT);
+        let owner = SAID_SQL.replace("{owner}", records::OWNER_MESSAGES);
         for page in tx.query(PAGES, &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
-            let lines = tx.query(EXTERNAL, &[&slug, &LINES]).await?;
+            let lines = tx.query(&external, &[&slug, &LINES]).await?;
             let said = tx
-                .query(SAID_SQL, &[&model.timezone, &title, &SAID_CHARS, &SAID])
+                .query(&owner, &[&model.timezone, &title, &SAID_CHARS, &SAID])
                 .await?;
             if !lines.iter().any(|l| !l.get::<_, bool>(1)) || lines.len() + said.len() < 2 {
                 continue;
