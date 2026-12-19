@@ -142,6 +142,7 @@ export function pageOf(hash: string) {
   if (page === "search" && !WORK_ONLY) return page;
   const route = parse(hash);
   if (WORK_ONLY) return page === "bell" ? page : null;
+  if (route.name === "feed" && page === "compose") return page;
   if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
   if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
   return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;

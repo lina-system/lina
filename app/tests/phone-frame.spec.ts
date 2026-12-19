@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { gotoSynthetic, serveCore, settledAnimations } from "./helpers";
+import { SYNTHETIC_OWNER } from "../src/fixtures/synthetic";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -146,6 +147,129 @@ test("phone Desk keeps sort labels and arrows on one line at 390", async ({ page
       });
     })).toBe(true);
   }
+});
+
+test("Feed editor uses one field border and a filled publish button in its header", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed");
+  await page.getByRole("button", { name: "글쓰기" }).click();
+  const field = page.getByRole("textbox", { name: "글쓰기" });
+  await expect(field).toBeVisible();
+  const border = () => field.evaluate(el => {
+    const style = getComputedStyle(el);
+    const sample = document.createElement("span");
+    sample.style.color = el.matches(":focus") ? "var(--accent)" : "var(--field-line)";
+    el.parentElement!.append(sample);
+    const color = getComputedStyle(sample).color;
+    sample.remove();
+    return [style.borderColor === color, style.borderWidth, style.outlineStyle, style.boxShadow];
+  });
+  expect.soft(await border()).toEqual([true, "1px", "none", "none"]);
+  await field.focus();
+  await settledAnimations(page);
+  expect.soft(await border()).toEqual([true, "1px", "none", "none"]);
+  const header = page.locator("header").filter({ has: page.getByRole("heading", { name: "글쓰기" }) });
+  const send = header.getByRole("button", { name: "게시" });
+  await expect(send).toBeDisabled();
+  await field.fill("기타 연습");
+  await expect(send).toBeEnabled();
+  await expect(send).toHaveClass(/\bsettings-save\b/);
+  const back = (await header.getByRole("button", { name: "뒤로" }).boundingBox())!;
+  const action = (await send.boundingBox())!;
+  const title = (await header.getByRole("heading", { name: "글쓰기" }).boundingBox())!;
+  expect(title.x).toBeCloseTo(Math.max((await field.boundingBox())!.x, back.x + back.width + 8), 0);
+  await expect(header.locator(".toolbar-tools")).toContainText("게시");
+  expect([action.y, action.height]).toEqual([back.y, back.height]);
+  expect(action.x).toBeGreaterThan(back.x + back.width);
+  await field.fill("");
+  await page.locator('input[type=file]').setInputFiles("../docs/design/prototype/studio.jpg");
+  await expect(send).toBeEnabled();
+  const remove = page.getByRole("button", { name: "사진 빼기" });
+  const image = page.getByRole("img", { name: "사진" });
+  await expect(image).toBeVisible();
+  const photo = (await image.boundingBox())!, corner = (await remove.boundingBox())!;
+  expect(Math.abs(corner.x + corner.width - photo.x - photo.width)).toBeLessThanOrEqual(12);
+  expect(Math.abs(corner.y - photo.y)).toBeLessThanOrEqual(12);
+  await remove.click();
+  await expect(image).toHaveCount(0);
+  await expect(send).toBeDisabled();
+});
+
+test("Feed publishes only in the synthetic timeline, above earlier posts", async ({ page }) => {
+  const compose = page.getByRole("button", { name: "글쓰기" });
+  await serveCore(page);
+  await page.goto("/app/#/feed");
+  await expect(page.getByTestId("screen-feed")).toBeVisible();
+  await expect(compose).toHaveCount(0);
+  await gotoSynthetic(page, "#/feed");
+  await expect(compose).toBeVisible();
+  await page.locator(".feed-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await compose.click();
+  const send = page.getByRole("button", { name: "게시" });
+  await expect(send).toBeDisabled();
+  const body = page.getByRole("textbox", { name: "글쓰기" });
+  await body.fill("  ");
+  await expect(send).toBeDisabled();
+  await body.fill("창가의 기타");
+  await send.click();
+  const first = page.locator(".feed-post").first();
+  await expect(first).toContainText("창가의 기타");
+  await expect(first).toBeInViewport();
+  await expect(first.locator("strong")).toHaveText(SYNTHETIC_OWNER.name);
+  await expect(first.locator(".mark-person")).toBeVisible();
+  await page.getByRole("radio", { name: "아티클" }).click();
+  await compose.click();
+  const photo = page.locator('input[type=file][accept="image/*"]');
+  await photo.setInputFiles("src/fixtures/person.png");
+  await expect(page.getByRole("img", { name: "사진" })).toHaveAttribute("src", /^blob:/);
+  await send.click();
+  await expect(first.getByRole("img", { name: "사진" })).toBeVisible();
+  await expect(page.locator(".feed-post").nth(1)).toContainText("창가의 기타");
+  await page.reload();
+  await expect(first).toBeVisible();
+  await expect(page.getByText("창가의 기타")).toHaveCount(0);
+});
+
+test("Feed compose stays in the header above phone tabs and pushes a full page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/feed");
+  const compose = page.locator(".navbar").getByRole("button", { name: "글쓰기" });
+  await expect(compose).toBeVisible();
+  const button = (await compose.boundingBox())!;
+  expect(button.y + button.height).toBeLessThan((await page.getByTestId("tab-bar").boundingBox())!.y);
+  await compose.click();
+  const editor = page.locator('[data-frame=page]').filter({ has: page.getByRole("textbox", { name: "글쓰기" }) });
+  await expect(editor).toBeVisible();
+  await settledAnimations(page);
+  expect(await editor.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await expect(page.getByTestId("tab-bar")).toHaveCount(0);
+  await editor.getByRole("button", { name: "뒤로" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(compose).toBeVisible();
+  await compose.click();
+  await expect(editor).toBeVisible();
+  await page.goBack();
+  await expect(editor).toHaveCount(0);
+  await expect(compose).toBeVisible();
+});
+
+test("Feed annotations follow one selected paragraph and dismiss outside or on Escape", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed/a/studio");
+  const reader = page.locator(".feed-reader"), sections = reader.locator("section");
+  await expect(sections.first()).toBeVisible();
+  const actions = reader.locator("button:visible, summary:visible");
+  await expect(actions).toHaveCount(0);
+  await sections.first().locator("p").click();
+  await expect(actions).toHaveText(["밑줄 해제", "메모"]);
+  await sections.nth(1).locator("p").click();
+  await expect(actions).toHaveText(["밑줄", "메모"]);
+  await page.keyboard.press("Escape");
+  await expect(actions).toHaveCount(0);
+  await sections.first().locator("p").focus();
+  await expect(actions).toHaveText(["밑줄 해제", "메모"]);
+  await page.keyboard.press("Tab");
+  await expect(sections.first().locator("button")).toBeFocused();
+  await reader.locator("h2").click();
+  await expect(actions).toHaveCount(0);
 });
 
 test("Feed aligns the new-post control with the list and the reply line with its face", async ({ page }) => {

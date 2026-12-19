@@ -51,7 +51,7 @@ button:disabled { cursor: default; }
 }
 .page-header:has(> .chat-back) { --head-start: max(8px, var(--column-start) - var(--touch-min) - 8px); }
 .page-header:has(+ .phone-main > :is(.settings, .todos, .scenario-catalog, .scenario-detail), + .panes.is-folded > .list-pane > :is(.settings, .todos, .scenario-catalog, .scenario-detail)) { --column-width: var(--page-wide); }
-.page-header:has(+ .phone-main > .feed-list, + .panes > .list-pane > .feed-list) { --column-width: var(--feed-width); }
+.page-header:has(+ .phone-main > .feed-list, + .phone-page-body > .feed-compose, + .panes > .list-pane > :is(.feed-list, .feed-compose)) { --column-width: var(--feed-width); }
 .page-header:has(+ .talk-panes > .talk-pane:only-child, + .panes > .talk-pane:only-child) { --column-start: max(var(--chat-inset), (100% - var(--chat-col)) / 2); }
 .toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--gap); padding: 0 var(--column-start) 0 var(--head-start); min-width: 0; }
 .split[data-lina-mode="full"] .toolbar { grid-template-columns: minmax(0, 1fr) auto; }
@@ -588,7 +588,10 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .phone-main:not(:has(> .agent-talk)) { padding-top: var(--control-gap); }
 /* The first transparent control includes the gap inside its touch area. */
 :is(.phone-main, .list-pane):has(> .feed-list) { padding-top: 0; }
-.feed-tools .underline-tabs button[role=radio], .talk-waiting > button:first-child {
+.feed-tools .underline-tabs button[role=radio] {
+  display: flex; align-items: flex-start; padding-top: calc(var(--control-gap) - var(--heading-after) - var(--leading));
+}
+.talk-waiting > button:first-child {
   display: flex; align-items: flex-start; padding-top: calc(var(--control-gap) - var(--leading));
 }
 :is(.side-sheet, [data-frame=page]) .detail { max-width: none; }

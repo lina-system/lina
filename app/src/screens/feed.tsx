@@ -1,13 +1,17 @@
+import { createPortal } from "preact/compat";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { FeedArticle as Article, PostMessage, TimelinePost } from "../api/unbuilt";
 import type { Store } from "../data/store";
 import { readStorage, writeStorage } from "../data/storage";
 import { useService } from "../data/use-service";
-import { type Annotation, type FeedReading, interleave, uniqueArticles } from "../model/feed";
-import { linkClick, navigate } from "../router";
+import { type Annotation, type FeedReading, type PersonalPost, interleave, uniqueArticles } from "../model/feed";
+import { back, currentPath, linkClick, navigate, openPage, parse } from "../router";
+import { CloseIcon, PlusIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
-import { AgentMark, agentName, useApp } from "../ui/parts";
+import { AgentMark, agentName, PersonMark, personName, useApp, useDismiss } from "../ui/parts";
+import { PhonePage } from "../ui/phone-page";
 import { FEED_WORD as F, SEP, W } from "../words";
+import { useAddress } from "./desk-media";
 import "./feed.css";
 
 export type FeedView = "timeline" | "articles";
@@ -35,12 +39,18 @@ function readingState(store: Store): ReadingState {
   return state;
 }
 
-function Message({ message }: { message: PostMessage }) {
-  const { model } = useApp();
+function Photo({ file }: { file: File }) {
+  const url = useAddress(file);
+  return url && <img class="feed-photo" src={url} alt={F.photo} />;
+}
+
+function Message({ message }: { message: PostMessage | PersonalPost }) {
+  const { model, store } = useApp();
   return <div class="feed-message">
-    <strong>{agentName(model, message.agent)}</strong>
+    <strong>{"agent" in message ? agentName(model, message.agent) : personName(store)}</strong>
     <time>{message.time}</time>
-    <p>{message.text}</p>
+    {message.text && <p>{message.text}</p>}
+    {"photo" in message && message.photo && <Photo file={message.photo} />}
   </div>;
 }
 
@@ -73,7 +83,7 @@ function Post({ post, selected }: { post: Article | TimelinePost; selected?: str
   </article>;
 }
 
-function Paragraph({ id, text: body, annotations }: { id: string; text: string; annotations: Map<string, Annotation> }) {
+function Paragraph({ id, text: body, annotations, selected }: { id: string; text: string; annotations: Map<string, Annotation>; selected: boolean }) {
   const [annotation, setAnnotation] = useState<Annotation>(() => annotations.get(id) ?? {});
   const change = (next: Annotation) => {
     annotations.set(id, next);
@@ -93,11 +103,11 @@ function Paragraph({ id, text: body, annotations }: { id: string; text: string; 
     const start = before.toString().length;
     change({ note, underline: [start, start + range.toString().length] });
   };
-  return <section data-paragraph={id}>
-    <p class="feed-copy" ref={copy}>{underline
+  return <section data-paragraph={id} data-selected={selected || undefined}>
+    <p class="feed-copy" ref={copy} tabIndex={0}>{underline
       ? <>{body.slice(0, underline[0])}<u>{body.slice(...underline)}</u>{body.slice(underline[1])}</>
       : body}</p>
-    <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}>{underline ? F.unmark : F.mark}</button>
+    {selected && <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}>{underline ? F.unmark : F.mark}</button>}
     <details open={!!note}><summary>{F.note}</summary>
       <textarea aria-label={F.note} value={note ?? ""} onInput={event => change({ underline, note: event.currentTarget.value })} />
     </details>
@@ -106,6 +116,20 @@ function Paragraph({ id, text: body, annotations }: { id: string; text: string; 
 
 function Reader({ article, state }: { article: Article; state: ReadingState }) {
   const reader = useRef<HTMLElement>(null);
+  const [selected, select] = useState<string>();
+  useDismiss(!!selected, () => select(undefined));
+  useLayoutEffect(() => {
+    const pick = (event: Event) => {
+      const section = event.target instanceof Element && event.target.closest<HTMLElement>("[data-paragraph]");
+      select(section && reader.current?.contains(section) ? section.dataset.paragraph : undefined);
+    };
+    document.addEventListener("click", pick);
+    document.addEventListener("focusin", pick);
+    return () => {
+      document.removeEventListener("click", pick);
+      document.removeEventListener("focusin", pick);
+    };
+  }, []);
   const [annotations] = useState(() => state.annotations.get(article.id) ?? new Map<string, Annotation>());
   useLayoutEffect(() => {
     state.annotations.set(article.id, annotations);
@@ -132,7 +156,7 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
     <h2>{article.title}</h2>
     <p><AgentMark id={article.agent} /> {article.reason}</p>
     <Cover hero={article.hero} />
-    {article.paragraphs.map(p => <Paragraph key={p.id} id={p.id} text={p.text} annotations={annotations} />)}
+    {article.paragraphs.map(p => <Paragraph key={p.id} id={p.id} text={p.text} annotations={annotations} selected={p.id === selected} />)}
     {article.url && /^https?:\/\//i.test(article.url) && <a href={article.url} target="_blank" rel="noopener noreferrer">{F.original}</a>}
   </article>;
 }
@@ -153,8 +177,12 @@ function Timeline({ articles, selected }: FeedItems) {
   const state = readingState(store);
   const newShares = useNewPosts(articles, state.lastTimeline), newDaily = useNewPosts(daily, state.lastTimeline);
   const posts = useMemo(() => interleave(articles, daily), [articles, daily]);
-  return <FeedList view="timeline" count={posts.length}
+  const own = store.source.personalPosts ?? [];
+  return <FeedList view="timeline" count={own.length + posts.length}
     showNew={newShares || newDaily ? () => { state.lastTimeline = undefined; newShares?.(); newDaily?.(); } : undefined}>
+    {own.map((post, i) => <article class="feed-post" key={own.length - i}>
+      <div class="feed-strand"><PersonMark /><Message message={post} /></div>
+    </article>)}
     {posts.map(post => <Post key={`${"title" in post ? "article" : "daily"}:${post.id}`} post={post} selected={selected} />)}
   </FeedList>;
 }
@@ -233,8 +261,59 @@ function useArticles() {
   return useMemo(() => feed?.kind === "data" ? uniqueArticles(feed.data) : [], [feed]);
 }
 
+function closeCompose() {
+  if (currentPath().length > 1) back();
+  else navigate(parse(location.hash), { replace: true, direction: "pop" });
+}
+
+export function FeedTool() {
+  const { store, page, wide } = useApp();
+  // Real posts need storage and agent access rules from #2173.
+  if (!store.source.personalPosts) return null;
+  if (wide && page === "compose") return <span id="feed-publish" />;
+  return <button class="text-button" type="button" onClick={() => openPage("compose")}>{F.compose}</button>;
+}
+
+function Compose({ posts }: { posts: PersonalPost[] }) {
+  const { store, wide } = useApp();
+  const [text, setText] = useState(""), [photo, setPhoto] = useState<File>();
+  const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => { if (wide) setToolbar(document.getElementById("feed-publish")); }, [wide]);
+  const input = useRef<HTMLInputElement>(null);
+  const empty = !text.trim() && !photo;
+  useDismiss(wide, closeCompose);
+  function publish() {
+    if (empty) return;
+    posts.unshift({ text: text.trim(), photo, time: new Date().toTimeString().slice(0, 5) });
+    const state = readingState(store);
+    state.scroll.timeline = 0;
+    state.lastTimeline = undefined;
+    navigate({ name: "feed", view: "timeline" }, { direction: "pop" });
+  }
+  const send = <button class="settings-save" form="feed-compose" type="submit" disabled={empty}>{F.publish}</button>;
+  const form = <form id="feed-compose" class="feed-compose" onSubmit={event => { event.preventDefault(); publish(); }}>
+    <div class="feed-author"><PersonMark /><strong>{personName(store)}</strong></div>
+    <textarea aria-label={F.compose} rows={5} value={text} onInput={event => setText(event.currentTarget.value)} />
+    <input hidden type="file" ref={input} accept="image/*" onChange={event => {
+      const file = event.currentTarget.files?.[0];
+      if (file?.type.startsWith("image/")) setPhoto(file);
+      event.currentTarget.value = "";
+    }} />
+    <button class="text-button feed-add-photo" type="button" onClick={() => input.current?.click()}><PlusIcon />{F.photo}</button>
+    {photo && <div class="feed-preview">
+      <Photo file={photo} />
+      <button class="talk-thumb-remove" type="button" aria-label={W.talkRemoveReference(F.photo)} onClick={() => setPhoto(undefined)}><CloseIcon /></button>
+    </div>}
+  </form>;
+  return wide ? <>{toolbar && createPortal(send, toolbar)}{form}</>
+    : <PhonePage title={F.compose} testid="feed-compose" onBack={closeCompose} tools={send}>{form}</PhonePage>;
+}
+
 export function FeedScreen({ view = rememberedFeedView() }: { view?: FeedView }) {
-  return <Browse view={view} articles={useArticles()} />;
+  const { store, page } = useApp(), articles = useArticles();
+  return page === "compose" && store.source.personalPosts
+    ? <Compose posts={store.source.personalPosts} />
+    : <Browse view={view} articles={articles} />;
 }
 
 export function FeedArticle({ id }: { id: string }) {

@@ -29,6 +29,7 @@ export function stateLabel(state: WorkState, reason?: string | null): string {
 export const SEP = " · ";
 
 export const FEED_WORD = {
+  compose: "글쓰기", publish: "게시", photo: "사진",
   title: "피드", view: "피드 보기", timeline: "타임라인", articles: "아티클",
   minutes: (n: number) => `${n}분`, mark: "밑줄", unmark: "밑줄 해제", note: "메모",
   newPosts: "새 글", since: "지난번 이후", original: "원문 열기",

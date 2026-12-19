@@ -5,6 +5,72 @@ test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
 const fixture = "&chats=demo&todos=prepared";
 
+test("Feed rows clear the tabs and use dividers only between entries", async ({ page }) => {
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await gotoSynthetic(page, "#/feed?view=timeline", fixture);
+    // Hash-only navigation can keep the previous viewport's shell until matchMedia fires.
+    await expect(page.locator(width === 390 ? ".stack:not([data-rail])" : width === 768 ? ".stack[data-rail]" : ".split")).toBeVisible();
+    const tabs = page.locator(".feed-tools .underline-tabs");
+    await expect(page.locator(".feed-post").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const row = (await tabs.boundingBox())!;
+    const head = (await page.locator(".navbar, .toolbar").first().boundingBox())!;
+    expect.soft(row.y - head.y - head.height).toBeGreaterThanOrEqual(8);
+    const face = (await page.locator(".feed-post .mark").first().boundingBox())!;
+    expect.soft(face.y - row.y - row.height).toBeCloseTo(20, 0);
+    for (const selector of [".feed-post", ".feed-story"]) {
+      if (selector === ".feed-story") await page.getByRole("radio", { name: "아티클" }).click();
+      const rows = page.locator(selector);
+      await expect(rows.first()).toBeVisible();
+      expect.soft(await rows.first().evaluate(el => parseFloat(getComputedStyle(el).borderBottomWidth))).toBeGreaterThan(0);
+      expect.soft(await rows.last().evaluate(el => getComputedStyle(el).borderBottomWidth)).toBe("0px");
+    }
+    const day = page.locator(".feed-day").first();
+    const date = await day.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().toJSON();
+    });
+    expect.soft(Math.abs(date.top - row.y - row.height - 20)).toBeLessThanOrEqual(1);
+    if (width === 768) {
+      const image = (await page.locator(".feed-story img").first().boundingBox())!;
+      expect.soft(image.y - date.bottom).toBeGreaterThanOrEqual(12);
+    }
+  }
+});
+
+test("Feed selection stays inside the row with balanced padding and legible dark previews", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  for (const width of [1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/feed?view=articles", fixture);
+    await page.locator(".feed-story").first().click();
+    const current = page.locator(".feed-story[aria-current]");
+    await expect(current).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const fill = await current.evaluate(el => {
+      const style = getComputedStyle(el), date = document.createRange();
+      date.selectNodeContents(el.previousElementSibling!);
+      const bounds = el.getBoundingClientRect(), next = document.querySelectorAll(".feed-story")[1].getBoundingClientRect();
+      return {
+        box: [bounds.left, bounds.right], line: [next.left, next.right], shadow: style.boxShadow,
+        padding: [style.paddingLeft, style.paddingRight, style.paddingTop, style.paddingBottom],
+        gap: bounds.top - date.getBoundingClientRect().bottom, fill: style.backgroundColor,
+      };
+    });
+    expect.soft(fill.box).toEqual(fill.line);
+    expect.soft(fill.fill).not.toBe("rgba(0, 0, 0, 0)");
+    expect.soft(fill.shadow).toBe("none");
+    expect.soft(new Set(fill.padding).size).toBe(1);
+    expect.soft(parseFloat(fill.padding[0])).toBeGreaterThanOrEqual(8);
+    expect.soft(Math.abs(fill.gap - 8)).toBeLessThanOrEqual(1);
+    const filter = await page.locator(".feed-story .feed-document").evaluate(el => getComputedStyle(el).filter);
+    expect.soft(Number(filter.match(/brightness\(([\d.]+)\)/)?.[1])).toBeLessThanOrEqual(0.6);
+    expect.soft(await page.locator(".feed-reader details[open] textarea").evaluate(el => getComputedStyle(el).resize)).toBe("none");
+  }
+});
+
 test("compact phone tabs keep breathing room around the icon and Home count", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/feed", fixture);
@@ -38,6 +104,7 @@ test("closed memos have no box and expanded memos clear the next paragraph and p
     expect.soft(await closed.evaluateAll(nodes => nodes.filter(n => n.getClientRects().length).length)).toBe(0);
     const sections = reader.locator("section");
     for (const section of [sections.nth(1), sections.last()]) {
+      await section.locator(".feed-copy").click();
       await section.locator("summary").click();
       await expect(section.locator("textarea")).toBeVisible();
       const gap = await section.evaluate(el => {

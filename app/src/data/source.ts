@@ -2,7 +2,7 @@ import type { DndState, DndStatus, ModelUsesPatch, ActivityLine, AgentCard, Agen
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 import type { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
-import type { FeedReading } from "../model/feed";
+import type { FeedReading, PersonalPost } from "../model/feed";
 
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
@@ -37,6 +37,7 @@ import type { components as Permissions } from "../api/permissions.generated";
 export type OAuth = Permissions["schemas"];
 export interface Source {
   initialFeedReading?(): FeedReading;
+  readonly personalPosts?: PersonalPost[];
   readonly readFeed: typeof readFeed;
   readonly readTimeline: typeof readTimeline;
   readonly readScenarios: typeof readScenarios;

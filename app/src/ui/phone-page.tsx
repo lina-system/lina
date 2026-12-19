@@ -8,8 +8,8 @@ import { PageHeader } from "./page-header";
 import { useDismiss } from "./parts";
 
 // Portal out of the inert opener, but stay inside the stack's view transition.
-export function PhonePage({ title, testid, step, children, onBack = back, onScroll, closeId, bodyClass = "" }: {
-  title: string; testid: string; step?: string; children: ComponentChildren; onBack?: () => void;
+export function PhonePage({ title, testid, step, children, tools, onBack = back, onScroll, closeId, bodyClass = "" }: {
+  title: string; testid: string; step?: string; children: ComponentChildren; tools?: ComponentChildren; onBack?: () => void;
   onScroll?: (event: Event) => void; closeId?: string; bodyClass?: string;
 }) {
   const [host, setHost] = useState<Element | null>(null), button = useRef<HTMLButtonElement>(null);
@@ -24,7 +24,7 @@ export function PhonePage({ title, testid, step, children, onBack = back, onScro
   }, [host]);
   return host && createPortal(
     <section class="phone-page" aria-label={title} data-testid={testid} data-frame="page" data-step={step}>
-      <PageHeader kind="navbar">
+      <PageHeader kind="navbar" tools={tools}>
         <button ref={button} type="button" class="tool chat-back" aria-label={W.back} onClick={onBack} data-testid={closeId ?? "page-back"}><BackIcon /></button>
         <h1 class="toolbar-name one-line">{title}</h1>
       </PageHeader>

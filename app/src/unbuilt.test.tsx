@@ -101,6 +101,8 @@ test("only synthetic serves the Feed and daily posts, keeping scenarios unbuilt 
   await act(async () => {});
   expect(screen.container.querySelectorAll(".feed-copy u")).toHaveLength(1);
   expect(screen.container.querySelector<HTMLTextAreaElement>("details[open] textarea")?.value).toBeTruthy();
+  expect(screen.queryByRole("button", { name: F.unmark })).toBeNull();
+  fireEvent.click(screen.container.querySelector(".feed-copy")!);
   fireEvent.click(screen.getByRole("button", { name: F.unmark }));
   fireEvent.input(screen.getAllByRole("textbox")[0], { target: { value: "다시 듣기" } });
   screen.rerender(wrap(<FeedScreen view="timeline" />));
