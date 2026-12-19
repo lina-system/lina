@@ -67,7 +67,7 @@ describe("screen rules (lina#68)", () => {
   });
 
   test.each([true, false])("every kind of detail opens in the one frame, wide=%s", async (wide) => {
-    const form = wide ? "panel" : "sheet";
+    const form = wide ? "panel" : "page";
     for (const hash of ["#/goals/G1", "#/items/k-101", "#/items/T3", "#/todos?detail=T2", "#/talk/ag-1/items/G1", "#/talk/ag-1/items/k-101"]) {
       const view = await openApp(hash, { wide, waitDetail: false });
       const frames = await waitFor(() => { const found = view.container.querySelectorAll("[data-frame]"); expect(found.length).toBe(1); return found; });

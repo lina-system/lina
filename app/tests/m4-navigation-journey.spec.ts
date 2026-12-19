@@ -60,3 +60,26 @@ test("a pending request and a change of screen leave the original conversation i
   await expect(photo).toHaveAttribute("src", source);
   await expect.poll(() => position()).toEqual(before);
 });
+
+test("phone profile, notices and details have no bottom dialog or vertical entrance", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/");
+  const check = async (id: string) => {
+    const frame = page.getByTestId(id);
+    await expect(frame).toHaveAttribute("data-frame", "page");
+    await expect(page.locator("dialog[open], [role=dialog], .detail-scrim, .side-grab")).toHaveCount(0);
+    expect(await page.locator(".stack *").evaluateAll(els => els.some(el => getComputedStyle(el).animationName.includes("sheet-up")))).toBe(false);
+    if (id !== "detail-frame") expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  };
+  await page.getByTestId("person").tap();
+  await check("profile-menu");
+  await page.getByTestId("bell").tap();
+  await check("notices");
+  await page.goBack();
+  await check("profile-menu");
+  await page.getByTestId("profile-close").tap();
+  await expect(page.getByTestId("profile-menu")).toHaveCount(0);
+  await expect(page.getByTestId("person")).toBeVisible();
+  await gotoSynthetic(page, "#/items/T2");
+  await check("detail-frame");
+});

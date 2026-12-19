@@ -208,22 +208,22 @@ test.describe("bottom strip and detail frame", () => {
       return { lines: lines.sort((a, b) => a.bottom - b.bottom), view: { top: view.top, bottom } };
     });
 
-  test("at 390 the strip covers no line of a goal's sheet at any scroll", async ({ page }, info) => {
+  test("at 390 the strip covers no line of a goal's page at any scroll", async ({ page }, info) => {
     test.skip((page.viewportSize()?.width ?? 0) > 500, "phone layout only");
     await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
-    const body = page.locator(".detail-sheet-body");
+    const body = page.locator(".phone-main[data-frame=page]");
     await expectVisible(body.getByTestId("screen-goal"));
     const strip = (await page.locator(".bottombar").boundingBox())!;
     expect(strip.height).toBe(44);
     const end = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
     for (const at of [0, Math.floor(end / 2), end]) {
       await body.evaluate((el, top) => el.scrollTo({ top, behavior: "instant" }), at);
-      const { lines, view } = await drawnLines(page, ".detail-sheet-body");
+      const { lines, view } = await drawnLines(page, ".phone-main[data-frame=page]");
       const last = lines[lines.length - 1];
-      info.annotations.push({ type: "coords", description: `scroll ${at}: strip ${strip.y}-${strip.y + strip.height}, sheet view ${view.top}-${view.bottom}, last drawn line "${last.text}" ${last.top}-${last.bottom}` });
+      info.annotations.push({ type: "coords", description: `scroll ${at}: strip ${strip.y}-${strip.y + strip.height}, page view ${view.top}-${view.bottom}, last drawn line "${last.text}" ${last.top}-${last.bottom}` });
       expect(last.bottom, `scroll ${at}: ${last.text}`).toBeLessThanOrEqual(strip.y);
     }
-    await page.screenshot({ path: info.outputPath("sheet-strip-390.png") });
+    await page.screenshot({ path: info.outputPath("page-strip-390.png") });
   });
 
   test("at 1280 the head's 연결 중 covers no line of a goal's detail at any scroll", async ({ page }, info) => {
@@ -293,9 +293,9 @@ test.describe("bottom strip and detail frame", () => {
         }
       });
 
-      test("a detail sheet leaves the strip showing, and its last line ends above it", async ({ page }) => {
+      test("a detail page leaves the strip showing, and its last line ends above it", async ({ page }) => {
         await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
-        const body = page.locator(".detail-sheet-body");
+        const body = page.locator(".phone-main[data-frame=page]");
         await expectVisible(body);
         await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
         const strip = (await page.locator(".bottombar").boundingBox())!;
@@ -343,29 +343,27 @@ for (const [width, hash, details] of [[320, "#/todos", 0], [1152, "#/todos?detai
   });
 }
 
-test("on a 900 px window a goal's tabs run the whole width of its sheet", async ({ page }) => {
+test("on a 900 px window a goal's tabs run the whole width of its page", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 844 });
   await gotoSynthetic(page, "#/talk/ag-1/items/G9", "&cards=demo");
   const sheet = page.getByTestId("side-panel");
-  await expect(sheet).toHaveAttribute("data-form", "sheet");
+  await expect(sheet).toHaveAttribute("data-form", "page");
   const [outer, tabs] = [(await sheet.boundingBox())!, (await sheet.getByRole("tablist").boundingBox())!];
   expect([tabs.x, tabs.width]).toEqual([outer.x, outer.width]);
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
-  test(`on a phone nothing of the screen behind shows above the sheet's grab handle (${colorScheme})`, async ({ page }) => {
+  test(`on a phone a detail page fills the space below its navbar (${colorScheme})`, async ({ page }) => {
     test.skip(!phoneViewport(page), "phone layout only");
     await page.emulateMedia({ colorScheme });
     await gotoSynthetic(page, "#/goals/G2");
     const frame = page.getByTestId("detail-frame");
-    await expect(frame).toHaveAttribute("data-frame", "sheet");
+    await expect(frame).toHaveAttribute("data-frame", "page");
     await settledAnimations(frame);
-    const [bar, grabber] = [(await page.locator(".navbar").boundingBox())!, (await page.locator(".detail-sheet-grabber").boundingBox())!];
-    const clip = { x: 24, y: bar.y + bar.height, width: 390 - 48, height: grabber.y - (bar.y + bar.height) };
-    expect(clip.height).toBeGreaterThan(0);
-    const withScreen = await page.screenshot({ clip, animations: "disabled" });
-    await page.locator(".phone-main").evaluate((m) => (m.style.visibility = "hidden"));
-    expect(withScreen.equals(await page.screenshot({ clip, animations: "disabled" })), "the screen behind the sheet shows through above its handle").toBe(true);
+    const bar = (await page.locator(".navbar").boundingBox())!;
+    expect(await frame.boundingBox()).toEqual({ x: 0, y: bar.height, width: bar.width, height: page.viewportSize()!.height - bar.height });
+    await expect(page.locator(".detail-scrim, .detail-sheet-grabber, [role=dialog], .phone-main .todos")).toHaveCount(0);
+    expect(await frame.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toMatch(/transparent|rgba\(.*, 0\)$/);
   });
 }
 

@@ -14,6 +14,7 @@ import { useLinkClick } from "./side-nav";
 const KIND_ICON: Record<CardKind, () => JSX.Element> = { code: CodeIcon, docs: DocsIcon, research: ResearchIcon, device: DeviceKindIcon };
 
 export interface AppContext {
+  readonly page?: string | null;
   readonly model: Model; readonly store: Store; readonly now: number; readonly wide: boolean;
   readonly selected: string | null; readonly label: AppLabel | null; readonly forgetDevice: (() => void) | null;
 }

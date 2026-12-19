@@ -21,13 +21,22 @@ test("the four actions dispatch once and share identifies its opener", () => {
 });
 
 test.each(["desktop", "phone"])("%s sharing previews the source before choosing a recipient", (layout) => {
+  vi.stubGlobal("innerWidth", layout === "phone" ? 390 : 1280);
   const send = vi.fn(), close = vi.fn();
   const anchor = document.createElement("button");
   render(<div data-layout={layout}>
     <ShareSheet item={item} anchor={anchor} agents={[{ id: "a", name: "Lina", face: "L" }]}
       onSend={send} onClose={close} onCopyLink={vi.fn()} onSave={vi.fn()} onTodo={vi.fn()} />
   </div>);
-  const dialog = within(screen.getByRole("dialog", { name: "공유" }));
+  const surface = screen.getByRole(layout === "phone" ? "region" : "dialog", { name: "공유" });
+  const dialog = within(surface);
+  if (layout === "phone") {
+    expect(surface.dataset.frame).toBe("page");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(surface.querySelector(".canon-handle, .canon-cancel")).toBeNull();
+    expect(getComputedStyle(surface).animationName).not.toContain("sheet-up");
+    expect(dialog.getByRole("button", { name: "뒤로" })).toBeTruthy();
+  }
   expect(dialog.getByText(item.title)).toBeTruthy();
   expect(dialog.getByText(item.source)).toBeTruthy();
   for (const name of ["링크 복사", "데스크에 저장", "할 일로"]) expect(dialog.getByRole("button", { name })).toBeTruthy();

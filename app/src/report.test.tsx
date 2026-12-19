@@ -127,7 +127,7 @@ describe("report viewer, references, versions, inspector and live report card", 
     expect([...vNeg.getByTestId("report").querySelectorAll(".chart")].map((c) => c.getAttribute("data-kind"))).toEqual(["bar", "line"]);
   });
 
-  test("inspector width clamping, narrow sheet fallback, phone half/full sheets, Esc priority and live images/versions", async () => {
+  test("inspector width clamping, narrow sheet fallback, phone pages, Esc priority and live images/versions", async () => {
     window.localStorage.setItem("lina.report.width", "680");
     for (const [room, expectSheet] of [[1039.5, false], [680.4, true], [681, false]] as const) {
       const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -173,13 +173,14 @@ describe("report viewer, references, versions, inspector and live report card", 
     await waitFor(() => expect(vPh.getAllByTestId("report-card")).toHaveLength(2));
     fireEvent.click(vPh.getAllByTestId("report-card")[0]);
     const sh = await waitFor(() => vPh.getByTestId("side-panel"));
-    expect([sh.getAttribute("data-form"), sh.dataset.height]).toEqual(["sheet", "half"]);
-    fireEvent.dblClick(vPh.getByTestId("side-grab"));
-    expect(vPh.getByTestId("side-panel").dataset.height).toBe("full");
+    expect([sh.dataset.form, sh.dataset.frame, sh.dataset.height]).toEqual(["page", "page", undefined]);
+    expect(vPh.queryByTestId("side-grab")).toBeNull();
+    expect(vPh.queryByTestId("side-expand")).toBeNull();
+    expect(await within(sh).findByTestId("report")).toBeTruthy();
     fireEvent.click(vPh.getByTestId("side-close"));
     await waitFor(() => expect(vPh.queryByTestId("side-panel")).toBeNull());
     fireEvent.click(vPh.getAllByTestId("report-card")[1]);
-    await waitFor(() => expect(vPh.getByTestId("side-panel").dataset.height).toBe("half"));
+    await waitFor(() => expect(vPh.getByTestId("side-panel").dataset.frame).toBe("page"));
     vPh.unmount();
 
     const released: string[] = [];

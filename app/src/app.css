@@ -67,7 +67,7 @@ button:disabled { cursor: default; }
 .talk-unseen { margin-left: auto; }
 /* The current item of the menu: the flat tint and its ink, no box and no ring. */
 .split .nav-row.is-current a { background: var(--flat-select); color: var(--flat-ink); }
-.sidebar:has(> .app-sidebar), .stack .menu-sheet:has(> .app-sidebar) { display: flex; flex-direction: column; overflow: hidden; }
+.sidebar:has(> .app-sidebar) { display: flex; flex-direction: column; overflow: hidden; }
 .app-sidebar { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .wordmark { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 760; letter-spacing: 0.04em; color: var(--label); }
 .wordmark > .icon { color: var(--accent); }
@@ -243,27 +243,20 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .stack .detail-title > a { display: inline-flex; align-items: center; min-width: var(--hit); min-height: var(--hit); }
 .stack .fold > summary { display: flex; align-items: center; min-height: var(--hit); margin-bottom: 0; }
 .stack .head-check { gap: 0; }
-.stack, .stack ~ .toast-slot, .stack ~ .settings-sheet { -webkit-tap-highlight-color: transparent; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.stack :is(a, button, summary, input, textarea, [role="checkbox"]), .stack ~ .settings-sheet button, .stack .phone-main, .stack .popover { touch-action: manipulation; }
+.stack, .stack ~ .toast-slot { -webkit-tap-highlight-color: transparent; touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.stack :is(a, button, summary, input, textarea, [role="checkbox"]), .stack .phone-main { touch-action: manipulation; }
 .stack input, .stack textarea, .stack .talk-bubble, .stack .box-text, .stack .detail-title { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 @media (hover: none) { .stack .row > a:hover, .stack .nav-row a:hover, .stack .tool:hover:not(:disabled), .stack .text-button:hover:not(:disabled) { background: transparent; } }
 .stack .row > a:active, .stack .row > .row-button:active, .stack .nav-row a:active, .stack .fold > summary:active { background: var(--fill); transition: none; }
 .stack .tool:active:not(:disabled), .stack .back:active, .stack .text-button:active:not(:disabled), .stack .choice:active:not(:disabled), .stack .crumb:active, .stack ~ .toast-slot .toast-undo:active { opacity: 0.4; transition: none; }
-.sheet-scrim { display: none; }
-.stack .sheet-scrim, .settings-scrim, .detail-scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); animation: fade-in var(--motion); }
-.stack .sheet-scrim { display: block; }
-.detail-scrim { inset: calc(var(--safe-top) + var(--navbar)) 0 0; z-index: 18; }
-.stack .popover, .detail-sheet, .side-sheet, .stack ~ .settings-sheet { position: fixed; left: 0; right: 0; bottom: 0; border-radius: var(--r-box) var(--r-box) 0 0; box-shadow: var(--shadow-float); }
-.stack .popover { top: auto; z-index: 31; width: auto; max-height: 70vh; padding: 14px var(--safe-right) calc(8px + var(--safe-bottom)) var(--safe-left); border: 0; overscroll-behavior: contain; animation: sheet-up var(--stack-motion); }
-.stack .menu-sheet { background: var(--bg-2); }
-.stack .popover::before, .detail-sheet-grabber, .side-grab > span { width: 36px; height: 5px; border-radius: var(--r-row); background: var(--label-3); }
-.stack .popover::before, .detail-sheet-grabber { content: ""; position: absolute; top: 6px; left: 50%; margin-left: -18px; }
-@keyframes sheet-up { from { transform: translateY(100%); } }
-.stack:has(> .detail-sheet) > .navbar, .stack:has(> .detail-sheet) .bottombar { z-index: 20; }
-.detail-sheet { top: calc(var(--safe-top) + var(--navbar) + 12px); z-index: 19; display: flex; flex-direction: column; padding-bottom: var(--phone-end); background: var(--bg); animation: sheet-up var(--stack-motion); }
-.detail-sheet::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 12px; background: color-mix(in srgb, var(--bg-2) 70%, black); pointer-events: none; }
+.settings-scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); animation: fade-in var(--motion); }
+.side-sheet { position: fixed; left: 0; right: 0; bottom: 0; border-radius: var(--r-box) var(--r-box) 0 0; box-shadow: var(--shadow-float); }
+.side-grab > span { width: 36px; height: 5px; border-radius: var(--r-row); background: var(--label-3); }
+.phone-main[data-frame=page], .stack:has(> [data-frame=page]) > .navbar { background: var(--bg); }
+.stack > .phone-page { position: absolute; inset: 0; z-index: 31; display: flex; flex-direction: column; background: var(--bg); }
+.phone-page > .navbar { justify-content: flex-start; gap: 8px; }
+.phone-page-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px var(--safe-right) calc(16px + var(--safe-bottom)) var(--safe-left); }
 .detail-sheet-bar { position: relative; flex: none; display: flex; align-items: center; justify-content: flex-end; min-height: var(--hit); padding: 6px calc(8px + var(--safe-right)) 0 calc(8px + var(--safe-left)); }
-.detail-sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) 24px var(--safe-left); }
 @keyframes fade-in { from { opacity: 0; } }
 /* A push or pop moves only sideways (lina#665): the whole phone screen, its bar included, is the one moving box, so the list
    and the chat have the same box, and the group runs no animation of its own that could move it down. */
@@ -348,8 +341,8 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings .push-line { padding: 0 4px 8px; border-bottom: var(--line) solid var(--separator); font-size: 13px; }
 /* The fields of Settings and of an agent's settings: the label over the field, and one filled button that saves. */
 .settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; gap: 14px 12px; padding: 12px 4px; }
-:is(.settings-form label, .settings-sheet > .note) { display: grid; gap: 6px; min-width: 0; color: var(--label-2); font-size: 13px; font-weight: 570; }
-:is(.settings-form, .settings-row, .settings-sheet) :is(input, select) { width: 100%; min-width: 0; height: auto; min-height: var(--field, var(--touch-min)); padding: 6px 12px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-read); font-weight: 400; }
+:is(.settings-form label, :is(.settings-sheet, .node-form) > .note) { display: grid; gap: 6px; min-width: 0; color: var(--label-2); font-size: 13px; font-weight: 570; }
+:is(.settings-form, .settings-row, .settings-sheet, .node-form) :is(input, select) { width: 100%; min-width: 0; height: auto; min-height: var(--field, var(--touch-min)); padding: 6px 12px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-read); font-weight: 400; }
 :is(.settings-form, .settings-row) select { appearance: none; padding-right: 28px; background: var(--select-arrow), var(--bg); }
 :is(.settings-form, .settings-row) :is(input, select):disabled { border-color: var(--separator); color: var(--label-2); cursor: not-allowed; }
 .settings-row > select { flex: none; width: auto; max-width: 60%; margin-block: 4px; }
@@ -360,7 +353,8 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-sheet > * { flex: none; }
 .settings-sheet > .settings-sheet-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 .settings-sheet .row > .row-button { min-height: var(--row-tall); }
-.settings-sheet > :is(.note, .settings-sheet-text, .write-error, .node-command) { margin: 8px 16px; }
+.node-form { display: flex; flex-direction: column; }
+:is(.settings-sheet, .node-form) > :is(.note, .settings-sheet-text, .write-error, .node-command) { margin: 8px 16px; }
 .settings-sheet-text { font-size: 13px; color: var(--label-2); }
 .settings-sheet-button { min-height: var(--touch-min); margin-inline: 4px; border-top: var(--line) solid var(--separator); color: var(--accent); font-size: var(--text-body); font-weight: 600; }
 .settings-sheet-button:disabled { color: var(--label-2); }
@@ -370,8 +364,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .branch-command .command-word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .branch-commit { display: block; margin-top: 8px; }
 .branch-commit textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 6px 10px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); resize: none; font-family: var(--font-mono); font-size: var(--text-small); line-height: 1.35; overflow-wrap: anywhere; word-break: break-all; }
-.stack ~ .settings-sheet { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: min(86dvh, 720px); padding: 8px var(--safe-right) calc(12px + var(--safe-bottom)) var(--safe-left); transform: none; border-width: var(--line) 0 0; border-radius: var(--r-item) var(--r-item) 0 0; box-shadow: none; animation: sheet-up var(--stack-motion); }
-.stack .settings-switch:active, .stack ~ .settings-sheet .settings-sheet-button:active { opacity: 0.4; transition: none; }
+.stack .settings-switch:active, .stack .settings-sheet-button:active { opacity: 0.4; transition: none; }
 .talk-panes { display: grid; grid-template-columns: minmax(0, 1fr) 320px; min-height: 0; }
 .talk-pane { display: flex; flex-direction: column; border-right: var(--line) solid var(--separator); overflow: hidden; }
 .talk-pane > .empty { margin: auto; }
@@ -519,7 +512,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .more-row .sub, .settings-value.is-grey, .detail-head .item-due { color: var(--label-2); }
 .report-body.md > * + * { margin-top: 0.9em; }
 .stack .detail { padding-top: 8px; }
-:is(.side-sheet, .detail-sheet) .detail { max-width: none; }
+:is(.side-sheet, [data-frame=page]) .detail { max-width: none; }
 .report-body :is(h2, h3, h4) { margin: 1.6em 0 0; line-height: 1.3; font-weight: 700; word-break: keep-all; }
 .report-body h2 { font-size: 1.35em; }
 .report-body h3 { font-size: 1.15em; }
@@ -609,12 +602,6 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .side-panel { position: relative; display: flex; flex-direction: column; padding: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); border-left: var(--line) solid var(--separator); }
 .side-resize { position: sticky; float: left; top: 0; z-index: 3; width: 8px; height: 100%; margin-right: -8px; margin-bottom: -100vh; min-height: 100vh; cursor: col-resize; touch-action: none; }
 .side-resize:hover, .side-resize:focus-visible { outline: none; box-shadow: none; background: color-mix(in srgb, var(--accent) 30%, transparent); }
-.detail-sheet.is-report { top: calc(100% - max(52%, min(320px, 90%))); border-radius: var(--r-menu) var(--r-menu) 0 0; transition: top var(--stack-motion), transform var(--stack-motion); }
-.detail-sheet.is-report[data-height="full"] { border-radius: 0; }
-.detail-sheet.is-report[data-height="full"] { top: calc(var(--safe-top) + var(--navbar) + 12px); }
-.detail-sheet.is-report .detail-sheet-bar { min-height: 48px; padding-top: 14px; padding-left: calc(16px + var(--safe-left)); gap: 4px; cursor: grab; touch-action: none; }
-.detail-sheet.is-report .detail-sheet-bar > .tool { color: var(--label); }
-.detail-sheet.is-report .report { padding-bottom: 24px; }
 .token-entry { display: flex; flex-direction: column; gap: var(--gap); width: 100%; max-width: 420px; height: 100%; margin-inline: auto; padding: var(--inset); }
 .doing-line > .doing-more, .token-entry > .note.is-inline { flex: none; }
 .row > .todo-line { display: flex; align-items: center; padding-left: var(--inset); }
@@ -626,7 +613,6 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .todo-panel-head { display: flex; flex: none; align-items: center; gap: 4px; padding: 6px 8px 6px var(--inset); border-bottom: var(--line) solid var(--separator); }
 .nav-label, .navbar.is-talk > :is(.talk-head, .talk-head-open), .todo-panel-head > .talk-head { flex: 1; }
 .todo-panel-head h2 { min-width: 0; font-size: var(--text-body); font-weight: 600; }
-.detail-sheet-bar > .todo-panel-head { flex: 1; min-width: 0; padding-inline: 8px 0; border: 0; }
 .todo-panel-body { flex: 1; min-height: 0; overflow-y: auto; }
 .desk-row { width: 100%; padding: 6px var(--inset) 6px calc(var(--inset) + var(--depth) * 28px); text-align: left; }
 .desk-row .icon { flex: none; color: var(--label-2); }
@@ -683,15 +669,12 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .side-sheet .side-body .side-agent > .mark { width: var(--face-list); height: var(--face-list); }
 .side-agent > h2 { margin: 0; min-width: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.04em; }
 .side-turn { margin: 0; padding: 12px var(--inset) 4px; color: var(--label-2); font-size: var(--text-small); }
-.side-sheet { z-index: 19; display: flex; flex-direction: column; height: var(--half-sheet, 50dvh); padding-bottom: var(--phone-end); background: var(--bg); transition: height var(--stack-motion), transform var(--stack-motion); }
+.side-sheet { z-index: 19; display: flex; flex-direction: column; height: 50dvh; padding-bottom: var(--phone-end); background: var(--bg); transition: height var(--stack-motion), transform var(--stack-motion); }
 .side-sheet[data-height="full"] { height: calc(100dvh - var(--safe-top) - 12px); }
 .split > .side-sheet { left: var(--sidebar-width); }
 .side-grab { flex: none; display: flex; justify-content: center; padding: 8px 0 4px; cursor: grab; touch-action: none; }
-.stack { --chat-controls: calc(var(--composer-h, 60px) + var(--chat-docked, 0px) + var(--phone-end) + 16px); }
-.stack[data-side="half"]:has(.talk-dock) {
-  --chat-headroom: calc(var(--safe-top) + var(--navbar) + 2 * var(--touch-min) + 16px);
-  --half-sheet: clamp(41dvh, 100dvh - var(--chat-headroom) - var(--chat-controls), 50dvh);
-}
-.stack[data-side="half"] > .phone-main { margin-bottom: var(--half-sheet, 50dvh); }
+.stack { position: relative; --chat-controls: calc(var(--composer-h, 60px) + var(--chat-docked, 0px) + var(--phone-end) + 16px); }
+.phone-page > .side-head { padding-top: calc(var(--safe-top) + 8px); }
+.phone-page > .side-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--safe-right) calc(24px + var(--safe-bottom)) var(--safe-left); }
 @media (hover: hover) { .row > .row-button:hover, .todo-line > .row-button:hover, .item-card-row:hover, .flat-row:hover, .output-card:is(a, button):hover, a.report-card:hover { background: var(--fill); } .choice:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); } .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); } }
 @media (prefers-reduced-motion: reduce) { .talk-typing > span { animation: none; opacity: 0.6; } .talk-running { animation: none; } }

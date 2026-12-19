@@ -1,12 +1,14 @@
+import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
 import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../api/client";
 import type { Source, WriteResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { capOf, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure } from "../model/settings";
-import { href, navigate } from "../router";
+import { back, href, navigate, openPage } from "../router";
 import { span } from "../time";
 import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
+import { PhonePage } from "../ui/phone-page";
 import { useSettingsEdits } from "../ui/settings-edits";
 import { CODE_WORD, SEP, W } from "../words";
 import { ChoiceRow, Group, pageHref, SettingRow } from "./settings-parts";
@@ -22,13 +24,22 @@ export function joinStep(invite: NodeInvite | null, nodes: readonly RecordNode[]
   return node ? { kind: "joined", node } : { kind: "invited", invite };
 }
 
-// The phone's sheet style reads `.stack ~ .settings-sheet`, so the sheet is drawn beside the stack.
-const sheetHost = () => document.querySelector(".stack")?.parentElement ?? document.body;
+function NodeForm({ title, testid, step, onClose, busy, children }: { title: string; testid: string; step: string; onClose: () => void; busy?: boolean; children: ComponentChildren }) {
+  const { wide } = useApp();
+  useDismiss(wide, onClose);
+  if (!wide) return <PhonePage title={title} testid={testid} step={step} closeId="node-close" onBack={onClose} bodyClass="node-form">{children}</PhonePage>;
+  return createPortal(<>
+    <div class="settings-scrim" aria-hidden="true" onClick={onClose} />
+    <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={title} data-testid={testid} data-step={step}>
+      {children}
+      <button type="button" class="settings-sheet-button" disabled={busy} onClick={onClose} data-testid="node-close">{step === "invited" || step === "joined" ? W.close : W.cancel}</button>
+    </div>
+  </>, document.body);
+}
 
 function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?: NodeInvite | null }) {
   const { store } = useApp(), [name, setName] = useState(""), [invite, setInvite] = useState<NodeInvite | null>(renewed), [busy, setBusy] = useState(false), [error, setError] = useState<string>(), [copied, setCopied] = useState(false);
   const step = joinStep(invite, store.get("devices")?.nodes ?? []), text = name.trim(), command = invite ? joinCommand(window.location.origin, invite) : "";
-  useDismiss(true, onClose);
   const send = async () => {
     if (!text || busy) return;
     setBusy(true); setError(undefined);
@@ -37,10 +48,8 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
     setBusy(false);
   };
   const copy = (command: string) => void navigator.clipboard?.writeText(command).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); });
-  return createPortal(
-    <>
-      <div class="settings-scrim" aria-hidden="true" onClick={onClose} />
-      <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={W.nodeJoin} data-testid="node-sheet" data-step={step.kind}>
+  return (
+      <NodeForm title={W.nodeJoin} testid="node-sheet" step={step.kind} onClose={onClose}>
         {step.kind === "naming" ? (
           <>
             <KoreanInput label={W.nodeName} value={name} onValue={setName} onEnter={() => void send()} disabled={busy} autoFocus />
@@ -59,10 +68,7 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
             <p class="settings-sheet-text" data-testid="node-measured">{nodeMeasure(step.node)}</p>
           </>
         )}
-        <button type="button" class="settings-sheet-button" onClick={onClose} data-testid="node-close">{step.kind === "naming" ? W.cancel : W.close}</button>
-      </div>
-    </>,
-    sheetHost(),
+      </NodeForm>
   );
 }
 
@@ -83,10 +89,10 @@ function NodeRow({ name, load, assigned = "", state, alert = false, live }: { na
 }
 
 export function NodesScreen() {
-  const { store } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
+  const { store, wide, page } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
   if (!devices) return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
-  const join = (look: string) => <button type="button" class={look} onClick={() => setJoining(true)} data-testid="node-join">{W.nodeJoin}</button>;
+  const join = (look: string) => <button type="button" class={look} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
   return (
     <div class="list settings nodes" data-testid="screen-nodes">
       {rows.length || waiting.length ? (
@@ -103,7 +109,7 @@ export function NodesScreen() {
           </ul>
         </>
       ) : <div class="nodes-empty"><h2>{W.nodesEmpty}</h2>{join("settings-save")}</div>}
-      {joining ? <JoinSheet onClose={() => setJoining(false)} /> : null}
+      {(wide ? joining : page === "join") ? <JoinSheet onClose={wide ? () => setJoining(false) : back} /> : null}
     </div>
   );
 }
@@ -113,11 +119,17 @@ type Sheet = { readonly kind: ActionKind } | { readonly kind: "renewed"; readonl
 const ACTION_TITLE: Readonly<Record<ActionKind, string>> = { rename: W.nodeName, keeper: W.nodeKeeper, renew: W.nodeRenew, remove: W.nodeRemove };
 
 function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; node: RecordNode; onClose: () => void; onRenewed: (invite: NodeInvite) => void }) {
-  const { store } = useApp(), [text, setText] = useState(kind === "rename" ? node.name : ""), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
+  const { store, wide } = useApp(), [text, setText] = useState(kind === "rename" ? node.name : ""), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const title = ACTION_TITLE[kind], typed = text.trim(), agents = store.get("agents")?.agents ?? [];
   // The answer decides where the page goes and which code it shows, so the sheet stays until it comes.
   const dismiss = () => { if (!busy) onClose(); };
-  useDismiss(true, dismiss);
+  const finish = (target: string) => {
+    if (wide) { onClose(); navigate(target, { replace: true }); }
+    else {
+      window.addEventListener("popstate", () => navigate(target, { replace: target !== "#/nodes" }), { once: true });
+      back();
+    }
+  };
   const send = async <T,>(write: (source: Source) => Promise<WriteResult<T>>, done: (data: T) => void) => {
     if (busy) return;
     setBusy(true); setError(undefined);
@@ -126,19 +138,17 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
     setError(writeError("node", result)); setBusy(false);
   };
   const rename = () => {
-    if (typed && typed !== node.name) void send((s) => s.updateNode(node.name, { name: typed }), (d) => { onClose(); navigate(href({ name: "setting", page: `device/${d.name}` }), { replace: true }); });
+    if (typed && typed !== node.name) void send((s) => s.updateNode(node.name, { name: typed }), (d) => finish(href({ name: "setting", page: `device/${d.name}` })));
   };
   const confirm = () => {
     if (typed !== node.name) return;
     void send((s) => s.removeNode(node.name, kind === "renew"), (d) => {
       if (d.action === "renewed") return onRenewed(d.invite);
-      onClose(); navigate(href({ name: "nodes" }), { replace: true });
+      finish(href({ name: "nodes" }));
     });
   };
-  return createPortal(
-    <>
-      <div class="settings-scrim" aria-hidden="true" onClick={dismiss} />
-      <div class="settings-sheet" role="dialog" aria-modal="true" aria-label={[node.name, title].join(SEP)} data-testid="node-action-sheet" data-step={kind}>
+  return (
+      <NodeForm title={[node.name, title].join(SEP)} testid="node-action-sheet" step={kind} onClose={dismiss} busy={busy}>
         {kind === "rename" ? (
           <>
             <KoreanInput label={W.nodeName} value={text} onValue={setText} onEnter={rename} disabled={busy} autoFocus />
@@ -156,18 +166,17 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
           </>
         )}
         <ErrorLine line={error} />
-        <button type="button" class="settings-sheet-button" disabled={busy} onClick={dismiss} data-testid="node-close">{W.cancel}</button>
-      </div>
-    </>,
-    sheetHost(),
+      </NodeForm>
   );
 }
 
 export function NodeActions({ node, locked }: { node: RecordNode; locked: boolean }) {
-  const { store } = useApp(), [sheet, setSheet] = useState<Sheet | null>(null), close = () => setSheet(null);
+  const { store, wide, page } = useApp(), [local, setSheet] = useState<Sheet | null>(null);
+  const sheet = wide ? local : page && Object.hasOwn(ACTION_TITLE, page) ? (local?.kind === "renewed" && page === "renew" ? local : { kind: page as ActionKind }) : null;
+  const close = () => { setSheet(null); if (!wide) back(); };
   const keeper = store.get("agents")?.agents.find((a) => a.id === node.keeper)?.name ?? node.keeper;
   const act = (kind: ActionKind, word: string, label: string, testid: string) => (
-    <button type="button" class={kind === "remove" ? "text-button settings-danger" : "text-button"} aria-label={label} disabled={locked} onClick={() => setSheet({ kind })} data-testid={testid}>{word}</button>
+    <button type="button" class={kind === "remove" ? "text-button settings-danger" : "text-button"} aria-label={label} disabled={locked} onClick={() => wide ? setSheet({ kind }) : openPage(kind)} data-testid={testid}>{word}</button>
   );
   return (
     <>

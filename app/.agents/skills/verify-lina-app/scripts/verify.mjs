@@ -524,7 +524,7 @@ export async function deskContext(page) {
 
 const drivers = {
   async "item-detail"(page, step) {
-    const wide = page.viewportSize().width >= 900;
+    const wide = page.viewportSize().width > 900;
     const frame = page.getByTestId("detail-frame");
     // A panel ends where the content's frame does: the window's edge less the mat left round the frame.
     const frameEnd = () => page.locator(".split").evaluate((split) => window.innerWidth - parseFloat(getComputedStyle(split).paddingRight));
@@ -541,7 +541,7 @@ const drivers = {
         await finishAnimations(frame);
         const box = await frame.boundingBox(), { height } = page.viewportSize();
         const form = await frame.getAttribute("data-frame");
-        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === (await frameEnd()) : form === "sheet" && box.y > 0 && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
+        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === (await frameEnd()) : form === "page" && box.x === 0 && box.width === page.viewportSize().width && box.y === (await page.locator(".navbar").boundingBox()).height && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
         if (content === "screen-file") await frame.getByTestId("head-line").waitFor();
         return { form, box };
       });
@@ -561,7 +561,7 @@ const drivers = {
       await side.getByTestId("screen-goal").waitFor();
       await finishAnimations(side);
       const box = await side.boundingBox(), { height } = page.viewportSize(), form = await side.getAttribute("data-frame");
-      check(await side.count() === 1 && (wide ? form === "panel" && Math.abs(box.x + box.width - (await frameEnd())) <= 1 : form === "sheet" && Math.abs(box.y + box.height - height) <= 1), `the card opened in ${form} at ${JSON.stringify(box)}`);
+      check(await side.count() === 1 && (wide ? form === "panel" && Math.abs(box.x + box.width - (await frameEnd())) <= 1 : form === "page" && box.y === 0 && box.width === page.viewportSize().width && Math.abs(box.y + box.height - height) <= 1), `the card opened in ${form} at ${JSON.stringify(box)}`);
       return { form, box };
     });
     await step("a closed goal's record: a question, a merge and the close, one timed sentence each, oldest first (lina#68)", async () => {
@@ -611,6 +611,8 @@ const drivers = {
       await page.screenshot({ path: path.join(evidenceRoot, "item-detail", `goal-finish-${page.viewportSize().width}.png`) });
       await page.keyboard.press("Escape");
       await waitHash(page, "#/talk/ag-1", "Escape does not return to the chat");
+      await page.getByTestId("side-panel").waitFor({ state: "detached" });
+      await settled(page);
       check(await page.getByTestId("side-panel").count() === 0 && await title.isVisible(), "the chat is not back at the goal's card");
       return told;
     });
@@ -883,6 +885,7 @@ const drivers = {
       const ways = await article.getByTestId("item-chat").count();
       check(ways === 0, "ways to the chat: " + ways);
       check((await page.getByRole("textbox").count()) === 1, "text boxes on screen: " + (await page.getByRole("textbox").count()));
+      if (!wide) { await page.getByTestId("side-close").click(); await settled(page); }
       await chat.getByRole("button", { name: "친구까지", exact: true }).click();
       await waitCheck(page.waitForFunction(() => window.__linaScene.rows.find((row) => row.id === "c-ask-1").todo.answer === "친구까지", null, { timeout: 5_000 }), "the tile did not answer the to-do");
       await chat.getByRole("button", { name: new RegExp("가족 앨범") }).first().click();
@@ -945,7 +948,7 @@ const drivers = {
     });
   },
 
-  // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or as a sheet over it, and the
+  // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or on its own page, and the
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {
     const wide = page.viewportSize().width >= 900;
@@ -1033,6 +1036,7 @@ const drivers = {
       check((await side().getByTestId("side-back").count()) === 1 && (await side().getByTestId("side-close").count()) === 1, "the item has no back and close");
       await side().getByTestId("side-back").click();
       await side().getByTestId("side-agent").waitFor();
+      if (!wide) await side().getByTestId("side-close").click();
       await card().click();
       await side().getByTestId("side-back").waitFor();
       await side().getByTestId("side-close").click();
@@ -1116,7 +1120,7 @@ const drivers = {
       await openChat();
       await card().click();
       await side().getByTestId("side-back").waitFor();
-      if (!wide) await page.getByTestId("chat-back").click();
+      if (!wide) { await side().getByTestId("side-close").click(); await page.getByTestId("chat-back").click(); }
       await agent(2).getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
       check((await side().count()) === 0, "another agent's chat opened with a sidebar");
@@ -1139,6 +1143,7 @@ const drivers = {
         ["switched to the activity", async () => {
           await side().getByTestId("side-close").click();
           await side().waitFor({ state: "detached" });
+          await settled(page);
           await page.getByTestId("doing-line").click();
           await side().getByTestId("side-activity").waitFor();
         }],
@@ -1173,7 +1178,7 @@ const drivers = {
       check((await clear()) >= 0, "open, the last message is under the status line");
       return seen.join(", ") + "; start " + JSON.stringify(start);
     });
-    await step(wide ? "beside the chat at 1280, a sheet at 900 wide" : "a sheet at half height, dragged to full, back to half, then closed", async () => {
+    await step(wide ? "beside the chat at 1280, a page at 900 wide" : "full-screen page and return to chat", async () => {
       await openChat();
       await panel().click();
       await side().waitFor();
@@ -1181,28 +1186,19 @@ const drivers = {
         check((await side().getAttribute("data-form")) === "aside", "the form is " + (await side().getAttribute("data-form")));
         const size = page.viewportSize();
         await page.setViewportSize({ width: 900, height: size.height });
-        await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "sheet");
+        await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "page");
         await page.setViewportSize(size);
         await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "aside");
-        return "aside, sheet at 900, aside again";
+        return "aside, page at 900, aside again";
       }
-      check((await side().getAttribute("data-form")) === "sheet" && (await side().getAttribute("data-height")) === "half", "the sheet is not at half height");
       await finishAnimations(side());
-      const height = page.viewportSize().height;
-      const box = await side().boundingBox();
-      check(box.height / height > 0.4 && box.height / height < 0.7, "the sheet is " + Math.round((100 * box.height) / height) + " % tall");
-      const head = await page.getByTestId("agent-talk-name").boundingBox();
-      check(head.y + head.height < box.y, "the chat's head is under the sheet");
-      const grab = page.getByTestId("side-grab");
-      await dragBy(page, grab, 0, -300);
-      await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
-      await finishAnimations(side());
-      await dragBy(page, grab, 0, 200);
-      await waitFor(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "half");
-      await finishAnimations(side());
-      await dragBy(page, grab, 0, 300);
-      await side().waitFor({ state: "detached", timeout: 5_000 });
-      return "half, full, half, closed";
+      const box = await side().boundingBox(), { width, height } = page.viewportSize();
+      check((await side().getAttribute("data-form")) === "page" && box.x === 0 && box.y === 0 && box.width === width && box.height === height, "sidebar bounds " + JSON.stringify(box));
+      check(!(await page.getByTestId("side-grab").count()), "unexpected grabber");
+      await page.goBack();
+      await side().waitFor({ state: "detached" });
+      check(hash() === "#/talk/ag-1", "Back went to " + hash());
+      return "page, chat";
     });
     await step("the list: the agents by newest message, a dot on a chat not shown, gone after opening it and after a reload", async () => {
       const rows = page.locator(`[data-testid^=${prefix}]`);
@@ -1264,7 +1260,7 @@ const drivers = {
     await step("follow a nested text link and close it to see its folder", async () => {
       await openApp(page, "#/desk/studio/notes/mix/take-1.txt");
       await file.getByText(/vocal -3 dB/).waitFor();
-      await page.getByTestId("frame-close").click();
+      await page.getByTestId(page.viewportSize().width > 900 ? "frame-close" : "back").click();
       await tree.getByRole("link", { name: "take-1.txt" }).waitFor();
       return new URL(page.url()).hash;
     });
@@ -1300,12 +1296,12 @@ const drivers = {
       check(!await toggle.count(), "do-not-disturb shows outside the profile menu");
       await person.click();
       await toggle.waitFor();
-      check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
+      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
       for (const active of [true, false]) {
         await toggle.click();
         await page.locator('[data-testid="dnd-toggle"][aria-checked="' + active + '"]').waitFor();
         check((await person.getByTestId("dnd-mark").count()) === (active ? 1 : 0), "the owner's button " + (active ? "has no mark while quiet" : "keeps its mark after quiet ended"));
-        check((await page.getByRole("dialog").count()) === 1, "the switch opened another dialog");
+        check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
       }
       return "on, then off";
     });
@@ -1373,7 +1369,9 @@ const drivers = {
       await rows().first().getByRole("link").click();
       const frame = page.getByTestId("detail-frame");
       await frame.getByTestId("device-page").waitFor();
-      check(await page.getByTestId("screen-nodes").isVisible(), "the detail replaced the node list");
+      const wide = page.viewportSize().width > 900;
+      check(await page.getByTestId("screen-nodes").isVisible() === wide, "unexpected node list visibility");
+      check(await frame.getAttribute("data-frame") === (wide ? "panel" : "page"), "unexpected node detail form");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
       await frame.waitFor({ state: "detached" });
@@ -1409,18 +1407,22 @@ const drivers = {
       await page.getByTestId("detail-frame").waitFor({ state: "detached" });
       return pending;
     });
-    await step("a name a node already has is refused in words, and the sheet stays on the name", async () => {
+    await step("a name a node already has is refused in words, and the form stays on the name", async () => {
       const taken = (await rows().first().locator(".title").innerText()).trim();
       await page.getByTestId("node-join").click();
+      await page.getByTestId("node-sheet").waitFor();
+      if (page.viewportSize().width <= 900) check(await page.getByTestId("node-sheet").getAttribute("data-frame") === "page", "missing node page");
       await page.getByRole("textbox", { name: "노드 이름" }).fill(taken);
       await page.getByTestId("node-invite").click();
       await waitCheck(page.getByTestId("write-error").filter({ hasText: "이미 참여한 이름" }).waitFor({ timeout: 3_000 }), "the refusal is not shown");
-      check((await page.getByTestId("node-sheet").getAttribute("data-step")) === "naming" && (await page.getByTestId("node-command").count()) === 0, "the sheet left the name");
+      check((await page.getByTestId("node-sheet").getAttribute("data-step")) === "naming" && (await page.getByTestId("node-command").count()) === 0, "the form left the name");
       await page.getByTestId("node-close").click();
       return "refused: " + taken;
     });
     await step("one button joins a node: the command with the code and its time, the node listed as waiting, then joined with what it measured", async () => {
       await page.getByTestId("node-join").click();
+      await page.getByTestId("node-sheet").waitFor();
+      if (page.viewportSize().width <= 900) check(await page.getByTestId("node-sheet").getAttribute("data-frame") === "page", "missing node page");
       await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드");
       await page.getByTestId("node-invite").click();
       await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the invite");
@@ -1442,6 +1444,7 @@ const drivers = {
       await rows().filter({ hasText: "새 노드" }).getByRole("link").click();
       await page.getByTestId("node-rename").click();
       const sheet = page.getByTestId("node-action-sheet");
+      if (page.viewportSize().width <= 900) check(await sheet.getAttribute("data-frame") === "page", "missing action page");
       await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
       await page.getByTestId("node-save").click();
       await page.waitForURL((url) => url.hash === "#/settings/device/" + encodeURIComponent("다른 노드"), { timeout: 3_000 });
@@ -1628,7 +1631,7 @@ const drivers = {
       check((await page.locator(".large-title").count()) === 0, "a large title repeats the list");
       return "the list; " + new URL(page.url()).hash;
     });
-    await step("a list row pushes the next screen; back names the screen it returns to; an item rises as a sheet over its list", async () => {
+    await step("a list row pushes the next screen; back names the screen it returns to; an item opens as a full-screen page", async () => {
       await page.getByTestId("nav-todos").getByRole("link").click();
       await page.waitForFunction(() => location.hash === "#/todos");
       const back = (await page.getByTestId("back").innerText()).trim();
@@ -1639,31 +1642,17 @@ const drivers = {
       await goal.getByRole("link").first().click();
       await page.getByTestId("screen-item").waitFor();
       await page.getByTestId("detail-frame").waitFor();
-      // The detail is the one frame, a sheet over the list (lina-app#142): the list keeps its title and its back.
-      const frame = await page.getByTestId("detail-frame").getAttribute("data-frame");
-      check(frame === "sheet", "the item opens in " + frame);
-      check((await title(page)) === "할 일", "the list under the sheet reads " + (await title(page)));
-      const back2 = (await page.getByTestId("back").innerText()).trim();
-      check(back2 === "할 일", "back over the sheet reads " + back2);
-      return "Pesk → 할 일 → goal → item sheet";
+      check(await page.getByTestId("detail-frame").getAttribute("data-frame") === "page", "missing item page");
+      check((await text(page.getByTestId("back"))).length > 0, "missing back label");
+      check(!(await page.locator(".detail-scrim, .detail-sheet-grabber, [role=dialog]").count()), "unexpected dialog");
+      return "To-dos → goal → item page";
     });
-    await step("a real tap on the dimmed strip between the bar and the sheet closes the sheet", async () => {
-      const frame = page.getByTestId("detail-frame");
-      await finishAnimations(frame);
-      const bar = await page.locator(".navbar").boundingBox();
-      const sheet = await frame.boundingBox();
-      const top = bar.y + bar.height;
-      check(sheet.y - top >= 8, "the strip above the sheet is " + (sheet.y - top) + " px tall");
-      const y = Math.round((top + sheet.y) / 2);
-      // A pointer at the point the owner taps, not a call on the scrim (lina-app#184): whatever is drawn there takes it.
-      const hit = await page.evaluate((y) => document.elementFromPoint(200, y)?.className ?? "", y);
-      await page.mouse.click(200, y);
-      await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="), null, { timeout: 2000 }).catch(() => {});
-      const hash = new URL(page.url()).hash;
-      check(hash.startsWith("#/todos?detail="), "a tap at y " + y + " landed on " + JSON.stringify(hit) + " and left " + hash);
-      await frame.getByTestId("screen-goal").waitFor();
-      check((await page.getByTestId("screen-item").count()) === 0, "the item is still drawn after the tap");
-      return "tap at y " + y + " (strip " + top + "-" + sheet.y + ") on " + JSON.stringify(hit) + " closed the sheet";
+    await step("Back closes the item page and restores the goal", async () => {
+      await page.getByTestId("back").click();
+      await page.getByTestId("screen-goal").waitFor();
+      await settled(page);
+      check((await page.getByTestId("screen-item").count()) === 0, "the item page is still drawn");
+      return new URL(page.url()).hash;
     });
     await step("the browser back button restores the screen and its scroll", async () => {
       await page.goBack();
@@ -1798,12 +1787,7 @@ const drivers = {
       await side.getByRole("button", { name: "실험 노트" }).click();
       await side.getByRole("list", { name: "실험 노트" }).waitFor();
       await settled(page);
-      if (await side.getAttribute("data-height") === "half") {
-        await finishAnimations(side);
-        await dragBy(page, page.getByTestId("side-grab"), 0, -300);
-        await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
-        await finishAnimations(side);
-      }
+      if (page.viewportSize().width <= 900) check(await side.getAttribute("data-frame") === "page", "notebook is not a page");
     };
     await step("read all three verdicts", async () => {
       await openApp(page, "#/talk/ag-1");
@@ -2523,7 +2507,7 @@ const drivers = {
       const pull = results.getByTestId("result-pull");
       check((await pull.innerText()).replace(/\s+/g, " ").trim() === "PR lina/k-204", "the pull request row does not read PR and its branch");
       check(await pull.locator("a").count() === 0 && !(await results.innerText()).includes("/forge/pulls"), "the core's pull request path is shown or linked");
-      // A row reads its file once it scrolls into view; at 390 the sheet shows the first rows only, so scroll as a person would.
+      // A row reads its file once it scrolls into view; at 390 the page shows the first rows only, so scroll as a person would.
       const gone = results.getByRole("listitem").filter({ hasText: "이삿짐 사진.png" });
       await gone.scrollIntoViewIfNeeded();
       await gone.getByText("찾을 수 없음").waitFor();
@@ -2594,10 +2578,10 @@ const drivers = {
   // lina-app#50, #83, #114: the report card in the chat, the inspector beside it or the sheet over it, the reading
   // layout, images, blocks, updates and history, on the synthetic reports (`&reports=demo`).
   async reports(page, step) {
-    const wide = page.viewportSize().width >= 900;
+    const wide = page.viewportSize().width > 900;
     const LONG = "rep_5e1f0a7c2b90";
     const BROKEN = "rep_9c2e7f41d6a3";
-    // The report opens in the agent's sidebar: beside the chat on a wide window, a sheet over it on a phone (lina-app#514).
+    // The report opens in the agent's sidebar: beside the chat on a wide window, a full-screen page on a phone (lina-app#514).
     const viewer = () => page.getByTestId("side-panel");
     const heading = () => viewer().getByTestId("side-title");
     await step("open the first agent's window: one card per report, its conclusion and the agent, no body and no time", async () => {
@@ -2611,7 +2595,7 @@ const drivers = {
       check(!words.includes("묶음별 변경") && !words.includes("[[report:"), "the chat holds the report's body or its reference line");
       return lines.join(" / ");
     });
-    await step(wide ? "tap the card: the report opens beside the chat, which stays usable" : "tap the card: a sheet rises to about half the screen over the chat", async () => {
+    await step(wide ? "tap the card: the report opens beside the chat, which stays usable" : "tap the card: a full-screen page opens", async () => {
       await page.getByTestId("report-card").first().click();
       await heading().waitFor({ timeout: 10_000 });
       check((await text(heading())) === "가상 릴리스 변경 정리 · 중간 보고", "the viewer reads " + (await text(heading())));
@@ -2622,13 +2606,12 @@ const drivers = {
         check(chat.width >= 360 && inspector.x >= chat.x + chat.width - 1, "the chat is " + chat.width + " px beside the inspector at " + inspector.x);
         return "chat " + chat.width + " px, inspector " + inspector.width + " px";
       }
-      // Measured once the sheet's rise has ended, not part way up.
       await finishAnimations(viewer());
-      const sheet = await viewer().boundingBox();
-      check((await viewer().getAttribute("data-height")) === "half" && sheet.y > 300 && sheet.y < 520, "the sheet starts at " + Math.round(sheet.y));
-      return "sheet top " + Math.round(sheet.y);
+      const box = await viewer().boundingBox(), size = page.viewportSize();
+      check(await viewer().getAttribute("data-frame") === "page" && box.y === 0 && box.height === size.height && box.width === size.width, "report bounds " + JSON.stringify(box));
+      return box;
     });
-    await step(wide ? "drag the inspector's edge: it widens and the chat keeps its room" : "drag the sheet's bar up: it takes the whole screen", async () => {
+    await step(wide ? "drag the inspector's edge: it widens and the chat keeps its room" : "verify the report has no height controls", async () => {
       if (wide) {
         const edge = await page.getByTestId("side-resize").boundingBox();
         const before = Number(await page.getByTestId("side-resize").getAttribute("aria-valuenow"));
@@ -2680,13 +2663,8 @@ const drivers = {
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
         return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the sheet, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";
       }
-      const bar = await page.getByTestId("side-grab").boundingBox();
-      await page.mouse.move(bar.x + 40, bar.y + bar.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(bar.x + 40, bar.y - 250, { steps: 8 });
-      await page.mouse.up();
-      await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
-      return "full";
+      check(!(await page.locator(".side-grab, [data-testid=side-expand]").count()), "unexpected height controls");
+      return "full page";
     });
     await step("tap the wide image: it opens large; next and previous stay inside the report's three images", async () => {
       await viewer().locator(".report-image").first().click();

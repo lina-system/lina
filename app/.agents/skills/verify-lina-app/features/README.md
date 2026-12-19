@@ -73,10 +73,10 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [Agent notebook](./notebook.md) covers ideas, verdicts, evidence and requests in chat.
 - [대화 tab](./talk-tab.md) covers the chat list and talking with one agent in its own app window.
 - [검색](./search.md) covers the search palette: opening it, work hits in one list that names each kind, a Korean substring, and a hit opening its item.
-- [Sidebar](./sidebar.md) covers what opens from a chat: the agent's stack of pages and items beside the chat, or as a sheet over it on a phone, and the chat that never moves.
+- [Sidebar](./sidebar.md) covers what opens from a chat: the agent's stack of pages and items beside the chat, or on a full-screen phone page, and the chat that never moves.
 - [대화](./talk.md) covers a goal's one way to the agent's chat; it has no talk box.
 - [Item card](./item-card.md) covers an item's card in the chat: its row, marks, ring, checkbox pause, question tiles, rest control, typed answer, folded line and file strip.
-- [보고서](./reports.md) covers a report's card in the chat, the report in the agent's sidebar and its phone sheet, reading layout, images, blocks, updates and versions.
+- [보고서](./reports.md) covers a report's card in the chat, the report in the agent's sidebar and its phone page, reading layout, images, blocks, updates and versions.
 - [Owner actions](./actions.md) covers done, undo, done with open to-dos, answers and retry.
 - [Desk](./desk.md) covers the inbox, nested file links and preview errors.
 - [Settings](./settings.md) covers the index and its pages: quiet hours, the profile menu's do-not-disturb switch and its light or dark choice, model choices, token usage and connections.

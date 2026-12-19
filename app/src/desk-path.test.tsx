@@ -10,6 +10,11 @@ afterEach(() => {
 
 test.each([true, false])("a direct link reveals its file and respects a later collapse (wide %s)", async (wide) => {
   const view = await openApp("#/desk/studio/notes/mix/take-1.txt", { wide });
+  if (!wide) {
+    expect(view.getByTestId("detail-frame").dataset.frame).toBe("page");
+    expect(view.queryByTestId("screen-desk")).toBeNull();
+    fireEvent.click(view.getByTestId("back"));
+  }
   const tree = within(await view.findByTestId("screen-desk"));
   const link = await tree.findByRole("link", { name: "take-1.txt" });
   expect(link.getAttribute("aria-current")).toBe("page");

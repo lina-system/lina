@@ -20,7 +20,7 @@ const AGENT_VOICE = /(?:[어아해예에이게래네군지]요|죠|세요|까요
 
 for (const { kind, query = "", hash, content, open } of DETAILS) {
   test(`a ${kind} opens in the one detail frame`, async ({ page }) => {
-    const form = phoneViewport(page) ? "sheet" : "panel";
+    const form = phoneViewport(page) ? "page" : "panel";
     await gotoSynthetic(page, hash, query);
     if (open) await open(page);
     const frame = page.locator("[data-frame]");
@@ -36,8 +36,11 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
       expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
     } else {
       expect(Math.abs(box.y + box.height - height), `${kind} ends at ${box.y + box.height} of ${height}`).toBeLessThanOrEqual(1);
-      expect(box.y, `${kind} starts at ${box.y}`).toBeGreaterThan(0);
-      await expect(frame).toHaveAttribute("role", "dialog");
+      expect(box.x).toBe(0);
+      expect(box.width).toBe(width);
+      expect(box.y).toBe(open ? 0 : (await page.locator(".navbar").boundingBox())!.height);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.locator(".detail-scrim, .detail-sheet-grabber, .side-grab")).toHaveCount(0);
     }
   });
 }

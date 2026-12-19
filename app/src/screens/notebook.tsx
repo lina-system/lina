@@ -24,8 +24,7 @@ function Detail({ entry, tries }: NotebookDetail) {
   const { store } = useApp(), side = useSideNav();
   function ask(reopen: boolean) {
     prepareTalkDraft(store, entry.agent, W.notebookRequest(entry.id, reopen));
-    side.close(entry.agent);
-    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
+    side.close(entry.agent, true);
   }
   return <article class="notebook-detail wrap-line">
     <Idea entry={entry} />

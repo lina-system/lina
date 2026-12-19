@@ -30,7 +30,7 @@ export function swipeBack(context: SwipeContext) {
 }
 
 export function stackBusy(doc: Document = document): boolean {
-  return doc.documentElement.dataset.nav !== undefined || doc.querySelector(".menu-sheet, .settings-sheet") !== null;
+  return doc.documentElement.dataset.nav !== undefined || doc.querySelector('[role="alertdialog"], dialog[open]') !== null;
 }
 
 export function isStandalone(host: { matchMedia?: (query: string) => { matches: boolean }; navigator: { standalone?: boolean } } = window as never): boolean {
@@ -68,7 +68,7 @@ export function bindSwipeBack(context: SwipeContext, screen: HTMLElement) {
   const onMove = (event: TouchEvent) => {
     const point = at(event);
     const progress = point && swipe.move(point);
-    if (!progress || !previous || screen.querySelector(".detail-sheet, .side-sheet")) return;
+    if (!progress || !previous) return;
     if (event.cancelable) event.preventDefault();
     if (!previous.screen.isConnected) {
       screen.before(previous.screen);

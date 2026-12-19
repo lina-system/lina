@@ -124,7 +124,7 @@ describe("in the default scene", () => {
 
   test.each(routes.flatMap((r) => [[r, true] as const, [r, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
     const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });
-    if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page]")).not.toBeNull());
+    if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page], [data-testid=device-page]")).not.toBeNull());
     await waitFor(() => expect(view.container.textContent).not.toContain("불러오는 중"));
     const text = screenText(view.container);
     expect(text, "an address with no screen").not.toContain("찾을 수 없음");
@@ -273,7 +273,7 @@ describe("agent talk", () => {
     }
   });
 
-  test("goal side-panel (wide aside & phone sheet), previews, [LINA app] blank line & nav-talk shape", async () => {
+  test("goal side-panel (wide aside & phone page), previews, [LINA app] blank line & nav-talk shape", async () => {
     const vW = await open("#/talk/ag-1", { wide: true });
     expect(vW.queryByTestId("side-panel")).toBeNull();
     const title = vW.getByTestId("screen-title").textContent, thread = vW.getByTestId("agent-talk");
@@ -292,7 +292,7 @@ describe("agent talk", () => {
     act(() => navigate({ name: "talk", id: "ag-1", side: { kind: "item", id: "G1" } }));
     await waitFor(() => expect(vP.container.querySelector("article.detail")).not.toBeNull());
     const sheet = vP.getByTestId("side-panel");
-    expect([window.location.hash, sheet.getAttribute("data-form"), sheet.getAttribute("data-height"), vP.container.querySelector(".detail-scrim")]).toEqual(["#/talk/ag-1/items/G1", "sheet", "half", null]);
+    expect([window.location.hash, sheet.getAttribute("data-form"), sheet.getAttribute("data-height"), vP.container.querySelector(".detail-scrim")]).toEqual(["#/talk/ag-1/items/G1", "page", null, null]);
     expect(within(sheet).getByTestId("screen-goal")).toBeTruthy();
     fireEvent.click(vP.getByTestId("side-close"));
     await waitFor(() => expect(vP.queryByTestId("side-panel")).toBeNull());

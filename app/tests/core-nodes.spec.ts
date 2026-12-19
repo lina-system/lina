@@ -64,6 +64,8 @@ const shot = (page: Page, info: TestInfo, state: string) => coreShot(page, info,
 
 async function invite(page: Page, name: string): Promise<string> {
   await page.getByTestId("node-join").click();
+  if (page.viewportSize()!.width <= 900) await expect(nodeSheet(page)).toHaveAttribute("data-frame", "page");
+  else await expect(nodeSheet(page)).toHaveAttribute("role", "dialog");
   await nodeSheet(page).getByRole("textbox", { name: "노드 이름" }).fill(name);
   const answered = call(page, "POST", "/nodes/invites");
   await page.getByTestId("node-invite").click();
@@ -119,7 +121,7 @@ async function confirmTyped(page: Page, name: string, word: string): Promise<voi
   await expect(confirm).toBeEnabled();
 }
 
-test("an invited node joins for real and the sheet follows it to joined", async ({ page }, info) => {
+test("an invited node joins for real and the join form follows it to joined", async ({ page }, info) => {
   test.setTimeout(150_000);
   const { name } = await inviteAndJoin(page, info, "join");
   await expect(page.getByTestId("node-row").filter({ hasText: name })).toHaveCount(1);
@@ -174,9 +176,10 @@ test("the name and the keeper change from the node's page", async ({ page }, inf
 
   await startAction(page, "node-keeper-edit", "keeper");
   await shot(page, info, "keeper");
-  // On a short screen the sheet stays inside it and every agent can still be scrolled to and chosen.
+  // On a short screen the form stays inside it and every agent can still be scrolled to and chosen.
   const size = page.viewportSize()!;
   await page.setViewportSize({ width: size.width, height: 160 });
+  if (size.width <= 900) await expect(actionSheet(page)).toHaveAttribute("data-frame", "page");
   const box = (await actionSheet(page).boundingBox())!;
   expect([box.y >= 0, box.y + box.height <= 160]).toEqual([true, true]);
   for (const radio of await actionSheet(page).getByRole("radio").all()) { await radio.scrollIntoViewIfNeeded(); await expect(radio).toBeInViewport(); }
@@ -215,7 +218,7 @@ test("removing a node drops its row and its token, and the same name can be invi
   await shot(page, info, "reinvited");
 });
 
-test("a refused change says why in the sheet: 400, 409, 403 and 404", async ({ page }, info) => {
+test("a refused change says why in the form: 400, 409, 403 and 404", async ({ page }, info) => {
   test.setTimeout(240_000);
   const node = await inviteAndJoin(page, info, "refused");
   const held = `${node.name}held`;

@@ -8,7 +8,7 @@ test("an agent's notebook shares the detail frame and prepares a request in the 
   await page.getByTestId("talk-panel").click();
   const side = page.getByTestId("side-panel");
   await side.getByRole("button", { name: "실험 노트" }).click();
-  await expect(side).toHaveAttribute("data-form", phoneViewport(page) ? "sheet" : "aside");
+  await expect(side).toHaveAttribute("data-form", phoneViewport(page) ? "page" : "aside");
   const ideas = side.getByRole("list", { name: "실험 노트" });
   await expect(ideas.getByRole("button")).toHaveCount(3);
   await ideas.getByText("이미지 크기 줄이기").click();

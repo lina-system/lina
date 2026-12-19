@@ -15,7 +15,6 @@
 
 .canon-share { position: fixed; inset: auto; left: var(--share-left); top: var(--share-top); width: min(446px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); margin: 0; padding: 14px; overflow-y: auto; border: var(--line) solid var(--separator); border-radius: var(--r-card); background: var(--bg); color: var(--label); box-shadow: var(--shadow-float); }
 .canon-share::backdrop { background: transparent; }
-.canon-handle, .canon-share .canon-cancel { display: none; }
 .canon-preview { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 4px 4px 14px; border-bottom: var(--line) solid var(--separator); font-size: var(--text-body); }
 .canon-preview img, .canon-preview .icon { width: 36px; height: 36px; flex: none; object-fit: cover; border-radius: var(--r-bubble); }
 .canon-preview strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -28,13 +27,10 @@
 .canon-share-actions button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 8px; padding: 12px 4px; font-size: 13px; }
 .canon-share-actions .canon-icon { width: 24px; height: 24px; }
 
-[data-layout="phone"] .canon-share { inset: auto 0 0; width: min(100%, 530px); max-width: 100%; margin: 0 auto; padding: 10px 16px max(14px, var(--safe-bottom)); border: 0; border-radius: var(--r-card) var(--r-card) 0 0; background: var(--bg-2); animation: sheet-up var(--stack-motion); }
-[data-layout="phone"] .canon-share::backdrop { background: var(--scrim); }
-[data-layout="phone"] .canon-handle { display: block; width: 36px; height: 5px; margin: 0 auto 14px; border-radius: var(--r-pill); background: var(--label-3); }
+.canon-share-page { padding-inline: 16px; background: var(--bg-2); }
 [data-layout="phone"] .canon-faces { justify-content: flex-start; gap: 6px; }
 [data-layout="phone"] .canon-share-actions { margin-top: 15px; border-radius: var(--r-card); background: var(--bg); }
 [data-layout="phone"] .canon-share-actions button { padding-block: 16px; }
-[data-layout="phone"] .canon-share .canon-cancel { display: block; width: 100%; min-height: var(--touch-min); margin-top: 15px; border-radius: var(--r-card); background: var(--bg); font-size: var(--text-body); }
 
 .split[data-lina-mode="full"] { --sidebar-width: var(--nav-width); }
 .split.is-talk .toolbar, .navbar.is-talk { background: var(--bar); }

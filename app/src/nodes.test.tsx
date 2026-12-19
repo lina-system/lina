@@ -55,6 +55,21 @@ describe("nodes screen", () => {
     }
   });
 
+  test("phone join and node actions return to their parent by Back and Escape", async () => {
+    const view = await openApp("#/nodes", { wide: false });
+    fireEvent.click(await view.findByTestId("node-join"));
+    expect(view.getByTestId("node-sheet").dataset.frame).toBe("page");
+    expect(view.queryByRole("dialog")).toBeNull();
+    fireEvent.click(view.getByTestId("node-close"));
+    await waitFor(() => expect(view.queryByTestId("node-sheet")).toBeNull());
+    fireEvent.click(view.getAllByTestId("node-row")[0].querySelector("a")!);
+    fireEvent.click(await view.findByTestId("node-rename"));
+    expect(view.getByTestId("node-action-sheet").dataset.frame).toBe("page");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("node-action-sheet")).toBeNull());
+    expect(view.getByTestId("device-page")).toBeTruthy();
+  });
+
   test("lists the work nodes with their connection and each failing tool's failure, and a row opens the node's page", async () => {
     const view = await openApp("#/nodes");
     await waitFor(() => expect(view.getAllByTestId("node-row")).toHaveLength(3));

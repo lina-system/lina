@@ -39,5 +39,4 @@
 .profile-notices { max-height: 60vh; margin: -7px; padding-bottom: 7px; overflow-y: auto; overscroll-behavior: contain; }
 .profile-notices > .profile-top { position: sticky; top: 0; z-index: 1; margin: 0 0 5px; padding: 7px 7px 6px; background: var(--raised); }
 .profile-menu .profile-notices .rows { margin: 0; border-radius: 0; background: none; }
-[data-layout="phone"] .profile-menu::backdrop { background: var(--scrim); }
 [data-layout="phone"] .profile-mode button { min-height: var(--touch-min); }

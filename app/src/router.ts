@@ -123,6 +123,21 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
 const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { thread: { name: "threads" }, setting: { name: "settings" }, file: { name: "desk" }, view: { name: "desk" }, talk: { name: "talks" } };
 export const defaultListFor = (route: Route): Route =>
   route.name === "setting" && isFrame(route) ? { name: "setting", page: "devices" } : (DEFAULT_LIST[route.name] ?? { name: "todos" });
+// Short-lived phone pages keep their owning screen mounted, including its draft and selection.
+export function pageOf(hash: string) {
+  const page = new URLSearchParams(hash.split("?")[1]).get("page");
+  if (!page) return null;
+  const route = parse(hash);
+  if (WORK_ONLY) return page === "bell" || (page === "menu" && route.name === "todos" && !route.panel) ? page : null;
+  if (route.name === "talks" && (page === "profile" || page === "notices")) return page;
+  if (route.name === "nodes" && page === "join") return page;
+  return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
+}
+export function openPage(page: string) {
+  const [path, query] = href(parse(currentHash())).split("?"), params = new URLSearchParams(query);
+  params.set("page", page);
+  navigate(`${path}?${params}`);
+}
 export interface NavState { readonly stack: readonly string[]; readonly scroll: Readonly<Record<string, number>>; }
 const currentHash = () => window.location.hash || href(parse(""));
 const readState = (): NavState => { const s = window.history.state as Partial<NavState> | null; return { stack: s?.stack ?? [currentHash()], scroll: s?.scroll ?? {} }; };
@@ -166,8 +181,16 @@ export function navigate(to: Route | string, options: { replace?: boolean; direc
     if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");
     return;
   }
-  const stack = options.replace ? [...current.stack.slice(0, -1), hash] : [...current.stack, hash];
-  window.history[options.replace ? "replaceState" : "pushState"]({ stack, scroll: {} } satisfies NavState, "", hash);
+  const leavingPage = pageOf(currentHash()) && !pageOf(hash);
+  // Opening a notice dismisses both phone pages. Back from its target returns to the original list.
+  if (leavingPage && pageOf(current.stack.at(-2) ?? "") === "profile") {
+    window.addEventListener("popstate", () => navigate(to, { ...options, replace: true }), { once: true });
+    window.history.back();
+    return;
+  }
+  const replace = options.replace ?? Boolean(leavingPage);
+  const stack = replace ? [...current.stack.slice(0, -1), hash] : [...current.stack, hash];
+  window.history[replace ? "replaceState" : "pushState"]({ stack, scroll: {} } satisfies NavState, "", hash);
   const direction = options.direction ?? directionOf(current.stack, stack);
   for (const listener of listeners) listener(direction);
 }

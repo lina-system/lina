@@ -1,6 +1,6 @@
 # Sidebar
 
-Whatever a person opens from an agent's chat (a card, a goal, a report, the agent's page, what the agent is doing, a file a run uploaded) opens in that agent's sidebar: beside the conversation on a wide window, in a sheet over its lower part on a phone. The conversation stays where it is. Each agent keeps its own stack of what is open, the agent's page at the bottom. There is no tab bar inside the sidebar and no model switch in the conversation.
+Whatever a person opens from an agent's chat (a card, a goal, a report, the agent's page, what the agent is doing, a file a run uploaded) opens in that agent's sidebar: beside the conversation on a wide window, on a full-screen phone page. The conversation stays where it is. Each agent keeps its own stack of what is open, the agent's page at the bottom. There is no tab bar inside the sidebar and no model switch in the conversation.
 
 ## Platforms
 
@@ -19,10 +19,10 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - The activity: the status line above the field (a button in a chat) opens it. It holds the step of the turn that goes, when one does, and the agent's open goals, each opening that goal on top. Each row is one goal the agent keeps; a task of that goal and its worker runs are inside the goal's detail, never a row of their own (lina#68).
 - The agent page lists running goals first, then other open goals and recent completions. A goal opens its item. The `반복 작업` row shows how many routines are on and when the next one runs, and opens their list. Each routine there shows its schedule, state and last run. Open one to see its next run, pause or resume it, run it once, and check recent runs. Changes on another device refresh the list and history.
 - A report opens in the same place, above the agent's page (reports.md).
-- The chat never moves: opening, switching or closing the sidebar leaves the message at the chat's top edge at the same place under that edge, and the scroll as it was after the sidebar closes. A chat at its end stays at its end, its last message above the status line, with the sidebar open too and, on a phone, with the half sheet over it. Tapping the status line never scrolls the chat.
-- The sidebar is the one detail frame of the chat (lina#68, item-detail.md): it carries `data-frame` `panel` beside the conversation and `sheet` as a sheet, the same attribute and the same treatment as the frame outside a chat, so no text in it is cut.
+- The chat never moves: opening, switching or closing the sidebar leaves the message at the chat's top edge at the same place under that edge, and the scroll as it was after the sidebar closes. A chat at its end stays at its end, its last message above the status line, with the sidebar open too and, on a phone, with the full-screen sidebar open. Tapping the status line never scrolls the chat.
+- The sidebar shares the `data-frame` attribute with other details. It uses `panel` on a wide desktop, `sheet` on a desktop too narrow for an inspector and `page` at 900 px or less.
 - Wide form: the sidebar stands beside the conversation (`data-form` `aside`) while the window holds the chat's 360 px and the sidebar's 320 px; its left edge drags to resize it (reports.md). A narrower window shows the same stack as the sheet (`data-form` `sheet`) over the conversation's lower part.
-- Phone sheet: it opens at half the screen (`data-height` `half`, between 40 % and 70 % of the height), the chat's head and thread above it. Its grab bar drags up to the whole screen (`full`), down to half, and down again to close; a short drag snaps back. The head's `전체 높이로` button does the same step up, and reads `절반 높이로` at the whole screen. The chat's back control returns to the list.
+- On a phone the full-screen page enters from the right and keeps the chat mounted and inert. The internal Back control returns to the previous sidebar item. Close returns to the chat.
 - On a phone the system's back and the edge swipe close an open sidebar first.
 
 ## Sub-features
@@ -32,8 +32,8 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - `side-agents` each agent's own stack
 - `side-activity` the activity: the turn's step and the agent's open goals
 - `side-still` the chat keeps its place while the sidebar opens, switches and closes
-- `side-forms` beside the chat on a wide window, a sheet on a phone or a narrow window
-- `side-sheet` half height, full height, drag to close
+- `side-forms` checks desktop inspector, narrow desktop sheet and phone page
+- `side-page` checks full viewport coverage and a one-step return to chat
 
 ## How to get to it (user POV)
 
@@ -58,7 +58,7 @@ Preconditions:
 - **History.** From the agent's page, from `G7`'s item and from a goal in the activity, one browser back returns to `#/talk/ag-1` with no `side-panel`.
 - **Agents.** Open an item in Pesk's sidebar, choose Quenna and return to Pesk using the group names. On a wide window Quenna opens without a sidebar and Pesk keeps the item open. On a phone each list row opens its chat plain.
 - **Still.** In the first agent's chat scrolled up 700 px from its end, open the panel, switch to the activity and a goal, go back and close: the message at the top edge is the same at every step and less than a pixel from where it was (the offset is read unrounded), and after the close its offset and the scroll are exactly as they were. At its end the last message's bottom is above the status line, closed and open.
-- **Forms.** At 1280 the sidebar is `data-form` `aside`; at 900 wide it is `sheet`. At 390 it is a sheet, `data-height` `half`, its height between 40 % and 70 % of the screen; dragging the grab bar up reads `full`, down `half`, down again closes it.
+- **Forms.** At 1280 the sidebar has `data-form="aside"`. At 900 and 390 it uses `page`, covers the viewport and has no grabber. One browser Back returns to chat.
 - **The list's order and dot.** On `#/talk` the wide goal groups and phone menu rows read Pesk, Quenna, Mirel, newest message first. A fresh phone shows unseen dots on Pesk and Quenna. A wide window already shows Pesk's chat, so only Quenna has a dot. Open Quenna and reload. Her dot stays clear.
 - **Footer.** Check that only the phone menu has agents after `nav-desk` and both menus put `nav-settings` before `nav-nodes`. Opening `nav-nodes` shows `#/nodes` and marks it current on a wide window.
 - **Spec.** `npx playwright test tests/chat-sidebar.spec.ts` (after `npm run build`) drives all of it at 1280 light and dark and 390, with the search, the footer, the first screens and the words each surface shows.

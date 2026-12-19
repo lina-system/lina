@@ -188,15 +188,15 @@ describe("time, text matching, swipe-back, motion and keyboard inset", () => {
     const dataset: Record<string, string | undefined> = {};
     (globalThis as { document?: unknown }).document = {
       documentElement: { dataset },
-      querySelector: (sel: string) => sel.split(",").some((s) => html.includes(s.trim().slice(1).split("[")[0])) ? {} : null,
+      querySelector: (sel: string) => sel.includes("alertdialog") && html.includes("alertdialog") ? {} : null,
     };
     expect(stackBusy()).toBe(false);
     dataset.nav = "push";
     expect(stackBusy()).toBe(true);
     delete dataset.nav;
-    html = '<div class="popover menu-sheet"></div>';
+    html = '<div role="alertdialog"></div>';
     expect(stackBusy()).toBe(true);
-    html = '<section class="detail-sheet"></section>';
+    html = '<section class="phone-page" data-frame="page"></section>';
     expect(stackBusy()).toBe(false);
 
     const makeHost = (transitions: boolean, reduced: boolean) => {
