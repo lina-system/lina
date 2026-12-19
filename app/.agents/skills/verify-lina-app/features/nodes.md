@@ -51,11 +51,12 @@ Preconditions:
 - **Open.** The first row's link opens `#/settings/device/<name>`; the browser's back returns to `#/nodes`.
 - **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
 - **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.
-- **Change.** `닫기`, the `새 노드` row, `node-rename`, the name `다른 노드`, `node-save`: the address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
+- **Change.** Close the joined form with `닫기` on desktop or Back on a phone. Check that `새 노드` visibly reads `연결됨`. Open that row, select `node-rename`, enter `다른 노드` and press `node-save`. The address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
 - **Rejoin.** After the renewed node takes its token, its previous poll time remains visible in the record. The form stays on `참여 대기` without measurements until the first new report, then shows `참여함` and the measurements.
 - **Remove.** `닫기`, `node-remove`, the name typed, `node-confirm`: the address is `#/nodes` and no row reads `다른 노드`.
+- **Phone Back.** The full-page form hides the node list. Invite `대기 노드` and go Back immediately to see its row reading `참여 대기` before the node joins.
 - **Footer.** The sidebar feature's footer step opens the screen from the sidebar's footer.
-- **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`; the last screenshot shows the joined form.
+- **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`. The last phone screenshot shows the waiting row.
 
 ## Gotchas
 

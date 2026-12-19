@@ -635,12 +635,13 @@ const drivers = {
       return lines.join(" | ");
     });
     await step("a long history entry stays on one line with enlarged text and its end remains reachable", async () => {
-      await page.addStyleTag({ content: "[data-testid=item-history] { --text-small: 48px; }" });
+      await page.addStyleTag({ content: "[data-testid=item-history] { --t-sub: 48px; --lh-sub: 64px; }" });
       const lines = await history();
       const end = await page.getByTestId("history-row").nth(1).evaluate((row) => {
         row.scrollLeft = row.scrollWidth;
-        return { width: row.clientWidth, full: row.scrollWidth, offset: row.scrollLeft };
+        return { font: getComputedStyle(row).fontSize, width: row.clientWidth, full: row.scrollWidth, offset: row.scrollLeft };
       });
+      check(end.font === "48px", "history text did not enlarge: " + end.font);
       check(end.offset > 0 && end.width + end.offset >= end.full - 1, "cannot reach the end of " + lines[1]);
       return end;
     });
@@ -881,11 +882,16 @@ const drivers = {
       const chat = page.getByTestId("agent-talk");
       await chat.getByRole("button", { name: question }).click();
       await keptOnly("c-ask-1");
-      // The chat stays drawn beside or under the sidebar: its one text box is the only one, at both widths (lina-app#514).
       const ways = await article.getByTestId("item-chat").count();
       check(ways === 0, "ways to the chat: " + ways);
-      check((await page.getByRole("textbox").count()) === 1, "text boxes on screen: " + (await page.getByRole("textbox").count()));
-      if (!wide) { await page.getByTestId("side-close").click(); await settled(page); }
+      const boxes = page.getByRole("textbox");
+      if (!wide) {
+        check(await boxes.count() === 0 && await chat.isHidden(), "the phone detail exposes the chat or an answer field");
+        await page.getByTestId("side-close").click();
+        await page.getByTestId("side-panel").waitFor({ state: "detached" });
+        await settled(page);
+      }
+      check(await boxes.count() === 1 && await chat.getByRole("textbox", { name: "메시지" }).isEditable(), "expected only the chat's message field");
       await chat.getByRole("button", { name: "친구까지", exact: true }).click();
       await waitCheck(page.waitForFunction(() => window.__linaScene.rows.find((row) => row.id === "c-ask-1").todo.answer === "친구까지", null, { timeout: 5_000 }), "the tile did not answer the to-do");
       await chat.getByRole("button", { name: new RegExp("가족 앨범") }).first().click();
@@ -1428,28 +1434,35 @@ const drivers = {
       await page.getByTestId("node-close").click();
       return "refused: " + taken;
     });
-    await step("one button joins a node: the command with the code and its time, the node listed as waiting, then joined with what it measured", async () => {
+    const phone = page.viewportSize().width <= 900;
+    const invite = async (name) => {
       await page.getByTestId("node-join").click();
       await page.getByTestId("node-sheet").waitFor();
-      if (page.viewportSize().width <= 900) check(await page.getByTestId("node-sheet").getAttribute("data-frame") === "page", "missing node page");
-      await page.getByRole("textbox", { name: "노드 이름" }).fill("새 노드");
+      if (phone) check(await page.getByTestId("node-sheet").getAttribute("data-frame") === "page", "missing node page");
+      await page.getByRole("textbox", { name: "노드 이름" }).fill(name);
       await page.getByTestId("node-invite").click();
       await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the invite");
       const command = (await page.getByTestId("node-command").innerText()).trim();
       check(COMMAND.test(command), "the command reads " + command);
       check((await page.getByTestId("node-waiting").innerText()) === "참여 대기 · 10분 동안 유효", "the wait line reads " + (await page.getByTestId("node-waiting").innerText()));
       check((await page.getByTestId("node-copy").innerText()) === "복사", "no copy button");
-      await waitCheck(rows().filter({ hasText: "새 노드" }).filter({ hasText: "참여 대기" }).waitFor({ timeout: 3_000 }), "the invited node is not listed as waiting");
+      return command;
+    };
+    const nodeRow = (name, status) => rows().filter({ has: page.getByText(name, { exact: true }) }).filter({ has: page.getByText(status, { exact: true }) });
+    await step("one button joins a node: the command with the code and its time, the node listed as waiting, then joined with what it measured", async () => {
+      const command = await invite("새 노드");
+      // The phone form makes the underlying list inert. Check it visibly on Back as well.
+      await waitCheck(nodeRow("새 노드", "참여 대기").waitFor({ state: phone ? "attached" : "visible", timeout: 3_000 }), "the invited node is not listed as waiting");
       await page.getByTestId("node-sheet").and(page.locator("[data-step=joined]")).waitFor({ timeout: 10_000 });
       const measured = await page.getByTestId("node-measured").innerText();
       check(measured === "리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개", "the node measured " + measured);
-      await waitCheck(rows().filter({ hasText: "새 노드" }).filter({ hasText: "연결됨" }).waitFor({ timeout: 3_000 }), "the joined node is not listed as connected");
+      await page.getByTestId("node-close").click();
+      await waitCheck(nodeRow("새 노드", "연결됨").waitFor({ timeout: 3_000 }), "the joined node is not listed as connected");
       const joined = await page.evaluate(() => window.__linaScene.devices.nodes.find((n) => n.name === "새 노드")?.joined);
       check(joined === true, "the record does not hold the node as joined");
       return command + "; " + measured;
     });
     await step("a node's page renames it and moves to the new address, and a new token waits for the node's name before it shows the new command", async () => {
-      await page.getByTestId("node-close").click();
       await rows().filter({ hasText: "새 노드" }).getByRole("link").click();
       await page.getByTestId("node-rename").click();
       const sheet = page.getByTestId("node-action-sheet");
@@ -1485,6 +1498,15 @@ const drivers = {
       await page.waitForURL((url) => url.hash === "#/nodes", { timeout: 3_000 });
       await waitCheck(rows().filter({ hasText: "다른 노드" }).waitFor({ state: "detached", timeout: 3_000 }), "the removed node is still listed");
       return "removed";
+    });
+    if (phone) await step("Back from an invitation shows the waiting row before the node joins", async () => {
+      await invite("대기 노드");
+      await page.getByTestId("node-close").click();
+      await page.getByTestId("node-sheet").waitFor({ state: "detached" });
+      await settled(page);
+      const waiting = nodeRow("대기 노드", "참여 대기");
+      await waiting.waitFor({ timeout: 3_000 });
+      return waiting.innerText();
     });
   },
 
@@ -2218,30 +2240,45 @@ const drivers = {
       await card(id).getByRole("group").waitFor({ state: "detached", timeout: 10_000 });
       return card(id).evaluate((element) => ({ folded: element.classList.contains("is-folded"), text: element.innerText.replace(/\s+/g, " ").trim(), size: getComputedStyle(element.querySelector(".item-card-title")).fontSize, check: element.querySelector(".item-card-mark").classList.contains("is-done") }));
     };
-    await step("open the first agent's window on the cards: a to-do is a flat row across the column, its title and one small line", async () => {
+    await step("open the first agent's window: raised cards span the column, with a title and one small line on the to-do", async () => {
       await open();
+      const surfaces = page.getByTestId("agent-talk").locator(".talk-card :is(.item-card, .item-card-file)");
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        const cards = await surfaces.evaluateAll((nodes) => nodes.map((node) => {
+          const { backgroundColor, boxShadow, borderWidth, borderRadius } = getComputedStyle(node);
+          const column = node.closest(".talk").getBoundingClientRect(), box = node.getBoundingClientRect();
+          return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
+        }));
+        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(36, 42, 47)";
+        for (const card of cards) check(card.aligned && card.borderWidth === "0px" && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
+      }
+      await page.emulateMedia({ colorScheme: "light" });
       const look = await card("c-todo").evaluate((element) => {
         const style = (node) => getComputedStyle(node);
         const rowNode = element.querySelector(".item-card-row");
         const title = element.querySelector(".item-card-title");
         const status = element.querySelector(".item-card-status");
-        const column = element.closest("[data-testid=agent-talk] .talk").getBoundingClientRect().width;
+        // On phones the title's touch target extends over the status. Compare the text itself.
+        const ink = document.createRange();
+        ink.selectNodeContents(title);
         return {
-          width: Math.round(element.getBoundingClientRect().width), column: Math.round(column), sides: `${style(element).borderLeftWidth} ${style(element).borderRightWidth}`, radius: style(element).borderTopLeftRadius,
-          padding: `${style(rowNode).paddingTop} ${style(rowNode).paddingLeft}`, tall: Math.round(rowNode.getBoundingClientRect().height), gap: Math.round(title.getBoundingClientRect().left - element.querySelector(".item-card-mark").getBoundingClientRect().right),
-          title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, under: status.getBoundingClientRect().top >= title.getBoundingClientRect().bottom - 1, faces: status.querySelectorAll(".mark").length,
+          padding: style(rowNode).padding, tall: rowNode.getBoundingClientRect().height, gap: style(rowNode).columnGap,
+          start: title.getBoundingClientRect().left - element.getBoundingClientRect().left,
+          title: `${style(title).fontSize} ${style(title).fontWeight}`, status: style(status).fontSize, under: status.getBoundingClientRect().top >= ink.getBoundingClientRect().bottom - 1,
+          oneLine: status.offsetHeight === parseFloat(style(status).lineHeight), faces: status.querySelectorAll(".mark").length,
         };
       });
-      check(look.width === look.column && look.sides === "0px 0px" && look.radius === "0px", `the row is ${look.width} px in a ${look.column} px column, side borders ${look.sides}, ${look.radius}`);
-      check(look.padding === "6px 4px" && look.tall >= 48 && look.gap === 12 && look.title === `${labelSize} 600` && look.status === (phone ? "13px" : "12px") && look.under && look.faces === 0, "the row reads " + JSON.stringify(look));
+      check(look.padding === "8px 16px" && look.tall >= 48 && look.gap === "12px" && look.start === (phone ? 48 : 47) && look.title === `${labelSize} ${phone ? 400 : 600}` && look.status === (phone ? "13px" : "12px") && look.under && look.oneLine && look.faces === 0, "the card reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
     await step("read the marks: checkbox, rings, done check, none on a question; no chevron, count or time on a face", async () => {
-      const marks = await page.evaluate(() => {
+      const marks = await page.evaluate((phone) => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const box = (node) => node.getBoundingClientRect();
         const style = (node) => getComputedStyle(node);
         const checkbox = of("c-todo").querySelector(".item-card-mark");
+        const glyph = getComputedStyle(checkbox, phone ? "::after" : null);
         const ring = (id) => {
           const svg = of(id).querySelector(".item-card-ring");
           const fill = svg.querySelector(".item-card-ring-fill"), track = svg.querySelector(".item-card-ring-track");
@@ -2249,7 +2286,7 @@ const drivers = {
         };
         const faces = [...document.querySelectorAll("[data-testid=agent-talk] .talk-card")].map((node) => node.innerText.replace(/\s+/g, " ").trim());
         return {
-          checkbox: { tag: checkbox.tagName, size: `${Math.round(box(checkbox).width)}x${Math.round(box(checkbox).height)}`, border: `${style(checkbox).borderTopWidth} ${style(checkbox).borderTopStyle}`, radius: style(checkbox).borderTopLeftRadius },
+          checkbox: { tag: checkbox.tagName, target: `${box(checkbox).width}x${box(checkbox).height}`, size: `${glyph.width} ${glyph.height}`, border: `${glyph.borderTopWidth} ${glyph.borderTopStyle}`, radius: glyph.borderRadius },
           questionMarks: document.querySelectorAll("[data-testid=agent-talk] .item-card.is-question .item-card-mark").length,
           agentColour: style(document.querySelector(".talk-head .mark")).backgroundColor,
           G6: ring("G6"), G7: ring("G7"), G8: ring("G8"),
@@ -2259,14 +2296,14 @@ const drivers = {
           chevrons: document.querySelectorAll("[data-testid=agent-talk] .talk-card .disclosure, [data-testid=agent-talk] .talk-card svg.chevron").length,
           timed: faces.filter((face) => /\d+\s*(초|분|시간|일)\s*전|방금|업데이트|소요/.test(face)),
         };
-      });
-      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.size === "19x19" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
+      }, phone);
+      check(marks.checkbox.tag === "BUTTON" && marks.checkbox.target === (phone ? "44x44" : "19x19") && marks.checkbox.size === "19px 19px" && /^1(\.\d+)?px solid$/.test(marks.checkbox.border) && marks.checkbox.radius === "50%", "the checkbox is " + JSON.stringify(marks.checkbox));
       check(marks.questionMarks === 0, `${marks.questionMarks} questions carry a mark`);
       check(marks.G6.size === "20x20" && !marks.G6.circle && marks.G6.dash && marks.G6.name === "진행률 미상", "the goal before its plan, with no count, has a short dash and no circle " + JSON.stringify(marks.G6));
       check(marks.G7.circle && !marks.G7.dash && marks.G7.name === "33%", "a counted goal's ring is a circle named by its part " + JSON.stringify(marks.G7));
       check(Math.abs(marks.G7.part - 1 / 3) < 0.01 && marks.G7.stroke === "2.6px" && marks.G7.colour === marks.agentColour, `the planned goal's ring is ${JSON.stringify(marks.G7)}, the agent's colour ${marks.agentColour}`);
       check(Math.abs(marks.G8.part - 1 / 3) < 0.01 && marks.G8status.startsWith("문제 생김 · "), `the stuck goal keeps its ring ${JSON.stringify(marks.G8)} and reads "${marks.G8status}"`);
-      check(marks.G9.check && marks.G9.size === 19 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.fileEdge === "1px solid 16px" && marks.G9.fileTall === 44, "the done goal is " + JSON.stringify(marks.G9));
+      check(marks.G9.check && marks.G9.size === 19 && marks.G9.struck === "line-through" && marks.G9.file === "이사 체크리스트.pdf" && marks.G9.fileEdge === "0px none 16px" && marks.G9.fileTall === 44, "the done goal is " + JSON.stringify(marks.G9));
       const spend = card("G7").getByTestId("item-card-spend");
       check((await spend.textContent()) === "예산 50 · 사용 12 · 남음 38 · 앨범", "missing goal budget or result");
       const result = spend.getByRole("link", { name: "앨범" });
@@ -2309,7 +2346,7 @@ const drivers = {
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));
       check(asks.tall.every((tall) => tall === (page.viewportSize().width < 900 ? 44 : 36)), "the chips are " + JSON.stringify(asks.tall) + " px tall");
       const name = asks.status.split(" · ")[1];
-      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "1px solid 20px", "the kind lines read " + JSON.stringify(asks));
+      check(/^(오늘|\d+월 \d+일) · \S+/.test(asks.status) && JSON.stringify(asks.above) === JSON.stringify([`질문 · ${name} · 가족 사진첩 정리`, `질문 · ${name}`]) && asks.aboveTitle && asks.frame === "0px none 16px", "the kind lines read " + JSON.stringify(asks));
       check(!asks.titleCut && asks.fields === 0, `the question's title is cut: ${asks.titleCut}; answer fields: ${asks.fields}`);
       return JSON.stringify(asks);
     });
@@ -2463,7 +2500,7 @@ const drivers = {
     });
   },
 
-  // lina-app#50, #83, #114: the report card in the chat, the inspector beside it or the sheet over it, the reading
+  // lina-app#50, #83, #114: the report card in the chat, the inspector beside it or the page over it, the reading
   // layout, images, blocks, updates and history, on the synthetic reports (`&reports=demo`).
   async reports(page, step) {
     const wide = page.viewportSize().width > 900;
@@ -2523,25 +2560,30 @@ const drivers = {
         const narrowed = await page.getByTestId("side-resize").evaluate((element) => ({ now: Number(element.getAttribute("aria-valuenow")), max: Number(element.getAttribute("aria-valuemax")) }));
         const narrowChat = await page.getByTestId("agent-talk").boundingBox();
         check(narrowed.now === narrowed.max && narrowChat.width >= 360, "at 1100 " + JSON.stringify(narrowed) + ", chat " + narrowChat.width + " px");
-        // Too narrow for the chat's 360 px, its line and the inspector's 320 px (lina-app#274) beside the rail, the
-        // 244 px goal list and the frame's mat: at 1000 the sidebar is the narrow screen's sheet over a window that
-        // stays wide; 닫기 leaves the chat and the kept width as they were; at 1010 the inspector stands again at its narrowest.
+        // At 1000 the desktop stays wide but the chat and inspector no longer fit side by side.
         const frame = page.getByTestId("side-panel");
-        const asSheet = async (at) => {
-          await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form") === "sheet");
+        const asPage = async () => {
+          await frame.and(page.locator('[data-form="page"]')).waitFor();
           await finishAnimations(frame);
-          const look = await page.evaluate(() => ({ frame: document.querySelector("[data-testid=side-panel]")?.getAttribute("data-form"), height: document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height"), inspector: Boolean(document.querySelector("[data-testid=side-resize]")), wide: Boolean(document.querySelector("[data-layout=wide]")), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
-          check(look.frame === "sheet" && look.height === "half" && !look.inspector && look.wide && look.overflow === 0, "at " + at + " " + JSON.stringify(look));
-          return look;
+          const look = await frame.evaluate((panel) => {
+            const box = panel.getBoundingClientRect(), panes = panel.parentElement.getBoundingClientRect();
+            return {
+              fills: box.left === panes.left && box.top === panes.top && box.width === panes.width && box.height === panes.height,
+              controls: panel.querySelectorAll("[data-testid=side-resize], [data-testid=side-grab], [data-testid=side-expand]").length,
+              wide: Boolean(panel.closest("[data-layout=wide]")), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            };
+          });
+          check(look.fills && !look.controls && look.wide && look.overflow === 0, "at 1000 " + JSON.stringify(look));
+          check(await frame.getByTestId("report").isVisible() && await page.getByTestId("agent-talk").isHidden(), "the report page did not replace the chat");
         };
         await page.setViewportSize({ width: 1000, height: size.height });
-        await asSheet(1000);
+        await asPage();
         await frame.getByTestId("side-close").click();
         await frame.waitFor({ state: "detached" });
         const stored = await page.evaluate(() => localStorage.getItem("lina.report.width"));
         check(new URL(page.url()).hash === "#/talk/ag-1" && stored === String(restored), "closed at 1000: " + page.url() + ", kept " + stored);
         await page.getByTestId("report-card").first().click();
-        await asSheet(1000);
+        await asPage();
         await page.setViewportSize({ width: 1010, height: size.height });
         await page.getByTestId("side-resize").waitFor();
         const narrowest = await page.getByTestId("side-resize").evaluate((element) => Number(element.getAttribute("aria-valuenow")));
@@ -2549,7 +2591,7 @@ const drivers = {
         check(narrowest >= 320 && narrowest <= 340 && chat1010.width >= 360 && (await frame.getAttribute("data-form")) === "aside", "at 1010 the inspector is " + narrowest + " px, chat " + chat1010.width + " px");
         await page.setViewportSize(size);
         await page.waitForFunction((width) => Number(document.querySelector("[data-testid=side-resize]").getAttribute("aria-valuenow")) === width, restored);
-        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the sheet, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";
+        return before + " -> " + after + " px; widest " + separator.max + " px, chat " + chat.width + " px; back to " + restored + "; at 1100 " + narrowed.now + " px, chat " + narrowChat.width + " px; at 1000 the page, closed and reopened; at 1010 the inspector at " + narrowest + " px, chat " + chat1010.width + " px";
       }
       check(!(await page.locator(".side-grab, [data-testid=side-expand]").count()), "unexpected height controls");
       return "full page";
