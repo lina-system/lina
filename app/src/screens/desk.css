@@ -21,7 +21,6 @@
 .desk .desk-table .desk-row:hover { background: var(--hover); }
 .desk .desk-table .desk-row[aria-current] { background: var(--flat-select); color: var(--flat-ink); }
 .desk-columns, .desk .desk-table .desk-entry { display: grid; grid-template-columns: var(--desk-columns); align-items: stretch; padding: 0 var(--pin-width) 0 0; gap: 0; }
-.desk-columns { border-top: var(--line) solid var(--separator); }
 .desk-columns button { min-height: var(--control); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); color: var(--label-2); }
 .desk-columns + .list-section .section-head { margin-top: calc(var(--section-top) - (var(--control) - var(--ink-height)) / 2); }
 .desk-columns button[aria-pressed=true] { color: var(--label); font-weight: var(--w-strong); }

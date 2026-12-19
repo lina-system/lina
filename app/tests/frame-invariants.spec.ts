@@ -3,6 +3,41 @@ import { gotoSynthetic } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
+test("the desktop frame keeps its geometry, two shadows and quieter dividers", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+    const list = page.getByTestId("goal-list");
+    await expect(list.locator(".goal-branch").first()).toBeVisible();
+    expect(await list.boundingBox()).toEqual({ x: 72, y: 10, width: 270, height: 880 });
+    const surface = await list.evaluate(el => {
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      function alpha(color: string) {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1).data[3] / 255;
+      }
+      return {
+        shadow: getComputedStyle(el.parentElement!, "::before").boxShadow,
+        edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
+        divider: alpha(getComputedStyle(el).borderRightColor),
+        guide: alpha(getComputedStyle(el.querySelector(".goal-branch")!).borderLeftColor),
+      };
+    });
+    expect(surface.edge).toBeCloseTo(0.10, 2);
+    expect(surface.divider).toBeCloseTo(0.08, 2);
+    expect(surface.guide).toBeCloseTo(0.08, 2);
+    expect(surface.shadow).toContain("0px 1px 2px");
+    expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
+    if (colorScheme === "dark") {
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(43, 56, 56)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
+    }
+  }
+});
+
 for (const width of [390, 768, 1440]) {
   test(`row labels share the page inset at ${width}`, async ({ page }, info) => {
     test.skip(info.project.name !== (width === 390 ? "phone" : "wide"));

@@ -9,7 +9,7 @@
 .scenario-entry { color: var(--accent); }
 .scenario-entry:hover { background: var(--hover); }
 .scenario-catalog, .scenario-detail { width: min(100%, 1140px); padding-inline: var(--inset); overflow-wrap: anywhere; }
-.scenario-catalog > .empty, .scenario-detail > .empty { padding: 0; }
+.scenario-detail > .empty { padding: 0; }
 .scenario-catalog input + .empty { margin-top: var(--list-start); }
 .scenario-catalog input { width: 100%; min-height: var(--touch-min); border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); padding-inline: var(--gap); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); }
 .scenario-catalog h2, .scenario-detail h3 { margin: var(--heading-before) 0 var(--heading-after); font-size: var(--heading); }

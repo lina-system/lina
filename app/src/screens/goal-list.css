@@ -16,7 +16,7 @@
 .app-sidebar[data-mode=rail] button:hover { background: var(--hover); }
 .app-sidebar[data-mode=rail] :is(button[aria-current], .open-search[aria-expanded=true]) { background: var(--flat-select); color: var(--flat-ink); }
 [data-look=rail-b] .app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
-.app-sidebar[data-mode=rail] button > .icon { width: 19px; height: 19px; stroke-width: 1.65; }
+.app-sidebar[data-mode=rail] button > .icon { width: 19px; height: 19px; }
 .app-sidebar[data-mode=rail] .rail-head, .app-sidebar[data-mode=rail] .rail-head button { flex: none; height: var(--toolbar); width: 44px; border-radius: var(--r-ctl); }
 .app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
 .app-sidebar[data-mode=rail] .tab-face { width: 32px; }
@@ -40,19 +40,16 @@
 .stack:has(> .app-sidebar[data-mode=bar]) > .phone-main { clip-path: inset(0 0 calc(var(--scroll-end) - var(--compact-gap))); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 8px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 52px; --bar-icon: 20px; }
-.app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height 200ms, width 200ms; }
+.app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height var(--motion), width var(--motion); }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search)::before { content: ""; position: absolute; inset: 0; padding: 1px; border-radius: var(--r-pill); pointer-events: none; background: var(--glass-rim); mask: linear-gradient(var(--bg) 0 0) content-box, linear-gradient(var(--bg) 0 0); mask-composite: exclude; }
 .app-sidebar[data-mode=bar] .destinations { flex: 1; gap: 2px; padding: 4px; align-items: stretch; }
 .app-sidebar[data-mode=bar] .destinations button { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--compact-gap); color: var(--label); border-radius: var(--r-pill); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-regular); }
 .app-sidebar[data-mode=bar] .destinations button[aria-current] { color: var(--flat-ink); background: var(--glass-shine), color-mix(in srgb, var(--label) 7%, transparent); font-weight: var(--w-strong); }
-.app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width 200ms, height 200ms; }
+.app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width var(--motion), height var(--motion); }
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
-@media (prefers-reduced-motion: reduce) {
-  .app-sidebar[data-mode=bar] :is(.destinations, .open-search, button > .icon, .tab-face .mark) { transition: none; }
-}
 
 .goal-list { display: flex; flex-direction: column; min-width: 0; background: var(--bg-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
-.split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--separator); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
@@ -184,11 +181,9 @@
 .recent-tabs > * { display: flex; align-items: center; min-height: var(--touch-min); padding-inline: var(--inset); }
 @media (min-width: 600px) { .recent-tabs { left: 72px; bottom: auto; top: 72px; } }
 .app-sidebar[data-mode=bar] .destinations button[aria-current] { view-transition-name: current-tab; }
-html[data-nav=tab]::view-transition-group(current-tab) { animation-duration: 200ms; }
-html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transition-old(phone-screen), html[data-nav=tab]::view-transition-new(phone-screen) { animation-duration: 120ms; }
-@media (prefers-reduced-motion: reduce) {
-  .app-sidebar[data-mode=bar] .destinations button[aria-current] { view-transition-name: none; }
-  html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transition-old(phone-screen), html[data-nav=tab]::view-transition-new(phone-screen) { animation-duration: 100ms; }
+html[data-nav=tab]::view-transition-group(*), html[data-nav=tab]::view-transition-old(*), html[data-nav=tab]::view-transition-new(*) {
+  animation-duration: var(--motion-duration);
+  animation-timing-function: var(--motion-easing);
 }
 
 .tab-face { position: relative; display: grid; place-items: center; }

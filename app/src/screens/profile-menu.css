@@ -5,7 +5,7 @@
 .person-face .mark { width: 26px; height: 26px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar); }
 .person-quiet { display: grid; place-items: center; flex: none; width: 18px; height: 18px; margin-left: auto; border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
-.person-quiet > .icon { width: 12px; height: 12px; stroke-width: 2; }
+.person-quiet > .icon { width: 12px; height: 12px; }
 .person-face > .icon { display: none; flex: none; margin-left: auto; color: var(--label-2); }
 .person-quiet + .icon { margin-left: 0; }
 [data-layout="phone"] .person-face > .icon { display: block; }

@@ -113,13 +113,54 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   for (const view of ["timeline", "articles"]) {
     await gotoSynthetic(page, `#/feed?view=${view}`);
     starts.push(await page.locator(".feed-scroll .empty").evaluate(el => el.getBoundingClientRect().left));
-    const tabs = page.locator(".underline-tabs");
-    expect.soft(await tabs.evaluate(el => el.getBoundingClientRect().bottom - parseFloat(getComputedStyle(el).borderBottomWidth)
-      - el.querySelector("button")!.getBoundingClientRect().bottom)).toBe(12);
   }
   await gotoSynthetic(page, "#/scenarios");
   starts.push(await page.locator(".scenario-catalog .empty").evaluate(el => el.getBoundingClientRect().left));
   expect(starts).toEqual([16, 16, 16]);
+});
+
+test("list tabs paint the accent over the bottom rule", async ({ page }) => {
+  for (const route of ["feed", "feed?view=articles", "desk", "todos"]) {
+    await gotoSynthetic(page, `#/${route}`);
+    const tabs = page.locator(".underline-tabs[role=radiogroup]");
+    await expect(tabs).toBeVisible();
+    const rule = await tabs.evaluate(el => {
+      const active = el.querySelector("[aria-checked=true]")!;
+      const line = getComputedStyle(active, "::after");
+      return {
+        divider: getComputedStyle(el).boxShadow.includes("inset"),
+        bottom: el.getBoundingClientRect().bottom - active.getBoundingClientRect().bottom + parseFloat(line.bottom),
+        height: line.height, color: line.backgroundColor === getComputedStyle(active).color,
+      };
+    });
+    expect(rule, route).toEqual({ divider: true, bottom: 0, height: "2px", color: true });
+    if (route === "desk") await expect(page.locator(".desk-columns")).toHaveCSS("border-top-width", "0px");
+  }
+});
+
+test("shared icons keep their painted width when resized and motion follows the device preference", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk", "&chats=demo");
+  const icon = page.locator(".goal-everyone svg");
+  for (const size of [16, 20, 24]) {
+    const stroke = await icon.evaluate((svg, px) => {
+      svg.style.width = svg.style.height = `${px}px`;
+      const style = getComputedStyle(svg.firstElementChild!);
+      const scale = style.vectorEffect === "non-scaling-stroke" ? 1 : svg.getBoundingClientRect().width / 24;
+      return parseFloat(style.strokeWidth) * scale;
+    }, size);
+    expect(stroke, `${size}px`).toBeCloseTo(1.4, 2);
+  }
+  for (const reducedMotion of ["no-preference", "reduce"] as const) {
+    await page.emulateMedia({ reducedMotion });
+    const times = await page.locator(".goal-fold").first().evaluate(el => {
+      const toast = document.body.appendChild(document.createElement("div"));
+      toast.className = "toast";
+      const times = [getComputedStyle(el.querySelector("svg")!).transitionDuration, getComputedStyle(toast).animationDuration];
+      toast.remove();
+      return times;
+    });
+    expect(times).toEqual(reducedMotion === "reduce" ? ["0s", "0s"] : ["0.16s", "0.24s"]);
+  }
 });
 
 // Text ranges omit leading. A border, filled control or icon paints to the element edge.
@@ -180,7 +221,8 @@ for (const width of [390, 768, 1024, 1440]) {
     for (const view of ["articles", "timeline"]) {
       await open(`feed?view=${view}`);
       await gap(head, "@.feed-tools button", "control-gap");
-      await gap(".feed-tools", "@.feed-scroll .empty", "list-start");
+      await gap(".feed-tools", ".feed-scroll .empty", "list-start");
+      await expect(page.locator(".feed-scroll .empty")).toHaveCSS("height", "44px");
     }
     await open("settings");
     await gap(head, "@.settings-warning", "control-gap");
@@ -195,7 +237,8 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.node-bar button", "@.node-head span", "list-start");
     if (width === 390) await gap(".nodes .row:first-child", "@.nodes .row:nth-child(2) .node-cells .sub", "heading-after");
     await open("scenarios");
-    await gap(head, "@.scenario-catalog .empty", "list-start");
+    await gap(head, ".scenario-catalog .empty", "list-start");
+    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", "44px");
     await open("talk/ag-1/me");
     if (!phone) await gap(".side-head", ".side-body .side-agent .mark", "control-gap");
     await gap(phone ? ".phone-page .navbar" : ".side-body .side-agent", "@.agent-work h3", "heading-before");

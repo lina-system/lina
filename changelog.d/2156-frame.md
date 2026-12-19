@@ -1,5 +1,6 @@
 ### Changed
 
+- List tabs meet the divider, empty labels occupy the first row, and icons keep a consistent stroke. Desktop panes have lighter borders and dark selections use a quieter tint. Reduced motion also applies to tab changes (lina#2156)
 - Desk filters and task grouping use the same underlined choices as Feed. The rail opens the Home list from every tab, and the phone bar leaves a clear gap after the last row (lina#2156)
 
 - Phone screens share a page background, consistent spacing and a Back button beside the title. Lists leave room for the bottom bar and Desk stars are easier to tap (lina#2156)

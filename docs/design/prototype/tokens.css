@@ -43,6 +43,12 @@
   --bg-2: #eff4f1; /* light.canvas */
   --raised: #ffffff; /* light.raised */
   --separator: #d5dfda; /* light.divider */
+  --flat-select: #d6eae2; /* light.flat-select */
+  --flat-ink: #0c5c4a; /* light.flat-ink */
+  --flat-rule: rgba(45, 79, 65, 0.08); /* light.flat-rule */
+  --edge: rgba(27, 59, 47, 0.10); /* light.edge */
+  --frame-shadow: 0 1px 2px rgb(24 48 40 / 0.06), 0 12px 32px -12px rgb(24 48 40 / 0.16); /* light.frame-shadow */
+  --pane-divider-opacity: 8%; /* shape.pane-divider-opacity */
   --accent: #0c6856; /* light.accent */
   --accent-fill: #136859; /* light.accent-fill */
   --on-accent: #ffffff; /* light.on-accent */
@@ -51,11 +57,16 @@
   --ring: #237162; /* light.ring */
   --error-text: #8a3418; /* light.error-text */
   --field-line-width: 1px; /* shape.divider-width */
+  --tab-underline: 2px; /* shape.tab-underline */
+  --icon-stroke: 1.4px; /* shape.icon-stroke */
   --ring-width: 3px; /* interaction.ring-width */
   --ring-offset: 2px; /* interaction.ring-offset */
   --focus-inner: #fdfefc; /* interaction.focus-inner */
   --touch-min: 44px; /* interaction.touch-min */
-  --motion-duration: 140ms; /* interaction.duration */
+  --motion-duration: 160ms; /* interaction.duration */
+  --motion-enter-duration: 240ms; /* interaction.enter-duration */
+  --motion-easing: cubic-bezier(0.2, 0, 0, 1); /* interaction.easing */
+  --motion-reduced: 0ms; /* reducedMotion.duration */
   /* END tokens.json */
 
   /* The app's own light values (docs/design/web-app.md#app-adoption). The rail sits on the mat, the bar on the page. */
@@ -63,13 +74,7 @@
   --fill: rgba(120, 120, 128, 0.12);
   --sidebar: #dfe9e5;
   --bar: #fdfefc;
-  /* The current item: a flat tint with its own ink, no box and no ring. The goal tree's guide line. */
-  --flat-select: #d6eae2;
-  --flat-ink: #0c5c4a;
-  --flat-rule: rgba(45, 79, 65, 0.14);
-  /* The frame round the goal list and the content, which sit on the rail's colour: its hairline and its shadow. */
-  --edge: rgba(27, 59, 47, 0.15);
-  --frame-shadow: 0 2px 8px rgb(40 69 54 / 0.05);
+  --pane-divider: color-mix(in srgb, var(--label) var(--pane-divider-opacity), transparent);
   /* State colours keep their hue. As words they take the -text shade, which reaches 4.5:1 on the page, the sidebar
      and a chip fill in both schemes; the state colour itself marks shapes. */
   --red: #ff3b30;
@@ -150,7 +155,8 @@
   --frame-inset: 10px; /* the mat left round the frame */
   --line: 1px;
 
-  --motion: var(--motion-duration) ease-out;
+  --motion: var(--motion-duration) var(--motion-easing);
+  --motion-enter: var(--motion-enter-duration) var(--motion-easing);
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
@@ -184,9 +190,12 @@
     --soft: #27443c; --hover: #293137;
     --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
     --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
-    --flat-select: #28463e; --flat-ink: #a4e8d6; --flat-rule: rgba(223, 240, 239, 0.13);
-    --edge: rgba(225, 240, 245, 0.12); --frame-shadow: 0 1px 5px rgb(0 0 0 / 0.13);
     /* BEGIN dark tokens.json */
+    --flat-select: #2b3838;
+    --flat-ink: #aad6c7;
+    --flat-rule: rgba(223, 240, 239, 0.08);
+    --edge: rgba(225, 240, 245, 0.10);
+    --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
     --accent: #8bb9ab;
     --accent-fill: #699487;
     --on-accent: #0b1512;
@@ -209,9 +218,12 @@
   --soft: #27443c; --hover: #293137;
   --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
   --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
-  --flat-select: #28463e; --flat-ink: #a4e8d6; --flat-rule: rgba(223, 240, 239, 0.13);
-  --edge: rgba(225, 240, 245, 0.12); --frame-shadow: 0 1px 5px rgb(0 0 0 / 0.13);
   /* BEGIN dark tokens.json */
+  --flat-select: #2b3838;
+  --flat-ink: #aad6c7;
+  --flat-rule: rgba(223, 240, 239, 0.08);
+  --edge: rgba(225, 240, 245, 0.10);
+  --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
   --accent: #8bb9ab;
   --accent-fill: #699487;
   --on-accent: #0b1512;
@@ -230,7 +242,7 @@
 /* END chosen dark */
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --motion: 0ms linear; }
+  :root { --motion-duration: var(--motion-reduced); --motion-enter-duration: var(--motion-reduced); }
   /* The bell sheet opens at once; the phone's push and pop already swap at once (stack-motion.ts). */
-  [data-layout="phone"], [data-layout="phone"] ~ .toast-slot { --stack-motion: 0ms linear; }
+  [data-layout="phone"], [data-layout="phone"] ~ .toast-slot, [data-layout="phone"] ~ .settings-sheet { --stack-motion: var(--motion-reduced) linear; }
 }

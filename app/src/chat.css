@@ -85,7 +85,7 @@
 .talk-typing > span:nth-child(3) { animation-delay: 0.3s; }
 @keyframes talk-typing { 0%, 60%, 100% { opacity: 0.3; } 30% { opacity: 1; } }
 /* Only what arrives while the window is open fades in, in place: nothing slides, so nothing above it moves. */
-.talk-turn.is-arrived, .talk-card.is-arrived { animation: fade-in var(--motion); }
+.talk-turn.is-arrived, .talk-card.is-arrived { animation: fade-in var(--motion-enter); }
 
 /* Blocks inside a reply span the column. Two consecutive tables or code blocks have extra space. */
 .talk-bubble .md > * + * { margin-top: var(--chat-related); }

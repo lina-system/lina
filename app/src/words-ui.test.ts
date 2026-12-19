@@ -181,7 +181,7 @@ describe("time, text matching, motion and keyboard inset", () => {
     const hPop = makeHost(true, false);
     slideMotion(hPop.value)("pop", async () => {});
     expect(hPop.ds.nav).toBe("pop");
-    for (const [opts, dir] of [[{ transitions: false, reduced: false }, "push"], [{ transitions: true, reduced: true }, "push"], [{ transitions: true, reduced: false }, "none"]] as const) {
+    for (const [opts, dir] of [[{ transitions: false, reduced: false }, "push"], [{ transitions: true, reduced: true }, "push"], [{ transitions: true, reduced: true }, "tab"], [{ transitions: true, reduced: false }, "none"]] as const) {
       const hx = makeHost(opts.transitions, opts.reduced);
       const ax = vi.fn(async () => {});
       slideMotion(hx.value)(dir, ax);
