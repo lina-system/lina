@@ -631,11 +631,12 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     source.scene.rows.push(makeTodo({ id: ID, title: RULE, agent: "ag-1", since: source.scene.now, todo: { options: ["approve", "reject"], judgement: true, approval } }));
     // Each part of the chat that draws the approval, with what it holds: a label counts only in the part of its card or line.
     const drawn = (chat: HTMLElement) => [...chat.querySelectorAll(".talk-card, [data-testid=talk-dock]")]
-      .map((part) => [...part.querySelectorAll(`[data-testid=kind-label], [data-testid=item-card][data-item=${ID}], [data-testid=talk-answered]`)].map((el) => (el.matches("[data-testid=item-card]") ? "card" : el.matches("[data-testid=talk-answered]") ? [el.querySelector(".item-card-title")?.textContent, el.querySelector(".item-card-answer")?.textContent].join(SEP) : el.textContent)))
+      .map((part) => [...part.querySelectorAll(`[data-testid=kind-label], [data-testid=item-card][data-item=${ID}] .item-card-title, [data-testid=talk-answered]`)].map((el) => (el.matches(".item-card-title") ? "card" : el.matches("[data-testid=talk-answered]") ? [el.querySelector(".item-card-title")?.textContent, el.querySelector(".item-card-answer")?.textContent].join(SEP) : el.textContent)))
       .filter((held) => held.length);
 
     const view = await openApp("#/talk/ag-1", { source }), chat = view.getByTestId("agent-talk");
     const card = within(await within(chat).findByTestId("talk-dock")).getByTestId("item-card");
+    expect(within(card).getByTestId("kind-label").textContent).toBe(LABEL);
     expect(drawn(chat)).toEqual([[LABEL, "card"]]);
     fireEvent.click(within(card).getByRole("button", { name: W.approvalApprove }));
     await waitFor(() => expect(within(chat).queryByTestId("talk-dock")).toBeNull());

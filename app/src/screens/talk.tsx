@@ -240,7 +240,7 @@ function DockedApproval({ id, label }: { id: string; label?: string }) {
     const layout = host?.closest<HTMLElement>(".stack") ?? host;
     return () => { layout?.style.removeProperty("--chat-docked"); };
   }, []);
-  return <div class="talk-dock" ref={dock} data-testid="talk-dock">{label ? <KindLabel text={label} /> : null}<ItemCard id={id} docked /></div>;
+  return <div class="talk-dock" ref={dock} data-testid="talk-dock"><ItemCard id={id} docked dockLabel={label ? <KindLabel text={label} /> : null} /></div>;
 }
 
 export function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {

@@ -138,7 +138,7 @@ Code and tables keep their own spacing.
 
 - When the owner has scrolled up, a round button returns to the newest message and counts what arrived meanwhile.
 - It is 44 px, the page colour with a thin edge, and sits at the column's right edge, 8 px above the controls: above a
-  docked approval card, else above the composer. It never overlaps the composer.
+  docked approval card, else above the composer. Its own row keeps it clear of the transcript and composer.
 
 ## What waits on the owner
 
@@ -195,7 +195,8 @@ The code of these parts is in `app/src/kit/`; where it comes from is recorded in
 - **Approval card.** What it is for in small words, the item under it, who asks and where, then two buttons, approving
   first.
 - **Kind label.** Where the core attaches one (`kind_label`, see [cards.md](cards.md#kind-label)), a small flat pill, a
-  tint with no edge, sits 8 px above the reply or card it belongs to, at the same left edge, also above a docked approval card. A turn without
+  tint with no edge, sits 8 px above the reply or card it belongs to, at the same left edge. A docked approval keeps
+  the label inside its card, with the same 4 px gap as its other lines. A turn without
   one draws nothing in its place.
 
 ## Words

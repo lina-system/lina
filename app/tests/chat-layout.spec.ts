@@ -64,8 +64,8 @@ function measure(scrolled: boolean): Measured {
   }
   const dock = document.querySelector(".talk-dock");
   if (dock) {
-    const kind = dock.querySelector(":scope > .kind-label");
-    if (kind && Math.abs(rect(kind).top - rect(dock).top) > 0.5) fails.push(`layer: the docked label is not at the layer's top (${(rect(kind).top - rect(dock).top).toFixed(1)} px)`);
+    const kind = dock.querySelector(".kind-label");
+    if (kind && (!docked?.contains(kind) || rect(kind).top - rect(dock).top < 8)) fails.push("layer: the label needs 8 px inside the approval card");
   }
   if (phone) {
     if (dock) {
@@ -81,12 +81,13 @@ function measure(scrolled: boolean): Measured {
     if (Math.abs(controls.top - view.bottom - 8) > 0.5) fails.push(`thread: it ends ${(controls.top - view.bottom).toFixed(1)} px above the controls`);
     if (Math.abs(p.bottom - k.bottom - 22) > 0.5) fails.push(`below: the composer is ${(p.bottom - k.bottom).toFixed(1)} px above the pane's bottom`);
   }
-  const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock > .kind-label, .talk-jump");
+  const pinned = (el: Element) => el.matches(".agent-talk-form, .item-card.is-docked, .talk-dock .kind-label, .talk-jump");
   const boxes = [...document.querySelectorAll(".talk-group.is-agent .talk-turn.is-agent .md > *, .steps, .kind-label, .talk-time, .talk-reply-button, .talk-group.is-mine .talk-bubble, .item-card, .talk-day, .agent-talk-form, .talk-jump, .talk-group.is-agent > .mark, .talk-name")]
     .filter((el) => drawn(el) && (pinned(el) || (rect(el).bottom > view.top + 1 && rect(el).top < view.bottom - 1)))
-    .map((el) => { const b = rect(el), fixed = pinned(el); return { el: label(el), fixed, x: b.left, r: b.right, y: fixed ? b.top : Math.max(b.top, view.top), b: fixed ? b.bottom : Math.min(b.bottom, view.bottom) }; });
+    .map((el) => { const b = rect(el), fixed = pinned(el); return { node: el, el: label(el), fixed, x: b.left, r: b.right, y: fixed ? b.top : Math.max(b.top, view.top), b: fixed ? b.bottom : Math.min(b.bottom, view.bottom) }; });
   for (let i = 0; i < boxes.length; i += 1) for (let j = i + 1; j < boxes.length; j += 1) {
     const A = boxes[i], B = boxes[j], ox = Math.min(A.r, B.r) - Math.max(A.x, B.x), oy = Math.min(A.b, B.b) - Math.max(A.y, B.y);
+    if (A.node === docked && B.node.matches(".kind-label") && docked.contains(B.node)) continue;
     if (ox > 0.5 && oy > 0.5 && !(scrolled && A.fixed !== B.fixed)) fails.push(`overlap: ${A.el} x ${B.el} (${ox.toFixed(0)}x${oy.toFixed(0)})`);
   }
   if (!scrolled) (window as JumpWindow).jumpTrace?.beforeCapture();
@@ -415,6 +416,41 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
 
 test.describe("conversation surfaces", () => {
   test.use({ serviceWorkers: "block", viewport: SIZES[2].viewport });
+
+  for (const width of [390, 768, 1024, 1440]) {
+    test(`${width}: the jump button clears visible messages and the dock contains its label`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
+      const label = page.locator(".talk-dock .kind-label");
+      await expect(label).toBeVisible();
+      await settledAnimations(page);
+      const contained = await label.evaluate(el => {
+        const card = document.querySelector(".item-card.is-docked")!.getBoundingClientRect(), pill = el.getBoundingClientRect();
+        return pill.left >= card.left && pill.right <= card.right && pill.top >= card.top && pill.bottom <= card.bottom;
+      });
+      expect.soft(contained, "label inside the painted approval card").toBe(true);
+      const pane = page.locator(width < 900 ? ".phone-main" : ".agent-talk-turns");
+      const jump = page.getByTestId("talk-jump");
+      await pane.evaluate(el => { el.scrollTop = 0; });
+      await expect(jump).toBeVisible();
+      for (const fraction of [0, 0.25, 0.5, 0.75, 0.9]) {
+        await pane.evaluate((el, at) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * at; }, fraction);
+        await settledAnimations(page);
+        const overlaps = await jump.evaluate(button => {
+          const b = button.getBoundingClientRect();
+          // The desktop scrollport clips the thread. On phones the opaque sticky backing hides the rest.
+          const edge = document.querySelector(".stack")
+            ? document.querySelector(".talk-controls")!.getBoundingClientRect().top
+            : document.querySelector(".agent-talk-turns")!.getBoundingClientRect().bottom;
+          return [...document.querySelectorAll(".talk :is(.talk-bubble, .talk-card, .report-card)")].filter(el => {
+            const r = el.getBoundingClientRect();
+            return Math.max(b.left, r.left) < Math.min(b.right, r.right) && Math.max(b.top, r.top) < Math.min(b.bottom, r.bottom, edge);
+          }).map(el => el.className);
+        });
+        expect.soft(overlaps, `jump at ${fraction}`).toEqual([]);
+      }
+    });
+  }
 
   for (const colorScheme of ["light", "dark"] as const) {
     test(`${colorScheme}: transcript cards stand apart from the page and message bubbles`, async ({ page }) => {
