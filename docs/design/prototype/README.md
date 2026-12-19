@@ -1,6 +1,6 @@
 # LINA web prototype
 
-The [web app design reference](../web-app.md) keeps the full Revision 3 screens and adds goal conversations. Desktop opens Desk. At 900 CSS px or less the menu opens first. Append `?scope=m4` before the hash to compare the earlier release menu.
+The [web app design reference](../web-app.md) keeps the full Revision 3 screens and adds goal conversations. Home is the goal list on both layouts. A desktop shows it beside the conversation last seen. At 900 CSS px or less it is the first page, and the menu button opens the other destinations. Append `?scope=m4` before the hash to compare the earlier release menu.
 
 ## Build and serve
 
@@ -19,7 +19,7 @@ All people, conversations, approvals and results are fixtures. The demo never ca
 
 - **Goals** (`#goal/1`). Select a goal to read its conversation, expand progress, open a file or follow the parent goal. A parent or child goal replaces the visit, and Back goes up a level. In ordinary chat, **목표 지정** addresses one message to a goal kept by that agent. The goal conversation keeps its own composer and draft.
 - **Agents**. Pick a face above the goal list to see one agent's goals and reset with the group icon; the row looks the same on a phone. Switch between **전체** and **내 결정**, fold an agent or select its name to talk to it. Agent switches replace the visit. The menu's fold button hides and shows the list; the list has no pin or close. Hold a row or press Space to show related work until release. The related-work button toggles the same view on desktop, where it shows on the chosen goal, under the pointer or with the keyboard on its row. On a phone it always shows and opens a separate page with Back.
-- **Phone goals** (`#goals`). From Desk, use the target button. Pick an agent, enter chat and return. The hamburger opens the menu. A phone uses one visit per screen, including file and article detail.
+- **Phone home** (`#home`). Each agent's group shows its state and last line. Pick an agent, enter chat and return with one Back. The hamburger opens the menu page; Back from it returns home. A phone uses one visit per screen, including file and article detail.
 
 - **Profile and Settings**. Select the portrait at the foot of the menu. Its menu switches do-not-disturb, chooses the light or dark scheme and leads to Settings (`#settings`). A phone opens it as a page (`#profile`). The portrait carries a mark only while do-not-disturb is on, and neither control stands outside the menu. Settings is an index on [desktop](shots/pc-settings.png) and [phone](shots/phone-settings.png). Open **알림** to edit the daily hours and save, [**모델**](shots/pc-settings-models.png) for the model of each use, or **기록** to confirm an undo in its own row. The other pages illustrate the layout with local data only.
 - **Nodes** (`#nodes`). Compare the machines in one table on [desktop](shots/pc-nodes.png) and [phone](shots/phone-nodes.png). A row opens the [node's page](shots/pc-node.png) with its assignment, tools and name.

@@ -2521,13 +2521,10 @@ aside h4 {
   position: absolute;
   inset: -12px -8px;
 }
+/* Muted at rest still meets text contrast; the pointer or focus brings it to full text color. */
 @media (hover: hover) and (min-width: 900.01px) {
-  .turn .reply-mark {
-    opacity: 0.45;
-    transition: opacity 0.15s;
-  }
   .turn:is(:hover, :focus-within) .reply-mark {
-    opacity: 1;
+    color: var(--label);
   }
 }
 .chips .reply-chip {

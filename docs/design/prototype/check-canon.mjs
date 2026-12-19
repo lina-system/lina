@@ -104,15 +104,12 @@ for (const phone of [false, true]) {
       ? ['search', 'todo', 'desk', 'feed']
       : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
     if (phone || m4) {
-      assert.deepEqual(links, [
-        ...top,
-        ...(phone && !m4 ? ['goals'] : []),
-        ...Array(6).fill('talk'),
-        'settings',
-        'nodes',
-      ])
+      // The phone menu is a page of destinations under home; agents live in the home list. M4 keeps its old menu.
+      const listsAgents = m4
+      assert.deepEqual(links, [...top, ...(listsAgents ? Array(6).fill('talk') : []), 'settings', 'nodes'])
       onlyInProfile(html, path)
-      assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화(?:<button[^]*?<\/button>)?<\/h4>/)
+      if (listsAgents) assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화<\/h4>/)
+      else assert.doesNotMatch(html, /<h4>대화|data-do="go:goals"/)
     } else {
       const rail = run('goalSidebar.mini()')
       const tree = run('goalSidebar.tree()')
@@ -136,7 +133,13 @@ for (const phone of [false, true]) {
       assert.match(rail, /data-g="width"[^>]+aria-expanded="true"/)
     }
     if (phone && !m4) {
-      const goalsPage = run(`current=parse('goals');screen(current)`)
+      const goalsPage = run(`current=parse('home');screen(current)`)
+      assert.equal(run(`parse('goals').route`), 'home')
+      // Home is the first page: no way back, the menu button on top, each agent's state and last line.
+      assert.doesNotMatch(goalsPage, /data-do="back"/)
+      assert.match(goalsPage, /data-do="go:menu"/)
+      assert.equal((goalsPage.match(/class="g-last"/g) || []).length, 6)
+      assert.equal(run(`parse('').route`), 'home')
       assert.deepEqual(
         [...goalsPage.matchAll(/data-do="talk:(\d+)"/g)].map((m) => Number(m[1])),
         [0, 1, 2, 3, 4, 5],
@@ -157,7 +160,7 @@ for (const phone of [false, true]) {
   assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
   assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
   if (phone) {
-    for (const path of ['goals', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
+    for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.
     const sharePage = run(`current=parse('feed/0/share');screen(current)`)
     check('feed/0/share', sharePage)
@@ -167,12 +170,17 @@ for (const phone of [false, true]) {
   }
   // Back climbs the hierarchy. Siblings share a level and replace each other.
   const up = (path) => JSON.parse(run(`JSON.stringify(ancestors(parse('${path}')))`))
-  assert.deepEqual(up('talk/2'), phone ? ['menu'] : [])
-  assert.deepEqual(up('feed/0/share'), [...(phone ? ['menu'] : []), 'feed', 'feed/0'])
-  assert.deepEqual(up('goal/1'), phone ? ['menu', 'goals'] : ['talk/0'])
-  assert(run(`level(parse('talk/0'))===level(parse('talk/3'))&&level(parse('talk/0'))===level(parse('todo'))`))
-  assert(run(`level(parse('desk/0'))===level(parse('desk/2'))&&level(parse('desk/0'))!==level(parse('desk'))`))
-  assert.equal(run(`level(parse('feed/0/comments'))`), null)
+  // On a phone home is the root: conversations and goals sit under it, the menu's destinations under the menu.
+  assert.deepEqual(up('talk/2'), phone ? ['home'] : [])
+  assert.deepEqual(up('goal/1'), phone ? ['home'] : [])
+  assert.deepEqual(up('menu'), phone ? ['home'] : [])
+  assert.deepEqual(up('feed/0/share'), [...(phone ? ['home', 'menu'] : []), 'feed', 'feed/0'])
+  const same = (a, b) => run(`parentOf(parse('${a}'))===parentOf(parse('${b}'))`)
+  assert(same('talk/0', 'talk/3') && same('talk/0', 'goal/1') && same('desk/0', 'desk/2') && same('todo', 'feed'))
+  assert(!same('desk', 'desk/0') && !same('feed/0', 'feed/0/comments'))
+  if (phone) assert(!same('talk/0', 'todo'))
+  // A desktop opens on a conversation, not on Desk.
+  if (!phone) assert.equal(run(`parse('').route`), 'talk/0')
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)

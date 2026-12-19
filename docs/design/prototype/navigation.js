@@ -4,17 +4,29 @@ const host = $('#app'),
 let current,
   depth = 0,
   drag = null,
-  under = null,
-  rootPending = false
+  under = null
+const lastKey = 'lina.demo.lastTalk'
+// A desktop opens on the conversation last seen, the first agent's at first.
+function lastTalk() {
+  try {
+    const a = Number(localStorage.getItem(lastKey))
+    return agents[a] ? a : 0
+  } catch {
+    return 0
+  }
+}
 function parse(route) {
   let [p, n, sub, pick] = route.split('/')
-  if (p === 'goals') return { page: p, key: p, route: p }
+  // The goal list is home on both layouts. A phone shows it as its first page; a desktop keeps it beside the body.
+  if (p === 'goals') p = 'home'
+  if (!mobile.matches && ['home', 'menu'].includes(p)) return parse('talk/' + lastTalk())
+  if (p === 'home') return m4 ? parse('menu') : { page: p, key: p, route: p }
   if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
     return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
   const pages = { settings: settingPages, nodes: machines }[p]
   if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
-  const fallback = mobile.matches ? 'menu' : 'desk'
-  if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p)) p = fallback
+  if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p))
+    return parse(mobile.matches ? (m4 ? 'menu' : 'home') : 'talk/' + lastTalk())
   if (p === 'scenario' && n === 'studio') return { route: 'scenario/studio', page: p, id: n }
   const values = p === 'talk' ? agents : p === 'original' ? articles : collections[p]
   const id = values && /^\d+$/.test(n) && values[+n] ? +n : p === 'talk' ? 0 : undefined
@@ -52,6 +64,10 @@ function draw(route, state = {}) {
   picker = !!state.picker
   repeatRun = !!state.repeatRun
   host.innerHTML = screen(route)
+  if (page === 'talk')
+    try {
+      localStorage.setItem(lastKey, agent)
+    } catch {}
   goalSidebar.mount()
   document.title = 'LINA · ' + ($('h1')?.textContent || '메뉴')
   for (const [s, [x, y]] of Object.entries(state.scroll || {})) host.querySelector(s)?.scrollTo(x, y)
@@ -131,23 +147,20 @@ function transition(route, state, backwards = false, still = false) {
   }
 }
 // History holds the way up, not the visit order. A page's ancestors sit below it, a sibling replaces it.
+// On a phone, conversations, goals and the menu sit under home; the menu's destinations sit under the menu.
+const listed = ['home', 'menu', 'talk', 'goal', 'related']
 function ancestors(route) {
   const up = []
-  if (mobile.matches && route.page !== 'menu') up.push('menu')
-  if (route.page === 'goal') up.push(mobile.matches ? 'goals' : 'talk/' + goals[route.id].a)
-  else if (route.page === 'related') up.push('goals')
-  else if (route.page === 'original') up.push('feed/' + route.id)
-  else if (route.id != null && route.page !== 'talk') up.push(route.page)
+  const root = mobile.matches ? (m4 ? 'menu' : 'home') : null
+  if (root && route.page !== root) up.push(root)
+  if (root === 'home' && !listed.includes(route.page)) up.push('menu')
+  if (route.page === 'original') up.push('feed/' + route.id)
+  else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)
   if (route.pick) up.push(route.key + '/' + route.sub)
   return up
 }
-function level(route) {
-  if (route.page === 'menu' || route.sub) return null
-  if (route.page === 'goal') return mobile.matches ? 'goal' : 'top'
-  if (route.id == null || route.page === 'talk') return 'top'
-  return route.page
-}
+const parentOf = (route) => ancestors(route).at(-1) ?? null
 function go(path, state = {}, { replace = false } = {}) {
   const route = parse(path)
   if (current.route === route.route) return
@@ -159,13 +172,7 @@ function go(path, state = {}, { replace = false } = {}) {
     stack[up] = { ...stack[up], ...state, route: stack[up].route }
     return history.go(up - depth)
   }
-  if (route.page === 'menu' && depth) {
-    rootPending = true
-    return history.go(-depth)
-  }
-  // The goal list holds agents and goals, so opening one from it goes a level down.
-  const sibling =
-    replace || route.page === 'menu' || (current.page !== 'goals' && level(current) !== null && level(current) === level(route))
+  const sibling = replace || parentOf(current) === parentOf(route)
   if (sibling) history.replaceState({ depth }, '', '#' + route.route)
   else {
     stack.length = ++depth
@@ -185,13 +192,7 @@ function back() {
   if (up) go(up, {}, { replace: true })
 }
 function sync() {
-  let route = parse(location.hash.slice(1))
-  if (rootPending && (history.state?.depth ?? 0) === 0) {
-    rootPending = false
-    history.replaceState({ depth: 0 }, '', '#menu')
-    route = parse('menu')
-    stack[0] = { route }
-  }
+  const route = parse(location.hash.slice(1))
   if (history.state?.depth === depth && current.route === route.route) return
   if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   drag = null

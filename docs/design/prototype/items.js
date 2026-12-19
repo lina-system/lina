@@ -10,6 +10,7 @@ const labels = {
   account: '내 계정',
   talk: '대화',
   profile: '프로필',
+  menu: '메뉴',
 }
 Object.assign(paths, {
   share: 'M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5',

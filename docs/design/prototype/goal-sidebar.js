@@ -12,7 +12,7 @@ const goalSidebar = (() => {
   let open = prefs.open ?? true
   const changeWidth = () => {
     linked = null
-    if (!mobile.matches && current.page === 'goals') open = true
+    if (!mobile.matches && current.page === 'home') open = true
   }
   let mine = false,
     owner = null,
@@ -48,18 +48,15 @@ const goalSidebar = (() => {
   const filtered = () => goals.filter((g) => (owner === null || owner === g.a) && (!mine || pending(g)))
   const group = (a, list) => {
     const shown = owner === a ? !soloFold : !folded.has(a)
-    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<b>${names[a]}</b><small>${list.length}</small>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
+    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<span class="g-who"><b>${names[a]}</b><i>${agents[a][3]}</i><small>${list.length}</small><span class="g-last">${esc(messages[a].at(-1)?.text || agents[a][2])}</span></span>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
   }
   const tree = () => {
     const list = filtered()
     return `<div class="g-tree" aria-label="목표">${mobile.matches ? '' : '<div class="g-head"><h2>목표</h2></div>'}<div class="g-switch">${['전체', '내 결정'].map((s, i) => control('filter:' + i, `${s} <span>${goals.filter((g) => (owner === null || owner === g.a) && (!i || pending(g))).length}</span>`, '', '', `aria-pressed="${mine === !!i}"`)).join('')}</div>${people()}<div class="g-list">${
       names
-        .map((n, a) => {
-          const rows = list.filter((g) => g.a === a)
-          return rows.length ? group(a, rows) : ''
-        })
-        .join('') ||
-      '<small class="g-empty">' + (owner === null ? '' : names[owner] + ' · ') + '결정 대기 없음</small>'
+        // Every agent keeps its group, so its conversation stays one tap away even with nothing open.
+        .map((n, a) => (owner === null || owner === a ? group(a, list.filter((g) => g.a === a)) : ''))
+        .join('')
     }</div></div>`
   }
   function isAncestor(ancestor, id) {
@@ -137,7 +134,7 @@ const goalSidebar = (() => {
     if (mobile.matches || m4) {
       host.style.paddingLeft = ''
       layer.innerHTML =
-        mobile.matches && page === 'goals'
+        mobile.matches && page === 'home'
           ? '<section class="g-detail g-phone-preview" hidden></section>'
           : ''
       return
@@ -150,7 +147,7 @@ const goalSidebar = (() => {
   }
   function dismiss() {
     if (linked !== null) linked = null
-    else if (mobile.matches && ['goals', 'related'].includes(page)) return back()
+    else if (mobile.matches && page === 'related') return back()
     else return
     updateTree(lastFocus)
   }

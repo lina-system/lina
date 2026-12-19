@@ -24,7 +24,7 @@ const views = {
   },
   phone: {
     'menu-desk': 'menu',
-    goals: 'goals',
+    goals: 'home',
     'goal-thread': 'goal/1',
     desk: 'desk',
     'feed-article': 'feed/0',

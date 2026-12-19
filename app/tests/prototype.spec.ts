@@ -91,9 +91,9 @@ test("desktop keeps the goal list through agent switches; only the menu fold hid
   await expect(input(page, "겨울호 원고 교정")).toHaveValue("교정 초안");
   const reply = page.locator("#app .turn .reply-mark").first();
   await page.mouse.move(0, 0);
-  await expect(reply).toHaveCSS("opacity", "0.45");
+  const rest = await reply.evaluate((e) => getComputedStyle(e).color);
   await reply.hover();
-  await expect(reply).toHaveCSS("opacity", "1");
+  await expect(reply).not.toHaveCSS("color", rest);
   await reply.click();
   await expect(page.locator("#goal-send .reply-chip")).toBeVisible();
   await button(page, cover).focus();
@@ -109,14 +109,17 @@ test("phone navigates one page at a time and restores the filtered visit", async
   await page.goto(origin + "#desk");
   await expect(page.locator("#app .fileRow")).toHaveCount(7);
   await expect(page.locator("#app .fileRow").first().locator("span:nth-child(3)")).toBeInViewport({ ratio: 1 });
-  await button(page, "목표 목록").tap();
-  await expect(page).toHaveURL(origin + "#goals");
+  // Desk sits under the menu, the menu under home.
+  await button(page, "뒤로").tap();
+  await expect(page).toHaveURL(origin + "#menu");
+  await button(page, "뒤로").tap();
+  await expect(page).toHaveURL(origin + "#home");
   await expect(page.locator("#goal-board")).toHaveCount(0);
   await button(page, "이든 목표만 보기").tap();
   await button(page, "이든 대화").tap();
   await expect(page).toHaveURL(origin + "#talk/1");
   await button(page, "뒤로").tap();
-  await expect(page).toHaveURL(origin + "#goals");
+  await expect(page).toHaveURL(origin + "#home");
   await expect(button(page, "이든 필터 해제")).toBeVisible();
   await expect(page.locator("#app .g-row")).toHaveCount(1);
   await button(page, "전체 에이전트").tap();
@@ -129,11 +132,11 @@ test("phone navigates one page at a time and restores the filtered visit", async
     await page.mouse.up();
   }
   await expect(page.locator(".g-lit")).toHaveCount(0);
-  await expect(page).toHaveURL(origin + "#goals");
+  await expect(page).toHaveURL(origin + "#home");
   await solo.tap();
   await expect(page).toHaveURL(origin + "#related/1");
   await button(page, "뒤로").tap();
-  await expect(page).toHaveURL(origin + "#goals");
+  await expect(page).toHaveURL(origin + "#home");
   await button(page, proof).tap();
   await input(page, "겨울호 원고 교정").fill("숲길");
   await expect(page.locator(".layer")).toHaveCount(0);
@@ -148,10 +151,8 @@ test("phone navigates one page at a time and restores the filtered visit", async
   await page.mouse.down();
   await page.mouse.move(225, 220, { steps: 12 });
   await page.mouse.up();
-  await expect(page).toHaveURL(origin + "#goals");
-  // The goal list replaced Desk, its sibling in the menu, so Back goes up to the menu.
-  await button(page, "뒤로").tap();
-  await expect(page).toHaveURL(origin + "#menu");
+  await expect(page).toHaveURL(origin + "#home");
+  await expect(button(page, "뒤로")).toHaveCount(0);
 });
 
 test("phone Back climbs one level after sibling visits and nothing rises from the bottom", async ({ page }) => {
@@ -162,11 +163,14 @@ test("phone Back climbs one level after sibling visits and nothing rises from th
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page).toHaveURL(origin + "#talk/3");
   await button(page, "뒤로").tap();
-  await expect(page).toHaveURL(origin + "#menu");
+  await expect(page).toHaveURL(origin + "#home");
   await expect(button(page, "뒤로")).toHaveCount(0);
-  await page.locator('#app [data-do="talk:0"]').tap();
+  // Home lists every agent with its state and last line; the menu lists none.
+  await expect(page.locator("#app .g-last")).toHaveCount(6);
+  await button(page, "리나 대화").tap();
   await button(page, "메뉴").tap();
   await expect(page).toHaveURL(origin + "#menu");
+  await expect(page.locator('#app [data-do^="talk:"], #app [data-do="go:goals"]')).toHaveCount(0);
   await button(page, "피드").tap();
   await page.locator("#app .story").first().tap();
   await button(page, "공유").tap();
@@ -185,12 +189,14 @@ test("phone Back climbs one level after sibling visits and nothing rises from th
   await expect(page.locator("dialog[open]")).toHaveCount(0);
   await button(page, "뒤로").tap();
   await expect(page).toHaveURL(origin + "#menu");
+  await button(page, "뒤로").tap();
+  await expect(page).toHaveURL(origin + "#home");
 });
 
 test("small screens keep a single menu, readable dates and the active goal while rotating", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) > 900, "Phone navigation");
-  await page.goto(origin + "#menu");
-  await button(page, "목표 목록").tap();
+  await page.goto(origin);
+  await expect(page).toHaveURL(origin + "#home");
   await expect(button(page, "검색")).toHaveCount(0);
   await button(page, proof).tap();
   const draft = input(page, "겨울호 원고 교정");
