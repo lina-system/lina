@@ -127,7 +127,7 @@ fn nonempty(value: &Value) -> Option<&str> {
 
 /// Hashes names that may be email addresses so addresses never leave the host.
 fn digest(text: &str) -> String {
-    let mut hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let mut hash = base16ct::lower::encode_string(&Sha256::digest(text.as_bytes()));
     hash.truncate(12);
     hash
 }

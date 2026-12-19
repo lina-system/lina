@@ -855,7 +855,10 @@ fn measured_tokens(
 
 fn message_id(answer: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("m{:x}", Sha256::digest(answer.as_bytes()))
+    format!(
+        "m{}",
+        base16ct::lower::encode_string(&Sha256::digest(answer.as_bytes()))
+    )
 }
 
 fn text_of(content: &Value) -> String {

@@ -21,7 +21,7 @@ use p256::elliptic_curve::Generate as _;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
 use p256::{PublicKey, SecretKey};
 use serde_json::{Value, json};
-use sha2_0_11::Sha256;
+use sha2::Sha256;
 use tokio::net::TcpListener;
 
 use crate::magpie::Magpie;

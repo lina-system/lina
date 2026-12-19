@@ -284,7 +284,7 @@ pub fn roles(msgs: &[Value]) -> Vec<&str> {
     msgs.iter().map(|m| vs(m, "role")).collect()
 }
 pub fn sha256(text: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(text))
+    base16ct::lower::encode_string(&Sha256::digest(text))
 }
 
 pub fn alpha(db: &Database) {

@@ -39,7 +39,7 @@ pub(crate) struct Job {
 }
 
 fn hash(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    base16ct::lower::encode_string(&Sha256::digest(data))
 }
 
 fn identity(repo: &str, base: &str) -> String {

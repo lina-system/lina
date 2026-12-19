@@ -153,7 +153,7 @@ impl Library {
         let mut hash = Sha256::new();
         hash.update([u8::from(executable)]);
         hash.update(&bytes);
-        let digest = format!("{:x}", hash.finalize());
+        let digest = base16ct::lower::encode_string(&hash.finalize());
         self.digests.insert(path.clone(), digest);
         if let Ok(text) = String::from_utf8(bytes) {
             self.pages.insert(path, text);

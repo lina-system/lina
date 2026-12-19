@@ -25,7 +25,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
-use sha2_0_11::{Digest as _, Sha256};
+use sha2::{Digest as _, Sha256};
 use tokio::time::{self, Instant};
 use url::{Host, Url};
 

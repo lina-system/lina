@@ -51,7 +51,7 @@ pub(super) fn path(page: i64) -> String {
 }
 
 pub(super) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 pub(super) struct Revision {

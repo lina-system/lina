@@ -23,10 +23,9 @@ async fn durable_end_survives_lost_replies_expiry_and_restart() {
         let given = node.poll(1, &[]).await;
         let marker = Uuid::new_v4().to_string();
         let body = json!({"claim":given["run"]["claim"],"checks":checks,"cause":"future_cause","exit_code":0,"checkpoint":{"journal":marker}});
-        let digest = format!(
-            "{:x}",
-            sha2::Sha256::digest(serde_json::to_vec(&body).unwrap())
-        );
+        let digest = base16ct::lower::encode_string(&sha2::Sha256::digest(
+            serde_json::to_vec(&body).unwrap(),
+        ));
         let first = send(&node, run, &body).await;
         assert_eq!(first.status(), StatusCode::ACCEPTED);
         assert_eq!(first.headers()["x-lina-end-digest"], digest);

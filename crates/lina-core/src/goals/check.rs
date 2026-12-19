@@ -167,7 +167,7 @@ pub struct Request {
 }
 
 pub fn fingerprint(spec: &str) -> String {
-    format!("{:x}", Sha256::digest(spec.as_bytes()))
+    base16ct::lower::encode_string(&Sha256::digest(spec.as_bytes()))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -283,7 +283,7 @@ pub fn summarize(condition: &Condition, observation: &Observation<'_>) -> Readin
             if path == *read =>
         {
             Reading::File {
-                sha256: format!("{:x}", Sha256::digest(bytes)),
+                sha256: base16ct::lower::encode_string(&Sha256::digest(bytes)),
                 json_matches: json.as_ref().is_none_or(|expected| {
                     serde_json::from_slice::<Value>(bytes)
                         .is_ok_and(|value| value.get(&expected.field) == Some(&expected.value))

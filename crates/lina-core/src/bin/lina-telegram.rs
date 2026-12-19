@@ -325,7 +325,7 @@ impl Spool {
     }
 
     fn sha256(&self) -> String {
-        format!("{:x}", self.hasher.clone().finalize())
+        base16ct::lower::encode_string(&self.hasher.clone().finalize())
     }
 }
 

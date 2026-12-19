@@ -516,7 +516,7 @@ impl Taken {
             "name": redact::stored(name),
             "media_type": redact::stored(media_type),
             "size": kept.len(),
-            "sha256": format!("{:x}", Sha256::digest(&kept)),
+            "sha256": base16ct::lower::encode_string(&Sha256::digest(&kept)),
             "data": STANDARD.encode(&kept),
         }));
         match text {

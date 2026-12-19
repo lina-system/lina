@@ -107,7 +107,7 @@ impl Setting {
 
 pub fn content_version(name: &str, arguments: &Value) -> String {
     let body = sorted(&json!({"name": name, "args": arguments})).to_string();
-    format!("{:x}", Sha256::digest(body))
+    base16ct::lower::encode_string(&Sha256::digest(body))
 }
 
 pub fn prefix(conversation: Uuid) -> String {

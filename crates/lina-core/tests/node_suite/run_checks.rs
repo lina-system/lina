@@ -102,7 +102,7 @@ async fn request(node: &ScriptedRunner, run: RunId, end: &Value, spec: &str) -> 
     assert_eq!(check["spec"], spec);
     assert_eq!(
         check["fingerprint"],
-        format!("{:x}", Sha256::digest(spec.as_bytes()))
+        base16ct::lower::encode_string(&Sha256::digest(spec.as_bytes()))
     );
     assert_eq!(check.get("head"), Some(&end["head"]));
     check

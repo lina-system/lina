@@ -32,7 +32,7 @@ fn preview(agent: &AgentId, page: WebExcerpt) -> Option<Preview> {
         return None;
     }
     let title = excerpt.lines().next()?.chars().take(80).collect();
-    let mut mac = Hmac::<sha2_0_11::Sha256>::new_from_slice(PROCESS_PREVIEW_KEY.as_bytes())
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(PROCESS_PREVIEW_KEY.as_bytes())
         .expect("valid HMAC key");
     for field in [agent.as_str(), &sha256, &origin, &excerpt] {
         mac.update(field.as_bytes());

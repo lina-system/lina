@@ -53,8 +53,7 @@ fn launch(name: &str) -> Launch {
 fn the_engine_identifies_the_executable_in_its_first_frame() {
     use sha2::{Digest, Sha256};
     let engine = launch("build");
-    let mut digest = Sha256::new();
-    std::io::copy(&mut fs::File::open(&engine.program).unwrap(), &mut digest).unwrap();
+    let digest = Sha256::digest(fs::read(&engine.program).unwrap());
     let output = std::process::Command::new(&engine.program)
         .arg("lina")
         .current_dir(&engine.dir)
@@ -69,7 +68,7 @@ fn the_engine_identifies_the_executable_in_its_first_frame() {
         .unwrap()
         .split_once("+sha256:")
         .unwrap();
-    assert_eq!(build, format!("{:x}", digest.finalize()));
+    assert_eq!(build, base16ct::lower::encode_string(&digest));
 }
 
 fn open(magpie: &Magpie) -> Open {

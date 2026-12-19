@@ -19,7 +19,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use regex::Regex;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Deserializer};
-use sha2_0_11::Digest as _;
+use sha2::Digest as _;
 use subtle::ConstantTimeEq as _;
 use tokio::fs::{self, File};
 use tokio::io::AsyncWriteExt as _;
@@ -653,7 +653,7 @@ impl BuiltIn {
         fs::create_dir_all(&folder).await?;
         let partial = Partial(folder.join(Uuid::new_v4().to_string()));
         let mut file = File::create(&partial.0).await?;
-        let (mut hasher, mut written) = (sha2_0_11::Sha256::new(), 0);
+        let (mut hasher, mut written) = (sha2::Sha256::new(), 0);
         while let Some(chunk) = bytes.next().await {
             let chunk = chunk.map_err(|_| TakeError::Interrupted)?;
             let chunk = chunk.as_ref();
@@ -770,7 +770,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
     let mut mac =
-        Hmac::<sha2_0_11::Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+        Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
     mac.update(data.as_bytes());
     mac.finalize().into_bytes().to_vec()
 }
@@ -836,7 +836,7 @@ fn presign(
     );
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{time}\n{scope}\n{}",
-        hex(&sha2_0_11::Sha256::digest(req.as_bytes()))
+        hex(&sha2::Sha256::digest(req.as_bytes()))
     );
     let sk = [date.as_str(), &key.region, "s3", "aws4_request"]
         .iter()
@@ -1013,7 +1013,7 @@ mod tests {
         }
     }
 
-    fn sha_of(bytes: &[u8]) -> Sha256 { Sha256(sha2_0_11::Sha256::digest(bytes).into()) }
+    fn sha_of(bytes: &[u8]) -> Sha256 { Sha256(sha2::Sha256::digest(bytes).into()) }
 
     type Chunk = Result<&'static [u8], ()>;
 
