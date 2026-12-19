@@ -101,12 +101,14 @@ The `dev` merge queue verifies every merge commit before it lands on `dev`, so `
 
 Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on `dev` as a manual run would: every job, including the macOS jobs a push to `dev` skips (`Rust tests (macOS)` and `Engine add-on and binary (darwin-arm64)`, the Apple Silicon worker and engine, whose archive it uploads). It has a concurrency group of its own, so a push to `dev` does not replace it while it waits.
 
-- **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run closes it.
+At 17:17 UTC the Release workflow runs on `dev` as well: the whole release build with its macOS engine, which a pull request leaves out ([lina#2055](https://github.com/lina-system/lina/issues/2055)).
+
+- **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly CI run on dev is red" or "CI: the nightly Release run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run of the same workflow closes it.
 - **A release:** the Release workflow fails a tag while the trunk's last finished nightly run is red or none has finished yet (the trunk is the default branch, `dev` or `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
 
 ### macOS jobs run in the merge queue
 
-`Rust tests (macOS)`, `LINA Helper (macOS)`, and `Engine add-on and binary (darwin-arm64)` skip on a pull request, which passes their checks there, unless it carries `dev-red-fix`. Its merge-queue entry runs them on the lanes of its diff, and a failure there removes it from the queue, so they still block every merge. GitHub-hosted macOS runners are few: since 2026-12-18 pull requests used 158 of their minutes and the queue 102, running the same jobs twice ([lina#2003](https://github.com/lina-system/lina/issues/2003)). The Release workflow, which a pull request runs only when it changes the release, keeps its macOS build there: the queue does not run it. A pull request that touches macOS code can run them before the queue with a manual run (`gh workflow run ci.yml --ref <branch>`).
+`Rust tests (macOS)`, `LINA Helper (macOS)`, and `Engine add-on and binary (darwin-arm64)` skip on a pull request, which passes their checks there, unless it carries `dev-red-fix`. Its merge-queue entry runs them on the lanes of its diff, and a failure there removes it from the queue, so they still block every merge. GitHub-hosted macOS runners are few: since 2026-12-18 pull requests used 158 of their minutes and the queue 102, running the same jobs twice ([lina#2003](https://github.com/lina-system/lina/issues/2003)). The Release workflow, which a pull request runs only when it changes the release, skips its macOS engine there too; its [nightly run](#nightly-run) builds it. A pull request that touches macOS code can run them before the queue with a manual run (`gh workflow run ci.yml --ref <branch>`).
 
 ## The tests' Postgres image
 

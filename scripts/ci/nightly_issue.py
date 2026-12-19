@@ -1,9 +1,10 @@
-"""Keep one issue open while dev's nightly CI run is red.
+"""Keep one issue open per workflow while its nightly run on dev is red.
 
 Usage: nightly_issue.py <run id>   (GH_TOKEN, REPO; the Nightly CI report workflow runs it after each nightly run)
 
-A failed nightly run opens the issue NIGHTLY_TITLE, or comments on it when it is open, naming the failed jobs. A passed
-nightly run closes it. The nightly run carries the macOS checks a push to dev skips (docs/development/ci.md).
+A failed nightly run of a workflow (CI, Release) opens that workflow's issue (title()), or comments on it when it is
+open, naming the failed jobs. A passed nightly run of the same workflow closes it; another workflow's run leaves it. The
+nightly runs carry the macOS checks a push to dev and a pull request skip (docs/development/ci.md).
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from collections.abc import Callable
 
 Api = Callable[..., object]
 
-NIGHTLY_TITLE = "CI: the nightly run on dev is red"
+def title(workflow: str) -> str:
+    return f"CI: the nightly {workflow} run on dev is red"
 UPKEEP_MILESTONE = "Upkeep (rolling)"
 
 
@@ -32,9 +34,9 @@ def _paged(api: Api, path: str, key: str | None = None) -> list[dict]:
         page += 1
 
 
-def _open_issue(api: Api, repo: str) -> dict | None:
+def _open_issue(api: Api, repo: str, name: str) -> dict | None:
     for issue in _paged(api, f"repos/{repo}/issues?state=open&labels=ci&sort=created"):
-        if issue["title"] == NIGHTLY_TITLE and "pull_request" not in issue:
+        if issue["title"] == name and "pull_request" not in issue:
             return issue
     return None
 
@@ -43,7 +45,8 @@ def report(api: Api, repo: str, run_id: int) -> str:
     run = api(f"repos/{repo}/actions/runs/{run_id}")
     if run["event"] != "schedule":
         return "not a nightly run"
-    issue = _open_issue(api, repo)
+    name = title(run["name"])
+    issue = _open_issue(api, repo, name)
     link = f"[run {run_id}]({run['html_url']}) at `{run['head_sha'][:7]}`"
     if run["conclusion"] == "success":
         if issue is None:
@@ -57,7 +60,7 @@ def report(api: Api, repo: str, run_id: int) -> str:
     if issue is not None:
         api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST", body={"body": text})
         return f"commented on #{issue['number']}"
-    body = {"title": NIGHTLY_TITLE, "labels": ["maintenance", "ci", "priority/1"],
+    body = {"title": name, "labels": ["maintenance", "ci", "priority/1"],
             "body": (f"## Summary\n{text}\n\nA release tag waits until a nightly run passes "
                      "(docs/development/ci.md). This issue closes itself on the next green nightly run.\n\n"
                      "## Done when\n- [ ] A nightly run on dev passes.\n\n## Context\nDepends on: none.\n\nSize: S")}

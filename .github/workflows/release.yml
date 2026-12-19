@@ -8,10 +8,12 @@ name: Release
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
 # A release tag (`v0.1.0-alpha.N`, then `v0.M.P`; scripts/release/milestone_closed.py) gets a draft release with every
 # archive attached, which the owner publishes; any other tag fails. A pull request that changes the release, or a manual
-# run, builds the same archives as a workflow artifact with the build's `dev` version and makes no release; after the
-# alpha, a manual run on the trunk (or on `release/0.M` for a fix release) with `candidate: K` builds `<version>-rc.K`.
-# Every night it builds the trunk's archives as a nightly build, installs them on a clean machine and keeps them 7 days
-# as a workflow artifact: no tag, no release page, no deployment.
+# run, builds the same archives as a workflow artifact with the build's `dev` version and makes no release; a pull
+# request leaves out the macOS engine, which the nightly build makes (lina#2055). After the alpha, a manual run on the
+# trunk (or on `release/0.M` for a fix release) with `candidate: K` builds `<version>-rc.K`.
+# Every night it builds the trunk's archives as a nightly build, macOS engine included, installs them on a clean machine
+# and keeps them 7 days as a workflow artifact: no tag, no release page, no deployment. A red night opens an issue
+# (nightly-ci.yml).
 
 on:
   push:
@@ -238,13 +240,12 @@ jobs:
         include:
           - { target: linux-x86_64, os: ubuntu-24.04 }
           - { target: linux-arm64, os: ubuntu-24.04-arm }
-          - { target: macos-arm64, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
-    defaults:
+    defaults: &engine_defaults
       run:
         working-directory: engine
-    steps:
+    steps: &engine_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
@@ -268,6 +269,21 @@ jobs:
           path: engine/packages/coding-agent/dist/lina-engine
           retention-days: 7
           if-no-files-found: error
+
+  engine-macos:
+    # A pull request builds no macOS engine: macOS runners are few and the merge queue waits on them. The nightly run on
+    # dev, a tag and a manual run build it here (lina#2055).
+    name: Engine (${{ matrix.target }})
+    if: github.event_name != 'pull_request'
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { target: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults: *engine_defaults
+    steps: *engine_steps
 
   app:
     name: App
@@ -311,7 +327,9 @@ jobs:
 
   package:
     name: Archives and checksums
-    needs: [version, public-text, core, crate-notices, engine, app]
+    needs: [version, public-text, core, crate-notices, engine, engine-macos, app]
+    # engine-macos skips on a pull request.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.public-text.result == 'success' && needs.core.result == 'success' && needs.crate-notices.result == 'success' && needs.engine.result == 'success' && needs.app.result == 'success' && (needs.engine-macos.result == 'success' || (github.event_name == 'pull_request' && needs.engine-macos.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -335,12 +353,14 @@ jobs:
               "built/core-$target" "built/engine-$target/lina-engine" built/app/dist \
               built/crate-notices/CRATE-NOTICES.txt built/app/NPM-NOTICES.txt out
           done
-          name="lina-engine-$VERSION-macos-arm64"
-          mkdir -p "stage/$name"
-          cp built/engine-macos-arm64/lina-engine "stage/$name/"
-          chmod 755 "stage/$name/lina-engine"
-          scripts/release/add_notices.sh lina-engine "stage/$name"
-          tar -C stage -czf "out/$name.tar.gz" --owner=0 --group=0 --numeric-owner "$name"
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            name="lina-engine-$VERSION-macos-arm64"
+            mkdir -p "stage/$name"
+            cp built/engine-macos-arm64/lina-engine "stage/$name/"
+            chmod 755 "stage/$name/lina-engine"
+            scripts/release/add_notices.sh lina-engine "stage/$name"
+            tar -C stage -czf "out/$name.tar.gz" --owner=0 --group=0 --numeric-owner "$name"
+          fi
           (cd out && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS)
       - name: Attest the archives' provenance
         if: github.ref_type == 'tag'
@@ -359,6 +379,8 @@ jobs:
     # The archives of this run, installed on a clean machine, answer a first message, and a second run changes nothing.
     name: Install (${{ matrix.target }})
     needs: [version, package, core]
+    # A skipped engine-macos (a pull request) would otherwise skip this job through package.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.package.result == 'success' && needs.core.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:

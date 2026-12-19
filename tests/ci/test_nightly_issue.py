@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from scripts.ci.nightly_issue import NIGHTLY_TITLE, report
+from scripts.ci.nightly_issue import report
 
 
 class Repo:
@@ -11,8 +11,8 @@ class Repo:
         self.issues: list[dict] = []
         self.comments: list[tuple[int, str]] = []
 
-    def run(self, run_id, conclusion, failed=(), event="schedule"):
-        self.runs[run_id] = {"id": run_id, "event": event, "conclusion": conclusion, "run_attempt": 1,
+    def run(self, run_id, conclusion, failed=(), event="schedule", workflow="CI"):
+        self.runs[run_id] = {"id": run_id, "name": workflow, "event": event, "conclusion": conclusion, "run_attempt": 1,
                              "head_sha": "abcdef1234", "html_url": f"https://ci/{run_id}",
                              "jobs": [{"name": n, "conclusion": "failure"} for n in failed] + [{"name": "Lint", "conclusion": "success"}]}
 
@@ -44,7 +44,7 @@ def test_red_nights_keep_one_issue_and_a_green_night_closes_it():
     repo.run(1, "failure", failed=["Rust tests (macOS)"])
     assert report(repo, "o/r", 1) == "opened #500"
     [issue] = repo.issues
-    assert issue["title"] == NIGHTLY_TITLE and issue["milestone"] == 9 and "`Rust tests (macOS)`" in issue["body"]
+    assert issue["title"] == "CI: the nightly CI run on dev is red" and issue["milestone"] == 9 and "`Rust tests (macOS)`" in issue["body"]
     repo.run(2, "failure", failed=["Engine add-on and binary (darwin-arm64)"])
     assert report(repo, "o/r", 2) == "commented on #500"
     assert len(repo.issues) == 1
@@ -60,3 +60,14 @@ def test_a_run_that_is_not_nightly_changes_nothing():
     repo.run(1, "failure", failed=["Lint"], event="push")
     assert report(repo, "o/r", 1) == "not a nightly run"
     assert repo.issues == [] and repo.comments == []
+
+
+def test_a_green_night_of_one_workflow_leaves_the_other_workflows_issue_open():
+    repo = Repo()
+    repo.run(1, "failure", failed=["Engine (macos-arm64)"], workflow="Release")
+    assert report(repo, "o/r", 1) == "opened #500"
+    repo.run(2, "success", workflow="CI")
+    assert report(repo, "o/r", 2) == "green, no issue open"
+    assert repo.issues[0]["state"] == "open" and repo.issues[0]["title"] == "CI: the nightly Release run on dev is red"
+    repo.run(3, "success", workflow="Release")
+    assert report(repo, "o/r", 3) == "closed #500"

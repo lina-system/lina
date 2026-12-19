@@ -1,11 +1,11 @@
 name: Nightly CI report
 
-# After CI's nightly run of dev, opens or comments on one issue while it is red and closes it when it passes
-# (scripts/ci/nightly_issue.py, lina#2003). A workflow_run workflow runs dev's file and checks out only that script.
+# After CI's and Release's nightly runs of dev, opens or comments on one issue per workflow while it is red and closes
+# it when it passes (scripts/ci/nightly_issue.py, lina#2003, lina#2055). A workflow_run workflow runs dev's file and checks out only that script.
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release]
     types: [completed]
 
 permissions: {}
