@@ -346,7 +346,7 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
       const [column, controls] = [box("ol.talk"), box(".talk-controls")];
       return { phone: document.querySelector(".stack") !== null, column: column.width, controls: controls.width, composer: box(".agent-talk-form").width, card: box(".item-card.is-docked").width, left: Math.round((controls.left - column.left) * 10) / 10 };
     });
-    const width = 834 - 72 - 32; // Rail and two 16px insets
+    const width = 834 - 72 - 10 - 32; // Rail, outer mat and two 16px insets
     expect(m).toEqual({ phone: true, column: width, controls: width, composer: width, card: width, left: 0 });
   });
 

@@ -23,6 +23,7 @@ export function useGoalNavigation(mine: boolean) {
     const saved = readJson("local", key, defaults);
     return { folded: Array.isArray(saved?.folded) ? saved.folded : [] };
   });
+  const [open, setOpen] = useState(true);
   const owner = homeAgent();
   const [solo, setSolo] = useState<string | null>(null), [fold, setFold] = useState(false);
   const top = useRef(0);
@@ -38,7 +39,7 @@ export function useGoalNavigation(mine: boolean) {
     selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
   };
   const filter = (id: string | null) => choose(mine, id === owner ? null : id);
-  return { prefs, save, owner, filter, choose, mine, solo, setSolo, fold, setFold, top };
+  return { prefs, save, open, setOpen, owner, filter, choose, mine, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;

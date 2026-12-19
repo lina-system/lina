@@ -4,12 +4,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TalkSearch } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
-import { sidebarAgents } from "../model";
+import { firstChat, sidebarAgents } from "../model";
 import { useWorkSearch, WorkResults } from "./work-search";
-import { activeTab, back, href, linkClick, navigate, openPage, parse, recentFor, selectTab, type Destination, type Route } from "../router";
+import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectTab, type Destination, type Route } from "../router";
 import { containsText } from "../text-match";
 import { dateClock } from "../time";
-import { BackIcon, ChatIcon, DoneIcon, SearchIcon } from "../ui/icons";
+import { BackIcon, ChatIcon, DockIcon, DoneIcon, SearchIcon } from "../ui/icons";
+import { useGoals } from "./goal-list";
 import { destinations } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
@@ -138,9 +139,41 @@ export function SearchButton() {
 }
 
 export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
-  const active = activeTab();
-  const { model } = useApp();
+  const active = activeTab(), goals = useGoals();
+  const { model, store, wide: split } = useApp();
+  const path = currentPath();
+  const listOpen = split ? goals.open : homeList(parse(path[path.length - 1]));
+  const toggleName = listOpen ? THREAD_WORD.hideList : THREAD_WORD.showList;
+  const toggleList = () => {
+    if (split) return goals.setOpen(!goals.open);
+    // A tablet shows one screen. Reuse normal Home list picks and rewinds.
+    if (!listOpen) return homeList(parse(path[0])) ? navigate(path[0]) : selectTab("home");
+    const recent = recentFor("home").map(hash => parse(hash)).find(route => route.name === "talk");
+    const id = firstChat(model, recent?.id ?? store.get("settings")?.lina_agent);
+    if (id) navigate({ name: "talk", id }, { pick: "home" });
+  };
   const count = waitingCount(model);
+  const bar = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = bar.current, main = nav?.parentElement?.querySelector<HTMLElement>(".phone-main");
+    if (!nav) return;
+    delete nav.dataset.shrunk;
+    if (wide || !main) return;
+    // Feed and the article reader own their own scroll containers.
+    let owner: HTMLElement = main, last = main.scrollTop;
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || target.scrollHeight <= target.clientHeight) return;
+      if (owner !== target) { owner = target; last = 0; }
+      const top = Math.max(0, Math.min(target.scrollTop, target.scrollHeight - target.clientHeight));
+      if (top > 0 && Math.abs(top - last) < 5) return;
+      if (top > last && top > 16) nav.dataset.shrunk = "";
+      else if (top < last || !top) delete nav.dataset.shrunk;
+      last = top;
+    };
+    main.addEventListener("scroll", onScroll, true);
+    return () => main.removeEventListener("scroll", onScroll, true);
+  }, [wide, active]);
   const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0);
   const cancel = () => window.clearTimeout(hold.current);
   useEffect(() => cancel, []);
@@ -151,17 +184,21 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
     if (route.name === "thread") return model.items.get(route.id)?.title ?? W.goal;
     return route.name === "file" ? route.path : route.name === "setting" ? W.settings : W.feed;
   };
-  return <nav class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+  return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+    {wide && <>
+      <div class="rail-head">{active === "home" && <button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon open={listOpen} /></button>}</div>
+      <SearchButton />
+    </>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>
-      {destinations.map(({ id, label, icon: Icon }) => <button key={id} type="button" data-testid={`nav-${id}`} aria-current={active === id ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+      {destinations.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
         onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
-        onClick={() => { if (!recent) selectTab(id); }}><Icon /><span>{label}</span>{id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button>)}
+        onClick={() => { if (!recent) selectTab(id); }}><Icon />{!wide && <span>{label}</span>}{id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button>)}
     </div>
     {recent && <section class="recent-tabs" aria-label={W.recentScreens}>
       {recentFor(recent).map(hash => <a key={hash} href={hash} onClick={e => { linkClick(e, recent); setRecent(null); }}>{name(hash)}</a>)}
       <button type="button" onClick={() => setRecent(null)}>{W.close}</button>
     </section>}
-    <SearchButton />
+    {!wide && <SearchButton />}
   </nav>;
 }
 

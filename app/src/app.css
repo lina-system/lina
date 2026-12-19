@@ -269,7 +269,7 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 .stack > [inert], .talk-pane[inert] { visibility: hidden; pointer-events: none; }
 .talk-panes:has(> .phone-page) { position: relative; }
 .talk-panes > .phone-page { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
-.stack[data-rail] > .phone-page { left: 72px; }
+.stack[data-rail] > .phone-page { inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame); overflow: hidden; }
 ::view-transition-group(phone-screen) { animation: none; }
 ::view-transition-old(phone-screen), ::view-transition-new(phone-screen) { animation-duration: 260ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); animation-fill-mode: both; mix-blend-mode: normal; }
 html[data-nav="push"]::view-transition-old(phone-screen) { animation-name: stack-under; }

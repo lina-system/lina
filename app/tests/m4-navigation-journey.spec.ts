@@ -4,6 +4,55 @@ import { gotoSynthetic, settledAnimations } from "./helpers";
 const desktop = { width: 1280, height: 800 };
 test.use({ viewport: desktop, hasTouch: true });
 
+test("scrolling shrinks the phone glass bar and resizing keeps the same list and history", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/todos", "&todos=many");
+  const main = page.locator(".phone-main"), bar = page.getByTestId("tab-bar"), search = page.getByTestId("chat-search");
+  const state = () => page.evaluate(() => [location.href, history.length, history.state]);
+  const before = await state();
+  const height = async () => (await bar.boundingBox())!.height;
+  await expect(bar).toBeVisible();
+  await settledAnimations(page);
+  const rest = await height();
+  expect((await search.boundingBox())!.width).toBe(rest);
+  await page.screenshot({ path: info.outputPath("bar-rest.png") });
+  await main.evaluate(node => { node.scrollTop = 160; });
+  await expect(page.getByTestId("sidebar")).toHaveAttribute("data-shrunk", "");
+  await settledAnimations(page);
+  expect(await height()).toBeLessThan(rest);
+  expect((await search.boundingBox())!.width).toBe(await height());
+  await expect(bar.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
+  await page.screenshot({ path: info.outputPath("bar-shrunk.png") });
+  await main.evaluate(node => { node.scrollTop -= 24; });
+  await expect.poll(height).toBe(rest);
+  await main.evaluate(node => { node.scrollTop = 160; });
+  await expect(page.getByTestId("sidebar")).toHaveAttribute("data-shrunk", "");
+  for (const width of [600, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.getByTestId(width === 600 ? "rail" : "tab-bar")).toBeVisible();
+    expect(await state()).toEqual(before);
+    expect(await main.evaluate(node => node.scrollTop)).toBe(160);
+    await expect(page.getByTestId("sidebar")).not.toHaveAttribute("data-shrunk", "");
+  }
+});
+
+test("the tablet rail toggles the Home list and returns to the same conversation without sliding", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await gotoSynthetic(page, "#/talk", "&chats=demo");
+  await page.getByTestId("goal-talk-1").getByRole("link").click();
+  await expect(page).toHaveURL(/talk\/ag-2$/);
+  const toggle = page.getByTestId("toggle-goals");
+  await toggle.click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.click();
+  await expect(page).toHaveURL(/talk\/ag-2$/);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("nav-desk").click();
+  await expect(page.getByTestId("screen-desk")).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-nav", /.+/);
+});
+
 test("desktop list belongs to the selected tab", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoSynthetic(page, "#/talk");
@@ -145,12 +194,25 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
     const tabs = page.getByTestId(width < 600 ? "tab-bar" : "rail");
     await expect(tabs).toBeVisible();
     await expect(tabs.locator("button[aria-current=page]")).toHaveAttribute("data-testid", "nav-home");
-    await expect(tabs.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
+    if (width < 600) await expect(tabs.locator("button > span:last-of-type")).toHaveText(["홈", "피드", "데스크", "나"]);
+    else {
+      await expect(page.getByTestId("sidebar")).toHaveCSS("width", "72px");
+      await expect(page.getByTestId("chat-search").locator("svg")).toHaveCSS("width", "19px");
+      expect(await tabs.locator("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("title")))).toEqual(["홈", "피드", "데스크", "나"]);
+      await expect(tabs.locator("button > span:not(.tab-face)")).toHaveCount(0);
+      await expect(page.getByTestId("nav-home")).toHaveCSS("width", "42px");
+    }
     await expect(page.getByTestId("goal-list")).toBeVisible();
     await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".goal-tabs small").innerText());
     await settledAnimations(page);
     await page.screenshot({ path: info.outputPath(`navigation-${theme}-${width}.png`) });
   }
+  const toggle = page.getByTestId("toggle-goals");
+  await toggle.click();
+  await expect(page.getByTestId("goal-list")).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   for (const index of [0, 1, 2, 0]) {
     await page.getByTestId(`goal-talk-${index}`).getByRole("link").click();
     await expect(page).toHaveURL(new RegExp(`/talk/ag-${index + 1}$`));

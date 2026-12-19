@@ -49,7 +49,7 @@ test.describe("the chat list", () => {
       const look = await link.evaluate((el) => {
         const token = (name: string) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = `var(${name})`; const colour = getComputedStyle(probe).color; probe.remove(); return colour; };
         const own = getComputedStyle(el);
-        return { tint: own.backgroundColor === token(el.matches("button") ? "--soft" : "--flat-select"), ink: own.color === token(el.matches("button") ? "--accent" : "--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], rings: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow) };
+        return { tint: own.backgroundColor === token("--flat-select"), ink: own.color === token("--flat-ink"), box: [own.boxShadow, own.borderTopStyle, own.outlineStyle], rings: [...el.querySelectorAll(".mark")].map((mark) => getComputedStyle(mark).boxShadow) };
       });
       expect(look, hash).toEqual({ tint: true, ink: true, box: ["none", "none", "none"], rings: look.rings.map(() => "none") });
     }

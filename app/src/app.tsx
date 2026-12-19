@@ -244,7 +244,8 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 }
 
 function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
-  const showList = !WORK_ONLY && activeTab() === "home";
+  const goals = useGoals();
+  const showList = !WORK_ONLY && activeTab() === "home" && goals.open;
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
@@ -354,7 +355,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useLayoutEffect(() => {
     const animate = slideMotion();
     onStackMotion((direction, apply) => {
-      if (!wide || direction === "tab") animate(direction, apply);
+      if (!wide && (WORK_ONLY || window.innerWidth < 600)) animate(direction, apply);
       else void apply();
     });
     return () => onStackMotion(null);

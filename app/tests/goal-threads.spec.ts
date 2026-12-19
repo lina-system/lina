@@ -411,9 +411,9 @@ test("a goal row is one line with its state at the right, 35 px tall and 48 px o
   expect(await findClippedText(list(page), ".talk-preview")).toEqual([]);
 });
 
-test("the goal list is 270 px wide, 244 px in a window below 1120 px and 300 px from 1600 px, and its head is one 60 px band at every wide width", async ({ page }) => {
+test("the goal list is 270 px wide and 244 px through 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
-  for (const [width, wide] of [[900, 244], [1119, 244], [1120, 270], [1440, 270], [1600, 300]] as const) {
+  for (const [width, wide] of [[900, 244], [1119, 244], [1120, 244], [1121, 270], [1440, 270], [1600, 270]] as const) {
     await page.setViewportSize({ width, height: 720 });
     await page.goto(`${APP}#/threads/ag-1/G1`);
     await expect(list(page)).toBeVisible();
