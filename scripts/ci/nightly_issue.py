@@ -45,30 +45,44 @@ def report(api: Api, repo: str, run_id: int) -> str:
     run = api(f"repos/{repo}/actions/runs/{run_id}")
     if run["event"] != "schedule":
         return "not a nightly run"
-    name = title(run["name"])
-    issue = _open_issue(api, repo, name)
-    link = f"[run {run_id}]({run['html_url']}) at `{run['head_sha'][:7]}`"
     if run["conclusion"] == "success":
+        issue = _open_issue(api, repo, title(run["name"]))
         if issue is None:
             return "green, no issue open"
+        link = f"[run {run_id}]({run['html_url']}) at `{run['head_sha'][:7]}`"
         api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST", body={"body": f"Green again: {link}."})
         api(f"repos/{repo}/issues/{issue['number']}", method="PATCH", body={"state": "closed", "state_reason": "completed"})
         return f"closed #{issue['number']}"
+    action, number = nightly_failure(api, repo, run)
+    return f"{action} #{number}"
+
+
+def nightly_failure(api: Api, repo: str, run: dict) -> tuple[str, int]:
+    run_id = run["id"]
+    name = title(run["name"])
+    link = f"[run {run_id}]({run['html_url']}) at `{run['head_sha'][:7]}`"
     jobs = _paged(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs", "jobs")
     failed = sorted(job["name"] for job in jobs if job.get("conclusion") in ("failure", "timed_out", "cancelled"))
     text = f"{link} ended `{run['conclusion']}`. Failed: " + (", ".join(f"`{name}`" for name in failed) or "none named")
+    return record_failure(api, repo, name, text,
+                          "A release tag waits until a nightly run passes (docs/development/ci.md). "
+                          "This issue closes itself on the next green nightly run.",
+                          "A nightly run on dev passes.")
+
+
+def record_failure(api: Api, repo: str, name: str, text: str, summary: str, done: str) -> tuple[str, int]:
+    issue = _open_issue(api, repo, name)
     if issue is not None:
         api(f"repos/{repo}/issues/{issue['number']}/comments", method="POST", body={"body": text})
-        return f"commented on #{issue['number']}"
+        return "commented on", issue["number"]
     body = {"title": name, "labels": ["maintenance", "ci", "priority/1"],
-            "body": (f"## Summary\n{text}\n\nA release tag waits until a nightly run passes "
-                     "(docs/development/ci.md). This issue closes itself on the next green nightly run.\n\n"
-                     "## Done when\n- [ ] A nightly run on dev passes.\n\n## Context\nDepends on: none.\n\nSize: S")}
+            "body": (f"## Summary\n{text}\n\n{summary}\n\n"
+                     f"## Done when\n- [ ] {done}\n\n## Context\nDepends on: none.\n\nSize: S")}
     for milestone in _paged(api, f"repos/{repo}/milestones?state=open"):
         if milestone["title"] == UPKEEP_MILESTONE:
             body["milestone"] = milestone["number"]
     opened = api(f"repos/{repo}/issues", method="POST", body=body)
-    return f"opened #{opened['number']}"
+    return "opened", opened["number"]
 
 
 def _gh(path: str, method: str = "GET", body: dict | None = None) -> object:
