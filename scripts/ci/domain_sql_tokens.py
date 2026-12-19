@@ -12,6 +12,8 @@ SQL_TOKEN = re.compile(r"""
   | (?P<word>[A-Za-z_][A-Za-z0-9_$]*)
   | (?P<other>.)
 """, re.S | re.X)
+CONTINUATION = re.compile(r"(?:\s|--[^\r\n]*)+(?=')")
+ESCAPED_PART = re.compile(r"'(?:''|\\.|[^'\\])*'", re.S)
 
 
 def block_end(text: str, i: int) -> int:
@@ -44,16 +46,48 @@ def sql_tokens(text: str) -> list[tuple[str, str]]:
             out.append(("name", m[0].lower()))
         elif kind == "quoted":
             out.append(("name", m[0][1:-1].replace('""', '"')))
+        elif kind == "value" and not m[0].startswith("$"):
+            # A newline continues a literal, with the escape mode of its first part.
+            part = ESCAPED_PART if m[0].startswith(("E", "e")) else SQL_TOKEN
+            value = m[0]
+            while (gap := CONTINUATION.match(text, i)) and ("\n" in gap[0] or "\r" in gap[0]):
+                following = part.match(text, gap.end())
+                if not following or len(following[0]) < 2:
+                    break
+                value = value[:-1] + following[0][1:]
+                i = following.end()
+            out.append((kind, value))
         else:
             out.append((kind, m[0]))
     return out
+
+
+ESCAPE = re.compile(
+    rb"''|\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8})|.)", re.S
+)
+
+
+def escape_bytes(match: re.Match[bytes]) -> bytes:
+    """Octal and hex escapes can each supply one byte of a UTF-8 character."""
+    octal, hexadecimal, unicode_escape = match.groups()
+    if octal:
+        return bytes([int(octal, 8) & 255])
+    if hexadecimal:
+        return bytes([int(hexadecimal, 16)])
+    if unicode_escape:
+        point = int(unicode_escape[1:], 16)
+        return chr(point).encode(errors="replace") if point <= 0x10FFFF else b"?"
+    char = match[0][1:]
+    return {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t"}.get(char, char)
 
 
 def unquote(value: str) -> str:
     if value.startswith("$"):
         width = value.index("$", 1) + 1
         return value[width:-width]
-    return value[value.index("'") + 1:-1].replace("''", "'")
+    if value.startswith(("E'", "e'")):
+        return ESCAPE.sub(escape_bytes, value[2:-1].encode()).decode(errors="replace")
+    return value[1:-1].replace("''", "'")
 
 
 def statements(tokens: list[tuple[str, str]]) -> Iterator[list[tuple[str, str]]]:

@@ -345,6 +345,10 @@ def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> No
        END;""",
     "CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql RETURN (SELECT id FROM talk.turns);",
     "CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $fn$ SELECT id FROM talk.turns $fn$;",
+    r"CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS E'SELECT id\nFROM talk.turns';",
+    "CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS E'SELECT id'\n'\\tFROM talk.turns';",
+    r"CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS e'SELECT id\011\x46ROM \u0074alk.\U00000074urns';",
+    r"CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS E'SELECT id -- 한글\nFROM talk.turns WHERE \'FROM talk.messages\' <> ''''';",
     "CREATE OR REPLACE PROCEDURE memory.f() LANGUAGE sql AS $$ SELECT id FROM talk.turns $$;",
     """DO $block$ BEGIN
            CREATE FUNCTION memory.f() RETURNS int LANGUAGE sql AS $$ SELECT id FROM talk.turns $$;
