@@ -51,8 +51,9 @@
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding: 0 8px 0 18px; border-bottom: var(--line) solid var(--separator); }
-.home-todos { display: flex; align-items: center; flex: none; gap: 9px; min-height: 35px; padding: 0 9px; margin: var(--list-start) 9px 0; transition: background-color var(--motion); }
-.home-todos .icon { width: 19px; height: 19px; }
+.home-todos { --row-height: 35px; --icon-size: 19px; display: flex; align-items: center; flex: none; gap: 9px; min-height: var(--row-height); padding: 0 9px; margin: var(--list-start) 9px 0; transition: background-color var(--motion); }
+.home-todos .icon { width: var(--icon-size); height: var(--icon-size); }
+.split .home-todos:not([aria-current]) { margin-top: calc(var(--list-start) - (var(--row-height) - var(--icon-size)) / 2); }
 .home-todos small { margin-left: auto; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
 .stack .home-todos { position: sticky; top: 0; z-index: 1; min-height: var(--touch-min); margin: 0; padding-inline: var(--inset); background: var(--bg); }
 @media (hover: hover) { .home-todos:not([aria-current]):hover { background: var(--hover); } }
@@ -60,7 +61,7 @@
 @media (max-width: 1120px) {
   .goals-head { gap: 4px; padding-left: 14px; }
 }
-.goal-filters { flex: none; gap: 2px; padding: 8px 10px 0; overflow-x: auto; scrollbar-width: none; }
+.goal-filters { flex: none; gap: 2px; padding: var(--control-gap) 10px 0; overflow-x: auto; scrollbar-width: none; }
 .goal-filters button { width: 36px; border-radius: var(--r-block); color: var(--label); }
 .goal-filters .mark { width: 25px; height: 25px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-filters .goal-everyone[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }

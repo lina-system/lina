@@ -1,12 +1,11 @@
 .agent-work { padding: 0 var(--inset); }
-.agent-work > section + section { margin-top: 18px; border-top: var(--line) solid var(--separator); }
-.agent-work h3 { margin: 24px 0 8px; color: var(--label-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
-.agent-work > section:first-child > h3 { margin-top: 18px; }
-.phone-page .agent-work > section > h3 { margin-block: var(--heading-before) var(--heading-after); }
-.phone-page .agent-work > section + section { margin-top: var(--heading-before); }
+.agent-work h3 { margin: var(--section-top) 0 calc(var(--section-bottom) - var(--leading)); color: var(--label-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .side-body .agent-work .rows { margin: 0; padding: 0; overflow: visible; border-radius: 0; background: none; list-style: none; }
 .side-body .agent-work .row .lines::before { content: none; }
 .side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: 12px; min-height: 0; padding: 12px 10px; border-radius: var(--r-block); }
+.side-body .agent-work section .row:first-child > .row-button { padding-top: 0; min-height: var(--touch-min); }
+.side-body .agent-work section:first-child .row:last-child > .row-button { padding-bottom: 0; min-height: var(--touch-min); }
+.agent-work section:first-child .row:last-child .sub { margin-bottom: calc(-1 * var(--leading)); }
 .agent-work .row > .row-button:hover { background: var(--hover); }
 .agent-work .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
 .agent-work .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }

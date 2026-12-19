@@ -1,11 +1,14 @@
 .nodes { container-type: inline-size; }
-.node-bar { display: flex; justify-content: flex-end; }
-.stack .node-bar { margin-bottom: var(--list-start); }
+.node-bar { display: flex; justify-content: flex-end; position: relative; }
 .settings .node-bar > .text-button { min-height: var(--control); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 /* The head and the rows share one grid, so a column's word stands over its values. */
 .settings :is(.node-head, .rows .row > a).node-cells { display: grid; grid-template-columns: minmax(0, 1.6fr) 78px 76px minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px 6px; }
-.node-head { min-height: var(--row-dense); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.settings .rows .row > a.node-cells { min-height: 48px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
+.node-head {
+  min-height: var(--row-dense); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small);
+  --button-tail: calc(var(--control) - var(--control-gap) - var(--ink-height));
+  margin-top: calc(var(--list-start) - var(--button-tail) - (var(--row-dense) - var(--ink-height)) / 2);
+}
+.settings .rows .row > a.node-cells { min-height: 48px; padding-block: var(--section-bottom); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
 .settings .node-cells > .title { font-size: inherit; font-weight: var(--w-regular); }
 .settings .node-cells > .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .node-cells > .sub.is-red { color: var(--red-text); }

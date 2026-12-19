@@ -1,7 +1,7 @@
-.list.todos { width: min(100%, 824px); margin-inline: auto; padding: var(--inset) clamp(var(--inset), 4%, 32px) 48px; background: var(--bg); }
+.list.todos { width: min(100%, 824px); margin-inline: auto; padding: 0 clamp(var(--inset), 4%, 32px) 48px; background: var(--bg); }
 .list.todos .rows { margin: 0; overflow: visible; }
 /* The quick add is one soft bar: its fields carry no line of their own, and a plus at the end adds the to-do. */
-.todos .quick-add-form { margin: 0 0 var(--heading-before); padding: 4px 8px; background: var(--bg-2); border-radius: var(--r-box); }
+.todos .quick-add-form { margin: 0; padding: 4px 8px; background: var(--bg-2); border-radius: var(--r-box); }
 .todos .quick-add-form > .note.is-inline:first-child { flex: 1 1 180px; }
 .todos .quick-add-form .note input { min-height: var(--touch-min); border-color: transparent; background: transparent; }
 .todos .quick-add-form button, .todos .fold-toggle { min-height: var(--touch-min); }
@@ -14,14 +14,19 @@
 .quick-add-due:focus-within span { outline: var(--ring-width) solid var(--ring); }
 .todos .quick-add-submit { width: var(--touch-min); color: var(--accent); }
 .todos > h2, .todo-head h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
-.todos > h2 { margin-top: 24px; }
-.todo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.todos > h2 { margin-top: var(--section-top); }
+.todo-head {
+  --title-inset: calc((var(--touch-min) - var(--ink-height)) / 2);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: var(--t-title);
+  margin-block: calc(var(--heading-before) - var(--title-inset)) calc(-1 * var(--title-inset));
+}
 .todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-evidence-check:disabled { color: var(--label-2); }
 .todo-filters { display: flex; margin-left: auto; gap: 4px; }
 .todo-filters button { min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border-radius: var(--r-block); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .todo-filters [aria-pressed="true"] { background: var(--flat-select); color: var(--flat-ink); font-weight: var(--w-strong); }
-.todo-section > h3 { margin: 16px 0 5px; padding: 5px 8px; border-bottom: var(--field-line-width) solid var(--separator); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
+.todo-section > h3 { margin: var(--section-top) 0 var(--section-bottom); padding-inline: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
+.todo-section > .rows { border-top: var(--field-line-width) solid var(--separator); border-radius: 0; }
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }
 .todo-section .todo-agent-head { padding-block: 0; }
 .todo-agent-head > button { width: 100%; min-height: var(--touch-min); }
@@ -57,7 +62,7 @@
 .todos .decision-panel .item-card:not(.is-approval) > .item-card-row { display: none; }
 .todos .decision-panel .item-card-tiles { padding: 0 0 4px; }
 .todos .decision-panel .item-card-rest { margin: 4px 0; }
-.todos .list-section { margin-top: 24px; }
+.todos .list-section { margin-top: var(--heading-before); }
 .todos .list-section .section-head { padding: 0; }
 @media (hover: hover) {
   .todos .todo-row:hover, .todo-filters button[aria-pressed="false"]:hover { background: var(--hover); }
@@ -66,8 +71,6 @@
 /* Keep the scroll offset when the quick-add fields wrap or unwrap on resize. */
 .phone-main:has(> .list.todos) { overflow-anchor: none; }
 .phone-main .list.todos { padding-block: 0; }
-.phone-main .todo-section > h3 { margin-block: var(--heading-before) var(--heading-after); }
-.phone-main .todos .list-section { margin-top: var(--heading-before); }
 [data-layout="phone"] .todo-filters button { padding: 6px 9px; }
 [data-layout="phone"] .todos .quick-add-form > .note.is-inline:first-child { flex-basis: 80px; }
 [data-layout="phone"] .todos .todo-line > .row-button { gap: 5px; }
