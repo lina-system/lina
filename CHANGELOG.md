@@ -2,9 +2,526 @@
 
 All notable changes to LINA are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Versions follow [docs/versioning.md](docs/versioning.md): `0.0.1-alpha.N` where `N` is the number of milestones closed, and `0.0.1-alpha.N.K` for later deploys in the same milestone.
+Versions follow [docs/development/versioning.md](docs/development/versioning.md): `0.1.0-alpha.N` until `0.1.0`, then `0.M.P`.
 
 ## [Unreleased]
+
+## [0.1.0-alpha.1] - 2026-12-19
+
+### Added
+
+- A work card's results show image thumbnails, say when a run's file is gone, and step through a run's images with buttons or a swipe. Each run's pull request shows as a row: another site by its name, the core's own by its branch. A completed card opens its featured file directly. (lina#4)
+- Search for goals, to-dos, ideas, tasks, cards, results and files together and open a match in the app. (lina#5)
+- Answer an agent's numbered list by number, such as "3 done, 4 tomorrow, add 12", and your to-dos change at once. If the numbers could belong to more than one list, nothing changes and the agent asks which one you mean (lina#7)
+- Usage answers whether a conversation's prompt cache broke on a day: each break's conversation, time, cause and rewrite cost, from the cache counts the gateway reported, with an optional alert once a day past a set cost (lina#20)
+- In a conversation, an agent answers whether its own conversations' prompt cache broke on a day, with each break's conversation, time, cause and rewrite cost, and how many calls could not be assessed (lina#20)
+- The app opens the views agents make: the Desk lists them under 도구, a goal shows its own among its results, and a view's card in its agent's chat opens it with the title and the agent's line. One renderer draws every view from the toolkit's six parts at 1280 and 390, light and dark (lina#25).
+- An entry shows only after the core saved it. A refused or lost save keeps what was typed; a save whose answer was lost is sent again as it was, so a source changed or made again since then answers it as a conflict and it never lands on another file. A conflict shows the latest data with the typed text kept (lina#25).
+- A view's 같이 쓰기 panel lets the owner allow another agent to read or edit chosen source files and take it back, file by file, for the file the panel showed. What each row says is what the core holds when read again, and the whole is reported as all, part or none of it (lina#25).
+- The @ list of an agent's conversation offers that agent's own views by title; the message names the chosen view by its id, never in its text (lina#25).
+- Views: an agent builds a small tool for the person from a fixed toolkit (a list to fill in, a choice among files, a preview, notes, a status filter) with its new `view` tool, in its own conversation. The view is kept in the Desk as a definition file and source files. The app reads and changes it over `GET /desk/views`, `GET /desk/view` and `POST /desk/view/edit`, and a chat message can point at one (`MessageRef.kind` `view`) or name one (`reference` part with `kind: view`). A write names the version it read: a changed source, or another file at its path, is a conflict that writes nothing (lina#26).
+- The owner allows an agent one Desk file, to read or to edit, and takes it back, from an owner device: `GET /desk/access`, `POST /desk/access/allow` and `POST /desk/access/revoke`. An allowance is for the file that is at the path, not for another file that takes the path later or for a moved file, and `permissions.desk_grants` keeps every allowance and revocation. An agent allowed one source of a view opens that part of the view and nothing else of it: not where the source is kept in the Desk, and not the name of another source (lina#26).
+- A call of the `view` tool shows in the conversation as what it does (making, opening, changing or removing a view) with the title or the sentence the agent wrote, and never with the view's id (lina#26).
+- A message from the app's write field carries an id the app makes for it, so sending it again after a bad connection never posts it twice. A message that got no answer stays in the chat marked as not sent with a button to send it again; when the core had already taken it, the chat finds it in the history by that id and shows it once, with its reply, without a press (lina#32).
+- Edit text and Markdown on the Desk, upload a new file version, compare changes, restore an earlier version, and approve a draft. (lina#37)
+- Search the Desk by file name or text, including Brain pages. Open a file to see its draft or final status, the work that produced it, the pages that cite it and the tools that use it. The app checks access again when you open a tool. (lina#38)
+- `goal_open` takes `follows`, the done goal a new goal sets right, and both goals' items show the link (lina#54)
+- `POST /goals/items/{id}/undo` takes back the person's own done mark on a goal within ten minutes of it (lina#54)
+- A done goal's finish lists the tasks its linked goals finished and the pull request each run submitted (lina#55)
+- Added a unified, idempotent intake receiving place (`POST /api/lina/intake`, `GET /api/lina/intake/decisions`, `lina-core intake file`) for owner words, agent messages, and fixed-schema outside notices, with rule-first routing, per-source `accept_mode` (`off`, `observe`, `auto`), outside goal grounds checked on resume, open-goal thread direct routing, owner to-do domain assignment with linked preparation goals, and client-marked pasted text quoted separately from owner words (#58).
+- A goal item of `GET /api/lina/goals/items` carries, in `goal`, what the history behind its card reads: `since` (when the goal was made), `workers` (the kit, model and node of each running run, else of the goal's last run), `nowLine` (the line its agent wrote while the goal is under way) and `flag`, set only when something is wrong: a limit hit, a stopped task, no change after wakes, a due day passed on the person's own calendar or a run left unverified. Time without news never sets it. A run's model is the one model its calls in the usage ledger name, and null when they name none or several (lina#59).
+- A to-do can name the agent that prepares it before the person acts (`assigned_agent` on `todo_open`), and that agent writes one record of what it has done, where the result is and what still needs the person (`todo_prepare`). The item reads both as `todo.assignedAgent` and `todo.prepared`, and `work_list` lists a to-do assigned to the agent (lina#60).
+- Check a goal's token count and model cost with `lina-core goal receipt <goal-id>`. The receipt flags missing prices and lists runs and turns with no call record (lina#75).
+- Open a goal to see its current work, planned steps and evidence without leaving the conversation. (lina#76)
+- Tell an agent how to work from now on. The rule follows that agent into new conversations, or everyone if you say so. You can change or end it in chat (lina#89)
+- Agents keep your corrections and declined approvals. You can give a reason later (lina#89)
+- The app's write field takes pictures by paste, drop and a file picker, shows them as small previews before sending, and offers the files of the agent's work folder and a typed address when you type `@`; the chosen reference goes out as its own part of the message, never as text. A sent message shows its pictures and references in the chat, also after a reload (lina#91).
+- The nodes screen lists the work nodes with their connection and each tool that has failed, joins a new node with one button, and opens from the sidebar footer beside the Desk and the settings (lina#93).
+- Core-enforced `forget` tool and store ledger to forget designated memory lines, source messages, kept sources and spans, standing rules, and Brain pages including optional git history purge, with pre-dispatch briefing freshness rechecks (lina#95)
+- A done goal's item carries its finish as data, `goal.finish`: the tasks the core proved apart from those its agent accepted, the expected line beside the result, and the decisions the agent made rather than the person (lina#109).
+- A question nobody answers goes ahead with its recommendation, except an approval card and a matching of people's accounts: in a chat after five minutes (`LINA_QUESTION_WAIT_SECS`) or at the next message that does not answer it, in a goal's session at once with the question left open. A later different answer is recorded as a correction (lina#112).
+- The goal watcher corrects explicit conflicts with the owner's area record and keeps the original decision for undo. (lina#118)
+- When a new request goes against a decision the person made earlier, the agent names that decision in one line and carries out the new request instead of asking which one holds (lina#122).
+- A goal's detail shows the result it is expected to reach. Once the goal is done, the detail sets the actual result beside it and lists the tasks the core verified apart from those the goal's agent judged, each with its done condition (lina#125)
+- Agents can search synced channel messages by channel or person and read matching threads with `chan:` references in `open` (lina#135)
+- LINA Helper on macOS can now read KakaoTalk (decrypting its local SQLCipher store in memory) and the Mac's Messages (`chat.db`, covering iMessage, RCS, and participated SMS threads) on a scheduled pass and send bounded batches to `POST /api/lina/channels/intake` (lina#136)
+- Read-only channel readers for Discord, mail, and Slack pull messages into the shared channel tables on a background schedule using vault tokens configured under `settings.channel_readers`, with pagination, room traversal resumption, and hold-on-refusal reporting (lina#137).
+- The transcription kit (`library/skills/transcribe`, `library/kits/transcribe`) states the contract of the `transcribe` tool: how it is called, which files of a run it reads, what it leaves and how it fails. Its checker runs a program against the contract, and a stand-in that reads synthetic tone-coded audio keeps it, with no GPU and no model (lina#138).
+- An agent's stored prompt lists the other agents the core serves, each with its name, id and domain, after the line that says who the agent is. A new conversation or goal session holds the list. An existing conversation keeps its prompt until its next render (lina#139).
+- When you tell one agent something about another, all your agents can find that fact on the other agent's page. The conversation stays private. (lina#140)
+- Memory links facts from completed turns to the passages that support them and distinguishes cited passages from other reading. (lina#149)
+- Final answers now link figures to their passage, tool data, or calculation and the core checks and stores each figure status while feeding unlinked figures back to the model on the next turn (lina#151)
+- Memory keeps both sides of a same-date disagreement as contested facts, ends strictly earlier-dated values as superseded, ranks the trusted side with its reason in search and briefings, and opens no to-do for the disagreement (lina#152)
+- Learning reviews now run only after two independent sessions cite distinct sources on non-overlapping subjects, respect 6-hour and 4-per-day limits, cap prompt input at 12,000 characters with fixed rules first, avoid re-showing prior evidence, and record every outcome in `learning.reviews` (lina#154)
+- The agent page shows monitor conditions, quiet checks and failure reasons in automation history (lina#158)
+- Edit each agent's settings in the chat sidebar and open the conversation to ask for other changes. (lina#159)
+- The app can read a run's latest steps, file changes, checks and sources as the worker reports them. (lina#164)
+- A worker run's activity shows which model did each part of the work and each move of a part to its kind's fallback or to the lead's model, with the reason (lina#166)
+- A goal's task names the proof its result must bring and the outward steps it allows, the worker's brief opens with them, and the goal session cannot accept a run whose result does not hold that proof (lina#167).
+- `lina-core goals grade` grades finished runs of hard goals: it reruns the real checks of each task's proofs (new tests that fail without the change, dated sources that open and hold the report's quotes, a read value on its saved page beside a picture), has a blind reviewer mark each done-when item on a four-step grade, checks the routing record and the judged decisions, and writes one table that compares the judge on and off and a picked playbook with a named one (lina#173).
+- Open a task to follow its latest run, see what changed and stop a running worker. (lina#175)
+- Record every person-facing notification in `public.outgoing` with required purpose checks, upgrade-only pacing classes, one shared do-not-disturb state (`GET/PUT /api/lina/settings/dnd`), deterministic deferred delivery timing, and a single dispatcher shared by Web Push and `lina-telegram` (lina#177)
+- Chat shows a report's title and action line as they arrive. If the report is cancelled or refused, the draft disappears. (lina#257)
+- A file or page that a subagent of an engine turn reads is now kept as a source of the turn that started it, linked to the turn's `task` call, so an answer built on a subagent's reading has a source to show (lina#335).
+- Search chat messages and open a result at the matching message. (lina#393)
+- A goal can ask the person to let the next run of one task write one path outside its task folder on one node. Only the person's approve on that card allows it, and only that run gets the write; a later run, a run on another node and a run queued again after a lost one are held to their folders (lina#403).
+- A conversation agent sorts a request by two independent parts with the `kind` tool inside its own turn: a method (`how`, required) and a target (`what`, optional), defined in `library/workflows/index.yaml` and compiled into `lina-core`. A goal opens with `how` (and optional `what`), while acts on the approval floor open their cards on the permission decision alone. A composed phrase in the person's language (`kind_label`, stored so reloads match) shows only above a goal card, an approval-floor card when the turn named a pair, a reply that started work, or a reply that read an ambiguous request one way. Sorting corrections are written to `memory.corrections` and told to the agent's next turns (lina#522).
+- A code task can name the paths its branch may change. A branch that changes another file, or moves one into or out of them, is rejected with the files named, and its pull request is never merged (lina#538).
+- Approve a goal budget, see what paid tools used and what remains, and review each purchase, subscription, or call over a limit. (lina#543)
+- One command installs a LINA server from the release: `curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash` checks and unpacks the archive, starts the store, sets up the agent and the person, installs the `lina-server` user service and sends a first message, and a second run changes nothing. A release ships one `lina-server-<version>-linux-<arch>.tar.gz` per platform instead of the separate core and app archives, and the Release workflow installs it on a clean machine before the release page exists (lina#557).
+- LINA can calculate figures in an answer and link each result to its inputs. (lina#562)
+- A research report lists each source with the day it was published, the period its data covers and the day it was read, and shows an unknown date as unknown (lina#563)
+- A run's outward act on the approval floor, such as sending a message or placing an order, waits on its own approval card that shows what it would send with secrets masked. One approval lets that act go out once, under the run's current claim, and it is recorded as started in the same step. A changed content, a new claim or a failed try asks again, and a refusal cancels the run (lina#572).
+- A decision the goal agent records on the person's behalf about money, people outside, or what cannot be undone opens a to-do for the person, and the tasks planned with it start only after the person answers it and the goal agent has read the answer, so a refusal can drop them first (lina#572).
+- The core limits concurrent engines, gives your messages the next available place and reports running and waiting counts in status checks (lina#584)
+- A worker run compacts its own long turn: no model request it sends is larger than its model's window, a request the gateway refuses as too long is compacted and sent again in the same turn, and each summary request is recorded as a `summary` model call of the run. Conversations and goal turns are unchanged (lina#588)
+- Agents can record ideas in a lab notebook, check results against a prediction, and drop or reopen an idea in conversation. Open an agent's notebook in the app to see each idea, verdict, and measured result. (lina#590)
+- Run `lina-core reembed` after changing `LINA_EMBEDDING_MODEL`. Search keeps using the previous model until every indexed row has a replacement. Run the command again to resume after an interruption. (lina#597)
+- A message from the person that no reply has followed gets one more turn: the agent sees it, with its time, as a message still awaiting a reply, answers what still needs an answer, and may end that turn without a reply. Each message is carried once, and the list survives a compaction and a restart (lina#599).
+- A code task's run shows its repository, branch and last pushed commit, with a command that opens that commit in a new worktree beside the person's clone. The person can take the branch over, which stops the run, gives them a new branch no earlier run can push to, and offers a command that starts it from the run's last commit origin took. They hand it back with the commit they pushed, and a new run starts from exactly that commit; until a run finds it on origin, the branch stays theirs (lina#600).
+- A task's card shows a preview button while its run serves a web result, and the button opens that result in a new tab (lina#601).
+- Before a terminal command that may write runs, the core keeps a snapshot of what it may change (the git work tree or folder it runs in and each path it names) and records the decision, and the owner can undo it from that record (`POST /api/lina/decisions/{id}/undo`). An undo puts back only what the command changed, and stops and names the paths when they changed again after the command. Recursive deletes, `find -delete`, `xargs rm`, `git clean` and `git reset --hard` no longer ask for their own sake once the snapshot is kept; a command whose scope is too large to keep asks on its own card (lina#609).
+- Worker runs now route outbound traffic through a per-run node gate with `--network none` isolation for container slots, matching whole-device enforcement, permission checks for unlisted sends via `POST /api/lina/node/runs/{run}/sends`, and per-send audit logging in `outbound.jsonl` (lina#619)
+- The Forge merges a code task's pull request into its base once a verdict approves the run, only while every check passed at that head and passes again on the current base. A head that conflicts with a base that moved stays out and shows why on the pull request (lina#649)
+- In a chat, the message field and the approval card waiting above it are glass: what scrolls behind them shows only blurred and tinted, Chromium bends it at their rounded edge, and reduced transparency or more contrast makes both solid (lina#669).
+- Scheduled routines can run a short script before waking the agent. The automation history shows when the check skipped a run (lina#671)
+- Scheduled checks can finish quietly or record a failure reason in automation history (lina#672)
+- The browser host keeps persistent profiles: a profile opened with `persistent` keeps its cookies in the run folder across `close_profile`, apart from every other profile (lina#678)
+- Vault sign-in in the browser enters the one-time code of an item with a TOTP secret, and the model never sees the password, the secret, or the code (lina#678)
+- After a vault sign-in the browser tab stays protected from snapshots, screenshots and text reads until a scan of the page, its frames and its shadow roots finds no vault value, and a navigation, redirect or popup whose address carries one is blocked before it is sent (lina#678)
+- The browser host asks the person every time before typing into a password or card field or a field it cannot inspect, following an OAuth authorization link, or keeping a download the agent started, and the agent can ask for approval with `approve` (lina#678)
+- A web search step in a chat opens to up to three pages it found, each its site and title as plain text, also after a reload; a page read shows the address a redirect took it to (lina#686).
+- A question that went ahead on its recommendation because nobody answered shows `기본값` and the option taken, and its other options can still be chosen; choosing one corrects the default. Approval cards never go ahead (lina#709).
+- Joined nodes can keep and undo simple SSH deletions and overwrites, protecting later edits (lina#720)
+- Reports can show pictures from the agent's working folder. Earlier versions keep their own pictures. (lina#755)
+- Review and revert shared Brain refinements in Forge history while keeping your own notes and facts intact. (lina#762)
+- A decision row cites the stored sources it rests on by id, and deleting a source or leaving a channel room out withdraws the decisions that rest on it from later judgments with an appended `withdrawn` row. Decision rows can no longer be deleted or rewritten (lina#765).
+- A question the person already answered is not asked again: `clarify` with the same question and choices in the same conversation, or `todo_open` with the same decision on the same goal or, outside goals, in the same conversation, gets the person's latest answer back and opens no card. An answer by default does not count. A judgement, a question about an act, a secret and an approval always ask (lina#766).
+- Quoting a goal's card in the chat points the chat's write field at that goal for one message; quoting it again takes it back. The message goes to the goal and stays in the chat as your line, with the goal's name under it, which opens the goal. Opening the goal or a card elsewhere points nothing (lina#800).
+- Preview a saved web page in an agent chat and send the excerpt with your own question. (lina#812)
+- Attach a saved Desk text file to your next message to a selected goal. Open the source version and see which committed files the worker cited it for. (lina#813)
+- Every embedding request leaves a row in the model call ledger, for memory indexing, a search's query and the model check at startup, and the usage by agent and purpose counts the calls whose usage the gateway did not report and the calls that failed apart from the tokens (lina#825, part of lina#596).
+- Each plan change names the goal turn that saved it (migration 0231). The next goal turn is told what an earlier attempt saved, that it saved nothing, or that a call may or may not have run. The history shows, on the person's message, each attempt and how it ended, the changes saved, and the tasks whose run was verified with its files, apart from one another (lina#827).
+- The agent sidebar lists active and recently completed goals. Open a scheduled routine to see its history, pause or resume it, or run it once. (lina#906)
+- A core with no `--large-files` keeps files above 8 MiB in a built-in store under `LINA_HOME/large-files` and streams them through its own signed addresses, so large files need no external storage (lina#907)
+- When a worker reaches a usage limit, the goal shows when the same run can resume. The worker keeps its attempt and skill version. A run stops for review if its waits would exceed 24 hours (lina#919).
+- `lina-core judge check` compares a judge model with the default answer on labelled examples and reports accuracy and response times for each decision point (lina#924)
+- A code task in a Desk area's repository now ends as a pull request on the Forge: the core checks the pushed commit, keeps each check and verdict with its run, and the run's `pull_request` links to it. The Forge's branches can also be copied to an outside Git host, which is off unless `serve` names the address and the repositories (lina#939).
+- Choose a result file from a goal or linked to-do and open the right version even when several runs saved it under the same name. (lina#947)
+- Owners can set a model and reasoning effort for goal sessions and switch back to the agent's defaults without changing ordinary conversations. (lina#951)
+- Owners can choose a model and reasoning effort by task size. Direct subagents in conversations and goals inherit the active session's choices when the size is missing or has no rule. (lina#952)
+- A run that serves a web app can be opened by its owner at one short-lived address of the core while the run runs: the node carries the requests over its own calls to the core, and the address answers only the signed-in client that asked for it. A page built from several module files opens as it is: the node puts its modules inside the page (lina#965).
+- In the app, a node's page renames the node, changes its keeper, replaces its token with a new join command, or removes it. Replacing the token and removing it ask for the node's name first (lina#1019)
+- Owners can rename a node or change its keeper with `lina-core node set`. Removing a node or renewing its token recovers running work. Inviting a removed name again gives the new node a fresh ID and preserves the old node's history. (lina#1030)
+- Owners can probe a joined node with `lina-core node probe <name>` or from the owner's device. The node checks its tools and its working folder without a goal or a model, and a pass shows as `provenAt` on the node. (lina#1032)
+- Linux nodes detect AMD ROCm GPUs (`amd-smi`, `rocm-smi`, and `/sys/class/drm` fallback), report `vendor` (`nvidia`, `amd`, `apple`) on `facts.gpus`, isolate mixed-vendor GPU slots and device visibility environment variables, and match `needs.gpu_vendor` during placement (lina#1045)
+- Nodes can be configured with `os_only` (default `false`) via `lina-core node set <name> --os-only true|false`, `PATCH /api/lina/nodes/{name}`, or `lina-node join`/`run --os-only` so they accept only tasks whose joined `needs.os` explicitly matches their OS without falling back for generic tasks. (lina#1059)
+- A fixed task suite for the browser host in `tests/browser`: ten capability groups on local fixture pages, a scorer that writes a JSON report per task, per group and in total, and a manual mode to score another agent browser by hand (lina#1073)
+- A browser host in `services/browser`: a Playwright (Chromium) daemon with its sandbox on, one isolated browser context and staging folder per run, and tools for snapshots, actions by reference or role, tabs, screenshots, downloads and uploads, and requests with the profile's session (lina#1078)
+- A `browser` tool in `lina-engine` for a session that opens with a browser host (lina#1078)
+- The browser host drives desktop apps: a run reads a desktop's accessibility tree and sends actions, keys, text and clicks to its windows, on a Linux shared desktop of its own (Xvfb, AT-SPI2 and XTEST) that starts only when the run names desktop apps (lina#1079)
+- The browser tool can hand the desktop and the active tab to the person, and no automated desktop input runs until the person gives them back (lina#1079)
+- A goal carries its expected result: the goal session sets one concrete example of what done looks like with `plan`, reads it in every later digest under the direction, and replaces it when the person corrects it while the earlier line stays in history. The item returns it as `goal.expected` (lina#1080).
+- A goal is never opened again: `POST /goals/items/{id}/reopen` on a goal answers `409 goal_not_reopenable` and names the follow-up path, and a goal that follows a done goal shows the link on both items in `GET /goals/items` (`goal.follows`, `goal.followed_by`) (lina#1096)
+- Linux container slots pass `/dev/kfd` and the assigned AMD GPU's `/dev/dri` device nodes (with `/dev/dri` fallback) alongside `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` when running AMD ROCm GPU workloads (lina#1108)
+- A repeatable benchmark times a full turn, the first streamed text, the cost of a tool call apart from the model, memory search, and engine start, against a local test store and a mock model gateway, and compares two runs (lina#1146)
+- The image kit has a generation skill, and its GPU rental and judge calls run inside the budgets you set and release the rented GPU when a step ends, fails, runs out of time or the server restarts (lina#1163)
+- When a goal ends, its result reaches you once, with what was proven by a check kept apart from what the agent accepted on its own judgement, and no to-do asks you to check it (lina#1167)
+- A correction you write on a finished goal starts a new goal linked to it; a question opens nothing, and sending the same message twice starts one goal (lina#1167)
+- Joined nodes advertise a model-free `shell` tool backed by POSIX `sh`, proven and executed inside each run's isolated task workspace with process-group cleanup and exit-code/output capture (lina#1170)
+- Tasks that explicitly select `shell` are validated against the core command policy at plan and claim time, rejecting destructive or approval-gated commands while keeping `lina-engine` as the default tool for runs that omit `tool` (lina#1170)
+- One contract for the container images runs use on nodes: a base image pinned by digest, thin task layers named `<goal>-<issue>:<short-tag>` with five `lina.*` labels, and no secrets or volumes in images, with a check script and a `container-image` skill that worker runs follow (lina#1179)
+- The build slot image carries the base image labels `lina.image.role`, `lina.owner` and `lina.source` (lina#1179)
+- In the app, a to-do shows the agent assigned to prepare it and what that agent prepared: one line, what still needs you, and a link to the file on the Desk or from the run. The to-do list shows the assigned agent's face on the row and the rest when the row is opened. The card and the item page show all of it (lina#1187)
+- A worker that stops making progress no longer runs until its 12-hour limit. After 20 minutes with no new activity, the goal's agent is told once and sees the worker's last steps. After 40 minutes, the worker is stopped so that the task can be tried again. Time spent waiting for your answer or waiting for a usage limit to reset does not count. Both limits can be changed when the server starts (lina#1194)
+- A worker run whose task names `research-report` gets the research kit, and the core can rerun the kit's source check on the report and source copies a run uploaded (lina#1214)
+- Forge can run required checks in idle node containers and wait for missing platforms before merging (lina#1219)
+- Added the bundled `gpt-6.3-astra` catalog entry and compatibility rules so worker sessions detect freeform patch support consistently (lina#1220)
+- Opt-in `--build-cache <path>` (`LINA_NODE_BUILD_CACHE`) support in `lina-node` for `tool: "shell"` runs, exposing shared `cargo` and `bun` build caches read-only while isolating per-run writable `CARGO_HOME`, `CARGO_TARGET_DIR`, and `BUN_INSTALL_CACHE_DIR` trees under `runs/<run>/tmp/build-cache` with automatic cleanup on exit and whole-device sweep (lina#1228)
+- A worker run declares each mail, message, post or order it sends outside with the `lina_act` tool before it acts, so a later run never sends it twice, and a kind of act the core does not list is refused. (lina#1230)
+- A worker run keeps a `PROGRESS.md` of what it did, and a later run of the same task, on any machine, starts from it and from the record of what was sent. (lina#1230)
+- An operations kit for worker runs that change a running service: the `operations-change` method and the `operations-health` check, which the core reruns on the health a run took before and after the change and which never passes a rolled back change (lina#1236)
+- Owners can sign in to MCP servers from a remote browser by pasting the redirect URL. The core keeps each account's OAuth grants separate (lina#1334)
+- Settings show the outcome of a runner sign-in on a whole-device node with its own browser (lina#1334)
+- Tap the moon beside the bell to change do-not-disturb mode. Settings now shows daily quiet hours, model choices by task, token usage by agent and connection status (lina#1364)
+- An owner device can use the notice API to retry a refused mail read. Only a successful list read on the same account releases the hold (lina#1382)
+- Nodes can report peak memory, CPU time and elapsed time when a run ends. The core keeps the first accepted report's measurements (lina#1396)
+- Owners can connect a supported OAuth MCP server to one agent in chat and revoke access with one direct message (lina#1403)
+- Restore a deleted Desk file from its deletion commit while keeping later edits to other files (lina#1404)
+- Set how long to keep local undo copies and how many bytes they may use in total (lina#1404)
+- Each model request of a worker run keeps, in its usage record, the model id the gateway's answer named and, for a failed request, how it failed and the HTTP status the gateway gave (lina#1408)
+- A joined work node can save a completed undo copy of up to 32 MiB on the server and retrieve it after losing its local copy (lina#1409)
+- Owners can sign in to Codex on a whole-device node without a browser using a temporary device code in Settings (lina#1411)
+- Owners can check mail collection progress, including empty reads, failures and gaps, without starting another read. (lina#1449)
+- Owners can request a mail count for each scheduled routine period and recover missing counts after the same mailbox reconnects (lina#1454)
+- The read-only calendar reader keeps event times and time zones searchable and records a gap when the provider expires its sync token (lina#1463)
+- A structured goal handoff keeps the original agent responsible until the recipient accepts the current scope and shows the new agent which checks remain open (lina#1520)
+- An agent can ask a question from its main or goal conversation with `lina-core intake file --from-conversation` and receive the first reply there once (lina#1521)
+- Review documentation changes offline in Korean and English and share links to individual passages (lina#1528)
+- Use `lina-core library` to inspect work kit references, preview available skills and identify recorded checks to rerun after a change (lina#1538)
+- The standalone web demo opens each goal as a conversation and keeps phone navigation on one screen at a time (lina#1561)
+- Open a goal conversation from the goal list, keep a draft for each goal and return to the agent’s general chat. Filter by agent or decisions and follow related work and results. (lina#1566)
+- A goal plans its work and checks its results by the criteria of what you asked for: a review and a review with edits of the same document follow different ones. When you correct what you meant, results that still hold are kept, and the goal does not finish until the others are proven again (lina#1573)
+- A worker stops repeated reads of unchanged files and reports why it stopped before spending all its rounds (lina#1626)
+- Forge runs the repository's declared `tests` check on push, records test counts and retests changed merge trees before merging (lina#1642)
+- Forge queues approved changes in order and keeps review findings with the revision they describe. Owners can withdraw document approvals or cancel a waiting merge (lina#1643)
+- Goal sessions can send notes to running engine workers and see whether each note reached the current turn, queued for the next, went unconfirmed, or arrived too late. (lina#1658)
+- The goal session is told when one part of a run stops making progress while the other parts go on, without stopping the run (lina#1660)
+- File history can download an earlier version of a file under a name that carries its version number (lina#1671)
+- Reply to an earlier agent message in chat to mark numbered to-dos on that list, even when a newer list uses the same numbers (lina#1715)
+- A goal can hand one long orchestration task to omo, an external agent LINA pins to one version and calls: only on nodes whose owner enabled it, never as the default, with its model calls in the goal's usage and its result checked like any worker's (lina#1826)
+- A run on a tool other than the engine, such as omo, keeps the version line of the tool it started on, and the goals API shows it on the run; a run started before this reads as an unknown version (lina#1827)
+- Docker nodes can prebuild a repository's dependencies with `--warm-root` and give each run a private copy-on-write build cache. (lina#1838)
+
+### Changed
+
+- A pushed notice opens the app at what it is about: the character's chat scrolled to the notice's card with the write field ready, even for an item the open app has not loaded yet, and a notice with no item of its own opens the list of what waits at its first row (lina#33)
+- Every push carries the address it opens (`navigate`), which the device resolves into an absolute address, so opening does not depend on the service worker's `notificationclick` (lina#33)
+- A message that becomes work opens a goal of its own, titled by its first line. When that line is only a catch-all word such as "Todo: misc" or "Other tasks", no goal or to-do opens, and the message goes to the agent's conversation so the agent can open one goal for each item in it (lina#67)
+- In the app, a detail opened from a chat is the same detail frame as every other one (the right-hand panel on a wide window, a sheet from the bottom on a phone), so its lines wrap instead of being cut (lina#68)
+- In the app, each line of a goal's or card's record is one time and one sentence; a run's line written over several lines shows its first line (lina#68)
+- In the app, labels, state words and hints read as neutral work notes, never as an agent speaking, and a worker is called "워커" in Korean (lina#68)
+- The app tells a run that is being checked (`검증 중`) from a delivered run that nothing checked (`검증 안 됨`), in a task's state and in its history, also once no run of the task is active. A goal with no task count shows a short dash with no circle, read aloud as `진행률 미상`, instead of an empty ring; a counted zero stays an empty solid ring, read as `0%`, and a question keeps its dashed circle (lina#71).
+- A task and its runs say what holds them instead of only `진행 중`: a question that waits for you, a worker that stopped writing activity, or a usage limit that has not reset (lina#71).
+- A run that nothing verified no longer shows the worker's own claim of success. It names the proof that is missing when the core knows it (lina#71).
+- When several workers of a goal stall at once, the goal's agent is told about each of them once (lina#71).
+- A goal's receipt says when its token count is a lower bound (lina#71).
+- Memory explains why it refused or held a line. Search returns a small set of matching memories and skips those already shown in the session. (lina#73)
+- New code, research, report and browser tasks run on nodes that have proved `lina-engine`. Workers use the task kit and a private home, report activity and usage as they work, and resume from the saved session after a rate limit. A write grant applies only to the named path for that run.
+- The work settings show one line for each kind of work with the runner it starts on, LINA unless the default runner is a command runner.
+- `clarify` needs a recommendation, and `todo_open` needs one for a decision with options, judgements included. A chat message answers a clarification card only as a reply to it or as one of its options, and a chat shows one question card at a time (lina#112).
+- Agents ask less: what your earlier decisions, the message itself or a lookup settles is no longer asked, and a broad request is said back with one example of what done looks like (lina#114)
+- A judgement waits for your own answer: it carries no recommendation, silence never settles it, and its card gives the premise and the cost of getting it wrong (lina#114)
+- Agents give everyday messages a shape that fits the moment: a greeting gets a short reply, work taken on gets one line, a reminder comes once with its due day, and a reply no longer opens with praise or closes with an offer of more help (lina#129)
+- While a page file is marked as the person's own, the nightly batch no longer writes a second summary for the person's shared page. A summary it wrote there before the mark is cleared, so opening or searching the shared page no longer shows it as current. The file stays the one summary on the person card, and the batch writes the shared page's summary again once the mark is removed (lina#132).
+- A line found by `search` says its state, the line it is contested with, and the passages it cites, and a line whose source was forgotten is no longer found (lina#150).
+- A worker run picks its file edit tool from one table in the worker package, and the node masks secret values in the arguments of a worker's record and act calls before it sends them (lina#163)
+- A run the core has marked as stalled says so in its progress line, with the minutes since its last activity, and an open task shows it without a reload. (lina#164)
+- A task's run names its current step in the same words as the chat. (lina#164)
+- Goals keep track of promised results when a task is dropped or corrected. Workers receive the kit for their kind of work, and planning flags test proofs that lack a command to check them (lina#167)
+- A turn on the engine counts its tool calls by tool and arguments, as the core's own loop does: the third identical call in a turn runs with a note that it repeats, later ones are refused without running, and a second refusal ends the turn. A repeating cycle of calls counts the same way. The turn fails with the cause `repeated`, and the app shows "같은 호출이 되풀이됨" (lina#259).
+- A run rejected by a red Forge check names what is red in its cause, as a refused merge already did (lina#538).
+- A goal's task that uses a vault item starts only after the person's own words on that goal name the item. The item must appear as a word of its own, so `email` does not name `mail`, and the latest such words decide: if they say not to use it, the task waits even when earlier words allowed it. An earlier use of the item does not count, and archiving or deleting the item withdraws the words. Until then only that task waits, nothing is read from the vault, and the goal's other tasks go on. A run lost while the person had taken the item back starts again by itself once they name it again (lina#572).
+- Goal digests and follow-up briefs now name the run that wrote each quoted result and mark every line of its text (lina#573)
+- A run now gets the person's answers in a field of its own and reads them from a file in its run folder that it cannot change, never from its brief; no answer approves a step that needs approval (lina#573)
+- Acts that reach other people or cannot be undone ask whether or not the operating system holds the terminal: a delete on a cloud service (`aws s3 rm`, `gcloud storage rm` and their kind), publishing a package (`npm publish`, `cargo publish`, `docker push` and their kind), sending content of this machine to an address (a file, or what the shell puts in a request's data), and copying files with `scp` or `rsync` to a machine that is not one of your joined nodes. A copy to a joined node runs, and one that deletes there (`rsync --delete`) asks as an act that cannot be undone. Cloud deletes now always ask. A plain push, merging a pull request, building, testing, committing and a request whose data is written in the command still run with no card (lina#574).
+- Routines run at least 15 minutes apart. Each agent can keep 20 routines and hand work on up to three times. When a goal reaches a limit, it reports its progress and model use before it stops. (lina#577)
+- When a node stops polling past the hold time, LINA queues its work for an eligible node and rejects late results from the old run (lina#580).
+- A subagent now runs on its turn's own instructions and tools, under the limits and rules the core sets for it: how many run at once, how many answers each and all of them may use, no subagent of its own, and the turn's permissions or narrower. A hold now pauses subagents too, and the plain subagent run is gone: `plan` refuses the tool `subagent` (lina#582).
+- On a machine whose terminal is not held to its scratch folder (macOS, a kernel without Landlock), a command that writes outside that folder no longer asks for that reason: it runs once the core has kept a copy of what it may change and writes a decision row an undo starts from, and asks on the card that says it could not be undone when no copy can be kept. A scope too large to keep now asks as soon as it is counted, with nothing copied first (lina#611).
+- A `find` command whose option the shell expands into `-delete` or `-exec` (such as `-{delete,print}`) runs on a kept copy and can be undone from its decision row, like the other recursive deletes, instead of asking (lina#612).
+- A file write to an instruction file such as `AGENTS.md`, to a hook in a `.git` folder, or to a file in a `.ssh` folder no longer asks: the core keeps a copy first, and the write can be undone from its decision row. A write the core cannot keep a copy of still asks (lina#613).
+- A command over `ssh` to one of your own machines, a joined node named by its node name or the hostname it reports, is judged as the same command on this machine: one that no rule asks about runs, and a delete or an overwrite there asks on the card that says it cannot be undone, since no copy is kept on another machine. A yes to a command over `ssh` now lets that one call run; it no longer covers the same kind of command on that host until the conversation ends. Nodes report their hostname (lina#614).
+- Setting a goal done no longer opens a keep-or-change to-do for each of its decisions on the approval floor or on what a thing is. The decisions stay in the goal's record. Such a to-do opened before no longer keeps a new goal from starting, and it can still be answered (lina#615).
+- Built-in skills no longer stop for approval before a local edit the commit before it undoes: they make the edit on files Git tracks with no uncommitted change and name each changed file with that commit. A skill that calls another stops once for one plan, opening and merging a pull request in `automate-me` and `autopilot-full` needs no extra go, and a forced push is asked once: at the command in a conversation or goal session, and by the skill before it in a worker run. Stops for the public tag and push, a remote deletion, simulator deletes and work in progress stay (lina#616).
+- Conversations and goals now list optional tools by name and load their input details on demand. Each tool still requires the same approvals. (lina#631)
+- An app conversation's earlier long tool results now stay whole while the model's cache is alive, and are shortened to a head, a tail and a `msg:` ref of the whole text all at once only after the cache life set with `serve --cache-life` has passed since the conversation's last request (lina#632).
+- The last old names in code are gone: a skill names `${LINA_SKILL_DIR}` and `${LINA_SESSION_ID}`, each agent's folder is `LINA_HOME/agents/<agent>` (moved once on start), the goals domain's events carry the source `goals`, and a node's coding tools are `tools` with the sign-in field `tool` (lina#644).
+- The engine moves existing state to `state/lina-engine` on first start and keeps the files and their permissions. (lina#645)
+- Every client sends the owner's input to the core in one shape: parts (text, pictures, screen captures, files, and file or URL references) with the client's name in the `X-Lina-Client` header. The core masks secrets in every part before it stores the message or sends it to a model, and keeps a file above 8 MiB in the large-file store by content hash. The Telegram bridge forwards photos, documents and captions. A request with the old `message` and `images` body, or without the header, is refused with `400` (lina#646).
+- A worker run that resumes after a usage limit keeps the model it started on, and stops for review if its kit changed while it waited. The goal plan shows when a waiting step resumes. (lina#648)
+- The store keeps the node registry and the scheduler in the shared platform: migration `0220` moves `goals.nodes`, `goals.node_asks`, `goals.routines` and `goals.fires` to `public` with every row, and `data report --before` pairs each with its new name (lina#650).
+- Runs resume only with the versions they started on. The task report shows the node, engine and work kit versions for each run (lina#652)
+- The chat is one centred column at most 760 px wide: everything an agent turn produces starts at one left edge, agent words sit flat on the page, the owner's words are grey bubbles on the right, the composer is one floating surface and the newest waiting approval docks 16 px above it (lina#667).
+- Tighten shared base rules to skip setup narration when starting or resuming work, avoid empty delegation acknowledgement loops, exhaust authorized tools and delegation paths before claiming no access, and report sign-in requirements cleanly instead of blocking during unattended routine runs (lina#674)
+- Text forwarded on Telegram now enters as outside data, not as the owner's words: the bridge sends it as a `forwarded` part with its source, the core hands it to the model in the quoted block for outside data, memory never records it as the owner's own, and the chat shows it as forwarded with its source (lina#716).
+- The engine keeps images and documents in memory and saves no media file. Images attached to a message reach the model in its request, and `read` opens them without creating a file. MCP results carry PNG, JPEG, GIF, and WebP images inline, other images the engine can decode as PNG, and PDF, DOCX, PPTX, XLSX, and EPUB documents as text. For audio, video, HEIC, HEIF, AVIF and other media the engine cannot display or convert, the result gives the type, size and an address a command can read until the engine process ends. The session and its subagents share a 64 MiB budget with a limit of 16 MiB per item. If an item exceeds either limit, the result says it is unavailable (lina#736).
+- When the gateway refuses a request with HTTP 400 or 413, the `lina` entry logs only the status, model information and request size, and saves no copy of the request (lina#736).
+- Desk and Brain file reads return the file's version as `ETag` (its git blob id). `PUT /desk/file`, `POST /desk/large-file` and `POST /desk/restore` need `If-Match` with that version, or `If-None-Match: *` to make a new file: without one they answer `428 precondition_required`, and when the file changed since it was read they answer `412 stale` with its current `ETag` and write nothing. A change to another file in the same repository is no conflict (lina#763).
+- The `/api/lina/events` stream sends `resync` instead of the backlog to a client more than 500 events behind (lina#763).
+- **Upgrading.** A script or client outside this repository that writes Desk or Brain files must read the file first and send its `ETag` as `If-Match`, or send `If-None-Match: *` for a new file. The apps in this repository only read Desk files. Stored data does not change (lina#763).
+- `lina-core serve` stops at start when `--owner-login` is set without `--owner-devices`, or the other way round, and names the two options without printing their values. With neither, it says at start that owner-only changes are refused until the owner's device is set (lina#773).
+- An agent no longer writes or edits a skill with its file tools: the skills of the LINA home and of each agent are the owner's and are only read (lina#774).
+- Agent chat shows when a goal received a message and which checked file reflects a correction (lina#793).
+- The lookup of the person's earlier answer to a `clarify` question asked again reads the to-do table through the goals code, not from the permissions code; its behavior is unchanged (lina#797).
+- A worker run is given each vault value only in a variable, and no value is written to a file. A task that asks for a value as a file (`file: true`) ends `unverified` when a node claims it, before the vault is read, with a cause that names the item and the variable. A node given a file by an older core starts no tool and ends the run with the same line. A program that takes a key only from a file path is not supported in worker runs (lina#843).
+- Desk shows recent files and sortable file details. Open a file to preview CSV data as a table, download the file or review its versions. (lina#887)
+- Desk now follows To-dos above conversations, with Settings and Nodes together above your profile (lina#887)
+- Chat lists pending requests and lets you choose a goal below the message field (lina#887)
+- The installed phone app uses swipe distance and speed to go back and restores the menu position (lina#887)
+- Group to-dos by date or goal and expand questions and approvals to answer them in the list (lina#887)
+- The app has a green look in light and dark, with new text sizes, rounder corners and focus rings drawn around a control (lina#887)
+- Conversation text is 16 px on every screen, phones included, with less space between a question and its answer (lina#887)
+- A reply's time sits beside the agent's name, and your own messages no longer show a time (lina#887)
+- Settings rows are taller, and the model rows keep that height in Safari too (lina#887)
+- Your notices, do-not-disturb and the choice of light or dark are in a menu that opens from your name at the foot of the menu, and the moon and the bell are gone from the sidebar (lina#887)
+- The goal list shows each goal on one line with its state at the right, and the related-work button appears on the chosen goal or under the pointer (lina#887)
+- The current menu item and the chosen goal are a pale highlight instead of a filled block, and the goal list and the page sit in one rounded frame (lina#887)
+- On a phone the menu has plain rows, a goals button beside the conversations and a foot bar with your name, Settings and Nodes (lina#887)
+- On a phone the goal list's header has a menu button at its right that opens the menu (lina#887)
+- On a wide window the message field is one solid row under the conversation, with its tools at the left and who the message goes to in the empty field; on a phone the field sits above its tools (lina#887)
+- A waiting approval is a flat panel above the message field with its two buttons at the right, and what waits on you is one plain line at the top of the conversation (lina#887)
+- A goal's conversation shows the goal's state beside its title, renames the goal from the title, opens its progress and results from a button in the header, and lists what the goal is doing after the latest answer (lina#887)
+- Tool steps are plain lines and a failed step says so in words; tables have lines between their cells with numbers set right, and a code block has a `코드 복사` button (lina#887)
+- An agent's face stands beside its name in the conversation and moves into the margin only where the window leaves room (lina#887)
+- In a conversation, goals and to-dos are flat rows, and a question or an approval is a card that starts with who asks and for which goal, with round buttons and approve first (lina#887)
+- An answered question folds to its title with your answer on the line under it (lina#887)
+- A goal's page has five tabs: progress, evidence, workers, questions and approvals, and results. Each step of the plan has a mark of its state (lina#887)
+- A goal's conversation ends with how far the goal is, the goals linked to it, and its reports and files as cards (lina#887)
+- On a phone a goal's conversation has a menu button at the right of its header (lina#887)
+- A report's title stands in its header, its versions are a row of buttons, its text has three named sizes, and on a phone a button opens it to full height (lina#887)
+- A Desk file shows its versions as buttons, compares an earlier one line by line with counts, and lists what it is linked to as rows; a narrow file list shows who changed each file in two lines (lina#887)
+- In the to-do list an approval has a lock and a question a question mark, each with its kind as a word, and an opened one shows its buttons in place (lina#887)
+- Side panels, sheets, the to-do list and the Desk on a phone are one plain page without a tinted layer behind them (lina#887)
+- Settings opens on a list that shows what is set now, and each entry opens one page of flat rows without boxes (lina#887)
+- The switch for notices on this device is in Settings, on the same page as the do-not-disturb hours (lina#887)
+- In Settings an undo is confirmed in its own row, and an assignment rule moves up or goes away with a button beside it (lina#887)
+- In Settings the models for goals and sub-agents are chosen together and saved with one button (lina#887)
+- Nodes are one table with each machine's running tasks out of its limit, its assignment and state, and the open machine is a pale highlight (lina#887)
+- An agent's page lists its goals, then its recurring work, notebook and settings, and its color is picked from swatches (lina#887)
+- Search is one list where every row names its kind, and a message or a file shows its own words or name first (lina#887)
+- A notice shows the agent's face, and a saved tool has taller fields and pale filter buttons (lina#887)
+- The web app's light colors, text field edges, placeholders, focus ring and motion timing now follow the shared design values, and state words in red and orange are easier to read (lina#888)
+- Open list items and devices in the shared detail pane or sheet. Keep each history entry on one line and preserve reply punctuation. Keep pending questions out of history and counts until shown. Owners can still open a card or decision to check or correct the answer. (lina#905)
+- Goals report why a worker stopped, distinguish sign-in failures from usage limits, and ask what to change before repeating a failed attempt under the same conditions (lina#916).
+- A model call the core makes on its own is one request with one system text and one user text, and a CI check on the core's source refuses a tool field or a model call in a loop, apart from two listed resends of an unreadable reply. A summary request that a stopped turn leaves unanswered is now recorded as failed, and a request refused or stopped before it was sent is no longer recorded (lina#920).
+- Stopping a running task cancels its current attempt without starting another one. The goal sees why it stopped on its next turn. (lina#971)
+- Goals can check a command, a file or a URL on the node that ran the task. The core also checks uploads and recorded branch checks. Test proof now requires a matching command that passed during verification. (lina#1033)
+- Newly joined nodes report available memory, CPUs, GPUs and disk space. The core sizes work from previous runs, prefers a warm work tree and balances the remaining work across nodes. The Nodes screen shows available capacity. (lina#1040)
+- Nodes reserve capacity for services and local use before taking builds. Under pressure, a node pauses new work and returns the newest background run to the queue without counting a failure. The goal shows why the run moved. (lina#1041)
+- The `follow-playbook` skill now makes the five-part completion loop the default baseline and deduplicates overlapping playbook rules (lina#1145)
+- Only the person ends their own to-do: an agent's `todo_close` leaves it open whatever source it names, and a to-do with evidence waits for the person's check. The board shows each to-do's evidence line and checks several such to-dos at once (lina#56).
+- Each item of work handed to an agent opens a goal of its own, and a goal titled with a catch-all word such as "Misc" or "Other tasks" is refused (lina#1159)
+- A research run is proven only when the core's own rerun of the research kit's source check passes on the files the run uploaded; a quote its kept source does not contain rejects the run, and the stored verdict names the check and what it read (lina#1253)
+- A task that names `operations-change` gets the operations kit, and its run is proven only when the core's own rerun of the kit's health check passes on the health files the run uploaded; a service unhealthy after the change or a rolled back change rejects the run, and the stored verdict names the check and what it read (lina#1277)
+- Work nodes check free space on the work and cache volumes as well as the configured disk limit before taking work or downloading files. (lina#1337)
+- A part of a worker run whose model is overloaded or briefly unreachable is tried again on that model up to twice, then given one try on its kind's fallback; a quota, a refused sign-in or a refusal of the content is never sent to another model (lina#1344)
+- A worker's quiet time no longer pauses for an hour whenever a step is unfinished. Only a long command the worker declared pauses it, and only until the command ends or its declared end time passes, whichever comes first. If the worker is started again, a declaration from before does not count (lina#1366)
+- Approval cards show the scope of page history requests and the time left when a request has a deadline. The server refuses late approvals (lina#1424)
+- Approval cards keep each answer when reopened. Reopening a card or stopping its follow-up cancels the unused permission from that answer (lina#1429)
+- LINA renews expiring MCP access before sending a request and stops returning results from a previous account when you switch accounts or sign in again (lina#1438)
+- Nodes and tasks show the last authenticated poll time. After a restart, the core waits one lease for nodes to return before it recovers work whose hold has expired. (lina#1506)
+- Memory search uses an embedding model at 2,048 dimensions, named by `LINA_EMBEDDING_MODEL`, which no longer has a default. After an upgrade, search keeps its 1,024-dimensional vectors until you run `lina-core reembed`. The command checks the size of every vector, embeds long text whole in several requests, keeps the old vectors for a rollback and leaves source text unchanged. (lina#1533)
+- The merge queue checks both editions of a protected document against the reviewed revision (lina#1540)
+- The owner can approve the exact manifesto or architecture text in conversation and delegate the GitHub steps without a signing key (lina#1547)
+- On small screens, Desk shows file details and the full date below the name. (lina#1566)
+- An idle node can pick up newly queued work before its next scheduled poll (lina#1622)
+- Cancelled runs show whether the worker and its children have exited. Their slots stay reserved until exit is confirmed (lina#1661)
+- Until `0.1.0` each release is an alpha `0.1.0-alpha.N`, made after an epic of milestone `0.1.0` closes; the next is `0.1.0-alpha.1`, not `0.0.1-alpha.5`. A build that is not a release reports the last alpha with `.dev.<commits>+<commit>`, and a nightly with `.nightly.YYYYMMDD`, both ordered above that alpha and below the next; `--version`, the status read and the app's settings show it. After `0.1.0`, releases are `0.M.P`, each closing the milestone titled with its version. The Release workflow takes only a release tag whose epics or milestone are closed with their evidence in the release notes (lina#2044).
+
+### Fixed
+
+- A worker engine run whose model gateway refuses the core's credential now ends as a sign-in failure, even when the refusal came as a rate limit, instead of waiting for a reset or showing a generic failure. A retry of an engine task is no longer refused as unchanged after its kit changed. (lina#70)
+- Agents call an approval card's button by the label it shows, `승인` (lina#101)
+- A Korean reply no longer opens with the agent’s English search narration before a tool call (lina#108)
+- `lina-core goals grade` now requires `LINA_STORE_DSN` and records each review request, including a retry, in the model usage ledger (lina#113)
+- A tool result of the core or its engine never passes 32,000 bytes on its way to the model: a larger one is saved and becomes a preview with a path the agent reads in pages, and a result the engine kept as `local://` now reads (lina#133).
+- A card at the gate, an approval card or a matching of people's accounts, ends only on the person's own answer on it: the agent's `todo_close` no longer ends one, and an empty answer no longer ticks a matching off (lina#134).
+- The nightly memory check can now confirm a fact from two independent channel rooms or from a channel room and a kept conversation (lina#145)
+- A finished run's result lists its test counts with the command and its web sources with the day they were read, no longer a proof's place in the list. (lina#164)
+- A task closes on its own only when every proof it names is in the result. A passing file check no longer proves a task whose named source or picture is missing: the run stays unverified and names the first missing proof (lina#167)
+- Goal grading now flags missing sources and preserves less-than comparisons in quoted text (lina#173)
+- An approval lets the same call run once, even after a restart. If the summary changes or 24 hours pass, the call asks again (lina#178).
+- A tool call that becomes an approval card, or that the rules block, no longer shows in the conversation as a tool that started and failed: it never ran (lina#252).
+- Reloading the app while an answer is still being written shows the text written so far, and the rest keeps arriving (lina#253).
+- A stop ends a turn on the engine within 5 seconds however much of the answer the engine still had to send, and the stopped reply keeps only the text the person was sent (lina#286).
+- On the engine, a tool result is masked by the private key blocks of the file it came from: a range of lines inside a key block, or a search that matches one of its lines, shows the key's lines as `[REDACTED PRIVATE KEY]` (lina#297).
+- Push notifications, the item detail, the glasses and the list of what waits on the owner say what an approval is about in words, the same line on each and no rule code, and a question's push shows its recommended option; after the upgrade each device gets the push of every open item once more, which replaces the notification already shown (lina#323).
+- A fresh install no longer needs the Desk's Git repositories made by hand: on a Forge on the core's own machine, the core makes `inbox` as it starts and an area's repository on the first write into it, and where it cannot make one the save answers `502 missing_repository` with the repository's name instead of an unreachable forge (lina#446).
+- Every model request a subagent makes on a turn is now recorded, on the turn that started it, so the model calls and what they spend no longer read too low when the agent hands work to subagents (lina#458).
+- A subagent a conversation started with the `task` tool no longer leaves its answer in a file under the core's home: the file held text the core had not masked and nothing removed it. The answer now reaches the session in the masked `task` result, and `docs/core/engine.md` says so (lina#459).
+- Restoring a database dump into a fresh cluster initialized by `10-lina-store.sh` succeeds without extra roles and preserves `lina_app` rights on every schema, including `memory` (lina#470)
+- A goal can hand a research task to the research kit and an operations task to the operations kit: the skills a goal may name now include each kit's entry skill (lina#539)
+- An approval shows once in a conversation: one card with its two buttons while it waits, and one answered line after. It was drawn a second time as a line of its own, before and after the answer (lina#551)
+- Goals avoid planning the same task twice for one instruction. They report where each run took place, keep internal reports out of the file list and stop showing cancelled work as running. (lina#552)
+- Settings offers every thinking level through maximum and keeps the selected model available when thinking is off (lina#569)
+- Code runs leave verification after an exit or a five-minute wait. The core reports failures and sends pushed changes to the goal session for review. (lina#571)
+- Goal runs now ask before sending mail, messages or orders even at a destination their kit lists. An unknown write stops with a question. Ordinary uploads, branch pushes and pull request merges stay card-free (lina#572)
+- A web read checks every redirect, not only the first address: a hop to this machine, its private network or a cloud metadata address is refused, and a name is judged by the addresses it resolves to. An `@url:` reference follows the same rule after the address its owner wrote (lina#575).
+- Text a web page, a search result, an MCP tool or an `@file:`/`@url:` reference brings in reaches the model inside the quoted block, every line marked, apart from the owner's words, and a turn that read such text records the call that first did (lina#575).
+- The core checks required files before it marks a non-code task done. A goal session needs at least one proven or accepted run to finish a goal. (lina#576)
+- A goal retries your to-do answer if its turn fails or gets interrupted. It stops retrying after three attempts or as soon as a turn completes. (lina#579)
+- A run whose files cannot be committed to the Desk tells the person after three failed passes, with the cause, and the notice closes itself when the files are saved. A goal's end is told only once its files are in the Desk, and each failed commit is kept in the store with its run and cause (lina#581).
+- You can send a message while LINA checks other goals, and messages in the same conversation still run in order (lina#583)
+- Long goals shorten older decisions, tasks and unverified results to fit the model's window. The goal session can read the original items when it needs them (lina#585).
+- A yes to an agent's question that names an act (a command, or a tool and its target) now lets that act run once without a second approval card. An act on the approval floor, such as sending mail or a forced push, still asks on its own card right before it runs. Deleting a remote branch or tag and deleting a repository now ask too (lina#610).
+- LINA quotes connector results and tool descriptions as external data. Remove the old `trust` setting. Only tools marked read-only can run without approval (lina#651)
+- On a phone, opening a chat or going back moves the screen only sideways; it no longer slides down a little before it settles (lina#665).
+- A tab handed to the person refuses every agent call until the hand-over returns it (lina#678)
+- Releasing a browser run while it is still being created closes it once it exists (lina#678)
+- An agent's terminal starts in a work folder of its own instead of the engine's state folder, so a delete there by a relative path is kept and can be undone, and a write into the engine's state is refused and recorded (lina#692).
+- An undo now brings back a file a command named by a relative path inside a build folder, and a single file deleted from a repository's `.git` folder (lina#693).
+- A word like "key" or "pass" before a plain value no longer hides it: `The key: simplicity` and `Pass: 12` stay as typed, and `?key=apples` in a link keeps its value so the agent can open it; a value that looks like a secret is still hidden, and a Korean password, PIN or key label (`비밀번호: 1234`) is now hidden too (lina#713).
+- A question whose wait ran out is checked again under the store lock before it goes ahead on its recommendation, so a question asked again in the meantime keeps its new wait and a goal's question goes ahead at most once (lina#730).
+- A stopped answer is never stored, even for a moment, with text the person was not shown, including when the store is slow (lina#735).
+- Each conversation has its own folder for saved results across turns. The core logs each file it removes. The engine masks a long reply from a woken subagent before showing a preview and saves no file for it (lina#736).
+- The engine writes session text under `LINA_ENGINE_HOME` only after the core masks it: long command and tool output, fetched pages, text blobs from MCP tools, and text that file tools write to `local://`. A long command output is saved once when the command ends, and the result says so when the full output was not kept. The core checks session files hourly and removes each at the first check at least a day after its last write (lina#736).
+- Scrolling up to read in a chat is no longer pulled back to the bottom when something in the chat changes size before the scroll is handled, such as a font that finishes loading (lina#745).
+- A chat that moves down while it is still opening returns near the bottom again, instead of sometimes stopping short of it (lina#757).
+- An approval card ends only on its own approve or reject. A chat message, or a message sent as a reply to the card, no longer closes it, and words typed on the card are refused with `not_an_option` (lina#772).
+- A goal's question that already went ahead on its recommendation is no longer counted among what waits on you and is no longer pushed; a notification already shown for it is taken back. Its card stays in the chat and can still be answered to correct the choice (lina#787).
+- `lina-core storage backup --store-container <name>` takes the dump with the `pg_dump` inside the store's Docker container, so a server installed by the install command, which has no PostgreSQL tools on the machine, can back up before an upgrade; without the flag and with no `pg_dump` the backup says what to pass. The upgrade steps give the container form of the backup and the way back, and a hand backup for an upgrade from `v0.0.1-alpha.1.1` (lina#796).
+- `lina-core data report --before` accepts the rewrite of migration `0212` (the goals domain's change events take the source `goals` where they said `work`) for a report taken on `v0.0.1-alpha.1.1`, as it already did for one taken before migration `0206`. It accepts exactly the rows that migration wrote, only when it ran after the report: any other change to `public.events` is still a change. Upgrading `v0.0.1-alpha.1.1` no longer stops at a `changed: public.events` line (lina#804).
+- A goal's turn that saves a plan change and then fails no longer gets that change made twice when the instruction is tried again. The client can link a new message to the one it retries with `retry_of`; that retry, and the core's own wake of words told to a goal, keep the task or decision an earlier attempt saved, even when the model asks for it again (lina#827).
+- A subagent that keeps repeating a call no tool accepts now stops at the repeat that ends the turn even when the core is busy, instead of using up its model requests (lina#844).
+- A turn that fails on a provider's answer with an HTTP status (a refusal, a limit or the provider's own failure) keeps the status, its cause, when a limit resets and whether the request was too long, without the provider's message, which can repeat what the request held. This holds for the stored turn error, the core's log and the reason of the question a stuck goal opens, in chats and in goal sessions (lina#845).
+- A labelled sign-in code in a message, forwarded text, a file read or a command's output, such as `OTP: 482913`, `verification code is 482913` or `인증번호 482913`, is now hidden before it is stored or sent to the model, while the dates, amounts and other text around it stay as written (lina#862)
+- A file read's copy of the file text kept in the conversation's stored lines is now masked like the result the model reads, so a password or code in a read file is no longer kept there in full (lina#862)
+- Memory requests, search results and session briefings now hide sign-in details while keeping work text and amounts. Failed memory requests retain the status and error category without the provider's reply (lina#863)
+- The core completes a working copy of the Desk inbox that was left half made before it updates it, so an update stays inside the core's home (lina#877).
+- Return to the message you were reading after switching agents or resizing the window, with your unsent text and attached photo still in the original chat (lina#887)
+- Desk file links now reveal their folders. File previews explain missing or unsupported content and let you retry failed reads. (lina#903)
+- The app offers to answer the remaining questions as recommended only when at least two open questions on the same goal can take that answer. Approvals and judgments stay open (lina#908).
+- The agent sidebar now shows recently completed goals even after the agent finishes 50 more tasks or to-dos. (lina#995)
+- A task's run that finishes without reading an answer you gave after it started is no longer accepted: it is sent back, and the next run starts with your answer. An answer a run left unread when it ended or lost its machine reaches the next run of the task once (lina#1058)
+- When a task keeps several accounts signed in, the browser host agent loads each account page again in its own profile before it reports the holder, so the report shows each session is still live (lina#1073)
+- After a click, key press or other page action, the browser host names each request the page sent and the site's answer, so the agent knows a form was received even when the page shows nothing new, and no longer loads the page again to look for a confirmation (lina#1073)
+- When a task says not to read a page again after an action, the browser host agent reads the whole page once before the action and only the changes after it (lina#1073)
+- A node command check test no longer fails on Linux with "Text file busy" when tests run together (lina#1081)
+- The engine test for secret masking in read files no longer fails at random when the memory extractor asks the test model for a reply at the same time as the turn (lina#1087)
+- The hand-off chain tests no longer fail at random. The last agent in each chain now plans the part itself, so the core does not wake it again for a reply the test never scripted. (lina#1091)
+- A goal's decision history now reads every kind of decision the core records, including vault item verdicts and tasks queued again after a node went quiet or was revoked, in the shape the goals API declares (lina#1094)
+- Support host-mediated large-file fetching over a per-run Unix socket in container slots without mounting node credentials or making the shared file cache writable (lina#1104)
+- Skip `1xx` informational HTTP responses in the container preview relay parser before returning the final response (lina#1104)
+- macOS per-run account slots now configure scoped Git `safe.directory` entries for node-owned checkouts so `git status`, `git add`, and `git commit` succeed without dubious ownership errors (lina#1111)
+- Worker session journals explicitly unlock their file lock on drop so a concurrent process spawn on another thread cannot keep the lock held across fork and cause `WouldBlock` on immediate reopen or usage recovery (lina#1113)
+- Promote unresolved due-today blocking items previously sent in a later digest or do-not-disturb summary to `now` so they count toward `/outgoing/badge` and deliver once as an urgent notification without duplicate loops (lina#1136)
+- Synchronize unresolved `public.outgoing` snapshots (`title`, `body`, `purpose`, `attention`, `due_at`, and urgency/state) in the same transaction when `todo_revise` or `todo_ask_again` updates a to-do (lina#1136)
+- Resolve agent display names in `LaterDigest` and `DndSummary` push payloads, mark both as `worded`, and keep their title and item lines readable in the service worker while preserving passive silent delivery (lina#1136)
+- When OS-level scratch confinement (Landlock) is unavailable, the engine now keeps `local://` read-only to shell commands and locks the session folder read-only while commands run, unlocking it only for the engine's own serialized masked writes and clean shutdown so external commands cannot leave unmasked files in the session folder on normal completion or interruption (lina#1144)
+- A code run whose task names `arena`, `swarm` or `interrogate` now gets that skill when a worker takes it, instead of being refused before it starts (lina#1150)
+- Text a model writes into a tool call's arguments is now masked by the core before the conversation keeps it, so the saved conversation, the following requests of the same turn, and requests rebuilt after a restart hold only the masked values. Tools still run with the arguments as written, and numbers, booleans, lists, and other non-text values stay as they are (lina#1157)
+- A goal can plan a task that names a skill its kit gives only on request, such as `arena`, `swarm` or `interrogate` for code work (lina#1162)
+- A long command output that holds any letter beyond ASCII, such as Korean text or a masked secret, is masked about fifty times faster, so it is kept instead of reported as not kept, and a sign-in code next to a Korean letter is masked (lina#1164)
+- `lina-node` now claims queued runs continuously within a single poll cycle until its local slots fill, the queue empties, or a poll error occurs, instead of sleeping for a third of the lease after each claim (lina#1169)
+- LINA Worker resumes after a usage limit with the files and session from the same step, even on a new node (lina#1189)
+- Follow-up goals opened by a correction on a done goal now receive pasted material attached to the correction, as well as forwarded text (lina#1195)
+- Removing a paired device immediately closes its open events WebSockets (code 1008) and talk reply streams while letting in-flight turns finish, and deletes its Web Push subscriptions so it receives no further push notices (lina#1201)
+- Mid-turn steered messages now wait to emit `talk.started` until the owner row commits in `steer::take` or fallback turn admission, and concurrent retries of the same client id wait outside the admission lock for that same outcome (lina#1204)
+- Search can find a memory again after a long conversation loses its reference during compaction (lina#1207)
+- Pressing Enter while composing with an IME in the branch hand-back commit field no longer cancels the key or submits early (lina#1209)
+- Joining a node keeps the previous state file intact until the new token is safely written (lina#1211)
+- Ported targeted upstream engine fixes: scrubbed spawned process arguments from persisted shell traces, hardened built-in `rm -f` against swapped directories, released finished bash run and `EditSession` resolver references to prevent session memory leaks, preserved MCP tool parameter maps named `properties` in wire schemas, tolerated trailing stray closing braces/brackets in tool-call JSON arguments, preserved streamed assistant text while dropping unfinished tool calls on watchdog timeouts, withdrew cached MCP tools when a resumed server fails to start, escaped Unicode line separators (`U+0085`, `U+2028`, `U+2029`) in JSON-lines output, and kept GPT-6.2+ system prompts cacheable as leading developer items on OpenAI-compatible Responses proxies while honoring explicit opt-outs (lina#1220)
+- Added a migration-free `no_wake` opt-out on `goals.tasks.needs` for standalone `shell` tasks so completing or closing a no-wake `shell` goal suppresses automatic goal-session and default app-agent wake-ups (preventing `run_id IS NULL` `turn`, `goal_turn`, and `index` model calls) while preserving run status, exit code, `RESULT.md`, and uploaded artifacts in the store and keeping normal user-facing goal wake-ups unchanged (lina#1221)
+- When your answer to a goal's question arrives just as the goal checks in, the goal now gives up after three failed attempts to act on it, as intended, instead of trying a fourth time (lina#1233)
+- Eligible nodes now claim intake-pinned runs immediately without waiting for the five-minute pin hold when the preferred node cannot satisfy the task's tool, OS, or other requirements (lina#1245)
+- Asking about a finished goal's result, with or without a question mark, or saying thanks no longer opens new work. A request to change the result opens one follow-up goal even when it is asked as a question, such as "Could you change the title to April?". (lina#1246)
+- Web replies drafted from a question notice stay with that question across retries. If another device answered first, the chat shows that answer and leaves the next question open. (lina#1248)
+- Connect ordinary owner chat (`POST /agents/{agent}/talk`) to the unified intake pipeline so routable owner requests record one intake decision and target automatically, while `pass` decisions continue into a single chat turn without duplicate or recursive delivery on retries (lina#1249)
+- Unified intake now opens an owner-facing routine proposal approval card carrying the check and cadence when a recurring check is submitted; accepting schedules the routine once, declining dismisses it without scheduling, and replaying the same request key creates no duplicate proposal (lina#1250)
+- A scheduled check that asks to finish quietly is recorded as quiet only when every call it made returned a result that did not fail. A failed or missing result, or a failure it reports, records one failed run with its reason, and the check's draft stays out of the chat (lina#1276)
+- A later run of a task starts from the whole `PROGRESS.md` the last run left, up to 128 KiB: a step written past its first 32,000 characters, or a change past its first 64 KiB, is no longer lost on the way. A file over 128 KiB is an error to the worker, and the next run is told the core holds no copy instead of reading an older or cut version. (lina#1279)
+- Kept unread owner messages and goal to-do answer wakes (including late answers after defaults and answers on stopped goals) active on `no_wake` `shell` goals while continuing to suppress automatic run-completion, vault-hold, and stall wake-ups (lina#1281)
+- Added owner-device HTTP entry points `POST /api/lina/goals/shell-runs` and `GET /api/lina/goals/shell-runs/{id}` (plus `TaskNeeds::standalone_shell` and automatic driver settlement in `goals/drive.rs`) so standalone model-free `shell` runs can be submitted, automatically settled to verified `done` (or `stopped` when `unverified`, `rejected`, or `cancelled`), and inspected for status, exit code, `RESULT.md`, and uploaded artifacts with zero `public.model_calls` from submission through completion (lina#1282)
+- Escaped Unicode line separators (`U+0085`, `U+2028`, `U+2029`) in engine wire frames (`sendFrame`) and MCP JSON-lines framing (`encodeJsonLine`) via the shared `stringifyJsonLine` serializer (lina#1283)
+- A long message on a finished goal that joins many questions with "and" no longer stalls while it is sent. (lina#1297)
+- Kept standalone `no_wake` `shell` goals open under their goal session once owner input or a to-do answer wakes a session turn, preventing model-free auto-settlement from closing the goal with stale artifacts while a correction is in progress or only recorded as a decision (lina#1308)
+- On a finished goal, asking in Korean whether the result is right, such as "이거 맞아", no longer opens new work, and a polite Korean request such as "제목을 4월로 바꿔 주실 수 있어요?" opens one follow-up goal. (lina#1309)
+- Ordinary owner chat messages whose intake decision is `pass` now append their `intake`/`decision` event to `public.events` like every other intake decision, once per decision and not again on a retry with the same client id (lina#1310)
+- On a finished goal, a Korean question about what something can do, such as "이 코드가 어떤 오류를 잡아 줄 수 있습니까?", no longer opens new work. (lina#1316)
+- LINA checks durations written in Korean days and years against their cited passages (lina#1317)
+- A figure from the previous answer that had no verified link still reaches the next request when the engine fails to start for the turn in between, and only once (lina#1318)
+- A work node can use another free GPU while an earlier run holds its card, even when overlapping requests report the same card as free (lina#1339)
+- An outward act the person asked to do again while nobody knew whether it went out no longer reads as not done to a later run, and its new approval card says it may be sent twice. (lina#1343)
+- The person's answer about an act whose outcome is unknown settles only the attempt it was asked about, never a later attempt, whatever the clocks say. A question asked before attempts were counted settles nothing, and the core asks again once if needed. (lina#1343)
+- Quiet runs keep the last change visible, show elapsed minutes and identify waits for an answer or a usage limit reset (lina#1346)
+- `lina-core goals grade` stops before publishing grades if it cannot confirm that the store recorded each review request (lina#1348)
+- Work nodes count each GPU once so repeated probe rows cannot change which card a person selects (lina#1349)
+- A task with an approved write now waits for the node you chose. Another node cannot use up the approval, even if it has the same name (lina#1352)
+- Workers opening a saved passage now receive its text and trust grade in separate fields (lina#1354)
+- Settings keeps a failed sign-in visible when the runner disappears. You can retry when the node reports the runner again (lina#1363)
+- Settings shows runner sign-in success only after the tool confirms a session. You can cancel a pending request and retry even if the node went offline (lina#1367)
+- Mail collection keeps its place when the service returns a sign-in profile instead of a message list. It records the latest interval with messages that disappeared before download (lina#1369)
+- A task shows a shell command as running once the worker observes the process. A failed launch stays visible even when the shell returns no exit code (lina#1374)
+- Workers can resume delivery of a saved end report after a restart. If the core cannot parse the registered report, it keeps the original and marks the outcome unknown so the work cannot be accepted or reassigned as lost. (lina#1389)
+- Code review now rejects a worker run when its task folder still contains changes missing from the pushed commit (lina#1393)
+- Turning off timed do-not-disturb now lets quiet hours resume at the next scheduled start (lina#1399)
+- Mail collection resumes only for the account that started the read. If an older saved position has no account information, LINA checks the mailbox again and skips messages already stored for that account (lina#1410)
+- Upstream task files stay read-only when a worker resumes after a usage limit (lina#1414)
+- A worker can resume a branch you handed back after reaching a usage limit (lina#1415)
+- Workers can resume after fetching large files and report why a file could not be restored (lina#1416)
+- Overlapping cleanup passes now record each expired or oversized undo copy only once and preserve newer copies that fit the storage limit (lina#1417)
+- A part of a worker run whose model the gateway does not serve is not asked again on the same model: it moves to its fallback at once, or ends failed when it has none (lina#1421)
+- MCP approval cards in chat and to-dos show the server address, account, agent, sign-in method, trust, permissions and cost before you decide (lina#1434)
+- Pasting over a selection in chat keeps your draft and attaches just the pasted text once, even when it matches the selection (lina#1435)
+- Cleanup keeps an unexpired undo copy when restoring another copy has already freed enough space (lina#1436)
+- Chat now reports whether an approved MCP registration was saved and explains when to retry or sign in (lina#1437)
+- The server retries interrupted cleanup of uploaded node copies and preserves newer copies that fit (lina#1444)
+- A node upload now makes the undo store accessible only to its owner before saving the copy (lina#1445)
+- Scheduled checks on macOS can skip an agent turn again when there is nothing to report (lina#1446)
+- Settings resumes checking for the Codex device code after a temporary server error without starting another sign-in. (lina#1456)
+- A failed node poll can now retry a device sign-in request before delivery without starting a second login after a lost response. (lina#1457)
+- Pasting multiple lines in chat attaches one copy even when the browser reports the same paste with different line endings (lina#1458)
+- Chat keeps your draft and asks where to send it when its goal disappears or you switch chats. You can only retry a goal message while that goal is still open for the same agent (lina#1467)
+- A node frees its slot after preparation fails even when the release request never reaches the server. (lina#1470)
+- Another compatible node can resume work five minutes after a quota reset even if the original node keeps retrying with a different engine (lina#1471)
+- After a restart, the original conversation now shows a saved MCP connection’s missing sign-in reminder exactly once. (lina#1472)
+- Chat checks whether an MCP connection was saved when the database reply is lost. It reports when sign-in is still needed or the result is uncertain. (lina#1473)
+- Settings lets you retry a sign-in cancellation when the result is unclear and shows it as cancelled only after confirmation for that sign-in (lina#1474)
+- After LINA returns a mail recovery question to the owner, routines keep matching failures in their history without repeating the same report in chat (lina#1477)
+- Pressing the goal named under a just-sent message now opens it, even while the chat history takes that line over. (lina#1479)
+- Reopening an approval card now withdraws unused permission granted before the upgrade (lina#1480)
+- Calendar sync now starts a fresh scan after a restart when the last allowed request found an expired cursor (lina#1481)
+- Joined nodes expire SSH undo copies while idle and finish pending removals after reconnecting (lina#1484)
+- A node can recover a pending check without restarting when it loses the end reply and the next delivery fails after the claim ends. (lina#1489)
+- Stopping a run while the node cannot save its end report lets the next run of the same task start without a node restart. (lina#1490)
+- After a message ID conflict, chat keeps your draft and attachments if it can no longer confirm that the goal is open for the same agent (lina#1491)
+- The goal list stays available when a goal changes hands during a cost lookup (lina#1494)
+- A worker's model request that a stop cut off before its usage report keeps the model id the gateway named, however long the event that named it (lina#1501)
+- A worker's model request that the gateway received is in the usage record even when the core stops at the moment it is sent (lina#1502)
+- SSH copies left after a timeout or failed decision now expire at the shorter of the core and node retention periods (lina#1509)
+- Undo can recover a saved SSH command result after a lost reply or a failed save on the server (lina#1510)
+- SSH undo now recovers its history after a lost reply or failed commit without overwriting later edits (lina#1511)
+- Joined nodes retry cleanup when an expired SSH undo copy leaves files behind, even after a restart (lina#1512)
+- Joined nodes now find and reclaim expired SSH undo copies interrupted before registration (lina#1513)
+- When a check skips a routine, the missing mail count keeps its original period so the same mailbox can fill it later. (lina#1515)
+- When the mailbox cannot be confirmed, the count stays unverified until a successful read of the original mailbox. (lina#1516)
+- Changing a cache alert no longer stops scheduled mail counts or recovery of missing counts. (lina#1517)
+- Removing a mail count while a check runs keeps the scheduled instruction and honors the check result. (lina#1518)
+- Scheduled mail checks keep failure replies visible when the error changes or the mailbox cannot be confirmed. (lina#1524)
+- A renewed node stays pending until it reports with its new token, even if it last connected moments ago (lina#1525)
+- Scheduled mail checks give the current run the verified read failure, so repeated outages stay quiet without a preset error code. (lina#1526)
+- Before accepting a goal, the new agent sees its current files, whether each was verified or accepted, and its pending schedules. If any of them change during the review, the acceptance no longer applies and the original agent stays responsible until a fresh review (lina#1559)
+- Long goals can continue after tool results fill the model window, keeping references to the full results and the work already done (lina#1625)
+- A delayed or repeated Stop in chat no longer interrupts the next reply or clears its queue. (lina#1663)
+- When a model gives a reset time before answering, the conversation tries once after the limit lifts, even after a restart. You can stop the wait or send a new message (lina#1664)
+- A search that finds nothing offers a button that clears the query and puts the cursor back in the search field, in the chat search and the Desk search (lina#1675)
+- A row in the notices list now opens its chat card and marks the notice read, and a notice whose item was removed or is out of reach says so instead of opening nothing. (lina#1676)
+- A goal whose agent reaches a model limit waits for the reset and then continues, instead of asking you to change or stop it (lina#1677)
+- Stopping a turn while a tool runs no longer adds an extra model call to usage (lina#1678)
+- A node that waits for a lock while polling now gets the full lease when it claims a run. (lina#1691)
+- The first shell task no longer spends its lease compiling command rules. (lina#1691)
+- A goal now picks up your second answer even when it starts processing the first one as you reply (lina#1700)
+- Korean requests such as “무슨 일이 있어도 실행되게 고쳐 줄 수 있어요?” now open one linked follow-up on a finished goal, even if the message is retried. (lina#1703)
+- Sending another message as a reply starts no longer ends the turn with “Agent is already processing” (lina#1712)
+- A message sent just after the core starts no longer fails while LINA reports a finished goal in the same chat (lina#1726)
+- A local Forge now leaves the base unchanged when the source branch moves after merge checks (lina#1731)
+- Task details and history show run summaries in Korean, including test counts and time since the last activity (lina#1744)
+- Forgetting a Brain page while LINA indexes the Brain no longer fails on a page both tried to add (lina#1776)
+- Cancelled workers no longer keep slots and GPUs reserved after a node reboots before reporting their exit (lina#1783)
+- A worker and the command that checks its work can run Node.js, npm, Bun or Python by name when the machine has it outside the system folders, such as under `/opt` (lina#1788)
+- A code goal checks its pushed branch, changes and pull request in LINA's own Forge record, and no longer rejects finished work because the worker's report was written before the push (lina#1789)
+- A code worker delegates the steps its playbook delegates, and its result names each step it ran or skipped and why (lina#1790)
+- A node restarted during an engine check can take work even while the previous engine finishes writing its files (lina#1791)
+- Clarification answers now show the same time on the card and in conversation history (lina#1793)
+- Linux command checks can run local TCP listener tests on private loopback and report why sockets were blocked when isolation setup failed (lina#1800)
+- A code task can verify several requested checks on the same branch, with a separate proof for each command (lina#1801)
+- Code workers must back up playbook steps with tool results from the current attempt, including on retries (lina#1802)
+- A failed command check now reports its exit code when available, while keeping command output on the node (lina#1805)
+- A code worker can explain a permitted playbook skip in the next sentence without its run being rejected (lina#1808)
+- Code plans now ask which web material or uploaded file a source refers to before sending work to a worker (lina#1811)
+- Linux command checks can start make recipes with sockets blocked when private network setup fails (lina#1815)
+- A goal can review an accepted patch against its original checked base without asking a worker to edit or push again (lina#1817)
+- Subagents now share one request limit for the whole turn, even when the turn retries or resumes on a fresh engine (lina#1845)
+- A run keeps the reason the core could not verify it alongside the agent's later decision and note (lina#1846)
+- When a deletion has no undo copy, LINA explains why and asks for separate approval each time (lina#1847)
+- Typing yes to a clarification now permits the named action once in that conversation, while actions that require separate approval still ask on their own card (lina#1848)
+- Numbered replies to clarification questions now select the button in the position shown on the card (lina#1849)
+- Clarification questions now require a reason before the agent can propose an answer that takes effect after silence (lina#1850)
+- When a goal refuses a message after you start another draft, you can retry the original message with its picture in the same goal (lina#1851)
+- Retrying a goal message after a gateway timeout keeps its original ID so the goal receives the instruction once (lina#1852)
+- Open Desk tools show records saved on another device and keep your unsaved text when reconnecting (lina#1853)
+- The core stops during startup if it loses the store lock while waiting for the embedding model (lina#1854)
+- Research and operations uploads are checked with the kit revision that started the run, even after an update (lina#1855)
+- Small nodes with a GPU can now take runs that need no GPU (lina#1986)
+- Container slots start again on Docker 29 from an image that declares no volume, instead of putting the run back in the queue over and over (lina#2083)
+- An omo run starts on a node whose service runs with a group-writable umask: the run's temporary folder is now private to the node user (lina#2085)
+
+### Removed
+
+- The goal item no longer carries `goal.decided`. Read `goal.decisions`, which also says who made each decision (lina#125)
+- `lina-core serve` no longer takes `--owner-agents`. Only the owner's Tailscale login on a device listed in `--owner-devices` can make owner-only changes (lina#773).
+- The 64 MiB path for files into Git and the `503 large_files_off` answer of a core with no `--large-files` (lina#907)
 
 ## [0.0.1-alpha.1.1] - 2026-12-11
 
