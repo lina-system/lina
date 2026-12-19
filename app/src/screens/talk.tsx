@@ -328,7 +328,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (scroller.scrollTop < lastTop.current) moved(scroller);
     if (atEnd.current) {
       if (!springing.current) pin(scroller);
-    } else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
+    } else if (topMessage.current?.element.isConnected) {
+      scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
+      // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
+      lastTop.current = scroller.scrollTop;
+    }
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
