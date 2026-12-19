@@ -77,6 +77,8 @@ When an app conversation compacts, `talk.conversations.system_prompt` is re-rend
 
 Goals, to-dos, decisions, search hits, and timestamps stay out of the frozen briefing (`search`, `open`, and `work_list` read them live). Adding agent self cards and attaching a `<= 2,000`-char peer card dynamically on task handoffs is planned in [#142](https://github.com/lina-system/lina/issues/142).
 
+Two further requirements are separate and not implemented. A conversation or goal should receive related past from the same agent's other sessions without a search ([#2161](https://github.com/lina-system/lina/issues/2161)). The agent should also know important recent changes in its other sessions, whatever the current topic ([#2162](https://github.com/lina-system/lina/issues/2162)). Knowing a change is separate from telling the person or starting, reopening, or following up work. How either is injected, which model selects it, its prompt-cache cost, and the harness used to compare the options are undecided.
+
 ## Background refiners
 
 A single background task spawned by `lina-core serve` runs six one-shot refiners off the turn path (`next` -> model call without an open DB tx -> `store`), woken at startup, after turns, after `keep`, on 60-minute quiet-timer expiry, and by the 03:00 UTC nightly routine:
