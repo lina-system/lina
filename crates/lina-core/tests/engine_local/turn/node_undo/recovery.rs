@@ -174,3 +174,115 @@ async fn recover_finish_after_dropped_reply() {
 async fn recover_finish_after_failed_commit() {
     lost_finish("failed_settle", false).await;
 }
+
+async fn lost_undo(case: &str, drop_reply: bool) {
+    use lina_core::permissions::{decision, keep};
+    let mut c = TurnCtx::with_server(case, &[], crate::server::owner_args).await;
+    let (node, store, machine) = joined(&c).await;
+    let folder = node.join(".lina-node");
+    let file = node.join("note");
+    fs::write(&file, "original").unwrap();
+    let Outcome::Kept { id, .. } = (Operation::Take {
+        user: None,
+        paths: vec![file.display().to_string()],
+        files: 8,
+        bytes: 64,
+    })
+    .run(&folder) else {
+        panic!("take")
+    };
+    fs::remove_file(&file).unwrap();
+    let Outcome::Finished { after } = (Operation::Finish { id }).run(&folder) else {
+        panic!("finish")
+    };
+    let handle = json!({"ssh_node":machine.0,"snapshot":id,"after":after});
+    let mut stale = Inventory::read(&folder);
+    stale.expired.push(id);
+    let row: i64 = c.scalar("INSERT INTO permissions.decisions(agent_id,kind,what,choice,undo) VALUES('alpha','kept','note','kept',$1) RETURNING decision_id", &[&handle]).await;
+    if !drop_reply {
+        c.owner.batch_execute("CREATE FUNCTION reject_undo() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
+            CREATE CONSTRAINT TRIGGER reject_undo AFTER INSERT ON permissions.decisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind='undone') EXECUTE FUNCTION reject_undo()").await.unwrap();
+    }
+    {
+        let worker = async {
+            let request = next(&c, None).await;
+            assert!(matches!(request.operation, Operation::Undo { id: key } if key == id));
+            let outcome = request.operation.run(&folder);
+            assert!(matches!(outcome, Outcome::Restored));
+            assert_eq!(fs::read(&file).unwrap(), b"original");
+            fs::write(&file, "later").unwrap();
+            if !drop_reply {
+                client()
+                    .post(format!("{}/node/snapshots/next", api(&c.core)))
+                    .bearer_auth(NODE_TOKEN)
+                    .json(&Reply {
+                        ticket: request.ticket,
+                        outcome,
+                    })
+                    .send()
+                    .await
+                    .unwrap();
+            }
+        };
+        let attempt = wait_until("undo reached the node", async || {
+            let (status, _) = undo(&c, row).await;
+            file.exists().then_some(status)
+        });
+        let ((), status) = tokio::join!(biased; worker, attempt);
+        assert_eq!(status, if drop_reply { 409 } else { 500 });
+    }
+    if !drop_reply {
+        c.owner
+            .batch_execute("DROP TRIGGER reject_undo ON permissions.decisions")
+            .await
+            .unwrap();
+    }
+    let home = c.core.home.join(keep::FOLDER);
+    decision::sweep(&store, &home, i64::MAX / 2).await;
+    let (status, response) = exchange(
+        client()
+            .post(format!("{}/node/snapshots/retention", api(&c.core)))
+            .bearer_auth(NODE_TOKEN)
+            .json(&stale),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        response["recheck"]
+            .as_array()
+            .is_some_and(|ids| ids.len() == 1)
+    );
+    assert!(matches!(
+        (Operation::Undo { id }).run(&folder),
+        Outcome::Restored
+    ));
+    assert_eq!(fs::read(&file).unwrap(), b"later");
+    let mut process = reconnect(&mut c, &node).await;
+    report(&c, &folder).await;
+    report(&c, &folder).await;
+    decision::sweep(&store, &home, i64::MAX / 2).await;
+    assert_eq!(undo(&c, row).await.0, 409);
+    assert_eq!(fs::read(&file).unwrap(), b"later");
+    let journal: Vec<String> = c.scalar("SELECT ARRAY(SELECT r.kind::text FROM permissions.decisions k JOIN permissions.decisions r ON r.decision_id=k.spent_by WHERE k.decision_id=$1)", &[&row]).await;
+    assert_eq!(journal, ["undone"]);
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM permissions.decisions WHERE kind IN ('removed','undone')",
+            &[]
+        )
+        .await,
+        1
+    );
+    process.kill().await.unwrap();
+    fs::remove_dir_all(node).unwrap();
+}
+
+#[tokio::test]
+async fn recover_undo_after_dropped_reply() {
+    lost_undo("lost_undo", true).await;
+}
+
+#[tokio::test]
+async fn recover_undo_after_failed_commit() {
+    lost_undo("failed_undo", false).await;
+}

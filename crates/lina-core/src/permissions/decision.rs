@@ -60,10 +60,14 @@ const SPENT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_i
     SELECT agent_id, NULL, $2, $3, $4, $5 FROM permissions.decisions WHERE decision_id = $1 RETURNING decision_id";
 const SPEND: &str = "UPDATE permissions.decisions SET spent_by = $2 WHERE decision_id = $1";
 const CLAIM: &str =
-    "SELECT 1 FROM permissions.decisions WHERE decision_id = $1 AND spent_by IS NULL FOR UPDATE";
-const UNSPENT: &str =
-    "SELECT decision_id, undo, extract(epoch FROM at)::bigint FROM permissions.decisions
-    WHERE kind = 'kept' AND undo IS NOT NULL AND spent_by IS NULL ORDER BY at, decision_id";
+    "SELECT 1 FROM permissions.decisions WHERE decision_id = $1 AND spent_by IS NULL
+     AND NOT undo ? 'undo_pending' FOR UPDATE";
+const SWEEP: &str =
+    "SELECT k.decision_id, k.undo, extract(epoch FROM k.at)::bigint, k.spent_by IS NOT NULL
+    FROM permissions.decisions k LEFT JOIN permissions.decisions r ON r.decision_id=k.spent_by
+    WHERE k.kind='kept' AND k.undo IS NOT NULL AND (k.spent_by IS NULL OR
+        (r.kind='removed' AND k.undo ? 'node' AND NOT k.undo ? 'pruned'))
+    ORDER BY k.spent_by IS NULL, k.at, k.decision_id";
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Remote {
@@ -205,6 +209,21 @@ pub async fn undo(
     decision: i64,
 ) -> Result<Result<i64, Unundone>, StoreError> {
     let kept = kept.to_owned();
+    // Offline expiry must not spend a decision while only the node knows the result.
+    // Commit the intent separately so a failed undo commit leaves it in place.
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "UPDATE permissions.decisions SET undo = jsonb_set(undo,'{undo_pending}',to_jsonb($3::uuid))
+                 WHERE decision_id=$1 AND kind='kept' AND spent_by IS NULL
+                 AND undo ? 'ssh_node'
+                 AND extract(epoch FROM clock_timestamp() - at)::float8 <= $2",
+                &[&decision, &keep::retention().0.as_secs_f64(), &Uuid::new_v4()],
+            )
+            .await?;
+            Ok(())
+        })
+        .await?;
     store
         .shared(async |tx| {
             let Some(row) = tx.query_opt(ROW, &[&decision]).await? else {
@@ -244,7 +263,9 @@ pub async fn undo(
             };
             let restored = if undo.get("ssh_node").is_some() {
                 use keep::remote::{Operation, Outcome};
-                if row.get::<_, f64>(5) > keep::retention().0.as_secs_f64() {
+                if row.get::<_, f64>(5) > keep::retention().0.as_secs_f64()
+                    || undo.get("undo_pending").is_none()
+                {
                     return Ok(Err(Unundone::NoHandle));
                 }
                 let Ok(remote) = serde_json::from_value::<Remote>(undo) else {
@@ -269,7 +290,14 @@ pub async fn undo(
                 }
                 match store.copies.call(node, Operation::Undo { id }).await {
                     Some(Outcome::Restored) => Ok(()),
-                    Some(Outcome::Changed { paths }) => Err(Unrestored::Changed(paths)),
+                    Some(Outcome::Changed { paths }) => {
+                        tx.execute(
+                            "UPDATE permissions.decisions SET undo=undo-'undo_pending' WHERE decision_id=$1",
+                            &[&decision],
+                        )
+                        .await?;
+                        Err(Unrestored::Changed(paths))
+                    }
                     _ => Err(Unrestored::Failed(
                         "the node or its snapshot is unavailable".into(),
                     )),
@@ -285,19 +313,21 @@ pub async fn undo(
             if let Err(why) = restored {
                 return Ok(Err(Unundone::Unrestored(why)));
             }
-            let what = format!("undo of decision {decision}: {what}");
-            let by = spend(
-                tx,
-                decision,
-                "undone",
-                &what,
-                "put the kept copy back",
-                json!({"decision": decision}),
-            )
-            .await?;
-            Ok(Ok(by))
+            Ok(Ok(record_undo(tx, decision, &what).await?))
         })
         .await
+}
+
+async fn record_undo(tx: &Transaction<'_>, decision: i64, what: &str) -> Result<i64, StoreError> {
+    spend(
+        tx,
+        decision,
+        "undone",
+        &format!("undo of decision {decision}: {what}"),
+        "put the kept copy back",
+        json!({"decision": decision}),
+    )
+    .await
 }
 
 async fn spend(
@@ -322,9 +352,34 @@ pub(crate) async fn retain_on_node(
     inventory: &keep::remote::Inventory,
 ) -> Result<keep::remote::Retention, StoreError> {
     use keep::remote::Retention;
+    for id in &inventory.restored {
+        let Some(row) = tx
+            .query_opt(
+                "SELECT decision_id, what, spent_by, undo ? 'undo_pending'
+                 FROM permissions.decisions WHERE kind='kept' AND undo->>'ssh_node'=$1
+                 AND undo->>'snapshot'=$2 FOR UPDATE SKIP LOCKED",
+                &[&node.to_string(), &id.to_string()],
+            )
+            .await?
+        else {
+            return Ok(Retention::Retry);
+        };
+        if row.get::<_, Option<i64>>(2).is_none() {
+            if !row.get::<_, bool>(3) {
+                return Ok(Retention::Retry);
+            }
+            record_undo(tx, row.get(0), row.get(1)).await?;
+        }
+    }
     let (age, limit) = keep::retention();
     let limit = limit.min(inventory.limit);
-    let keeper = if inventory.expired.is_empty() {
+    let past_core_limit = inventory
+        .age_seconds
+        .iter()
+        .filter_map(|(id, &seconds)| (seconds >= age.as_secs()).then_some(id));
+    let mut candidates = inventory.expired.clone();
+    candidates.extend(past_core_limit);
+    let keeper = if candidates.is_empty() {
         None
     } else {
         let Some(keeper) = nodes::try_lock_snapshot_cleanup(tx, MachineId(node)).await? else {
@@ -345,11 +400,9 @@ pub(crate) async fn retain_on_node(
     if let Some(keeper) = keeper {
         let registered: std::collections::HashSet<Uuid> =
             rows.iter().map(|row| row.get(1)).collect();
-        if let Some(id) = inventory
-            .expired
-            .iter()
-            .copied()
-            .find(|id| inventory.snapshots.contains(id) && !registered.contains(id))
+        if let Some(id) = candidates
+            .into_iter()
+            .find(|id| !registered.contains(id) && inventory.snapshots.contains(id))
         {
             let evidence = json!({"node":node,"snapshot":id,"abandoned":true});
             tx.execute("INSERT INTO permissions.decisions (agent_id,kind,what,choice,evidence)
@@ -396,13 +449,22 @@ pub(crate) async fn retain_on_node(
     // A size decision also depends on the other copies still occupying their bytes.
     let locked = tx
         .query(
-            "SELECT decision_id FROM permissions.decisions WHERE decision_id = ANY($1)
+            "SELECT (undo->>'undo_pending')::uuid FROM permissions.decisions WHERE decision_id = ANY($1)
         AND spent_by IS NULL FOR UPDATE SKIP LOCKED",
             &[&unspent],
         )
         .await?;
     if locked.len() != unspent.len() {
         return Ok(Retention::Retry);
+    }
+    // A delayed inventory can still list a copy that an undo has already consumed.
+    // Require a fresh read after the node learns the pending attempts.
+    let pending: Vec<_> = locked
+        .iter()
+        .filter_map(|row| row.get::<_, Option<Uuid>>(0))
+        .collect();
+    if pending.iter().any(|id| !inventory.rechecked.contains(id)) {
+        return Ok(Retention::Recheck(pending));
     }
     spend(
         tx,
@@ -435,6 +497,17 @@ impl NodeCopy {
             .join(self.node.to_string())
             .join(self.snapshot.to_string())
     }
+
+    fn prune(&self, kept: &Path, decision: i64) -> bool {
+        match std::fs::remove_file(self.path(kept)) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => {
+                eprintln!("lina-core: removing node copy of decision {decision}: {error}");
+                false
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -466,33 +539,49 @@ pub async fn sweep_within(
         Err(error) => return eprintln!("lina-core: starting removal of kept copies: {error}"),
     };
     let rows = match store
-        .shared(async |tx| Ok(tx.query(UNSPENT, &[]).await?))
+        .shared(async |tx| Ok(tx.query(SWEEP, &[]).await?))
         .await
     {
         Ok(rows) => rows,
         Err(error) => return crate::store::report(&error),
     };
-    let found: Vec<(i64, CopyLocation, i64)> = rows
+    let found: Vec<(i64, CopyLocation, i64, bool)> = rows
         .iter()
         .filter_map(|r| {
             let handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
-            Some((r.get(0), handle, r.get(2)))
+            Some((r.get(0), handle, r.get(2), r.get(3)))
         })
         .collect();
     // Snapshots share stored files, so the room is the store's, read again after each removal.
     let mut remote: u64 = found
         .iter()
-        .map(|(_, copy, _)| match copy {
+        .map(|(_, copy, _, _)| match copy {
             CopyLocation::Local(_) | CopyLocation::Ssh(_) => 0,
             CopyLocation::Node(copy) => copy.bytes,
         })
         .sum();
     let mut total = keep::store_size(kept) + remote;
     let oldest = now - i64::try_from(most_age.as_secs()).unwrap_or(i64::MAX);
-    for (decision, handle, at) in found {
+    let mut pruned = Vec::new();
+    let mut blocked = false;
+    for (decision, handle, at, spent) in found {
+        // Finish committed deletions first. Do not evict a newer copy to compensate
+        // for bytes already scheduled for removal.
+        if spent {
+            if let CopyLocation::Node(copy) = handle {
+                if copy.prune(kept, decision) {
+                    pruned.push(decision);
+                    remote -= copy.bytes;
+                    total -= copy.bytes;
+                } else {
+                    blocked = true;
+                }
+            }
+            continue;
+        }
         let choice = if at < oldest {
             format!("removed it after {} days", most_age.as_secs() / 86_400)
-        } else if total > most_room && !matches!(handle, CopyLocation::Ssh(_)) {
+        } else if !blocked && total > most_room && !matches!(handle, CopyLocation::Ssh(_)) {
             format!("removed the oldest snapshot to stay within {most_room} bytes")
         } else {
             continue;
@@ -551,12 +640,12 @@ pub async fn sweep_within(
                         CopyLocation::Local(local) => keep::discard(kept, &local),
                         CopyLocation::Ssh(_) => continue,
                         CopyLocation::Node(copy) => {
-                            if let Err(error) = std::fs::remove_file(copy.path(kept)) {
-                                eprintln!(
-                                    "lina-core: removing node copy of decision {decision}: {error}"
-                                );
+                            if copy.prune(kept, decision) {
+                                pruned.push(decision);
+                                remote -= copy.bytes;
+                            } else {
+                                blocked = true;
                             }
-                            remote -= copy.bytes;
                         }
                     }
                 }
@@ -564,5 +653,20 @@ pub async fn sweep_within(
             }
             Err(error) => crate::store::report(&error),
         }
+    }
+    if !pruned.is_empty()
+        && let Err(error) = store
+            .shared(async |tx| {
+                tx.execute(
+                    "UPDATE permissions.decisions SET undo=undo || '{\"pruned\":true}'::jsonb
+                     WHERE decision_id=ANY($1)",
+                    &[&pruned],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    {
+        crate::store::report(&error);
     }
 }

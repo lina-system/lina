@@ -54,7 +54,7 @@ The core filters by tool proof, needs and allowed mode. The work kit declares wh
 
 ### Long runs and stops
 
-Poll every third of the lease even when full. With the default 90-second lease, renew each claim every 30 seconds. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
+Poll at least every third of the lease even when full. A live node with work checks pressure every second between polls and renews with each report. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
 
 - If the node stops polling, the core recovers the run once more than `--hold` seconds have passed since both the last poll and lease expiry. The default is 1,800 seconds, regardless of how long the run lasted.
 - If the node keeps polling but omits a claim, another eligible node can take over after a wait measured from lease expiry. The wait is the longer of `--hold` and the time from claim to lease expiry, capped at 12 hours.
@@ -129,7 +129,11 @@ For a plain SSH command, the joined node waits on `POST /api/lina/node/snapshots
 
 If the core missed the command-end fingerprints, undo requests them from the same node with `read_finish`. The node returns only the fingerprints it saved at command completion. If those are missing, undo stops without changing the files.
 
-The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
+Before sending an undo request, the core marks the decision as pending so offline expiry cannot record a removal while the outcome is unknown. After restoring the files, the node keeps a receipt and reports its snapshot ID in `restored` on the next retention check. The core links the original decision to one `undone` row even if the reply or commit failed. A `fit` response lets the node discard the reported receipts. Replaying a receipt never touches the restored files.
+
+If a removal depends on a copy with a pending undo, the core returns `recheck` with the pending attempt IDs. The node reads the store again and echoes those IDs in `rechecked`. This prevents an inventory sent before the undo from authorizing a removal afterward.
+
+The node checks its SSH copies at startup, on reconnect, daily while idle and before accepting a new copy. It reports snapshot IDs, their ages in seconds, locally expired IDs, stored bytes and the storage limit to `POST /api/lina/node/snapshots/retention`. The core uses the reported age when a copy has no decision timestamp. The shorter retention period and smaller storage limit set on the core and node apply. The defaults are 30 days and 20 GiB per store. See [retention settings](permissions.md#decision-rows).
 
 The core records each removal before the node deletes the copy. Expired copies go first. If the store is still over its limit, the node removes the oldest completed copy and measures again. Files shared with a remaining copy stay available. Undo stops at expiry even if cleanup is pending. While the node is offline, the core can record expiry but the files remain on the node. On reconnect the node can retrieve the same removal decision even if a previous reply was lost.
 
@@ -177,7 +181,7 @@ cannot enforce the sandbox, it does not start the command.
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
-A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
+A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease while idle. With work on a live node the interval is capped at one second.
 
 ### Early polls
 
@@ -190,6 +194,10 @@ An absent epoch, a disconnected wait, a stale reply or an older peer leaves the 
 ### Capacity reports
 
 New joins use [live placement](machines.md#live-capacity-and-placement). `--cap` optionally bounds simultaneous runs. `--host-memory` (2048 MiB), `--host-cpus` (2), `--role-memory` and `--extra-reserve` (both 0 MiB) set the reserves. `--disk-floor` leaves 20480 MiB free on the work volume by default. Existing state files without `capacity` and explicit `--room` joins retain the previous placement and slot limits.
+
+On Linux with systemd and cgroup v2, the node installer creates `linabuild.slice` for CPU builds. The Docker group can size its joint memory limit and CPU set. On a standard local server installation the node reads `lina-server.service` and the database container, reserves 125% of the seven-day p99 of their combined minute peaks and assigns them whole cores. A local graphical session also reserves 2 GiB. Builds wait while the desktop is active. On a Mac with a local server folder, recent input has the same priority.
+
+A missing memory or pressure reading closes admission but keeps leases alive. Under sustained pressure the node stops one run per poll, starting with the newest batch run. The goal shows the reason while that run waits at least five seconds. A second displacement requires a continuous healthy reporting interval. See [pressure and recovery](machines.md#pressure-eviction-and-requeue).
 
 Every `POST /api/lina/node/poll` reports:
 - `live` on a capacity-based node. The core keeps this report in memory. A missing memory reading, an unavailable disk gate or a failed space check closes admission, including GPUs, while leases continue to renew. The next healthy report reopens admission.
@@ -234,6 +242,8 @@ Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{
 After removal, invite the same name again with `lina-core node invite <name> --keeper <agent> --core <url>` or `POST /api/lina/nodes/invites`. The new node gets a fresh `node_id`. Past runs and write grants stay with the removed node and its original name. The migration strips temporary `~removed-` suffixes from removed names with a nonempty prefix.
 
 To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
+
+After renewal, `seenAt` can still show an earlier poll. The join sheet waits for `reported: true` before showing the machine's measurements. Only a report with the new token establishes contact for the new registration.
 
 Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
 
@@ -317,9 +327,11 @@ Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate o
   - On macOS (whole-device and native macOS account slots), the worker runs under `/usr/bin/sandbox-exec` with `(deny network-outbound)` allowing only local Unix sockets and `localhost:<gate_port>`.
   - On Linux whole-device runs, the worker runs under Landlock ABI v4+ TCP connect rules allowing only `<gate_port>` combined with a seccomp filter blocking non-TCP IPv4/IPv6 sockets (UDP, raw), packet sockets, and `io_uring_setup`.
   - If the host lacks the required OS confinement (`/usr/bin/sandbox-exec` on macOS or Landlock ABI v4+ on Linux), whole-device runs fail closed instead of falling back to proxy environment variables alone. Ephemeral CA files live under `runs/<run>/outbound-ca.pem` and are reclaimed with the run's temporary folder.
-- **Reads vs sends.** Body-free `GET`, `HEAD`, and `OPTIONS` requests pass as reads without writing an audit line unless they target an unlisted host and carry potential outbound data in their URL or headers (a query string, a non-standard header such as `Authorization`/`Cookie`/`X-*`, a redactable secret pattern, or oversized target/header metadata), in which case they are gated as unlisted sends with the metadata byte count reported as `size`. Requests with a body or any other method are sends: they pass as `listed` only to the core origin, the model gateway origin (when distinct), and hosts declared in advance by the task's work kit (`Given.outbound.hosts`, HTTPS on port 443, exact lowercase name). Non-core destinations must also resolve exclusively to public IP addresses.
+- **Reads vs sends.** Body-free `GET`, `HEAD`, and `OPTIONS` requests pass as reads without writing an audit line unless they target an unlisted host and carry potential outbound data in their URL or headers (a query string, a non-standard header such as `Authorization`/`Cookie`/`X-*`, a redactable secret pattern, or oversized target/header metadata), in which case they are gated as unlisted sends with the metadata byte count reported as `size`. Requests with a body or any other method are sends. The core, model gateway and configured file store accept listed sends. External destinations must resolve exclusively to public IP addresses.
+- **Kit writes.** The node advertises `x-lina-write-policy: 1` when accepting a run. Only a node that supports operation checks receives the queued kit's hosts. A host must match exactly over HTTPS on port 443 and belong to one bundled kit. The image kit permits ordinary `POST /upload`. `POST /mail`, `POST /messages` and `POST /orders` require a [single-use approval](permissions.md#outward-acts-of-a-run). These three operations take a fixed-length JSON object up to 32 KiB. The node binds the destination, draft and digest of the outgoing request to the card. Only `go` releases the request. Retry the same request under the same claim after approval. An unknown operation stays blocked even if a destination check allows the host.
+- **Code.** The node pushes the selected commit through the existing branch check. The forge creates and merges pull requests under its existing checks. These three code kit operations require no delivery card and give the worker no general HTTP write access.
 - **Unlisted destinations.** A send to any other host stops before connecting and asks the core via `POST /api/lina/node/runs/{run}/sends` with the destination origin and body size (`null` when chunked and unknown before transfer). The gate waits for the answer and treats any timeout, error, or missing answer as `refuse`. The core validates the node token and live claim and routes the request to `permissions::send::decide`, recording a `refused` decision row in `permissions.decisions`.
-- **Audit log.** The gate appends one JSON line per send to `<node_root>/outbound.jsonl` with `run`, `host`, `size`, and `outcome` (`listed`, `allowed`, or `refused`). Preview forwarding stays on its own dedicated loopback path and does not use the outbound send gate.
+- **Audit log.** The gate appends one JSON line per send to `<node_root>/outbound.jsonl` with `run`, `host`, `size`, `outcome` (`listed`, `allowed`, or `refused`) and a refusal reason. An unsupported write opens a question for the person. Answering it cannot grant a send. Preview forwarding stays on its own dedicated loopback path and does not use the outbound send gate.
 
 ## Decision points of a run
 

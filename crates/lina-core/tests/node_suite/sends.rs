@@ -44,6 +44,59 @@ async fn decisions(h: &Harness) -> Vec<(String, String, Value)> {
 }
 
 #[tokio::test]
+async fn a_run_gets_the_outbound_host_of_its_selected_work_kit() {
+    let h = Harness::with_args("send_kit", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    for current in [true, false] {
+        let goal = super::open_goal(&h.store, "draw").await;
+        let task = h
+            .shared(async |tx| {
+                super::goals::goal_set_work_plan(tx, goal, Some("image"), None, None, None).await?;
+                let task = super::NewTask {
+                    title: "draw".into(),
+                    purpose: "draw".into(),
+                    done_when: "drawn".into(),
+                    kind: super::TaskKind::Other { doer: None },
+                    brief: "draw".into(),
+                    skills: vec![],
+                    tool: None,
+                    after: vec![],
+                    needs: super::TaskNeeds::default(),
+                    secrets: vec![],
+                    proof: vec![],
+                    outward: vec![],
+                };
+                Ok(super::goals::plan_change(tx, goal, &[task], &[]).await?[0])
+            })
+            .await;
+        super::queue_run(&h.store, task, "draw", None).await;
+        let mut poll = node
+            .client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token);
+        if current {
+            poll = poll.header("x-lina-write-policy", "1");
+        }
+        let given = super::runner::poll_and_start(
+            poll,
+            json!({
+                "room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()
+            }),
+        )
+        .await;
+        let expected = if current {
+            json!(["rental.example"])
+        } else {
+            json!([])
+        };
+        assert_eq!(given["run"]["outbound"]["hosts"], expected);
+        h.shared(async |tx| super::goals::goal_stop(tx, goal, "person").await)
+            .await;
+    }
+}
+
+#[tokio::test]
 async fn an_unlisted_send_is_refused_with_a_decision_row_and_only_under_the_claim_that_holds_the_run()
  {
     let h = Harness::with_args("sends_refused", &["--lease", LEASE]).await;
@@ -111,4 +164,19 @@ async fn an_unlisted_send_is_refused_with_a_decision_row_and_only_under_the_clai
             ),
         ]
     );
+    let questions = h
+        .shared(async |tx| {
+            Ok(tx
+                .query(
+                    "SELECT what, why FROM goals.todos WHERE state='open' AND judgement
+                     AND task_id=(SELECT task_id FROM goals.runs WHERE run_id=$1)",
+                    &[&Uuid::parse_str(run).unwrap()],
+                )
+                .await?)
+        })
+        .await;
+    assert_eq!(questions.len(), 2, "one question per blocked origin");
+    assert!(questions.iter().all(|row| {
+        row.get::<_, &str>(0).contains("other.example.com") && !row.get::<_, &str>(1).is_empty()
+    }));
 }

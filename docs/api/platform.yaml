@@ -365,11 +365,12 @@ components:
     RecordNode:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus, provenAt, osOnly]
+      required: [name, keeper, joined, reported, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus, provenAt, osOnly]
       properties:
         name: {type: string}
         keeper: {type: string}
         joined: {type: boolean}
+        reported: {type: boolean, description: 'The current registration has reported. A renewed node can retain a historical seenAt before its first report.'}
         seenAt: {type: integer, nullable: true}
         live:
           type: object

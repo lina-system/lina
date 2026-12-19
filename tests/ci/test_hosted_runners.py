@@ -53,7 +53,7 @@ def test_check_names_do_not_expose_external_tool_names():
     from scripts.ci import codex_review_gate
 
     names = [codex_review_gate.REVIEW_CONTEXT, codex_review_gate.LINKED_CONTEXT,
-             codex_review_gate.DEV_CONTEXT, codex_review_gate.FREEZE_CONTEXT]
+             *codex_review_gate.TRUNK_CONTEXTS, codex_review_gate.FREEZE_CONTEXT]
     for path in WORKFLOWS:
         workflow = _load(path)
         if workflow.get("name"):

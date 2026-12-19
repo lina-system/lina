@@ -20,7 +20,7 @@ import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, se
 
 import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../api/client";
 
-export const SYNTHETIC_CORE_VERSION = "0.0.1-alpha.1+dev.0.synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
+export const SYNTHETIC_CORE_VERSION = "0.1.0-alpha.0.dev.0+synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
 /** A run that still holds the task: a take-over cancels these, and a hand-back waits for none (lina#600). */
@@ -1019,13 +1019,22 @@ export class SyntheticSource implements Source {
     const nodes = this.scene.devices.nodes, at = nodes.findIndex((e) => e.name === name);
     if (at < 0) return fail(404, "no node has this name", "node_not_found");
     const node = nodes[at], recovered_runs = node.running;
-    if (renew) { Object.assign(node, { joined: false, running: 0 }); setTimeout(() => this.nodeJoins(node.name), NODE_JOIN_MS); } else nodes.splice(at, 1);
+    if (renew) {
+      delete node.live;
+      Object.assign(node, { joined: false, reported: false, running: 0 });
+      setTimeout(() => {
+        if (!nodes.includes(node) || node.reported) return;
+        node.joined = true;
+        this.changed(work("machine", node.name));
+      }, NODE_JOIN_MS / 2);
+      setTimeout(() => this.nodeJoins(node.name), NODE_JOIN_MS);
+    } else nodes.splice(at, 1);
     this.changed(work("machine", name));
     return okData(renew ? { action: "renewed", recovered_runs, invite: { name, code: NODE_INVITE_CODE, expires_in: NODE_INVITE_S } } : { action: "removed", recovered_runs });
   }
   nodeJoins(name: string): void {
     const node = this.scene.devices.nodes.find((e) => e.name === name);
-    if (!node || node.joined) return;
+    if (!node || node.reported) return;
     Object.assign(node, machineRow(name, node.keeper, this.scene.devices.at, 1, 0, ["글결"]));
     this.changed(work("machine", name));
   }

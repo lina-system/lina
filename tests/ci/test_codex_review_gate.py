@@ -148,7 +148,7 @@ def test_a_clean_comment_newer_than_the_head_does_not_pass_an_unreviewed_head(mo
         return ""
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    _, statuses, _facts = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    _, statuses, _facts = gate.judge(REPO, 101, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()), trunk="dev")
     assert statuses[gate.REVIEW_CONTEXT].state == "pending"
 
 
@@ -207,6 +207,7 @@ FIX = frozenset({"dev-red-fix"})
 DEV = {
     "dev green": (DEV_GREEN, frozenset(), frozenset(), [], "success"),
     "dev red, not a fix: wait": (DEV_RED, RED_JOBS, frozenset({"bug"}), [_check("Lint")], "pending"),
+    "main fix removes a red": (DEV_RED, RED_JOBS, frozenset({"main-red-fix"}), [_check("Prune check")], "success"),
     "fix removes a red, adds none": (DEV_RED, RED_JOBS, FIX, [
         _check("Prune check"), _check("Python tests (macOS)", "failure"), _check("Lint"),
         _check("Set merge gate statuses", None, "in_progress")], "success"),
@@ -222,14 +223,14 @@ DEV = {
 
 def test_owner_approval_is_the_only_way_over_a_red_dev():
     labels = frozenset({"dev-red-approved"})
-    assert gate.dev_green_status(DEV_RED, RED_JOBS, labels, [], owner_approved=True).state == "success"
-    assert gate.dev_green_status(DEV_RED, RED_JOBS, labels, [], owner_approved=False).state == "pending"
-    assert gate.dev_green_status(DEV_RED, RED_JOBS, frozenset(), [], owner_approved=True).state == "pending"
+    assert gate.dev_green_status(DEV_RED, RED_JOBS, labels, [], owner_approved=True, trunk="dev").state == "success"
+    assert gate.dev_green_status(DEV_RED, RED_JOBS, labels, [], owner_approved=False, trunk="dev").state == "pending"
+    assert gate.dev_green_status(DEV_RED, RED_JOBS, frozenset(), [], owner_approved=True, trunk="dev").state == "pending"
 
 
 @pytest.mark.parametrize("run,red,labels,checks,expected", DEV.values(), ids=DEV.keys())
 def test_dev_green_status(run, red, labels, checks, expected):
-    status = gate.dev_green_status(run, red, labels, checks)
+    status = gate.dev_green_status(run, red, labels, checks, trunk="dev")
     assert status.state == expected
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
 
@@ -290,17 +291,17 @@ def test_a_failed_dev_push_being_rerun_stays_red_and_a_first_attempt_does_not(mo
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
 
     rows[:] = [rerun, green]
-    run, red = gate.latest_dev_run(REPO)
-    status = gate.dev_green_status(run, red, frozenset(), [])
+    run, red = gate.latest_dev_run(REPO, "dev")
+    status = gate.dev_green_status(run, red, frozenset(), [], trunk="dev")
     assert run["id"] == rerun["id"]
     assert status.state == "pending"
     assert red == frozenset({"Python tests (macOS)"})
     assert "Python tests (macOS)" in status.description
 
     rows[:] = [fresh, green]
-    run, _red = gate.latest_dev_run(REPO)
+    run, _red = gate.latest_dev_run(REPO, "dev")
     assert run["head_sha"] == green["head_sha"]
-    assert gate.dev_green_status(run, _red, frozenset(), []).state == "success"
+    assert gate.dev_green_status(run, _red, frozenset(), [], trunk="dev").state == "success"
 
 
 def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
@@ -328,11 +329,11 @@ def test_a_rerun_of_a_green_dev_push_is_not_green(monkeypatch):
 
     monkeypatch.setattr(gate, "gh_json", fake_json)
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    run, red = gate.latest_dev_run(REPO)
+    run, red = gate.latest_dev_run(REPO, "dev")
     assert run["id"] == rerun["id"]
     assert red == frozenset()
-    assert gate.dev_green_status(run, red, frozenset(), []).state == "pending"
-    fix = gate.dev_green_status(run, red, frozenset({"dev-red-fix"}), [_check("Lint")])
+    assert gate.dev_green_status(run, red, frozenset(), [], trunk="dev").state == "pending"
+    fix = gate.dev_green_status(run, red, frozenset({"dev-red-fix"}), [_check("Lint")], trunk="dev")
     assert fix.state == "failure"
 
 
@@ -347,9 +348,10 @@ def _listed(number: int, sha: str, labels: tuple[str, ...] = ()) -> dict[str, An
     ("success", (), {"status", "ci.yml/runs"}),
     ("failure", (), {"status", "ci.yml/runs", "/jobs"}),
     ("failure", ("dev-red-fix",), {"status", "ci.yml/runs", "/jobs", "/check-runs"}),
+    ("failure", ("main-red-fix",), {"status", "ci.yml/runs", "/jobs", "/check-runs"}),
 ])
-def test_a_sweep_posts_only_dev_green_from_the_listed_pull_requests(monkeypatch, capsys, conclusion, labels, reads):
-    """Regression for #451: a finished dev push sets ``dev green`` alone. It reads no pull request,
+def test_a_sweep_posts_only_trunk_statuses_from_the_listed_pull_requests(monkeypatch, capsys, conclusion, labels, reads):
+    """Regression for #451: a finished dev push sets both trunk statuses. It reads no pull request,
     review, comment, file or closing issue: their own events judge the other three statuses."""
     posted: list[tuple[str, ...]] = []
     seen: set[str] = set()
@@ -380,13 +382,16 @@ def test_a_sweep_posts_only_dev_green_from_the_listed_pull_requests(monkeypatch,
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all"]) == 0
     assert seen == reads
-    assert [arg for args in posted for arg in args if arg.startswith("context=")] == ["context=dev green"]
+    assert [arg for args in posted for arg in args if arg.startswith("context=")] == ["context=dev green", "context=main green"]
+    assert tuple("context=main green" if arg == "context=dev green" else arg for arg in posted[0]) == posted[1]
     assert all(f"statuses/{HEAD}" in " ".join(args) for args in posted)
 
 
-def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys):
+# No --trunk is how the gate workflow of a merge group calls the default branch's script before it passes one.
+@pytest.mark.parametrize(("trunk", "named"), [("dev", ["--trunk", "dev"]), ("main", ["--trunk", "main"]), ("dev", [])])
+def test_green_trunk_refreshes_pending_queue_statuses(monkeypatch, capsys, trunk, named):
     pending = "1" * 40
     done = "2" * 40
     dev_sha = "e2576d6" + "a" * 33
@@ -397,14 +402,17 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
             posted.append(args)
             return ""
         if "graphql" in args:
+            assert f"trunk={trunk}" in args
             return json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
                 {"pullRequest": {"number": 10}, "headCommit": {"oid": pending}},
                 {"pullRequest": {"number": 11}, "headCommit": {"oid": done}},
             ]}}}}})
         path = next((arg for arg in args if arg.startswith("repos/")), "")
         if "pulls?state=open" in path:
+            assert f"&base={trunk}&" in path
             return ""
         if "/actions/workflows/ci.yml/runs" in path:
+            assert f"?branch={trunk}&" in path
             return json.dumps({"workflow_runs": [{
                 "id": 7, "status": "completed", "conclusion": "success", "head_sha": dev_sha,
             }]})
@@ -415,24 +423,48 @@ def test_green_dev_refreshes_only_a_pending_queue_dev_green(monkeypatch, capsys)
             return "\n".join([
                 json.dumps({"context": "Automated review", "state": "success"}),
                 json.dumps({"context": "dev green", "state": "pending"}),
+                json.dumps({"context": "main green", "state": "pending"}),
                 json.dumps({"context": "dev green", "state": "success"}),
                 json.dumps({"context": "Linked issue", "state": "success"}),
             ])
         if path == f"repos/{REPO}/commits/{done}/statuses?per_page=100":
-            return json.dumps({"context": "dev green", "state": "success"})
+            return "\n".join(json.dumps({"context": name, "state": "success"}) for name in ("dev green", "main green"))
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert gate.main(["--repo", REPO, *named, "--all"]) == 0
     assert posted == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{pending}",
-        "-f", "state=success", "-f", "context=dev green",
-        "-f", f"description=dev push CI is green at {dev_sha[:7]}", "-f", "target_url=",
-    )]
+        "-f", "state=success", "-f", f"context={context}",
+        "-f", f"description={trunk} push CI is green at {dev_sha[:7]}", "-f", "target_url=",
+    ) for context in ("dev green", "main green")]
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
     assert lines == [
-        f"#10 dev green @ {pending[:7]}: success - dev push CI is green at {dev_sha[:7]}",
+        f"#10 dev green @ {pending[:7]}: success - {trunk} push CI is green at {dev_sha[:7]}",
+        f"#10 main green @ {pending[:7]}: success - {trunk} push CI is green at {dev_sha[:7]}",
     ]
+
+
+def test_queue_backfills_only_the_missing_status(monkeypatch):
+    def read(*args):
+        if "graphql" in args:
+            node = {"pullRequest": {"number": 11}, "headCommit": {"oid": HEAD}}
+            return json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [node]}}}}})
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if "pulls?state=open" in path:
+            return ""
+        if "ci.yml/runs" in path:
+            return json.dumps({"workflow_runs": [_run("success", sha=HEAD)]})
+        if "/statuses?" in path:
+            return json.dumps({"context": "dev green", "state": "success",
+                               "description": f"dev push CI is green at {HEAD[:7]}"})
+        raise AssertionError(args)
+
+    posted = []
+    monkeypatch.setattr(gate, "_call_gh", read)
+    monkeypatch.setattr(gate, "post_status", lambda *args: posted.append(args))
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all"]) == 0
+    assert posted == [(REPO, HEAD, "main green", gate.Status("success", f"dev push CI is green at {HEAD[:7]}"), "")]
 
 
 def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
@@ -449,7 +481,7 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
             "head": {"sha": HEAD, "ref": "fix/1677-gate-older-reading-wins"}, "labels": [],
             "html_url": "https://github.com/lina-system/lina/pull/1677"}
 
-    def latest(_repo: str):
+    def latest(_repo: str, _trunk: str):
         return readings.pop(0) if len(readings) > 1 else readings[0]
 
     def fake_gh(*args: str) -> str:
@@ -472,15 +504,15 @@ def test_an_older_green_reading_does_not_overwrite_a_newer_red_one(monkeypatch):
     monkeypatch.setattr(gate, "latest_dev_run", latest)
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
     ref = f"gh-readonly-queue/dev/pr-1677-{queue[:8]}"
-    assert gate.main(["--repo", REPO, "--merge-group", ref, "--sha", queue]) == 0
-    dev_posts = [args for args in posted if "context=dev green" in args]
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--merge-group", ref, "--sha", queue]) == 0
+    dev_posts = [args for args in posted if "context=dev green" in args or "context=main green" in args]
     assert posted[0] == dev_posts[0]
     assert dev_posts == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{queue}",
-        "-f", "state=pending", "-f", "context=dev green",
+        "-f", "state=pending", "-f", f"context={context}",
         "-f", f"description=dev is red at {red[:7]} (Lint); only a 'dev-red-fix' PR merges",
         "-f", f"target_url={pull['html_url']}",
-    )]
+    ) for context in ("dev green", "main green")]
 
 
 def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
@@ -491,7 +523,7 @@ def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
             "head": {"sha": HEAD, "ref": "fix/11-ok"}, "labels": [],
             "html_url": "https://github.com/lina-system/lina/pull/11"}
 
-    def latest(_repo: str):
+    def latest(_repo: str, _trunk: str):
         calls["n"] += 1
         if calls["n"] > 1:
             raise subprocess.CalledProcessError(1, ["gh"], stderr="gh: HTTP 502")
@@ -516,7 +548,7 @@ def test_a_failed_final_dev_read_posts_nothing(monkeypatch, capsys):
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--pr", "11"]) == 1
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--pr", "11"]) == 1
     assert posted == []
     assert "Could not judge #11" in capsys.readouterr().out
 
@@ -551,7 +583,7 @@ def test_a_502_followed_by_an_answer(monkeypatch):
         raise AssertionError(cmd)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
-    run, red = gate.latest_dev_run(REPO)
+    run, red = gate.latest_dev_run(REPO, "dev")
     assert run["id"] == 9
     assert red == frozenset({"Lint"})
     assert jobs["n"] == 2
@@ -615,7 +647,7 @@ def test_the_pull_request_files_decide_the_freeze_end_to_end(monkeypatch):
         return ""
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    _, statuses, _facts = gate.judge(REPO, 195, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    _, statuses, _facts = gate.judge(REPO, 195, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()), trunk="dev")
     assert statuses[gate.FREEZE_CONTEXT].state == "failure"
 
 
@@ -678,7 +710,7 @@ def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch
         return ""
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    _, statuses, _facts = gate.judge(REPO, 760, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    _, statuses, _facts = gate.judge(REPO, 760, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()), trunk="dev")
     status = statuses[gate.FREEZE_CONTEXT]
     assert status.state == state, status.description
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
@@ -702,12 +734,13 @@ def test_a_pull_request_that_leaves_the_frozen_files_alone_reads_no_label_events
         return ""
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    _, statuses, _facts = gate.judge(REPO, 77, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()))
+    _, statuses, _facts = gate.judge(REPO, 77, ({"conclusion": "success", "head_sha": "d" * 40}, frozenset()), trunk="dev")
     assert statuses[gate.FREEZE_CONTEXT].state == "success"
 
 
+@pytest.mark.parametrize("label", ["dev-red-approved", "main-red-approved"])
 @pytest.mark.parametrize("actor,state", [("owner", "success"), ("maintainer", "pending")])
-def test_dev_red_approved_still_needs_an_admin_to_set_it_last(monkeypatch, capsys, actor, state):
+def test_red_approved_still_needs_an_admin_to_set_it_last(monkeypatch, capsys, actor, state, label):
     def fake_gh(*args: str) -> str:
         if "POST" in args:
             return ""
@@ -715,20 +748,22 @@ def test_dev_red_approved_still_needs_an_admin_to_set_it_last(monkeypatch, capsy
             return json.dumps({"data": {"repository": {"mergeQueue": None}}})
         path = next(arg for arg in args if arg.startswith("repos/"))
         if "pulls?state=open" in path:
-            return json.dumps(_listed(31, HEAD, ("dev-red-approved",)))
+            return json.dumps(_listed(31, HEAD, (label,)))
         if "ci.yml/runs" in path:
             return json.dumps({"workflow_runs": [{"id": 7, "status": "completed", "conclusion": "failure", "head_sha": "e" * 40}]})
         if "/jobs" in path:
             return "Lint\tfailure\n"
         if path.startswith(f"repos/{REPO}/issues/31/events"):
-            return json.dumps(_label_event("labeled", "dev-red-approved", actor))
+            return json.dumps(_label_event("labeled", label, actor))
         if path.startswith(f"repos/{REPO}/collaborators/"):
             return json.dumps({"permission": PERMISSIONS[path.split("/")[4]]})
         return ""
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--all", "--dry-run"]) == 0
-    assert f"#31 dev green @ {HEAD[:7]}: {state}" in capsys.readouterr().out
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    for context in ("dev green", "main green"):
+        assert f"#31 {context} @ {HEAD[:7]}: {state}" in out
 
 
 def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):
@@ -742,7 +777,7 @@ def test_a_status_post_that_502s_is_not_tried_again(monkeypatch):
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     with pytest.raises(subprocess.CalledProcessError):
-        gate.post_status(REPO, HEAD, gate.DEV_CONTEXT,
+        gate.post_status(REPO, HEAD, "dev green",
                          gate.Status("success", "dev push CI is green at b507bc1"), "")
     assert calls["n"] == 1
     assert waits == []
@@ -788,11 +823,11 @@ def test_three_502s_for_one_of_two_pull_requests(monkeypatch, capsys):
         raise AssertionError(args)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
-    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all"]) == 1
     assert hits["bad"] == 3
     assert len(waits) == 2
     assert not any("/jobs" in part for args in calls for part in args)
-    assert len(posted) == 1
+    assert len(posted) == 2
     assert all(good in part for args in posted for part in args if part.startswith("repos/"))
     out = capsys.readouterr().out
     assert "Could not judge #12" in out
@@ -841,17 +876,19 @@ def test_a_failed_write_on_the_first_pull_request_still_posts_the_second(monkeyp
         raise AssertionError(args)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
-    assert gate.main(["--repo", REPO, "--all"]) == 1
-    assert writes["n"] == 2
-    assert len(posted) == 1
-    assert all(second in part for args in posted for part in args if part.startswith("repos/"))
-    assert not any(first in part for args in posted for part in args)
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all"]) == 1
+    assert writes["n"] == 4
+    assert len(posted) == 3
+    assert "context=main green" in posted[0]
+    assert f"repos/{REPO}/statuses/{first}" in posted[0]
+    assert all(f"repos/{REPO}/statuses/{second}" in args for args in posted[1:])
     captured = capsys.readouterr()
     assert "Could not judge #11" in captured.out
     assert "gh: HTTP 502" in captured.err
 
 
-def test_an_unchanged_status_is_not_posted_again(monkeypatch):
+@pytest.mark.parametrize("missing", [None, "dev green", "main green"])
+def test_an_unchanged_status_is_not_posted_again(monkeypatch, missing):
     dev = "e" * 40
     posted: list[tuple[str, ...]] = []
     pull = {"number": 83, "state": "open", "merged": False,
@@ -870,9 +907,10 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch):
                            "description": "stale review text", "target_url": pull["html_url"]}
     changed_state = {"context": "Linked issue", "state": "success", "description": linked_description,
                      "target_url": pull["html_url"]}
-    rows = [unchanged_dev, unchanged_freeze, changed_description, changed_state]
+    rows = [unchanged_freeze, changed_description, changed_state]
+    rows.extend(dict(unchanged_dev, context=name) for name in ("dev green", "main green") if name != missing)
 
-    def latest(_repo: str):
+    def latest(_repo: str, _trunk: str):
         return {"conclusion": "success", "head_sha": dev}, frozenset()
 
     def fake_gh(*args: str) -> str:
@@ -894,12 +932,12 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch):
 
     monkeypatch.setattr(gate, "latest_dev_run", latest)
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--pr", "83"]) == 0
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--pr", "83"]) == 0
     contexts = [arg.removeprefix("context=") for args in posted for arg in args
                 if arg.startswith("context=")]
-    assert contexts == ["Automated review", "Linked issue"]
-    assert f"description={review_description}" in posted[0]
-    assert f"description={linked_description}" in posted[1]
+    assert contexts == ([missing] if missing else []) + ["Automated review", "Linked issue"]
+    assert f"description={review_description}" in posted[-2]
+    assert f"description={linked_description}" in posted[-1]
     assert all(pull["html_url"] in arg for args in posted for arg in args if arg.startswith("target_url="))
 
 
@@ -929,16 +967,16 @@ def test_a_failed_queue_status_post_logs_stderr_and_continues(monkeypatch, capsy
             }]})
         if path in (f"repos/{REPO}/commits/{first}/statuses?per_page=100",
                     f"repos/{REPO}/commits/{second}/statuses?per_page=100"):
-            return json.dumps({"context": "dev green", "state": "pending"})
+            return json.dumps({"context": "main green", "state": "pending"})
         raise AssertionError(args)
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
-    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--all"]) == 1
     assert posted == [(
         "api", "-X", "POST", f"repos/{REPO}/statuses/{second}",
-        "-f", "state=success", "-f", "context=dev green",
+        "-f", "state=success", "-f", f"context={context}",
         "-f", f"description=dev push CI is green at {dev_sha[:7]}", "-f", "target_url=",
-    )]
+    ) for context in ("dev green", "main green")]
     captured = capsys.readouterr()
     assert "Could not judge #10" in captured.out
     assert "gh: Validation Failed" in captured.err
@@ -948,7 +986,7 @@ def test_a_failed_queue_status_post_logs_stderr_and_continues(monkeypatch, capsy
 WORKFLOW = SCRIPT.parents[2] / ".github" / "workflows" / "codex-review-gate.yml"
 
 
-def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] | None:
+def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any], trunk: str) -> list[str] | None:
     """The real step of codex-review-gate.yml, rendered for a workflow_run event and run in bash
     with a stand-in gate script: the arguments it is started with, or None when it starts none."""
     from ruamel.yaml import YAML
@@ -956,7 +994,7 @@ def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] |
     from tests.ci import _gha_expr
 
     step = YAML(typ="safe").load(WORKFLOW.read_text())["jobs"]["gates"]["steps"][1]
-    context = {"github": {"event": {"workflow_run": workflow_run}, "repository": REPO,
+    context = {"github": {"event": {"workflow_run": workflow_run, "repository": {"default_branch": trunk}}, "repository": REPO,
                           "server_url": "https://github.com", "run_id": 1, "token": "t"}}
     env = {name: _gha_expr.to_string(_gha_expr.render(value, context)) for name, value in step["env"].items()}
     gate_dir = tmp_path / "scripts" / "ci"
@@ -973,17 +1011,21 @@ def _gate_arguments(tmp_path: Path, workflow_run: dict[str, Any]) -> list[str] |
     return args_file.read_text().split("\n")[:-1] if args_file.exists() else None
 
 
-@pytest.mark.parametrize("event,branch,pulls,which", [
-    ("push", "dev", [], ["--all"]),
-    ("pull_request", "fix/7-x", [{"number": 7}], ["--pr", "7"]),
-    ("merge_group", "gh-readonly-queue/dev/pr-7-abc", [], None),
-    ("push", "main", [], None),
+@pytest.mark.parametrize("trunk,event,branch,pulls,which", [
+    ("dev", "push", "dev", [], ["--all"]),
+    ("main", "push", "main", [], ["--all"]),
+    ("main", "push", "dev", [], None),
+    ("dev", "pull_request", "fix/7-x", [{"number": 7}], ["--pr", "7"]),
+    ("dev", "merge_group", "gh-readonly-queue/dev/pr-7-abc", [], None),
+    ("dev", "push", "main", [], None),
 ])
-def test_only_a_dev_push_ci_run_sweeps_every_pull_request(tmp_path, event, branch, pulls, which):
+def test_only_a_trunk_push_ci_run_sweeps_every_pull_request(tmp_path, trunk, event, branch, pulls, which):
     """Regression for #451: every finished CI run swept every open pull request."""
     run = {"name": "CI", "id": 9, "event": event, "head_branch": branch, "pull_requests": pulls}
-    started = _gate_arguments(tmp_path, run)
-    assert (started and started[2:-2]) == which
+    started = _gate_arguments(tmp_path, run, trunk)
+    if started:
+        assert started[2:4] == ["--trunk", trunk]
+    assert (started and started[4:-2]) == which
 
 
 def _group(workflow_run: dict[str, Any], run_id: int) -> str:
@@ -992,7 +1034,7 @@ def _group(workflow_run: dict[str, Any], run_id: int) -> str:
     from tests.ci import _gha_expr
 
     group = YAML(typ="safe").load(WORKFLOW.read_text())["concurrency"]["group"]
-    return _gha_expr.render(group, {"github": {"event": {"workflow_run": workflow_run}, "run_id": run_id}})
+    return _gha_expr.render(group, {"github": {"event": {"workflow_run": workflow_run, "repository": {"default_branch": "dev"}}, "run_id": run_id}})
 
 
 def test_a_ci_run_that_judges_nothing_never_shares_a_group_with_a_sweep_or_a_pull_request():
@@ -1030,7 +1072,7 @@ def test_a_failed_shared_read_says_ghs_error_and_judges_none(monkeypatch, capsys
         raise AssertionError(cmd)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
-    assert gate.main(["--repo", REPO, *which]) == 1
+    assert gate.main(["--repo", REPO, "--trunk", "dev", *which]) == 1
     out = capsys.readouterr()
     assert "API rate limit exceeded (HTTP 403)" in out.err
     assert "judged none" in out.out
@@ -1075,7 +1117,7 @@ def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other
     dev = ({"conclusion": "success", "head_sha": OLD}, frozenset())
 
     def verdict(queue_sha=""):
-        _, statuses, _ = gate.judge(REPO, 7, dev, queue_sha)
+        _, statuses, _ = gate.judge(REPO, 7, dev, queue_sha, trunk="dev")
         return statuses[gate.FREEZE_CONTEXT].state
 
     assert verdict() == "failure"
@@ -1125,10 +1167,10 @@ def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other
     assert verdict() == "failure"
     pull["html_url"] = "https://example.org/pull/7"
     posted = []
-    monkeypatch.setattr(gate, "latest_dev_run", lambda _: dev)
+    monkeypatch.setattr(gate, "latest_dev_run", lambda _repo, _trunk: dev)
     monkeypatch.setattr(gate, "_latest_posted", lambda *_: {})
     monkeypatch.setattr(gate, "post_status", lambda repo, sha, context, status, url: posted.append((sha, context, status.state)))
-    assert gate.main(["--repo", REPO, "--pr", "7"]) == 0
+    assert gate.main(["--repo", REPO, "--trunk", "dev", "--pr", "7"]) == 0
     for sha in (HEAD, queued):
         assert (sha, gate.FREEZE_CONTEXT, "failure") in posted
     pull["labels"] = [{"name": label}]
