@@ -45,6 +45,16 @@ The tool checks the size, secret mask, arguments and source message first. It re
 
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
 
+## Reading reactions (proposal)
+
+The rules below are a design proposal for the person refiner and `remember`. They are not implemented: the current extraction request in `crates/lina-core/src/memory/refine/person.rs` counts the details of an accepted proposal as said by the person.
+
+- **An acceptance covers what was accepted.** An explicit yes to a proposal records the part the person accepted. Details the agent added and the person did not take up stay the agent's.
+- **Stopping a topic is not a dislike.** "Stop talking about that" asks the agent to drop the topic now. It is no evidence that the person dislikes the subject. A direct statement such as "I've never liked that" is a different case and is tested separately.
+- **Recalling is not new evidence.** The agent recalling or raising the same proposal several times counts as one piece of evidence.
+
+How strongly and for how long a pushback or a request to stop should shape later behaviour is undecided ([#179](https://github.com/lina-system/lina/issues/179), [#180](https://github.com/lina-system/lina/issues/180)).
+
 ## Pages about people and agents
 
 `memory.page_of(subject, own)` finds or creates a page. The subject includes its kind, so `person:b` and `agent:b` stay separate even when the names match. Agent IDs are case-sensitive. `agent:b` and `agent:B` name different pages. With `own = false`, every agent can read the page. With `own = true`, only the caller can read it. For caller `a`, the private page about agent `b` is `agent:b@a`.

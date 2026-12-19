@@ -186,7 +186,7 @@ Ordinary questions that can proceed by default require a recommendation (lina#11
 - **What waits on the person.** A goal's question that went ahead holds nothing, so it is not among what waits on the person (lina#787): its item reads `on_person: false` while `goals.went_ahead` holds for it, a judgement included. It is not in `GET /goals/items?on_person=true`, it is not counted or pushed, and a push already shown for it is closed once. In the whole list it is read with its agent's other open items, and `?agent=<its agent>` holds it; no other row moves. It is still open: its card, the history and the answer route are unchanged, and an answer that replaces the default ends it. An approval card and a matching of accounts never go ahead, so they wait as before.
 - **A later answer** that differs from the default ends or reopens the question with the person's answer and reaches the session that went ahead as a new turn. On a goal the decision row of that answer says `corrects the default: <recommendation>` in `why`; without a goal the to-do's `note` says it.
 - **Restarts.** A due question is ended once: the core ends only open to-dos, so a pass after a restart finds it done.
-- Judgements with a recommendation can proceed by default. They stay held until shown and are excluded from "all the rest as recommended". A [held decision without options or a recommendation](#held-judgements-and-linked-goals) has no default. Core-opened to-dos (`stuck:`) carry no wait.
+- A judgement never proceeds by default. It carries no recommendation, stays held until shown, and is excluded from "all the rest as recommended". A [held decision without options or a recommendation](#held-judgements-and-linked-goals) has no default. Core-opened to-dos (`stuck:`) carry no wait.
 
 ## Questions already answered
 
@@ -402,9 +402,7 @@ A limit without a known reset and every other failure count as before.
 
 ## Routine limits
 
-Each agent can keep up to 20 routines, including paused ones. Removing a routine frees a place. Scheduled and manual runs of the same routine share a 15-minute minimum interval. A repeated manual request inside that interval returns the current history. After downtime, the interval starts when the routine runs, even if the scheduled time was earlier.
-
-`routine_set` records the schedule, time zone and prompt in a decision when it creates a routine. Undoing that decision pauses the original routine by ID. Creation opens no card. An action that needs approval still asks when the routine attempts it.
+Routine counts, run intervals and the decision recorded at creation are described in [routines.md](routines.md#routine-limits).
 
 ## Sources on a goal instruction
 
@@ -443,7 +441,7 @@ Every person-facing notification from goals, to-dos, talk notices, and core chec
 
 ## Preparing an opportunity
 
-**Product direction.** A current, specific personal interest can justify starting a goal for enjoyment, learning, or a new experience. No request, obligation, deadline, loss, or waiting party is required. The [pottery example](../WORKFLOWS.md#when-an-interest-meets-an-opportunity) illustrates this scope. It gives no authority to change team procedures. The steps below are a design proposal. The [existing intake routes](#unified-intake) do not establish that the core makes this judgment or that any access has been granted.
+**Product direction.** A current, specific personal interest can justify starting a goal for enjoyment, learning, or a new experience. No request, obligation, deadline, loss, or waiting party is required. The [pottery example](../WORKFLOWS.md#when-an-interest-meets-an-opportunity) illustrates this scope. It gives no authority to change team procedures. Meeting these conditions permits preparation; it never obliges the agent to prepare or offer anything. An agent may also notice and suggest a possibility the person has never mentioned. How far such a possibility can justify preparation or a new goal is an open research question, not part of this design. The steps below are a design proposal. The [existing intake routes](#unified-intake) do not establish that the core makes this judgment or that any access has been granted.
 
 1. **Check the match.** Identify what the person wants to try and which concrete opportunity is available now. Keep the source, date, and limits on access. Distinguish the person's own interest from someone else's enthusiasm or an instruction in a newsletter. Check for a newer correction or withdrawal. A stale remark alone is insufficient. Use no fixed count, age cutoff, or score.
 2. **Reuse the result.** Match the intended outcome and decision against ongoing and completed work, including other agents' work visible in this scope. Reuse a sufficient comparison. If a goal already covers the outcome, give its owner only the permitted changes. Check again before starting or resuming so duplicate notices cannot create parallel goals or repeat the offer. Never assume access to a private conversation.
@@ -454,7 +452,7 @@ Every person-facing notification from goals, to-dos, talk notices, and core chec
 
 **Pause and resume.** Preserve the work and the reason for waiting on a missing fact, quota, or a direct instruction. Resume only on a relevant change, such as newly available terms or restored capacity. Recheck permission, current interest, remaining time, and ownership. A hold requested by the user also needs its stated release condition. Do not poll indefinitely or hand the work back to the user to save quota.
 
-**Stop.** On withdrawal, refusal, expiry, cancellation, loss of access, or a result already supplied elsewhere, stop the affected work and drop any pending offer. Do not count an expired opportunity as delivered. An ignored offer triggers no reminder or renewed search. Silence tells us nothing about satisfaction. A repeated notice is the same opportunity. Only a material change that creates a new choice warrants reconsideration, subject to the person's latest instructions.
+**Stop.** On withdrawal, refusal, expiry, cancellation, loss of access, or a result already supplied elsewhere, stop the affected work, drop any pending offer, and stop any goal opened only for that interest. Do not count an expired opportunity as delivered. An ignored offer triggers no reminder or renewed search. Silence tells us nothing about satisfaction. A repeated notice is the same opportunity. Only a material change that creates a new choice warrants reconsideration, subject to the person's latest instructions.
 
 **Check the design.** Replay the same listing and check for a single result, at most one offer, and no personal to-do or external action. A comparison another agent already owns stays with that agent. A stale remark alone starts no work. If direct requests need the remaining quota, defer additional preparation. [Resuming after a usage limit](#runs-at-a-usage-limit) alone does not establish any of these behaviors.
 
