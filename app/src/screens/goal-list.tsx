@@ -127,7 +127,7 @@ export function GoalList({ route, body = false }: { route: Route; body?: boolean
       <GoalPlan item={goal.item} />
     </section>;
   };
-  const tabs = <ListFilters className="goal-tabs" name={W.home} labels={[T.all, T.decision]} active={mine ? 1 : 0} count={waitingCount(model)} onPick={index => nav.choose(index === 1, owner)} />;
+  const tabs = <ListFilters name={W.home} labels={[T.all, T.decision]} active={mine ? 1 : 0} count={waitingCount(model)} onPick={index => nav.choose(index === 1, owner)} />;
   const faces = <div class="goal-filters">
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}

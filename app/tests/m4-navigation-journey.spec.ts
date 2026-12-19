@@ -203,7 +203,7 @@ for (const theme of ["light", "dark"] as const) test(`navigation continuity and 
       await expect(page.getByTestId("nav-home")).toHaveCSS("width", "42px");
     }
     await expect(page.getByTestId("goal-list")).toBeVisible();
-    await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".goal-tabs small").innerText());
+    await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".underline-tabs small").innerText());
     await settledAnimations(page);
     await page.screenshot({ path: info.outputPath(`navigation-${theme}-${width}.png`) });
   }

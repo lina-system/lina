@@ -77,6 +77,36 @@ test("a goal correction has its own receipt and checked file in ordinary chat", 
   await expect(question.locator(".item-card-answer")).toHaveText("친구까지");
 });
 
+test("Home and Feed draw only the selected radio's accent underline without pushing history", async ({ page }) => {
+  for (const [route, name, first, second] of [["talk", "홈", "전체", "내 할 일"], ["feed?view=timeline", "피드 보기", "타임라인", "아티클"]]) {
+    await page.goto(`${APP}#/${route}`);
+    const tabs = page.getByRole("radiogroup", { name, exact: true });
+    const radios = tabs.getByRole("radio");
+    await expect(radios).toHaveCount(2);
+    await expect(radios.first()).toHaveText(first);
+    await expect(radios.last()).toContainText(second);
+    const depth = await page.evaluate(() => history.length);
+    for (const active of [0, 1, 0]) {
+      if (active !== 0 || await radios.last().isChecked()) await radios.nth(active).click();
+      await expect(radios.nth(active)).toBeChecked();
+      const marks = await radios.evaluateAll(buttons => buttons.map(button => {
+        const style = getComputedStyle(button), line = getComputedStyle(button, "::after");
+        const probe = document.createElement("span");
+        probe.style.color = "var(--accent)";
+        button.appendChild(probe);
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        return { background: style.backgroundColor, radius: style.borderRadius,
+          mark: line.content === "none" ? null : [line.backgroundColor === accent, line.height, line.bottom, line.left, line.right] };
+      }));
+      const inset = phoneViewport(page) ? "8px" : "6px";
+      expect(marks).toEqual([0, 1].map(i => ({ background: "rgba(0, 0, 0, 0)", radius: "0px",
+        mark: active === i ? [true, "2px", "0px", inset, inset] : null })));
+      expect(await page.evaluate(() => history.length)).toBe(depth);
+    }
+  }
+});
+
 test("the face row sits below the tabs and every group offers chat, status and a one-line preview when available", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}&chats=demo#/talk`);
@@ -85,7 +115,7 @@ test("the face row sits below the tabs and every group offers chat, status and a
   await expect(filters).toHaveCount(4);
   expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
   await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
-  const tabs = (await list(page).locator(".goal-tabs").boundingBox())!;
+  const tabs = (await list(page).locator(".underline-tabs").boundingBox())!;
   for (const button of await filters.all()) {
     const box = (await button.boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(tabs.y + tabs.height);
@@ -417,8 +447,8 @@ test("the goal list is 270 px wide and 244 px through 1120 px, and its head is o
     await page.setViewportSize({ width, height: 720 });
     await page.goto(`${APP}#/threads/ag-1/G1`);
     await expect(list(page)).toBeVisible();
-    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .goal-tabs")!.getBoundingClientRect().height }));
-    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 34 });
+    const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .underline-tabs")!.getBoundingClientRect().height }));
+    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 59 });
   }
 });
 

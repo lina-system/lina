@@ -1613,7 +1613,7 @@ const drivers = {
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
       await page.getByRole("radio", { name: /^내 할 일/ }).click();
       await page.getByTestId("todo-quick-add").waitFor();
-      check(await page.getByTestId("home-count").innerText() === await page.locator(".goal-tabs small").innerText(), "different counts");
+      check(await page.getByTestId("home-count").innerText() === await page.locator(".underline-tabs small").innerText(), "different counts");
       return new URL(page.url()).hash;
     });
     await step("selection, search and browser Back", async () => {

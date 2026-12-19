@@ -5,6 +5,7 @@ import { readStorage, writeStorage } from "../data/storage";
 import { useService } from "../data/use-service";
 import { interleave, uniqueArticles } from "../model/feed";
 import { linkClick, navigate } from "../router";
+import { ListFilters } from "../ui/list-filters";
 import { AgentMark, agentName, useApp } from "../ui/parts";
 import { FEED_WORD as F, SEP, W } from "../words";
 import "./feed.css";
@@ -169,18 +170,9 @@ function FeedViewSwitch({ view, onReselect }: { view: FeedView; onReselect: () =
     navigate(next === "timeline" ? "#/feed" : "#/feed?view=articles", { replace: true });
   };
   return <header class="feed-tools">
-      <div class="feed-switch" role="group" aria-label={F.view} onKeyDown={event => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        switchView(view === "timeline" ? "articles" : "timeline", true);
-      }}>
-        {(["timeline", "articles"] as const).map(key => <button type="button" key={key}
-          ref={key === view ? active : undefined} tabIndex={key === view ? 0 : -1} aria-pressed={key === view}
-          onClick={event => switchView(key, event.detail === 0)}>
-          {key === view ? <strong>{F[key]}</strong> : F[key]}
-        </button>)}
-      </div>
-    </header>;
+    <ListFilters name={F.view} labels={[F.timeline, F.articles]} active={view === "timeline" ? 0 : 1}
+      activeRef={active} onPick={(index, keyboard) => switchView(index === 0 ? "timeline" : "articles", keyboard)} />
+  </header>;
 }
 
 function FeedList({ view, count, children, showNew }: {
