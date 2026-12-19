@@ -60,6 +60,8 @@ for (const phone of [false, true]) {
     const s = stats(html),
       detail = /^scenario\/\d+$/.test(path)
     maxActions = Math.max(maxActions, s.max)
+    // The phone's top-left slot holds one button: the menu on home, Back below it. Never both on one screen.
+    if (phone) assert(!(html.includes('data-do="go:menu"') && html.includes('data-do="back"')), path + ' shows menu and Back')
     assert.equal(s.count, detail ? 1 : 0, path + ' conversation buttons')
     if (detail) assert(html.includes('대화로 시작'))
     assert(s.max <= 4, path + ' actions ' + s.max)
@@ -137,7 +139,7 @@ for (const phone of [false, true]) {
       assert.equal(run(`parse('goals').route`), 'home')
       // Home is the first page: no way back, the menu button on top, each agent's state and last line.
       assert.doesNotMatch(goalsPage, /data-do="back"/)
-      assert.match(goalsPage, /data-do="go:menu"/)
+      assert.match(goalsPage, /<header><button type="button" data-do="go:menu"[^>]*>[^]*?<\/button><h1/)
       assert.equal((goalsPage.match(/class="g-last"/g) || []).length, 6)
       assert.equal(run(`parse('').route`), 'home')
       assert.deepEqual(
