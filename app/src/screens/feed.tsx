@@ -3,7 +3,7 @@ import type { FeedArticle as Article, PostMessage, TimelinePost } from "../api/u
 import type { Store } from "../data/store";
 import { readStorage, writeStorage } from "../data/storage";
 import { useService } from "../data/use-service";
-import { interleave, uniqueArticles } from "../model/feed";
+import { type Annotation, type FeedReading, interleave, uniqueArticles } from "../model/feed";
 import { linkClick, navigate } from "../router";
 import { ListFilters } from "../ui/list-filters";
 import { AgentMark, agentName, useApp } from "../ui/parts";
@@ -16,22 +16,20 @@ export function rememberedFeedView(): FeedView {
 }
 
 export const articleHref = (id: string) => `#/feed/a/${encodeURIComponent(id)}`;
-interface Annotation { note?: string; underline?: [number, number] }
 
 // A phone push unmounts the list. Keep reading state for this store only.
-interface ReadingState {
+interface ReadingState extends FeedReading {
   view: FeedView;
   focusSwitch?: boolean;
   scroll: Record<FeedView, number>;
-  lastArticle?: number;
-  annotations: Map<string, Map<string, Annotation>>;
   positions: Map<string, { ratio: number; paragraph?: string; offset: number }>;
 }
 const reading = new WeakMap<Store, ReadingState>();
 function readingState(store: Store): ReadingState {
   let state = reading.get(store);
   if (!state) {
-    state = { view: rememberedFeedView(), scroll: { timeline: 0, articles: 0 }, annotations: new Map(), positions: new Map() };
+    const initial = store.source.initialFeedReading?.() ?? { annotations: new Map() };
+    state = { ...initial, view: rememberedFeedView(), scroll: { timeline: 0, articles: 0 }, positions: new Map() };
     reading.set(store, state);
   }
   return state;
@@ -135,9 +133,9 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
   </article>;
 }
 
-function useNewPosts(posts: readonly { postedAt: number }[]) {
+function useNewPosts(posts: readonly { postedAt: number }[], lastVisit?: number) {
   const latest = posts.reduce((max, item) => Math.max(max, item.postedAt), 0);
-  const [seen, setSeen] = useState(latest);
+  const [seen, setSeen] = useState(lastVisit ?? latest);
   useLayoutEffect(() => { if (!seen && latest) setSeen(latest); }, [latest, seen]);
   return seen && latest > seen ? () => setSeen(latest) : undefined;
 }
@@ -146,10 +144,11 @@ function Timeline({ articles }: { articles: readonly Article[] }) {
   const { store } = useApp();
   const timeline = useService(store.source.readTimeline, store.refreshes);
   const daily = timeline?.kind === "data" ? timeline.data.posts : [];
-  const newShares = useNewPosts(articles), newDaily = useNewPosts(daily);
+  const state = readingState(store);
+  const newShares = useNewPosts(articles, state.lastTimeline), newDaily = useNewPosts(daily, state.lastTimeline);
   const posts = useMemo(() => interleave(articles, daily), [articles, daily]);
   return <FeedList view="timeline" count={posts.length}
-    showNew={newShares || newDaily ? () => { newShares?.(); newDaily?.(); } : undefined}>
+    showNew={newShares || newDaily ? () => { state.lastTimeline = undefined; newShares?.(); newDaily?.(); } : undefined}>
     {posts.map(post => <Post key={`${"title" in post ? "article" : "daily"}:${post.id}`} post={post} />)}
   </FeedList>;
 }

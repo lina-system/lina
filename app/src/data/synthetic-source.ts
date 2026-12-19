@@ -1,4 +1,5 @@
-import { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
+import { readScenarios, readScenario } from "../api/unbuilt";
+import { syntheticFeed } from "./synthetic-feed";
 import { NOTEBOOK } from "../fixtures/notebook";
 import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup, VersionSource } from "./desk-versions";
@@ -309,8 +310,10 @@ function noonYesterdaySeconds(): number {
 }
 
 export class SyntheticSource implements Source {
-  readonly readFeed = readFeed;
-  readonly readTimeline = readTimeline;
+  private readonly feed: ReturnType<typeof syntheticFeed>;
+  initialFeedReading() { return this.feed.reading(); }
+  readonly readFeed: Source["readFeed"] = async () => ({ kind: "data", data: this.feed.articles });
+  readonly readTimeline: Source["readTimeline"] = async () => ({ kind: "data", data: { posts: this.feed.posts } });
   readonly readScenarios = readScenarios;
   readonly readScenario = readScenario;
   readonly scene: Scene;
@@ -356,6 +359,7 @@ export class SyntheticSource implements Source {
     });
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
+    this.feed = syntheticFeed(this.scene);
     const lead = this.scene.agents.agents[0]?.id;
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }

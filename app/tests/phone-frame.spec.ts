@@ -1,7 +1,26 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { gotoSynthetic, serveCore } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
+
+test("Feed aligns the new-post control with the list and the reply line with its face", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed?view=timeline");
+  const fresh = page.getByRole("button", { name: "새 글", exact: true });
+  await expect(fresh).toBeVisible();
+  expect.soft((await fresh.boundingBox())!.width).toBe((await page.locator(".feed-scroll").boundingBox())!.width);
+  const strand = page.locator(".feed-strand:has(+ .feed-strand)").first();
+  expect.soft(await strand.evaluate(el => {
+    const face = el.querySelector(".mark")!.getBoundingClientRect();
+    return Math.abs(face.left + face.width / 2 - el.getBoundingClientRect().left - parseFloat(getComputedStyle(el, "::after").left));
+  })).toBeLessThanOrEqual(1);
+  await fresh.click();
+  await expect(fresh).toHaveCount(0);
+  await page.getByRole("radio", { name: "아티클" }).click();
+  await expect(page.getByText("지난번 이후")).toBeVisible();
+  await page.locator(".feed-story").first().click();
+  await expect(page.locator(".feed-copy u")).toBeVisible();
+  await expect(page.locator(".feed-reader details[open] textarea")).not.toHaveValue("");
+});
 
 test("pushed screens put one title beside Back and keep frame targets tappable", async ({ page }) => {
   test.skip(page.viewportSize()?.width !== 390);
@@ -110,8 +129,9 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await expect(page.locator(".file-actions a")).toBeVisible();
   await gap(".file-actions", ".desk-preview", 12);
   const starts: number[] = [];
+  await serveCore(page);
   for (const view of ["timeline", "articles"]) {
-    await gotoSynthetic(page, `#/feed?view=${view}`);
+    await page.goto(`/app/#/feed?view=${view}`);
     starts.push(await page.locator(".feed-scroll .empty").evaluate(el => el.getBoundingClientRect().left));
   }
   await gotoSynthetic(page, "#/scenarios");
@@ -218,8 +238,11 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");
     await open("desk/inbox/quote.pdf");
     await gap(head, phone ? "@.file-path" : ".desk-search input", "control-gap");
+    await serveCore(page);
     for (const view of ["articles", "timeline"]) {
-      await open(`feed?view=${view}`);
+      await page.goto(`/app/#/feed?view=${view}`);
+      await expect(page.locator(".feed-scroll .empty")).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
       await gap(head, "@.feed-tools button", "control-gap");
       await gap(".feed-tools", ".feed-scroll .empty", "list-start");
       await expect(page.locator(".feed-scroll .empty")).toHaveCSS("height", "44px");

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { gotoSynthetic, serveCore } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -49,7 +49,10 @@ for (const width of [390, 768, 1440]) {
       ["desk", [".desk .section-head", ".desk-filter [role=radio]:first-child", ".desk-columns button:first-child", ".desk .view-list .desk-name", ".desk-tree > li > .desk-row .desk-name"]],
       ["feed", [".feed-tools button:first-child", ".feed-scroll .empty"]],
     ] as const) {
-      await gotoSynthetic(page, `#/${route}`);
+      if (route === "feed") {
+        await serveCore(page);
+        await page.goto("/app/#/feed");
+      } else await gotoSynthetic(page, `#/${route}`);
       const edge = (await page.locator(".phone-main, .list-pane").boundingBox())!.x + 16;
       for (const selector of selectors) {
         const labels = page.locator(selector);

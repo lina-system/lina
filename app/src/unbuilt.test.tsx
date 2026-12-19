@@ -6,7 +6,7 @@ import type { Source } from "./data/source";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel } from "./model";
-import { interleave } from "./model/feed";
+import { interleave, uniqueArticles } from "./model/feed";
 import { articleHref, FeedArticle, FeedScreen } from "./screens/feed";
 import { ScenarioCatalog, ScenarioDetail, ScenarioEntry, ScenarioRow } from "./screens/scenarios";
 import { Ctx } from "./ui/parts";
@@ -45,10 +45,10 @@ test.each(["timeline", "articles"] as const)("%s keeps Feed and World reads out 
   expect(write.mock.calls).toEqual([["feed.view", view]]);
 });
 
-test.each(["http", "synthetic"])("%s has no Feed, Timeline or Scenarios responses or requests", async mode => {
+test("HTTP has no Feed, Timeline or Scenarios responses or requests", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
-  const source = mode === "http" ? new HttpSource("web") : new SyntheticSource();
+  const source = new HttpSource("web");
   expect(await Promise.all([source.readFeed(), source.readTimeline(), source.readScenarios(), source.readScenario("id")]))
     .toEqual(["lina#807", "lina#338", "lina#852", "lina#852"].map(issue => ({ kind: "unbuilt", issue })));
   const wrap = shell(source);
@@ -68,6 +68,51 @@ test.each(["http", "synthetic"])("%s has no Feed, Timeline or Scenarios response
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("only synthetic serves the Feed and daily posts, keeping scenarios unbuilt and reads local", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const now = 1800000000, source = new SyntheticSource({ now });
+  expect(await Promise.all([source.readScenarios(), source.readScenario("id")]))
+    .toEqual(["lina#852", "lina#852"].map(issue => ({ kind: "unbuilt", issue })));
+  const feed = await source.readFeed(), timeline = await source.readTimeline();
+  if (feed.kind !== "data" || timeline.kind !== "data") throw new Error("Missing synthetic Feed");
+  const stories = uniqueArticles(feed.data), posts = interleave(stories, timeline.data.posts);
+  expect(stories.length).toBeGreaterThanOrEqual(6);
+  expect(stories.length).toBeLessThanOrEqual(8);
+  expect(stories.some(item => item.shares.length)).toBe(true);
+  expect(posts.length).toBeGreaterThanOrEqual(12);
+  expect(posts.length).toBeLessThanOrEqual(20);
+  expect(posts.every(post => post.postedAt <= now && source.scene.agents.agents.some(a => a.id === post.agent))).toBe(true);
+  const wrap = shell(source);
+  const screen = render(wrap(<><ScenarioCatalog /><ScenarioDetail id="id" /></>));
+  await act(async () => {});
+  expect(screen.getByTestId("screen-scenarios").textContent).toBe(W.empty);
+  expect(screen.getByTestId("screen-scenario").textContent).toBe(W.empty + S.start);
+  expect(screen.getByRole("button", { name: S.start }).hasAttribute("disabled")).toBe(true);
+  expect(screen.container.querySelector("a, img, .scenario-tile")).toBeNull();
+  screen.rerender(wrap(<FeedScreen view="timeline" />));
+  await act(async () => {});
+  expect(screen.container.querySelectorAll(".feed-post")).toHaveLength(posts.length);
+  fireEvent.click(screen.getByRole("button", { name: F.newPosts }));
+  expect(screen.queryByText(F.newPosts)).toBeNull();
+  screen.rerender(wrap(<FeedScreen view="articles" />));
+  expect(screen.getByText(F.since)).toBeTruthy();
+  screen.rerender(wrap(<FeedArticle id={stories[0].id} />));
+  await act(async () => {});
+  expect(screen.container.querySelectorAll(".feed-copy u")).toHaveLength(1);
+  expect(screen.container.querySelector<HTMLTextAreaElement>("details[open] textarea")?.value).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: F.unmark }));
+  fireEvent.input(screen.getAllByRole("textbox")[0], { target: { value: "다시 듣기" } });
+  screen.rerender(wrap(<FeedScreen view="timeline" />));
+  await act(async () => {});
+  expect(screen.queryByText(F.newPosts)).toBeNull();
+  screen.rerender(wrap(<FeedArticle id={stories[0].id} />));
+  await act(async () => {});
+  expect(screen.container.querySelector("u")).toBeNull();
+  expect(screen.getByDisplayValue("다시 듣기")).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 test("both Feed views use the same reading address with one encoded id segment", () => {
   expect(articleHref("id")).toBe("#/feed/a/id");
   expect(articleHref("a/b")).toBe("#/feed/a/a%2Fb");
@@ -76,7 +121,7 @@ test("both Feed views use the same reading address with one encoded id segment",
 test("Feed replaces its address and remembers both list positions across view changes and reader visits", async () => {
   window.history.replaceState(null, "", "/app/#/feed");
   const push = vi.spyOn(window.history, "pushState");
-  const source = new SyntheticSource(), wrap = shell(source), timeline = vi.spyOn(source, "readTimeline");
+  const source = new HttpSource("web"), wrap = shell(source), timeline = vi.spyOn(source, "readTimeline");
   const screen = render(wrap(<FeedScreen view="timeline" />));
   await act(async () => {});
   const scroll = (name: string, top: number) => {

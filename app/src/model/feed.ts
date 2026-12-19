@@ -1,5 +1,12 @@
 import type { FeedArticle } from "../api/unbuilt";
 
+export interface Annotation { note?: string; underline?: [number, number] }
+export interface FeedReading {
+  lastArticle?: number;
+  lastTimeline?: number;
+  annotations: Map<string, Map<string, Annotation>>;
+}
+
 export function uniqueArticles(articles: readonly FeedArticle[]) {
   const byId = new Map<string, FeedArticle>();
   for (const item of articles) {
