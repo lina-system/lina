@@ -42,7 +42,7 @@ function Activity({ agent }: { agent: string }) {
     <section class="side-activity" data-testid="side-activity">
       {turn ? <p class="side-turn" data-testid="side-turn">{turn}</p> : null}
       {goals.length ? (
-        <ul class="rows" aria-label={W.goals}>
+        <ul class="rows group-card" aria-label={W.goals}>
           {goals.map((g) => (
             <li key={g.id} class="row todo-row" data-testid="side-goal" data-id={g.id}>
               <button type="button" class="row-button" onClick={() => open({ kind: "item", id: g.id })}><span class="lines"><span class="title wrap-line">{g.title}</span><span class="sub wrap-line">{cardFor(g.item).status}</span></span></button>

@@ -23,7 +23,7 @@ export function ScenarioCatalog() {
   return <div class="scenario-catalog" data-testid="screen-scenarios">
     {result?.kind === "data" && <input type="search" aria-label={S.search} placeholder={S.search}
       value={query} onInput={event => setQuery(event.currentTarget.value)} />}
-    {!entries.length && <p class="empty empty-row">{query ? W.searchNone : W.empty}</p>}
+    {!entries.length && <p class="empty empty-row group-card">{query ? W.searchNone : W.empty}</p>}
     {[false, true].map(mine => {
       const group = entries.filter(item => item.mine === mine);
       return group.length ? <section key={String(mine)}>
@@ -47,11 +47,11 @@ export function ScenarioDetail({ id }: { id: string }) {
       <span class="sub">{item.mine ? S.mine : S.official}</span>
       <h2>{item.name}</h2>
       <p>{item.description}</p>
-      <h3>{S.example}</h3><p class="scenario-example">{item.example}</p>
+      <h3>{S.example}</h3><p class="scenario-example group-card">{item.example}</p>
       <h3>{S.inputs}</h3><p>{item.inputs.join(SEP)}</p>
       <h3>{S.steps}</h3><ol>{item.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
       <h3>{S.agent}</h3>
-      <div class="scenario-agent"><AgentMark id={item.agent} />
+      <div class="scenario-agent group-card"><AgentMark id={item.agent} />
         <div><strong>{agentName(model, item.agent)}</strong><p class="sub">{item.reason}</p></div>
       </div>
     </> : <p class="empty">{W.empty}</p>}

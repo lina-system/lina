@@ -146,7 +146,11 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
     starts.push(await page.locator(".feed-scroll .empty").evaluate(el => el.getBoundingClientRect().left));
   }
   await gotoSynthetic(page, "#/scenarios");
-  starts.push(await page.locator(".scenario-catalog .empty").evaluate(el => el.getBoundingClientRect().left));
+  starts.push(await page.locator(".scenario-catalog .empty").evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().left;
+  }));
   expect(starts).toEqual([16, 16, 16]);
 });
 
@@ -276,9 +280,9 @@ for (const width of [390, 768, 1024, 1440]) {
     await open("talk/ag-1/me");
     if (!phone) await gap(".side-head", ".side-body .side-agent .mark", "control-gap");
     await gap(phone ? ".phone-page .navbar" : ".side-body .side-agent", "@.agent-work h3", "heading-before");
-    await gap("@.agent-work h3", "@.agent-work .title", "heading-after");
-    await gap("@.agent-work section:first-child .row:last-child .sub", "@.agent-work section + section h3", "heading-before");
-    await gap("@.agent-work section + section h3", "@.agent-work section + section .title", "heading-after");
+    await gap("@.agent-work h3", ".agent-work .rows", "heading-after");
+    await gap(".agent-work section:first-child .rows", "@.agent-work section + section h3", "heading-before");
+    await gap("@.agent-work section + section h3", ".agent-work section + section .rows", "heading-after");
     await open("talk/ag-1");
     await gap(head, "@.talk-waiting strong", "control-gap");
     if (!phone) {

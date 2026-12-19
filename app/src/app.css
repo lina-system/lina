@@ -299,9 +299,23 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-group { margin-top: var(--heading-before); }
 .settings-head { display: flex; justify-content: space-between; gap: var(--gap); margin-bottom: var(--section-bottom); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .settings-head > .sub { font-weight: var(--w-regular); }
-.settings .rows { margin: 0; overflow: visible; border-top: var(--line) solid var(--separator); border-radius: 0; background: none; }
-.settings .row { border-bottom: var(--line) solid var(--separator); }
-.settings .row .lines::before { content: none; }
+.group-card, .stack .group-card, .scenario-tile, .settings .settings-form {
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
+  border-radius: var(--r-item);
+}
+/* Keep labels on the page inset while the surface extends past them. */
+.group-card, .stack .group-card {
+  margin-inline: calc(-1 * var(--group-inset));
+  padding-inline: var(--group-inset);
+  overflow: visible;
+}
+.group-card .row .lines::before { content: none; }
+.group-card > :is(.row, .profile-row):not(:last-child) {
+  border-bottom: var(--line) solid var(--separator);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
 .settings .rows .row > :is(a, .row-body, .row-button) { gap: 12px; min-height: var(--row-tall); padding: 6px 4px; }
 .settings .row > :is(a, .row-button):hover:not(:disabled) { background: var(--soft); }
 .settings .title { line-height: var(--lh-label); }
@@ -315,8 +329,6 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-groups { display: grid; row-gap: var(--heading-before); }
 .settings-groups .settings-group { margin-top: 0; }
 .settings-groups .settings-head { margin-top: calc(-1 * var(--leading)); }
-.settings-index .rows { border-bottom: var(--line) solid var(--separator); }
-.settings-index .row { border-bottom: 0; }
 .settings-index .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
 .settings:is(.settings-index, .me-screen) .rows .row > a { padding-inline: 0; }
 .settings-crumb { display: inline-flex; align-items: center; gap: 2px; min-height: var(--row-dense); color: var(--accent); }
@@ -357,7 +369,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings .push-row:not(:has(> .push-line)) { border-bottom: var(--line) solid var(--separator); }
 .settings .push-line { padding: 0 4px 8px; border-bottom: var(--line) solid var(--separator); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 /* The fields of Settings and of an agent's settings: the label over the field, and one filled button that saves. */
-.settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; gap: 14px 12px; padding: 12px 4px; }
+.settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; gap: 14px 12px; padding: 12px var(--group-inset); }
 :is(.settings-form label, :is(.settings-sheet, .node-form) > .note) { display: grid; gap: 6px; min-width: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 :is(.settings-form, .settings-row, .settings-sheet, .node-form) :is(input, select) { width: 100%; min-width: 0; height: auto; min-height: var(--field, var(--touch-min)); padding: 6px 12px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-regular); }
 :is(.settings-form, .settings-row) select { appearance: none; padding-right: 28px; background: var(--select-arrow), var(--bg); }

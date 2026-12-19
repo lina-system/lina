@@ -62,7 +62,7 @@ export function AgentWork({ agent }: { agent: string }) {
     <div class="agent-work">
       <section>
         <h3>{W.goals}</h3>
-        <ul class="rows" aria-label={W.goals}>
+        <ul class="rows group-card" aria-label={W.goals}>
           {goals.map((goal) => (
             <Row key={goal.id} item={{ kind: "item", id: goal.id }}>
               <CardMark card={cardFor(goal)} />
@@ -77,7 +77,7 @@ export function AgentWork({ agent }: { agent: string }) {
       </section>
       <section>
         <h3>{W.agentRecords}</h3>
-        <ul class="rows" aria-label={W.agentRecords}>
+        <ul class="rows group-card" aria-label={W.agentRecords}>
           <Row item={{ kind: "automations" }}><ActivityIcon /><span class="lines"><span class="title">{AUTOMATION.title}</span><span class="sub wrap-line">{automationLine(store.status("automations", agent), store.get("automations", agent)?.automations ?? [])}</span></span></Row>
           <Row item={{ kind: "notebook" }}><NoteIcon /><span class="lines title">{W.notebook}</span></Row>
           <Row item={{ kind: "agent-settings" }}><SlidersIcon /><span class="lines title">{W.agentSettings}</span></Row>
@@ -91,7 +91,7 @@ export function Automations({ agent }: { agent: string }) {
   const { store } = useApp(), status = store.status("automations", agent), automations = store.get("automations", agent)?.automations ?? [];
   return (
     <div class="agent-work">
-      <ul class="rows" aria-label={AUTOMATION.title}>
+      <ul class="rows group-card" aria-label={AUTOMATION.title}>
         {automations.map((automation) => <Row key={automation.id} item={{ kind: "automation", id: automation.id }}><Summary automation={automation} showLast /></Row>)}
       </ul>
       {(!automations.length || status !== "ok") && <ReadState status={status} empty={W.empty} />}
@@ -126,7 +126,7 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
       <section>
         <h3>{AUTOMATION.history}</h3>
         {automation.fires.length ? (
-          <ol class="rows" aria-label={AUTOMATION.history}>
+          <ol class="rows group-card" aria-label={AUTOMATION.history}>
             {automation.fires.map((fire) => (
               <li class="row" key={fire.turn ?? fire.slot}>
                 <div class="row-body">

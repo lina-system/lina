@@ -93,7 +93,7 @@ export function ProfileMenu() {
         {quiet ? <span class="person-quiet" aria-hidden="true" data-testid="dnd-mark"><QuietIcon /></span> : null}
         <ChevronIcon />
       </button>
-      {!open && !page && <div class="me-controls"><DndSwitch dnd={dnd} /><ThemeSwitch /></div>}
+      {!open && !page && <div class="me-controls group-card"><DndSwitch dnd={dnd} /><ThemeSwitch /></div>}
       {wide && open && opener.current ? <Menu opener={opener.current} dnd={dnd} onClose={() => setOpen(false)} /> : null}
       {page === "notices" ? <Notices onBack={back} onClose={() => setOpen(false)} /> : page === "profile" ? (
         <PhonePage title={W.profile} testid="profile-menu" closeId="profile-close">

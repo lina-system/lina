@@ -80,7 +80,7 @@ export function TodoListScreen() {
       {sections.map((group) => (
         <section key={group.id} class="todo-section" data-testid={`todo-group-${group.id}`}>
           <h3 class={group.id === "today" ? "is-orange" : undefined}>{group.title}</h3>
-          <ul class="rows" aria-label={group.title}>
+          <ul class="rows group-card" aria-label={group.title}>
             {group.rows.map((row) => <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} picked={withEvidence.includes(row.id) ? !leftOut.has(row.id) : undefined} onPick={() => pick(row.id)} />)}
           </ul>
         </section>
@@ -92,7 +92,7 @@ export function TodoListScreen() {
       {(wide || WORK_ONLY) && agents.map(({ agent, goals }) => (
         <section key={agent.id} class="todo-section" data-testid="todo-agent" data-agent={agent.id}>
           <h3 class="todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span><ChevronIcon /></button></h3>
-          <ul class="rows" aria-label={agent.name}>
+          <ul class="rows group-card" aria-label={agent.name}>
             {goals.map((g: GoalLine) => { const c = cardFor(g.item); return <TodoItemRow key={g.id} testid="goal-row" id={g.id} mark={<CardMark card={c} />} title={g.title} onClick={() => openItem({ kind: "item", id: g.item.id })} trail={<span class="sub one-line goal-status">{c.status}</span>} />; })}
           </ul>
         </section>
@@ -135,7 +135,7 @@ function FinishedFold({ cardFor, onOpen, actions }: { cardFor: (item: Item) => C
     <section class="list-section" data-testid="todo-finished">
       <h2 class="section-head"><button type="button" class="fold-toggle" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="todo-finished-toggle">{`${W.done} ${more ? W.atLeast(rows.length) : rows.length}`}</button></h2>
       {open ? (
-        <ul class="rows" aria-label={W.done}>
+        <ul class="rows group-card" aria-label={W.done}>
           {rows.map((row) => <TodoItemRow key={row.id} testid="finished-row" id={row.id} title={row.title} onClick={() => onOpen(row.item.id)} error={actions.cardError(row.id)}
             mark={reopenable(row.item) ? <button type="button" class="item-card-mark is-checkbox is-done" aria-pressed={true} aria-label={W.reopen(row.title)} disabled={actions.cardBusy(row.id)} onClick={() => void actions.reopen(row.id)} /> : <CardMark card={cardFor(row.item)} />}
             trail={<><span class="trail" data-testid="finished-when"><span>{`${row.done ? W.done : STATE_WORD.stopped} ${dayLabel(localDay(row.at))}`}</span>{row.item.due ? <span>{`${W.due} ${dayLabel(row.item.due)}`}</span> : null}</span><AgentMark id={row.keeper} /></>} />)}

@@ -10,7 +10,7 @@ export function Group({ title, label, aside, error, testid, children }: { title?
   return (
     <section class="settings-group" data-testid={testid}>
       {title ? <h2 class="settings-head"><span>{title}</span>{aside ? <span class="sub">{aside}</span> : null}</h2> : null}
-      <ul class="rows" aria-label={label ?? title}>{children}</ul>
+      <ul class="rows group-card" aria-label={label ?? title}>{children}</ul>
       <ErrorLine line={error} />
     </section>
   );

@@ -49,6 +49,8 @@
   --talk-composer-shadow: 0 2px 4px rgb(0 0 0 / 0.06), 0 10px 28px -8px rgb(0 0 0 / 0.18); /* light.talk-composer-shadow */
   --separator: #d5dfda; /* light.divider */
   --flat-select: #d6eae2; /* light.flat-select */
+  --card-raised: #ffffff; /* light.card-raised */
+  --card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.card-shadow */
   --flat-ink: #0c5c4a; /* light.flat-ink */
   --flat-rule: rgba(45, 79, 65, 0.08); /* light.flat-rule */
   --edge: rgba(27, 59, 47, 0.10); /* light.edge */
@@ -64,6 +66,7 @@
   --field-line-width: 1px; /* shape.divider-width */
   --tab-underline: 2px; /* shape.tab-underline */
   --icon-stroke: 1.4px; /* shape.icon-stroke */
+  --group-inset: 8px; /* shape.group-inset */
   --ring-width: 3px; /* interaction.ring-width */
   --ring-offset: 2px; /* interaction.ring-offset */
   --focus-inner: #fdfefc; /* interaction.focus-inner */
@@ -202,6 +205,8 @@
     --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --talk-composer-shadow: var(--talk-card-shadow);
     --flat-select: #2b3838;
+    --card-raised: #242a2f;
+    --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --flat-ink: #aad6c7;
     --flat-rule: rgba(223, 240, 239, 0.08);
     --edge: rgba(225, 240, 245, 0.10);
@@ -235,6 +240,8 @@
   --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --talk-composer-shadow: var(--talk-card-shadow);
   --flat-select: #2b3838;
+  --card-raised: #242a2f;
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --flat-ink: #aad6c7;
   --flat-rule: rgba(223, 240, 239, 0.08);
   --edge: rgba(225, 240, 245, 0.10);
