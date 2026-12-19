@@ -1,5 +1,5 @@
 .agent-work { padding: 0 var(--inset); }
-.side-body:has(> .side-agent + .agent-work) { background: var(--talk-ground); }
+.side-panel:has(> .side-body > .agent-work), .side-panel > .side-body:has(> .agent-work) { background: var(--talk-ground); }
 /* Pushed pages share the phone's ground. Define the raised edge on the card itself. */
 .phone-page .agent-work .group-card { box-shadow: inset 0 0 0 var(--line) var(--separator), var(--card-shadow); }
 .side-body .agent-work .group-card { margin-inline: 0; padding-inline: var(--inset); }

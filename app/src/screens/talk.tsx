@@ -220,27 +220,18 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
   useResize(() => [controls.current, turnsOf()], () => {
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
+    // The scrollport must clear the whole stack, including the jump while reading up.
+    chat.closest<HTMLElement>(".stack")?.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
+    chat.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
   }, []);
-  return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
-}
-
-function DockedApproval({ id, label }: { id: string; label?: string }) {
-  const dock = useRef<HTMLDivElement>(null);
-  useResize(() => dock.current, () => {
-    const card = dock.current, host = card?.closest<HTMLElement>(".agent-talk");
-    if (!card || !host) return;
-    const layout = host.closest<HTMLElement>(".stack") ?? host;
-    layout.style.setProperty("--chat-docked", `${card.getBoundingClientRect().height + 16}px`);
-  }, []);
   useLayoutEffect(() => {
-    const host = dock.current?.closest<HTMLElement>(".agent-talk");
-    const layout = host?.closest<HTMLElement>(".stack") ?? host;
-    return () => { layout?.style.removeProperty("--chat-docked"); };
+    const stack = controls.current?.closest<HTMLElement>(".stack");
+    return () => { stack?.style.removeProperty("--chat-controls-height"); };
   }, []);
-  return <div class="talk-dock" ref={dock} data-testid="talk-dock"><ItemCard id={id} docked dockLabel={label ? <KindLabel text={label} /> : null} /></div>;
+  return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
 
 export function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
@@ -252,7 +243,9 @@ export function threadLayout(lines: readonly ThreadLine[], store: Store, now: nu
     return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [{ item, label: part.line.label }] : [];
   }).sort((a, b) => b.item.since - a.item.since || (a.item.id < b.item.id ? 1 : -1))[0];
   const docked = waiting?.item.id;
-  const approval = docked ? <DockedApproval id={docked} label={waiting.label} /> : null;
+  const approval = docked ? <div class="talk-dock" data-testid="talk-dock">
+    <ItemCard id={docked} docked dockLabel={waiting.label ? <KindLabel text={waiting.label} /> : null} />
+  </div> : null;
   return { parts, docked, itemOf, approval };
 }
 

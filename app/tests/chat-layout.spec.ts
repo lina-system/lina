@@ -40,9 +40,7 @@ function measure(scrolled: boolean): Measured {
     gap = +(k.top - a.bottom).toFixed(1);
     if (Math.abs(mid(a) - mid(k)) > 1) fails.push(`center: approval ${mid(a).toFixed(1)} vs composer ${mid(k).toFixed(1)}`);
     if (Math.abs(a.width - k.width) > 1) fails.push(`width: approval ${a.width.toFixed(1)} vs composer ${k.width.toFixed(1)}`);
-    // 8 px on a wide window, where the controls stand in the page; 16 px on a phone, where they float.
-    const [least, most] = phone ? [12, 16] : [8, 8];
-    if (gap < least - 0.5 || gap > most + 0.5) fails.push(`gap: approval to composer ${gap}`);
+    if (Math.abs(gap - 12) > 0.5) fails.push(`gap: approval to composer ${gap}`);
   } else fails.push("no docked approval card");
   // The controls: the docked card with its label, the composer and the button back to the latest. Nothing of the thread
   // shows through any of their parts and none of them overlaps another. On a phone they float: the top edge fades what
@@ -417,8 +415,58 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
 test.describe("conversation surfaces", () => {
   test.use({ serviceWorkers: "block", viewport: SIZES[2].viewport });
 
+  test("conversation controls reserve reading space and distinguish code from actions", async ({ page }) => {
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
+      const bar = page.getByTestId("talk-waiting"), dock = page.getByTestId("talk-dock");
+      await expect(dock).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const edges = await bar.evaluate(el => {
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+        return {
+          top: el.getBoundingClientRect().top - rect(".toolbar, .navbar").bottom,
+          edge: getComputedStyle(el).borderBottomWidth,
+          gap: rect(".agent-talk-form").top - rect(".talk-dock").bottom,
+          code: style(".code-block").backgroundColor, card: style(".talk-card .item-card").backgroundColor,
+          rim: getComputedStyle(document.querySelector(".agent-talk-form")!, "::before").borderColor,
+          line: getComputedStyle(el).borderBottomColor,
+        };
+      });
+      expect.soft(edges.top, String(width)).toBeCloseTo(12, 0);
+      expect.soft(edges.edge).toBe("1px");
+      expect.soft(edges.gap).toBe(12);
+      expect.soft(edges.code).not.toBe(edges.card);
+      expect.soft(edges.rim).toBe(edges.line);
+      if (width === 390) expect.soft((await page.locator("button.steps-row").first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      const pane = page.locator(width < 900 ? ".phone-main" : ".agent-talk-turns");
+      await pane.evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+      const jump = page.getByTestId("talk-jump");
+      await expect(jump).toBeVisible();
+      await settledAnimations(page);
+      const viewport = (await pane.boundingBox())!;
+      expect.soft((await jump.boundingBox())!.y - viewport.y - viewport.height, String(width)).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  test("the agent panel close button shares the identity row and the ground fills the panel", async ({ page }) => {
+    for (const width of [1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo&todos=prepared");
+      const panel = page.getByTestId("side-panel");
+      await expect(panel.getByTestId("side-agent")).toBeVisible();
+      const center = async (id: string) => panel.getByTestId(id).evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.top + box.height / 2;
+      });
+      expect.soft(await center("side-close")).toBeCloseTo(await center("side-agent"), 0);
+      await expect.soft(panel).toHaveCSS("background-color", await page.locator(".agent-talk-turns").evaluate(el => getComputedStyle(el).backgroundColor));
+    }
+  });
+
   for (const width of [390, 768, 1440]) {
-    test(`${width}: transcript viewport ends at approval without a jump row`, async ({ page }) => {
+    test(`${width}: transcript viewport ends at the first visible control`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : width === 768 ? 1024 : 900 });
       await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
       if (width === 390) await page.addStyleTag({ content: ":root { --safe-top: 47px; --safe-bottom: 34px }" });
@@ -444,13 +492,15 @@ test.describe("conversation surfaces", () => {
       for (const fraction of [0, 0.5, 0.9]) {
         await pane.evaluate((el, at) => { el.scrollTop = (el.scrollHeight - el.clientHeight) * at; }, fraction);
         await settledAnimations(page);
-        const viewport = await pane.boundingBox(), approval = await dock.boundingBox();
-        const gap = approval!.y - viewport!.y - viewport!.height;
-        expect.soft(gap, `viewport at ${fraction}`).toBeGreaterThanOrEqual(0);
-        expect.soft(gap, `jump at ${fraction}`).toBeLessThanOrEqual(8);
+        const viewport = await pane.boundingBox(), jump = await page.getByTestId("talk-jump").boundingBox();
+        expect.soft(jump!.y - viewport!.y - viewport!.height, `jump at ${fraction}`).toBeCloseTo(8);
       }
       await page.getByTestId("talk-jump").click();
       await expect(page.getByTestId("talk-jump")).toBeHidden();
+      await expect.poll(async () => {
+        const viewport = (await pane.boundingBox())!;
+        return (await dock.boundingBox())!.y - viewport.y - viewport.height;
+      }).toBeCloseTo(8);
       const last = (await page.locator("ol.talk").boundingBox())!;
       expect(last.y + last.height).toBeLessThanOrEqual((await dock.boundingBox())!.y);
     });
@@ -503,6 +553,30 @@ test.describe("conversation surfaces", () => {
       expect.soft(green - red).toBeGreaterThanOrEqual(12);
     });
   }
+
+  test("goal progress and to-dos share the agent conversation card surface and start lines", async ({ page }) => {
+    function surface(card: Element) {
+      const style = getComputedStyle(card), row = card.firstElementChild!;
+      return {
+        ground: getComputedStyle(card.closest(".agent-talk-turns")!).backgroundColor,
+        background: style.backgroundColor, radius: style.borderRadius, shadow: style.boxShadow,
+        left: card.getBoundingClientRect().left, inset: getComputedStyle(row).paddingLeft,
+        text: row.querySelector(".item-card-title, strong")!.getBoundingClientRect().left,
+      };
+    }
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
+        const reference = await page.locator(".talk-card .item-card.is-row:has(.item-card-ring)").first().evaluate(surface);
+        await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
+        const rows = page.locator(".thread-context > ul:first-child > li");
+        await expect(rows.nth(1)).toContainText("할 일");
+        for (const row of await rows.all()) expect.soft(await row.evaluate(surface), `${width} ${colorScheme}`).toEqual(reference);
+      }
+    }
+  });
 
   test("conversation cards align marks, prepared details and actions on tablet", async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
@@ -609,7 +683,8 @@ test.describe("conversation surfaces", () => {
           return { backgroundColor, boxShadow, borderRadius };
         });
         expect(backgrounds, selector).not.toContain(style.backgroundColor);
-        expect(style.borderRadius, selector).toBe("16px");
+        expect(style.borderRadius, selector).toBe(selector === ".code-block" ? "12px" : "16px");
+        if (selector === ".code-block") expect(style.boxShadow).toContain("inset");
         expect(style.boxShadow, selector).not.toBe("none");
         if (colorScheme === "dark") expect(style.boxShadow, selector).toContain("inset");
       }

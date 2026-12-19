@@ -293,13 +293,17 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(head, ".scenario-catalog .empty", "list-start");
     await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", "44px");
     await open("talk/ag-1/me");
-    if (!phone) await gap(".side-head", ".side-body .side-agent .mark", "control-gap");
-    await gap(phone ? ".phone-page .navbar" : ".side-body .side-agent", "@.agent-work h3", "heading-before");
+    if (!phone) {
+      const face = (await page.locator(".side-head .side-agent .mark").boundingBox())!;
+      const close = (await page.getByTestId("side-close").boundingBox())!;
+      expect(face.y + face.height / 2).toBeCloseTo(close.y + close.height / 2);
+    }
+    await gap(phone ? ".phone-page .navbar" : ".side-head", "@.agent-work h3", "heading-before");
     await gap("@.agent-work h3", ".agent-work .rows", "heading-after");
     await gap(".agent-work section:first-child .rows", "@.agent-work section + section h3", "heading-before");
     await gap("@.agent-work section + section h3", ".agent-work section + section .rows", "heading-after");
     await open("talk/ag-1");
-    await gap(head, "@.talk-waiting strong", "control-gap");
+    await gap(head, ".talk-waiting", "control-gap");
     if (!phone) {
       await open("threads/ag-1/G1");
       await gap(".goals-head", ".goal-everyone", "control-gap");

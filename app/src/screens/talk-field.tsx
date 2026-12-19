@@ -94,22 +94,6 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
     }
   }, [card, again]);
   useLayoutEffect(() => {
-    const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
-    if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
-    const layout = host.closest<HTMLElement>(".stack") ?? host;
-    const read = () => {
-      layout.style.setProperty("--composer-h", `${el.offsetHeight}px`);
-      host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
-    };
-    read();
-    const observer = new ResizeObserver(read);
-    observer.observe(el); observer.observe(turns);
-    return () => {
-      observer.disconnect();
-      layout.style.removeProperty("--composer-h");
-    };
-  }, []);
-  useLayoutEffect(() => {
     const area = form.current?.querySelector("textarea");
     if (!area) return;
     if (caretTo.current !== null) { area.setSelectionRange(caretTo.current, caretTo.current); setCaret(caretTo.current); caretTo.current = null; }

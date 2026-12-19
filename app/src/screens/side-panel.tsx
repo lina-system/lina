@@ -82,13 +82,12 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
     <>
       <header class={phone ? "navbar" : "side-head"} data-testid="side-head">
         {(!root || phone) && <button type="button" class="tool side-back" aria-label={W.back} onClick={() => root ? side.close(agent) : side.back(agent)} data-testid={root ? "side-close" : "side-back"}><BackIcon /></button>}
-        {top.kind === "agent" && phone ? <AgentHeading agent={agent} /> : <h2 class="side-title one-line" data-testid="side-title">{title}</h2>}
+        {top.kind === "agent" ? <AgentHeading agent={agent} /> : <h2 class="side-title one-line" data-testid="side-title">{title}</h2>}
         {form === "sheet" && drag ? <button type="button" class="tool" aria-label={drag.height === "full" ? W.sheetShorter : W.sheetTaller} onClick={drag.toggle} data-testid="side-expand"><ExpandIcon open={drag.height === "full"} /></button> : null}
         {form === "page" && innerWidth < 600 && <SearchButton />}
         {(!phone || !root) && <CloseButton onClose={() => side.close(agent)} testid="side-close" />}
       </header>
       <FromPanel><div class="side-body" data-testid="side-body" key={screenOf(top)}>
-        {top.kind === "agent" && !phone && <AgentHeading agent={agent} />}
         <Body agent={agent} top={top} />
       </div></FromPanel>
     </>
