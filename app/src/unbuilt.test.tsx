@@ -1,0 +1,139 @@
+import { act, cleanup, fireEvent, render } from "@testing-library/preact";
+import type { ComponentChildren } from "preact";
+import { afterEach, expect, test, vi } from "vitest";
+import { HttpSource } from "./data/http-source";
+import type { Source } from "./data/source";
+import { Store } from "./data/store";
+import { SyntheticSource } from "./data/synthetic-source";
+import { buildModel } from "./model";
+import { interleave } from "./model/feed";
+import { articleHref, FeedArticle, FeedScreen } from "./screens/feed";
+import { ScenarioCatalog, ScenarioDetail, ScenarioEntry, ScenarioRow } from "./screens/scenarios";
+import { Ctx } from "./ui/parts";
+import { FEED_WORD as F, SCENARIO_WORD as S, W } from "./words";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.removeItem("feed.view");
+  window.history.replaceState(null, "", "/app/");
+});
+
+function shell(source: Source, store = new Store(source)) {
+  const model = buildModel(store.input(), 0);
+  return (children: ComponentChildren) => <Ctx.Provider value={{
+    store, model, now: 0, wide: true, selected: null, label: null, forgetDevice: null,
+  }}>{children}</Ctx.Provider>;
+}
+
+test.each(["timeline", "articles"] as const)("%s keeps Feed and World reads out of the shared cache (#1949, #1635)", async view => {
+  const source = new HttpSource("web"), store = new Store(source), wrap = shell(source, store);
+  const feed = vi.spyOn(source, "readFeed"), world = vi.spyOn(source, "readTimeline");
+  const readRoute = vi.spyOn(source, "read"), getCached = vi.spyOn(store, "get");
+  const write = vi.spyOn(Storage.prototype, "setItem"), read = vi.spyOn(Storage.prototype, "getItem");
+  render(wrap(<FeedScreen view={view} />));
+  await act(async () => {});
+  expect(feed).toHaveBeenCalledTimes(1);
+  expect(await feed.mock.results[0].value).toEqual({ kind: "unbuilt", issue: "lina#807" });
+  expect(world).toHaveBeenCalledTimes(view === "timeline" ? 1 : 0);
+  if (view === "timeline") expect(await world.mock.results[0].value).toEqual({ kind: "unbuilt", issue: "lina#338" });
+  expect(readRoute).not.toHaveBeenCalled();
+  expect(getCached).not.toHaveBeenCalled();
+  expect(store.version).toBe(0);
+  expect(read.mock.calls.every(([key]) => key === "feed.view")).toBe(true);
+  expect(write.mock.calls).toEqual([["feed.view", view]]);
+});
+
+test.each(["http", "synthetic"])("%s has no Feed, Timeline or Scenarios responses or requests", async mode => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const source = mode === "http" ? new HttpSource("web") : new SyntheticSource();
+  expect(await Promise.all([source.readFeed(), source.readTimeline(), source.readScenarios(), source.readScenario("id")]))
+    .toEqual(["lina#807", "lina#338", "lina#852", "lina#852"].map(issue => ({ kind: "unbuilt", issue })));
+  const wrap = shell(source);
+  const screen = render(wrap(<>
+    <FeedScreen />
+    <FeedArticle id="id" />
+    <ScenarioCatalog />
+    <ScenarioDetail id="id" />
+  </>));
+  await act(async () => {});
+  expect(screen.getByTestId("screen-feed").textContent).toBe(F.timeline + F.articles + W.empty);
+  expect(screen.getByTestId("screen-feed-article").textContent).toBe(W.empty);
+  expect(screen.getByTestId("screen-scenarios").textContent).toBe(W.empty);
+  expect(screen.getByTestId("screen-scenario").textContent).toBe(W.empty + S.start);
+  expect(screen.getByRole("button", { name: S.start }).hasAttribute("disabled")).toBe(true);
+  expect(screen.container.querySelector("a, img, .feed-post, .scenario-tile")).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("both Feed views use the same reading address with one encoded id segment", () => {
+  expect(articleHref("id")).toBe("#/feed/a/id");
+  expect(articleHref("a/b")).toBe("#/feed/a/a%2Fb");
+});
+
+test("Feed replaces its address and remembers both list positions across view changes and reader visits", async () => {
+  window.history.replaceState(null, "", "/app/#/feed");
+  const push = vi.spyOn(window.history, "pushState");
+  const source = new SyntheticSource(), wrap = shell(source), timeline = vi.spyOn(source, "readTimeline");
+  const screen = render(wrap(<FeedScreen view="timeline" />));
+  await act(async () => {});
+  const scroll = (name: string, top: number) => {
+    const list = screen.getByLabelText(name);
+    list.scrollTop = top;
+    fireEvent.scroll(list);
+  };
+  expect(screen.getByRole("button", { name: F.timeline }).getAttribute("aria-pressed")).toBe("true");
+  scroll(F.timeline, 82);
+  fireEvent.click(screen.getByRole("button", { name: F.articles }));
+  expect(location.hash).toBe("#/feed?view=articles");
+  screen.rerender(wrap(<FeedScreen view="articles" />));
+  expect(screen.getByLabelText(F.articles).scrollTop).toBe(0);
+  expect(screen.getByLabelText(F.articles).textContent).toBe(W.empty);
+  expect(screen.getAllByRole("button")).toHaveLength(2);
+  scroll(F.articles, 37);
+  screen.rerender(wrap(<FeedArticle id="id" />));
+  expect(screen.queryByRole("button", { name: F.timeline })).toBeNull();
+  screen.rerender(wrap(<FeedScreen view="articles" />));
+  await act(async () => {});
+  expect(timeline).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText(F.articles).scrollTop).toBe(37);
+  fireEvent.click(screen.getByRole("button", { name: F.timeline }));
+  expect(location.hash).toBe("#/feed");
+  screen.rerender(wrap(<FeedScreen view="timeline" />));
+  await act(async () => {});
+  expect(screen.getByLabelText(F.timeline).scrollTop).toBe(82);
+  expect(push).not.toHaveBeenCalled();
+});
+
+test("Feed remembers the device choice, gives explicit views priority and accepts arrow keys", async () => {
+  localStorage.setItem("feed.view", "articles");
+  const wrap = shell(new SyntheticSource());
+  const screen = render(wrap(<FeedScreen />));
+  const group = screen.getByRole("group", { name: F.view });
+  expect(screen.getByRole("button", { name: F.articles }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(group, { key: "ArrowLeft" });
+  expect(localStorage.getItem("feed.view")).toBe("timeline");
+  screen.rerender(wrap(<FeedScreen view="timeline" />));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: F.timeline }));
+  screen.rerender(wrap(<FeedScreen view="articles" />));
+  expect(localStorage.getItem("feed.view")).toBe("articles");
+  await act(async () => {});
+});
+
+test("interleave changes chronology only to separate adjacent daily posts while articles remain", () => {
+  const dates = (...times: number[]) => times.map(postedAt => ({ postedAt }));
+  const articles = dates(2, 6, 4, 5, 1, 3), daily = dates(8, 9, 7);
+  expect(interleave(articles, daily)).toEqual(dates(9, 6, 8, 5, 7, 4, 3, 2, 1));
+  expect(interleave(dates(8, 6, 4), dates(9, 7, 5, 1))).toEqual(dates(9, 8, 7, 6, 5, 4, 1));
+  expect(interleave([], daily)).toEqual(dates(9, 8, 7));
+  expect(interleave(dates(10, 1), daily)).toEqual(dates(10, 9, 1, 8, 7));
+  expect(daily).toEqual(dates(8, 9, 7));
+});
+
+test("scenario links open the catalog from the profile and conversation", () => {
+  const screen = render(<><ScenarioRow /><ScenarioEntry agent="a/b" /></>);
+  expect(screen.getAllByRole("link", { name: S.title }).map(link => link.getAttribute("href")))
+    .toEqual(["#/scenarios", "#/scenarios?agent=a%2Fb"]);
+});
