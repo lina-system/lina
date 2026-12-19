@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "lina-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "lina-mock-magpie"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",

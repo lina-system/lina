@@ -6,6 +6,7 @@ For current instructions, use the [installation and upgrade guide](../operations
 
 | Version | Milestones | In this release |
 | --- | --- | --- |
+| [0.1.0-alpha.2](0.1.0-alpha.2.md) | Epic Interface feedback from the first alpha of 0.1.0 | [What changed](0.1.0-alpha.2.md#what-changed-since-010-alpha1) and [upgrading from 0.1.0-alpha.1](0.1.0-alpha.2.md#upgrading-from-010-alpha1) |
 | [0.1.0-alpha.1](0.1.0-alpha.1.md) | Epic Owed before Memory (M3.5) of 0.1.0 | [What changed](0.1.0-alpha.1.md#what-changed-since-001-alpha11) and [upgrading from 0.0.1-alpha.1.1](0.1.0-alpha.1.md#upgrading-from-001-alpha11) |
 | [0.0.1-alpha.1.1](0.0.1-alpha.1.1.md) | A fix of 0.0.1-alpha.1 | [Domain name changes](0.0.1-alpha.1.1.md#what-changed-since-001-alpha1) and [upgrading from the first alpha](0.0.1-alpha.1.1.md#upgrading-from-001-alpha1) |
 | [0.0.1-alpha.1](0.0.1-alpha.1.md) | M0, M1 | [First alpha exit criteria](0.0.1-alpha.1.md#exit-criteria) and [installation archives](0.0.1-alpha.1.md#install) |
