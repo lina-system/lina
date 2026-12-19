@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { gotoSynthetic, settledAnimations } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -58,11 +58,14 @@ test("closed memos have no box and expanded memos clear the next paragraph and p
 
 test("Home branches start at the parent name and end at the counts", async ({ page }) => {
   for (const width of [390, 768, 1024, 1440]) {
+    // Load fresh at each width: a hash-only goto keeps the page laid out for the previous width.
     await page.setViewportSize({ width, height: 900 });
+    await page.goto("about:blank");
     await gotoSynthetic(page, "#/", fixture);
     await expect(page.locator(".goal-branch").first()).toBeVisible();
     const pane = page.locator(width < 900 ? ".stack .goal-list" : ".split > .goal-list");
     await expect(pane).toBeVisible();
+    await settledAnimations(page);
     const edge = await pane.locator(".home-todos small").evaluate(el => el.getBoundingClientRect().right);
     const frame = (await page.locator(".phone-main, .split > .goal-list").first().boundingBox())!;
     expect.soft(Math.abs(edge - (frame.x + frame.width - 16))).toBeLessThanOrEqual(1);
