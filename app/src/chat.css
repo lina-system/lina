@@ -242,8 +242,9 @@
 .talk-jump-count { position: absolute; top: -8px; right: -4px; min-width: 16px; height: var(--lh-meta); padding: 0 4px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 
 /* Phone: the thread scrolls under one sticky column. Its page backing spans the full measured height of
-   the label, approval and composer so even a browser without backdrop blur cannot show messages through them. */
-.stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; }
+   the label, approval and composer so even a browser without backdrop blur cannot show messages through them.
+   Keep the sticky layers inside the chat's stacking context so the status strip can paint above the backing. */
+.stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; isolation: isolate; }
 .stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: calc(var(--chat-fade) + var(--chat-dock)); }
 .stack .talk-waiting { position: sticky; top: 0; z-index: 1; margin-bottom: var(--control-gap); }
