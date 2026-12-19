@@ -15,7 +15,7 @@ Run `lina-core migrate` to apply pending SQL files from `services/store/migratio
 
 ## `lina-core serve`
 
-`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*` (`docs/api/{talk,goals,world,permissions,platform}.yaml`, one per domain and the shared platform, and `platform-node.yaml` for nodes). With `--app <folder>` (a build of `app/`, which must hold `index.html`) it also serves that folder under `/app/` without a token, so one process answers for the API and the web app.
+`lina-core serve --listen <addr> --engine <lina-engine>` serves `/api/lina/*`. The domain API files are [talk.yaml](../api/talk.yaml), [goals.yaml](../api/goals.yaml), [world.yaml](../api/world.yaml), [permissions.yaml](../api/permissions.yaml), and [channels.yaml](../api/channels.yaml). The shared platform uses [platform.yaml](../api/platform.yaml) and nodes use [platform-node.yaml](../api/platform-node.yaml). With `--app <folder>` (a build of `app/`, which must hold `index.html`) it also serves that folder under `/app/` without a token, so one process answers for the API and the web app.
 
 - **Required external service.** A Magpie model gateway is required (`MAGPIE_BASE_URL`, default `http://127.0.0.1:3425/v1`; `MAGPIE_API_KEY`, required even when the gateway takes none).
 - **Required env.** `LINA_STORE_DSN`, `LINA_STORE_OWNER_DSN`, `LINA_APP_TOKEN` (`X-Lina-Token` or paired device token), `MAGPIE_API_KEY`.

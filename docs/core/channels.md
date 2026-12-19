@@ -2,6 +2,8 @@
 
 > Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Core domain rules](../ARCHITECTURE.md#core-domain-rules)
 
+The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `crates/lina-core/src/channels`. The `channels` schema and [channels.yaml](../api/channels.yaml) are empty. [platform.yaml](../api/platform.yaml) still defines the intake and coverage routes.
+
 Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables. `lina_app` uses `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, and `memory.channel_notices_due(now)` for intake and notices.
 
 ## Spool ingest (`lina-core keep <spool>`)
