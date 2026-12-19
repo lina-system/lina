@@ -41,6 +41,8 @@ def schedule(built: list[Binary]) -> tuple[list[Run], list[Run]]:
         names = names_for.get(label, [])
         parallel.append((label, executable, folder, [arg for name in names for arg in ("--skip", name)]))
         after.extend((label, executable, folder, [name, "--exact"]) for name in names)
+    # Cargo can finish linking the longest goal tests last, leaving one worker idle at the end.
+    parallel.sort(key=lambda run: run[0] not in ("lina-core goal_suite", "lina-core voice"))
     return parallel, after
 
 def _run(binary: Run) -> tuple[str, int, float, bytes]:

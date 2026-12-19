@@ -74,6 +74,17 @@ def test_every_test_binary_cargo_built_runs_once_from_its_package_folder():
     ]
 
 
+def test_long_goal_binaries_get_the_first_two_slots_even_when_built_last() -> None:
+    built = binaries([
+        _artifact(name, test=True, executable=f"/bin/{name}")
+        for name in ("contract", "voice", "goal_suite")
+    ])
+    parallel, after = schedule(built)
+    assert {run[1] for run in parallel[:2]} == {"/bin/goal_suite", "/bin/voice"}
+    assert sorted(parallel) == sorted((*binary, []) for binary in built)
+    assert after == []
+
+
 LISTING = "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_the_bare_tree"
 
 

@@ -389,7 +389,7 @@ jobs:
           LINA_ENGINE: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-engine
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
+        run: python3 scripts/ci/cargo_test_parallel.py --jobs 2 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
 
   test-image:
     # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests
