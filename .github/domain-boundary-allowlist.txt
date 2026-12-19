@@ -400,8 +400,6 @@ crates/lina-core/src/memory/people.rs use crate::goals::todo_close
 crates/lina-core/src/memory/people.rs use crate::goals::todo_open
 crates/lina-core/src/memory/people.rs use crate::goals::todo_revise
 crates/lina-core/src/memory/people.rs use crate::goals::todos_raised
-crates/lina-core/src/memory/refine.rs use crate::talk::agent
-crates/lina-core/src/memory/refine/embed.rs use crate::talk::failure::Cause::Refused
 crates/lina-core/src/model.rs read goals.goals
 crates/lina-core/src/model.rs read talk.conversations
 crates/lina-core/src/model.rs read talk.turns
@@ -617,12 +615,6 @@ services/store/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts r
 services/store/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
 services/store/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
 services/store/migrations/0321_forget_source.sql:memory.forget_line read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_message read talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_message read talk.turns
-services/store/migrations/0321_forget_source.sql:memory.forget_message write talk.conversations
-services/store/migrations/0321_forget_source.sql:memory.forget_message write talk.message_parts
-services/store/migrations/0321_forget_source.sql:memory.forget_message write talk.messages
-services/store/migrations/0321_forget_source.sql:memory.forget_message write talk.session_lines
 services/store/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
 services/store/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
 services/store/migrations/0321_forget_source.sql:memory.forget_page read talk.messages
@@ -641,6 +633,13 @@ services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.
 services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.summaries
 services/store/migrations/0321_forget_source.sql:memory.store_summary read talk.turns
 services/store/migrations/0321_forget_source.sql:memory.store_summary write talk.summaries
+services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
+services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.line_sources
+services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.lines
+services/store/migrations/0321_forget_source.sql:talk.forget_message read memory.pages
+services/store/migrations/0321_forget_source.sql:talk.forget_message write memory.forgotten
+services/store/migrations/0321_forget_source.sql:talk.forget_message write memory.line_sources
+services/store/migrations/0321_forget_source.sql:talk.forget_message write memory.sources
 services/store/migrations/0323_rule_feedback.sql:memory.check_decline read permissions.decisions
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
