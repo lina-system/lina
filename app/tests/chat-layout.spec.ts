@@ -416,6 +416,31 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
 test.describe("conversation surfaces", () => {
   test.use({ serviceWorkers: "block", viewport: SIZES[2].viewport });
 
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`${colorScheme}: transcript cards stand apart from the page and message bubbles`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
+      const chat = page.getByTestId("agent-talk");
+      await expect(chat.locator(".talk-card .is-question").first()).toBeVisible();
+      const backgrounds = await chat.evaluate(el => [el.querySelector(".agent-talk-turns")!, el.querySelector(".is-mine .talk-bubble")!, el.querySelector(".is-agent .talk-bubble")!]
+        .map(node => getComputedStyle(node).backgroundColor));
+      for (const selector of [".talk-card .item-card.is-question", ".talk-card + .talk-card .item-card", ".md-table", ".code-block"]) {
+        const card = chat.locator(selector).first();
+        const style = await card.evaluate(el => {
+          const { backgroundColor, boxShadow, borderRadius } = getComputedStyle(el);
+          return { backgroundColor, boxShadow, borderRadius };
+        });
+        expect(backgrounds, selector).not.toContain(style.backgroundColor);
+        expect(style.borderRadius, selector).toBe("16px");
+        expect(style.boxShadow, selector).not.toBe("none");
+        if (colorScheme === "dark") expect(style.boxShadow, selector).toContain("inset");
+      }
+      for (const selector of [".talk-time", ".talk-card .item-card-title", ".code-lang", ".md-table td"]) {
+        expect(await drawnContrast(chat.locator(selector).first(), { bare: true }), selector).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+
   for (const width of [390, 768]) {
     test(`${width}: long replies cannot paint through the dock, composer or bottom inset`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1024 });

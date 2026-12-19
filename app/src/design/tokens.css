@@ -42,6 +42,11 @@
   --bg: #fdfefc; /* light.surface */
   --bg-2: #eff4f1; /* light.canvas */
   --raised: #ffffff; /* light.raised */
+  --talk-surface: #f3f6f4; /* light.talk-surface */
+  --talk-bubble: #e2ebe6; /* light.talk-bubble */
+  --talk-raised: #ffffff; /* light.talk-raised */
+  --talk-card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.talk-card-shadow */
+  --talk-composer-shadow: 0 2px 4px rgb(0 0 0 / 0.06), 0 10px 28px -8px rgb(0 0 0 / 0.18); /* light.talk-composer-shadow */
   --separator: #d5dfda; /* light.divider */
   --flat-select: #d6eae2; /* light.flat-select */
   --flat-ink: #0c5c4a; /* light.flat-ink */
@@ -191,6 +196,11 @@
     --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
     --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
     /* BEGIN dark tokens.json */
+    --talk-surface: #1a1f23;
+    --talk-bubble: #2b3237;
+    --talk-raised: #242a2f;
+    --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
+    --talk-composer-shadow: var(--talk-card-shadow);
     --flat-select: #2b3838;
     --flat-ink: #aad6c7;
     --flat-rule: rgba(223, 240, 239, 0.08);
@@ -219,6 +229,11 @@
   --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
   --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
   /* BEGIN dark tokens.json */
+  --talk-surface: #1a1f23;
+  --talk-bubble: #2b3237;
+  --talk-raised: #242a2f;
+  --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
+  --talk-composer-shadow: var(--talk-card-shadow);
   --flat-select: #2b3838;
   --flat-ink: #aad6c7;
   --flat-rule: rgba(223, 240, 239, 0.08);
