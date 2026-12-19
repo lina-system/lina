@@ -154,9 +154,19 @@ test.describe("the chat list", () => {
     expect(reach.scroll, "the rows are longer than their room").toBeGreaterThan(reach.client);
     const before = (await foot.boundingBox())!;
     expect(before.y + before.height).toBeLessThanOrEqual(330);
-    await rows.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await rows.evaluate(
+      (el) =>
+        new Promise<void>((done) => {
+          el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(() => done())), { once: true });
+          el.scrollTop = el.scrollHeight;
+        }),
+    );
     expect(await rows.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-    expect(await foot.boundingBox()).toEqual(before);
+    // The phone bar shrinks on scroll by design; compare once its animations settle.
+    await foot.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+    const after = (await foot.boundingBox())!;
+    expect(after.y + after.height, "the footer's bottom edge stays put").toBeCloseTo(before.y + before.height, 0);
+    expect(after.y).toBeGreaterThanOrEqual(0);
     await expect(phoneViewport(page) ? agentRow(page, 1) : rows.locator(".goal-row").last()).toBeInViewport();
   });
 });
