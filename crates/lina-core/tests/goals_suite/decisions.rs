@@ -716,14 +716,17 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
         client
             .put(&url)
             .bearer_auth(token)
-            .header("x-lina-sha256", format!("{:x}", Sha256::digest(bytes)))
+            .header(
+                "x-lina-sha256",
+                base16ct::lower::encode_string(&Sha256::digest(bytes)),
+            )
             .body(bytes.to_vec())
             .send()
     };
     assert_eq!(put("north", &body).await.unwrap().status(), 422);
     let get = |token: &str| client.get(&url).bearer_auth(token).send();
     let bytes = keep::archive::pack(&local, &handle).unwrap();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let mut broken = bytes.clone();
     *broken.last_mut().unwrap() ^= 1;
     assert_eq!(put("north", &broken).await.unwrap().status(), 422);

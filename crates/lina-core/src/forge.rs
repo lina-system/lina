@@ -620,7 +620,9 @@ impl Git {
                             Entry::Occupied(entry) => entry.into_mut(),
                             Entry::Vacant(entry) => {
                                 let bytes = git(&dir, &["cat-file", "blob", entry.key()]).await?;
-                                entry.insert(format!("{:x}", sha2::Sha256::digest(bytes)))
+                                entry.insert(base16ct::lower::encode_string(&sha2::Sha256::digest(
+                                    bytes,
+                                )))
                             }
                         };
                         if !versions.contains(digest) {

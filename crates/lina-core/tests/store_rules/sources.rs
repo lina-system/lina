@@ -11,7 +11,7 @@ const BODY: &str = "안녕하세요, the café sells ñandú pies at 3 € each 
 const REFERENCE_BYTES: i64 = 8 * 1024 * 1024 + 1;
 
 fn digest(t: &str) -> String {
-    format!("{:x}", Sha256::digest(t.as_bytes()))
+    base16ct::lower::encode_string(&Sha256::digest(t.as_bytes()))
 }
 fn chars(t: &str, s: usize, e: usize) -> String {
     t.chars().skip(s).take(e - s).collect()

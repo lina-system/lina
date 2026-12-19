@@ -247,7 +247,7 @@ impl McpOAuthProxy {
     }
 
     fn mint_bearer(&self, grant_id: GrantId, key: &GrantKey, nonce: &[u8; 16]) -> String {
-        let mut mac = Hmac::<sha2_0_11::Sha256>::new_from_slice(&self.hmac_key)
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.hmac_key)
             .expect("HMAC accepts any key length");
         mac.update(grant_id.as_bytes());
         mac.update(b"\0");

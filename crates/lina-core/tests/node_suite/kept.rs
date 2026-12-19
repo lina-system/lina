@@ -35,7 +35,7 @@ async fn upload_twice(name: &str, existing: bool) {
     .unwrap();
     handle.after = Some(keep::prints(&local, &handle));
     let bytes = keep::archive::pack(&local, &handle).unwrap();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let root = h.core.home.join(keep::FOLDER);
     assert!(!root.exists());
     if existing {

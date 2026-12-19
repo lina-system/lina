@@ -28,7 +28,6 @@ skip = [
     "r-efi",
     "rand",
     "rand_core",
-    "sha2",
     "syn",
     "wasi",
     "windows-sys",

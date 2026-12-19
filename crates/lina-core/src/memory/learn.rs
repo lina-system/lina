@@ -743,7 +743,7 @@ fn parse_answer(text: &str) -> (ReviewStatus, String, String, Option<Value>) {
 fn rules_hash(rules: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(rules.as_bytes());
-    format!("{:x}", hasher.finalize())
+    base16ct::lower::encode_string(&hasher.finalize())
 }
 
 fn normalize_list(items: &[String], lowercase: bool) -> Vec<String> {

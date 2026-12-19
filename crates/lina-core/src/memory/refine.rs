@@ -394,7 +394,7 @@ pub fn digest(system: &str, input: &str) -> String {
     hash.update(system.as_bytes());
     hash.update([0]);
     hash.update(input.as_bytes());
-    format!("{:x}", hash.finalize())
+    base16ct::lower::encode_string(&hash.finalize())
 }
 
 pub async fn set_mark(

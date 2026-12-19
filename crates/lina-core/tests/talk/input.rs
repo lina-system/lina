@@ -148,7 +148,7 @@ async fn every_part(name: &str, client: &str) -> EveryPart {
     ]});
     let file = |name: &str, media: &str, bytes: &[u8]| {
         json!({"type": "file", "name": name, "media_type": media, "size": bytes.len(),
-               "sha256": format!("{:x}", Sha256::digest(bytes)), "data": b64(bytes)})
+               "sha256": base16ct::lower::encode_string(&Sha256::digest(bytes)), "data": b64(bytes)})
     };
     let kept = json!({"client": client, "parts": [
         text_part("Take these in. See @file:notes.txt"),
@@ -1020,7 +1020,7 @@ async fn with_store(name: &str, replies: Vec<Reply>) -> (Database, Magpie, Core,
 fn film() -> (Vec<u8>, Value) {
     let bytes: Vec<u8> = (0..BIG).map(|i| (i * 7 % 251) as u8).collect();
     let part = json!({"type": "file", "name": "film.mp4", "media_type": "video/mp4",
-        "sha256": format!("{:x}", Sha256::digest(&bytes)), "size": bytes.len()});
+        "sha256": base16ct::lower::encode_string(&Sha256::digest(&bytes)), "size": bytes.len()});
     (bytes, part)
 }
 

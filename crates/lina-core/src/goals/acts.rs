@@ -152,7 +152,7 @@ pub enum Reported {
 /// has the same key. A receiver that takes an idempotency key is given this one.
 pub fn act_key(kind: &str, content: &Value) -> String {
     let fixed = sorted(&json!({"kind": kind, "content": content})).to_string();
-    format!("{:x}", Sha256::digest(fixed))
+    base16ct::lower::encode_string(&Sha256::digest(fixed))
 }
 
 async fn holder(

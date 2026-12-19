@@ -260,7 +260,7 @@ fn version(all: &BTreeMap<String, Vec<SkillFile>>) -> String {
             hash.update(&f.content);
         }
     }
-    format!("{:x}", hash.finalize())[..16].to_owned()
+    base16ct::lower::encode_string(&hash.finalize())[..16].to_owned()
 }
 
 #[cfg(test)]

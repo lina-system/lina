@@ -128,10 +128,7 @@ async fn confirmed_by(db: &Database, text: &str) -> Option<String> {
 }
 
 fn uid(room: &str, nid: &str) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(json!(["discord", room, nid]).to_string())
-    )
+    base16ct::lower::encode_string(&Sha256::digest(json!(["discord", room, nid]).to_string()))
 }
 
 fn in_room(room: &str, nid: &str, text: &str) -> Value {

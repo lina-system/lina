@@ -143,8 +143,19 @@ fn read(file: &File, cursor: Option<(i64, String)>) -> Result<Spool, KeepError> 
     let (mut prefix, mut offset) = (Sha256::new(), 0);
     if let Some((at, expected)) = cursor {
         let at = at.unsigned_abs();
-        let copied = io::copy(&mut (&mut reader).take(at), &mut prefix)?;
-        if copied == at && format!("{:x}", prefix.clone().finalize()) == expected {
+        // sha2 0.11 hashers no longer implement `io::Write`, so the prefix is fed chunk by chunk.
+        let (mut head, mut copied) = ((&mut reader).take(at), 0);
+        loop {
+            let chunk = head.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            prefix.update(chunk);
+            let n = chunk.len();
+            copied += n as u64;
+            head.consume(n);
+        }
+        if copied == at && base16ct::lower::encode_string(&prefix.clone().finalize()) == expected {
             offset = at;
         } else {
             reader.rewind()?;
@@ -167,7 +178,7 @@ fn read(file: &File, cursor: Option<(i64, String)>) -> Result<Spool, KeepError> 
     Ok(Spool {
         lines,
         offset,
-        prefix_sha256: format!("{:x}", prefix.finalize()),
+        prefix_sha256: base16ct::lower::encode_string(&prefix.finalize()),
         messages,
     })
 }
@@ -198,7 +209,7 @@ fn kept(message: Message, event_id: &str) -> Result<Kept, &'static str> {
         message.room_id.as_str(),
         message.native_id.as_str(),
     ]);
-    if message.uid != format!("{:x}", Sha256::digest(identity.to_string())) {
+    if message.uid != base16ct::lower::encode_string(&Sha256::digest(identity.to_string())) {
         return Err("uid must be the sha256 of [source, room_id, native_id]");
     }
     if !SOURCES.contains(&message.source.as_str()) {
@@ -294,7 +305,7 @@ fn digest(content: &str, author: &str, conversation_id: &str, ts: &str, native: 
         native.clone(),
     ]);
     payload.sort_all_objects();
-    format!("{:x}", Sha256::digest(payload.to_string()))
+    base16ct::lower::encode_string(&Sha256::digest(payload.to_string()))
 }
 
 async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, KeepError> {
@@ -306,7 +317,7 @@ async fn put(transaction: &Transaction<'_>, m: &Kept) -> Result<u64, KeepError> 
         Some(d) if d.as_deref() != Some(&m.digest) => format!("{}#{}", m.uid, &m.digest[..16]),
         _ => m.uid.clone(),
     };
-    let content_sha256 = format!("{:x}", Sha256::digest(&m.content));
+    let content_sha256 = base16ct::lower::encode_string(&Sha256::digest(&m.content));
     let written = transaction
         .execute(
             PUT,

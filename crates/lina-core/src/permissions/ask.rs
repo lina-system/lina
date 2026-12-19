@@ -69,7 +69,10 @@ pub fn act_key(tool: &str, target: &str) -> (String, String) {
     } else {
         what
     };
-    (format!("act:{digest:x}"), what)
+    (
+        format!("act:{}", base16ct::lower::encode_string(&digest)),
+        what,
+    )
 }
 
 #[derive(Debug, Serialize)]

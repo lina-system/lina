@@ -45,7 +45,7 @@ async fn upload(core: &Core, s: &Store, name: &str) -> Archive {
     fs::write(root.join("notes"), b"new").unwrap();
     handle.after = Some(keep::prints(&local, &handle));
     let bytes = keep::archive::pack(&local, &handle).unwrap();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let catalog = format!("{}/node/kept", core.agents.strip_suffix("/agents").unwrap());
     let url = format!("{catalog}/{}", handle.id);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -237,7 +237,7 @@ async fn mixed(name: &str, over: bool) {
     } else {
         assert_eq!(got.status(), 200);
         let bytes = got.bytes().await.unwrap();
-        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let digest = base16ct::lower::encode_string(&Sha256::digest(&bytes));
         assert_eq!(digest, a.digest);
         assert_eq!(bytes.as_ref(), a.bytes);
     }

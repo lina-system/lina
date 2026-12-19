@@ -65,7 +65,7 @@ pub(super) async fn prepare(
     digest.update(build_upstream_head(&req.method, path, origin, &req.headers));
     digest.update(&req.body_prefix);
     let content = json!({"destination":format!("{host}{path}"),"body":body,
-        "request_sha256":format!("{:x}", digest.finalize())});
+        "request_sha256":base16ct::lower::encode_string(&digest.finalize())});
     let begin =
         json!({"call":"begin","kind":kind,"summary":format!("{kind} to {host}"),"content":content});
     Ok(Some(Act { host, begin }))

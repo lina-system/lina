@@ -60,7 +60,7 @@ impl Held {
         };
         if text.len() as u64 > POINTER_LIMIT {
             Self::Reference {
-                sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+                sha256: base16ct::lower::encode_string(&Sha256::digest(text.as_bytes())),
                 bytes: text.len() as u64,
             }
         } else {
@@ -133,7 +133,7 @@ pub(crate) async fn keep_with_id(
     let repeated = keep(tx, turn, message_id, original).await?;
     let (digest, bytes) = match &original.held {
         Held::Whole(text) => (
-            format!("{:x}", Sha256::digest(text.as_bytes())),
+            base16ct::lower::encode_string(&Sha256::digest(text.as_bytes())),
             text.len() as i64,
         ),
         Held::Reference { sha256, bytes } => (sha256.clone(), *bytes as i64),
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn held_text_handles_limit_and_nul_replacement() {
         let chk = |text: String, sha_src: &str, bytes: u64| {
-            assert_eq!(Held::text(text), Held::Reference { sha256: format!("{:x}", Sha256::digest(sha_src.as_bytes())), bytes });
+            assert_eq!(Held::text(text), Held::Reference { sha256: base16ct::lower::encode_string(&Sha256::digest(sha_src.as_bytes())), bytes });
         };
         let over = "x".repeat(POINTER_LIMIT as usize + 1);
         chk(over.clone(), &over, POINTER_LIMIT + 1);
