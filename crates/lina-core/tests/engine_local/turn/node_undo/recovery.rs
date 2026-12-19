@@ -48,12 +48,12 @@ async fn undo(c: &TurnCtx, decision: i64) -> (u16, Value) {
     .await
 }
 
-async fn report(c: &TurnCtx, folder: &Path) {
+async fn report(c: &TurnCtx, inventory: &Inventory) {
     let (status, body) = exchange(
         client()
             .post(format!("{}/node/snapshots/retention", api(&c.core)))
             .bearer_auth(NODE_TOKEN)
-            .json(&Inventory::read(folder)),
+            .json(inventory),
     )
     .await;
     assert_eq!((status, body), (200, json!("fit")));
@@ -151,8 +151,8 @@ async fn lost_finish(case: &str, drop_reply: bool) {
         controls.push((row, target));
     }
     let mut process = reconnect(&mut c, &node).await;
-    report(&c, &folder).await;
-    report(&c, &folder).await;
+    report(&c, &Inventory::read(&folder)).await;
+    report(&c, &Inventory::read(&folder)).await;
     let (status, body) = undo(&c, decision).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(fs::read(&file).unwrap(), b"original");
@@ -257,9 +257,17 @@ async fn lost_undo(case: &str, drop_reply: bool) {
         Outcome::Restored
     ));
     assert_eq!(fs::read(&file).unwrap(), b"later");
+    let receipt = Inventory::read(&folder);
+    assert_eq!(receipt.restored, [id]);
     let mut process = reconnect(&mut c, &node).await;
-    report(&c, &folder).await;
-    report(&c, &folder).await;
+    // The heartbeat can precede the node's retention transaction. Replaying
+    // the same receipt while it holds the decision row would get Retry.
+    wait_until("node acknowledged the restored copy", async || {
+        Inventory::read(&folder).restored.is_empty().then_some(())
+    })
+    .await;
+    report(&c, &receipt).await;
+    report(&c, &receipt).await;
     decision::sweep(&store, &home, i64::MAX / 2).await;
     assert_eq!(undo(&c, row).await.0, 409);
     assert_eq!(fs::read(&file).unwrap(), b"later");
