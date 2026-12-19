@@ -5,7 +5,7 @@ import type { NodeInvite, RecordNode } from "../api/client";
 import type { Source, WriteResult } from "../data/source";
 import { KoreanInput } from "../korean-input";
 import { capOf, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure } from "../model/settings";
-import { back, href, navigate, openPage } from "../router";
+import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../time";
 import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
@@ -124,11 +124,9 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
   // The answer decides where the page goes and which code it shows, so the sheet stays until it comes.
   const dismiss = () => { if (!busy) onClose(); };
   const finish = (target: string) => {
-    if (wide) { onClose(); navigate(target, { replace: true }); }
-    else {
-      window.addEventListener("popstate", () => navigate(target, { replace: target !== "#/nodes" }), { once: true });
-      back();
-    }
+    if (wide) onClose();
+    // navigate drops the phone action page before replacing the detail or rewinding to its list.
+    navigate(target, { replace: true });
   };
   const send = async <T,>(write: (source: Source) => Promise<WriteResult<T>>, done: (data: T) => void) => {
     if (busy) return;
@@ -144,7 +142,8 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
     if (typed !== node.name) return;
     void send((s) => s.removeNode(node.name, kind === "renew"), (d) => {
       if (d.action === "renewed") return onRenewed(d.invite);
-      finish(href({ name: "nodes" }));
+      const list = [...currentPath()].reverse().find(hash => hash === "#/nodes" || hash === "#/settings/device" || hash === "#/settings/devices");
+      finish(list ?? href({ name: "nodes" }));
     });
   };
   return (

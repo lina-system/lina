@@ -155,6 +155,23 @@ test("native Back after reload keeps the six most recent levels including Home",
   expect(await page.evaluate(() => history.state)).toEqual({ i: 0 });
 });
 
+test("phone node removal returns to the original list and Back goes to Me", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/talk");
+  await page.getByTestId("nav-settings").click();
+  await page.getByTestId("nav-nodes").getByRole("link").click();
+  const node = page.getByTestId("node-row").getByRole("link", { name: /솔방울/ });
+  await node.click();
+  await page.getByTestId("node-remove").click();
+  await page.getByTestId("node-action-sheet").getByRole("textbox").fill("솔방울");
+  await page.getByTestId("node-confirm").click();
+  await expect(page.getByTestId("screen-nodes")).toBeVisible();
+  await expect(node).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/settings\/device$/);
+  await page.goBack();
+  await expect(page.getByTestId("screen-me")).toBeVisible();
+});
+
 test("phone profile, notices and details have no bottom dialog or vertical entrance", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/");

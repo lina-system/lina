@@ -1,12 +1,14 @@
 import { act, cleanup, render } from "@testing-library/preact";
 import { h } from "preact";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { WORK_ONLY } from "./mode";
 import { selectTab, currentPath, back, baseOf, chatSideOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
 import { opened, popped, sameSide, synced, under, type SideItem, type SideStack } from "./side";
 
 afterEach(async () => {
   await act(async () => cleanup());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   onStackMotion(null);
   onSaveScroll(() => ({}));
 });
@@ -159,6 +161,29 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     await rewind(() => selectTab("desk"));
     await rewind(back);
     expect(currentPath()).toEqual(["#/talk"]);
+  });
+
+  test("narrowing a runner setting keeps each parent reachable by Back", async () => {
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
+    history.replaceState(null, "", "#/talk");
+    const view = render(h(Shown, null));
+    await act(async () => selectTab("settings"));
+    const parents = ["#/me", "#/settings", "#/settings/advanced", "#/settings/runner/codex"];
+    for (const hash of [...parents.slice(1), "#/settings/runner/codex/effort"]) await act(async () => navigate(hash));
+    vi.useFakeTimers();
+    await act(async () => {
+      media.matches = false;
+      media.dispatchEvent(new Event("change"));
+      await vi.runAllTimersAsync();
+    });
+    for (const parent of parents.reverse()) {
+      await act(async () => {
+        back();
+        await vi.runAllTimersAsync();
+      });
+      expect(view.getByTestId("shown").textContent).toBe(parent);
+    }
   });
 
   test("Feed remembers its view, replaces on switch and pushes articles", async () => {

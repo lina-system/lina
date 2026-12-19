@@ -318,7 +318,8 @@ export function back() {
 
 function narrow() {
   const path = currentPath(), hash = currentHash(), route = parse(hash);
-  if (path.length < 3 || path.some(entry => pageOf(entry))) return;
+  // Settings links already follow the same parent hierarchy at both widths.
+  if (path.length < 3 || route.name === "setting" || path.some(entry => pageOf(entry))) return;
   const stack = [path[0]];
   if (route.name === "talk" && route.side) stack.push(href({ name: "talk", id: route.id }));
   if (route.name === "scenario") stack.push("#/scenarios");
