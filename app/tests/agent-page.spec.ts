@@ -10,12 +10,14 @@ async function checkCorners(root: Locator, drawn: string) {
   const before = await corners();
   expect(before).toContain(drawn);
   await root.evaluate((node) => {
+    node.style.setProperty("--r-item", "7px");
     node.style.setProperty("--r-box", "6px");
     node.style.setProperty("--r-block", "5px");
     node.style.setProperty("--r-ctl", "4px");
     node.style.setProperty("--r-row", "2px");
   });
-  expect(await corners()).toEqual(before.map((radius) => radius === "12px" ? "6px" : radius === "10px" ? "5px" : radius === "8px" ? "4px" : radius === "6px" ? "2px" : "0px"));
+  const resized: Record<string, string> = { "16px": "7px", "12px": "6px", "10px": "5px", "8px": "4px", "6px": "2px", "0px": "0px" };
+  expect(await corners()).toEqual(before.map((radius) => resized[radius]));
 }
 
 test("the agent page keeps running goals ahead of recent completions and opens the shared item", async ({ page }) => {

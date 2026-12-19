@@ -3,15 +3,60 @@
 
   /* BEGIN tokens.json: written by `node scripts/design-tokens.mjs` from docs/design/tokens.json; edit the JSON. */
   --nav-width: 248px; /* layoutTrial.nav-width */
+  --control-gap: 12px; /* space.stack-gap */
+  --compact-gap: 4px; /* space.compact-gap */
+  --list-start: 12px; /* space.list-start */
+  --heading-before: 20px; /* space.heading-before */
+  --heading-after: 8px; /* space.heading-after */
   --soft: #d6eae2; /* light.accent-soft */
   --hover: #e5eeea; /* light.hover-bg */
-  --heading: 19px; /* type.heading-size */
+  --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif; /* type.font */
+  --t-meta: 12px; /* type.desktop.meta.size */
+  --lh-meta: 16px; /* type.desktop.meta.line */
+  --phone-t-meta: 13px; /* type.phone.meta.size */
+  --phone-lh-meta: 18px; /* type.phone.meta.line */
+  --t-sub: 13px; /* type.desktop.sub.size */
+  --lh-sub: 18px; /* type.desktop.sub.line */
+  --phone-t-sub: 14px; /* type.phone.sub.size */
+  --phone-lh-sub: 20px; /* type.phone.sub.line */
+  --t-label: 14px; /* type.desktop.label.size */
+  --lh-label: 20px; /* type.desktop.label.line */
+  --phone-t-label: 15px; /* type.phone.label.size */
+  --phone-lh-label: 21px; /* type.phone.label.line */
+  --t-body: 15px; /* type.desktop.body.size */
+  --lh-body: 24px; /* type.desktop.body.line */
+  --phone-t-body: 16px; /* type.phone.body.size */
+  --phone-lh-body: 26px; /* type.phone.body.line */
+  --t-title: 17px; /* type.desktop.title.size */
+  --lh-title: 22px; /* type.desktop.title.line */
+  --phone-t-title: 18px; /* type.phone.title.size */
+  --phone-lh-title: 24px; /* type.phone.title.line */
+  --w-regular: 400; /* type.body-weight */
+  --w-strong: 600; /* type.heading-weight */
+  --t-large-title: 23px; /* type.large-title */
+  --ls-small: 0; /* type.small-tracking */
+  --ls-label: -0.01em; /* type.tracking */
+  --ls-body: -0.01em; /* type.tracking */
+  --ls-title: -0.02em; /* type.heading-tracking */
   --label: #1d2927; /* light.text */
   --label-2: #52615d; /* light.muted */
   --bg: #fdfefc; /* light.surface */
   --bg-2: #eff4f1; /* light.canvas */
   --raised: #ffffff; /* light.raised */
+  --talk-ground: #f3f6f4; /* light.talk-ground */
+  --talk-bubble: #e2ebe6; /* light.talk-bubble */
+  --talk-raised: #ffffff; /* light.talk-raised */
+  --talk-card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.talk-card-shadow */
+  --talk-composer-shadow: 0 2px 4px rgb(0 0 0 / 0.06), 0 10px 28px -8px rgb(0 0 0 / 0.18); /* light.talk-composer-shadow */
   --separator: #d5dfda; /* light.divider */
+  --flat-select: #d6eae2; /* light.flat-select */
+  --card-raised: #ffffff; /* light.card-raised */
+  --card-shadow: 0 1px 2px rgb(20 44 36 / 0.06), 0 3px 10px rgb(20 44 36 / 0.05); /* light.card-shadow */
+  --flat-ink: #0c5c4a; /* light.flat-ink */
+  --flat-rule: rgba(45, 79, 65, 0.08); /* light.flat-rule */
+  --edge: rgba(27, 59, 47, 0.10); /* light.edge */
+  --frame-shadow: 0 1px 2px rgb(24 48 40 / 0.06), 0 12px 32px -12px rgb(24 48 40 / 0.16); /* light.frame-shadow */
+  --pane-divider-opacity: 8%; /* shape.pane-divider-opacity */
   --accent: #0c6856; /* light.accent */
   --accent-fill: #136859; /* light.accent-fill */
   --on-accent: #ffffff; /* light.on-accent */
@@ -20,11 +65,17 @@
   --ring: #237162; /* light.ring */
   --error-text: #8a3418; /* light.error-text */
   --field-line-width: 1px; /* shape.divider-width */
+  --tab-underline: 2px; /* shape.tab-underline */
+  --icon-stroke: 1.4px; /* shape.icon-stroke */
+  --group-inset: 8px; /* shape.group-inset */
   --ring-width: 3px; /* interaction.ring-width */
   --ring-offset: 2px; /* interaction.ring-offset */
   --focus-inner: #fdfefc; /* interaction.focus-inner */
   --touch-min: 44px; /* interaction.touch-min */
-  --motion-duration: 140ms; /* interaction.duration */
+  --motion-duration: 160ms; /* interaction.duration */
+  --motion-enter-duration: 240ms; /* interaction.enter-duration */
+  --motion-easing: cubic-bezier(0.2, 0, 0, 1); /* interaction.easing */
+  --motion-reduced: 0ms; /* reducedMotion.duration */
   /* END tokens.json */
 
   /* The app's own light values (docs/design/web-app.md#app-adoption). The rail sits on the mat, the bar on the page. */
@@ -32,13 +83,7 @@
   --fill: rgba(120, 120, 128, 0.12);
   --sidebar: #dfe9e5;
   --bar: #fdfefc;
-  /* The current item: a flat tint with its own ink, no box and no ring. The goal tree's guide line. */
-  --flat-select: #d6eae2;
-  --flat-ink: #0c5c4a;
-  --flat-rule: rgba(45, 79, 65, 0.14);
-  /* The frame round the goal list and the content, which sit on the rail's colour: its hairline and its shadow. */
-  --edge: rgba(27, 59, 47, 0.15);
-  --frame-shadow: 0 2px 8px rgb(40 69 54 / 0.05);
+  --pane-divider: color-mix(in srgb, var(--label) var(--pane-divider-opacity), transparent);
   /* State colours keep their hue. As words they take the -text shade, which reaches 4.5:1 on the page, the sidebar
      and a chip fill in both schemes; the state colour itself marks shapes. */
   --red: #ff3b30;
@@ -51,6 +96,8 @@
      turns dark on the dark scheme's light accent. */
   --red-fill: #e0201b;
   --on-fill: #ffffff;
+  --choice-bg: var(--accent-fill);
+  --choice-ink: var(--on-accent);
   --orange: #ff9500;
   /* The owner's chat bubble, the dim layer under a sheet, and the toast, which is dark in both schemes. */
   --bubble-mine: #ecf1ee;
@@ -74,15 +121,13 @@
   --agent-4: #2a7592;
   --agent-5: #6b3873;
 
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --text-title: 23px;
-  --text-body: 14.5px;
-  --text-small: 12px;
-  /* What is read: conversation text, 16 px on every layout. What is typed takes the interface size, and on a phone the
-     reading size, since a phone zooms into a field under 16 px when it takes focus. */
-  --text-read: 16px;
-  --text-field: var(--text-body);
+  /* Existing prototype roles follow the same responsive scale. */
+  --font: var(--font-sans);
+  --heading: var(--t-title);
+  --text-small: var(--t-sub);
+  --text-body: var(--t-body);
+  --text-read: var(--t-body);
 
   /* The arrow of a select the app draws itself: WebKit gives a native one its own height and corners. */
   --select-arrow: linear-gradient(45deg, transparent 50%, var(--label-2) 50%) right 15px center / 5px 5px no-repeat,
@@ -119,7 +164,8 @@
   --frame-inset: 10px; /* the mat left round the frame */
   --line: 1px;
 
-  --motion: var(--motion-duration) ease-out;
+  --motion: var(--motion-duration) var(--motion-easing);
+  --motion-enter: var(--motion-enter-duration) var(--motion-easing);
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
@@ -127,9 +173,19 @@
   --safe-left: env(safe-area-inset-left, 0px);
 }
 
-/* Phone: interface text one step up and small text at 13 px, the least a phone shows; the large title keeps its size. */
+/* The phone body also sets the field size so iOS does not zoom on focus. */
+@media (max-width: 900px) {
+  :root {
+    --t-meta: var(--phone-t-meta); --lh-meta: var(--phone-lh-meta);
+    --t-sub: var(--phone-t-sub); --lh-sub: var(--phone-lh-sub);
+    --t-label: var(--phone-t-label); --lh-label: var(--phone-lh-label);
+    --t-body: var(--phone-t-body); --lh-body: var(--phone-lh-body);
+    --t-title: var(--phone-t-title); --lh-title: var(--phone-lh-title);
+  }
+}
+
 [data-layout="phone"], [data-layout="phone"] ~ .toast-slot, [data-layout="phone"] ~ .settings-sheet {
-  --text-body: 15px; --text-small: 13px; --text-field: var(--text-read); --hit: var(--touch-min); --control: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --hit: var(--touch-min); --control: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* The dark scheme is the system's until the profile menu chooses one. The choice sits on the root as data-theme
@@ -143,17 +199,33 @@
     --soft: #27443c; --hover: #293137;
     --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
     --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
-    --flat-select: #28463e; --flat-ink: #a4e8d6; --flat-rule: rgba(223, 240, 239, 0.13);
-    --edge: rgba(225, 240, 245, 0.12); --frame-shadow: 0 1px 5px rgb(0 0 0 / 0.13);
-    /* The dark accent is a light mint, so the words on it are dark. */
-    --accent: #85d8c1; --accent-fill: #8ce0c8; --on-accent: #10251f; --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
+    /* BEGIN dark tokens.json */
+    --talk-ground: #1a1f23;
+    --talk-bubble: #2b3237;
+    --talk-raised: #242a2f;
+    --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
+    --talk-composer-shadow: var(--talk-card-shadow);
+    --flat-select: #2b3838;
+    --card-raised: #242a2f;
+    --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
+    --flat-ink: #aad6c7;
+    --flat-rule: rgba(223, 240, 239, 0.08);
+    --edge: rgba(225, 240, 245, 0.10);
+    --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
+    --accent: #8bb9ab;
+    --accent-fill: #699487;
+    --on-accent: #0b1512;
+    --ring: #78a698;
+    /* END dark tokens.json */
+    --paper-brightness: 82%;
+    --choice-bg: var(--soft); --choice-ink: var(--accent);
+    --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
     /* The track is darker than either dark surface, so the selected tab keeps 3:1 against it and 4.5:1 under its words. */
     --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
     --glass-rim: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14));
     --glass-shine: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%);
-    /* tokens.json holds no dark values: each role it adds gets the same contrast here. */
     --placeholder: #adb6b7;
-    --field-line: #787e81; --ring: #8ce0c8; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
+    --field-line: #787e81; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
   }
 }
 
@@ -162,22 +234,38 @@
   --soft: #27443c; --hover: #293137;
   --label: #edf1f1; --label-2: #aeb9ba; --label-3: rgba(235, 235, 245, 0.3); --separator: #363e43;
   --fill: rgba(120, 120, 128, 0.24); --bg: #171b1f; --bg-2: #20252a; --raised: #23282d; --sidebar: #0b1013; --bar: #171b1f;
-  --flat-select: #28463e; --flat-ink: #a4e8d6; --flat-rule: rgba(223, 240, 239, 0.13);
-  --edge: rgba(225, 240, 245, 0.12); --frame-shadow: 0 1px 5px rgb(0 0 0 / 0.13);
-  /* The dark accent is a light mint, so the words on it are dark. */
-  --accent: #85d8c1; --accent-fill: #8ce0c8; --on-accent: #10251f; --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
+  /* BEGIN dark tokens.json */
+  --talk-ground: #1a1f23;
+  --talk-bubble: #2b3237;
+  --talk-raised: #242a2f;
+  --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
+  --talk-composer-shadow: var(--talk-card-shadow);
+  --flat-select: #2b3838;
+  --card-raised: #242a2f;
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
+  --flat-ink: #aad6c7;
+  --flat-rule: rgba(223, 240, 239, 0.08);
+  --edge: rgba(225, 240, 245, 0.10);
+  --frame-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -12px rgb(0 0 0 / 0.55);
+  --accent: #8bb9ab;
+  --accent-fill: #699487;
+  --on-accent: #0b1512;
+  --ring: #78a698;
+  /* END dark tokens.json */
+  --paper-brightness: 82%;
+  --choice-bg: var(--soft); --choice-ink: var(--accent);
+  --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
   /* The track is darker than either dark surface, so the selected tab keeps 3:1 against it and 4.5:1 under its words. */
   --tab-track: rgba(0, 0, 0, 0.4); --tab-current: #64696d;
   --glass-rim: linear-gradient(160deg, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.08) 35%, rgb(255 255 255 / 0.03) 60%, rgb(255 255 255 / 0.14));
   --glass-shine: radial-gradient(120% 70% at 18% -10%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 55%);
-  /* tokens.json holds no dark values: each role it adds gets the same contrast here. */
   --placeholder: #adb6b7;
-  --field-line: #787e81; --ring: #8ce0c8; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
+  --field-line: #787e81; --focus-inner: #171b1f; --error-text: #ffb4a2; --orange-text: #ffcd95; --bubble-mine: #252c31;
 }
 /* END chosen dark */
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --motion: 0ms linear; }
+  :root { --motion-duration: var(--motion-reduced); --motion-enter-duration: var(--motion-reduced); }
   /* The bell sheet opens at once; the phone's push and pop already swap at once (stack-motion.ts). */
-  [data-layout="phone"], [data-layout="phone"] ~ .toast-slot { --stack-motion: 0ms linear; }
+  [data-layout="phone"], [data-layout="phone"] ~ .toast-slot, [data-layout="phone"] ~ .settings-sheet { --stack-motion: var(--motion-reduced) linear; }
 }

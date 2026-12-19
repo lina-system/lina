@@ -11,7 +11,7 @@ import { plainText } from "../model/plain";
 import { answerOf } from "../model/timeline";
 import { answerLabel, goalAsk, heldQuestion } from "../model/todos";
 import { CardReports } from "../report/viewer";
-import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
+import { currentPath, back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
@@ -28,7 +28,7 @@ export const Header = ({ title, above, line, children }: { title: ComponentChild
   <header class="detail-head"><FrameClose />{above}{title ? <h1 class="detail-title">{title}</h1> : null}{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
 
 function closeFrame() {
-  const hash = window.location.hash || "#/", stack = (window.history.state as { stack?: readonly string[] } | null)?.stack ?? [hash];
+  const hash = window.location.hash || "#/", stack = currentPath();
   let frames = 0;
   while (frames < stack.length && isFrame(parse(stack[stack.length - 1 - frames]))) frames += 1;
   const scroll = document.querySelector<HTMLElement>(".list-pane")?.scrollTop ?? null;
@@ -40,7 +40,7 @@ function closeFrame() {
   };
   if (frames < stack.length) {
     window.addEventListener("popstate", () => setTimeout(focusRow), { once: true });
-    if (frames === 1) back(); else window.history.go(-frames);
+    back();
   } else { navigate(baseOf(parse(hash), stack), { replace: true }); setTimeout(focusRow); }
 }
 

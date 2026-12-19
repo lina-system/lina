@@ -9,6 +9,8 @@ const labels = {
   nodes: '노드',
   account: '내 계정',
   talk: '대화',
+  profile: '프로필',
+  menu: '메뉴',
 }
 Object.assign(paths, {
   share: 'M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5',
@@ -119,7 +121,7 @@ function sheet(key) {
     order.sort((a, b) => Number(authors.has(b)) - Number(authors.has(a)))
   const x = item(key)
   const thumb = x.thumb ? `<img src="${demoAsset(x.thumb)}" alt="">` : icon(key.split('/')[0])
-  return `<div class="handle"></div><div class="sharePreview">${thumb}<strong class="cut">${esc(x.title)}</strong><small>${esc(x.source)}</small></div>${faces('sendCard', order)}<div class="shareActions">${btn('copy:' + key, icon('copy') + '링크 복사')}${btn('store:' + key, icon('desk') + '데스크에 저장')}${btn('todoLink:' + key, icon('todo') + '할 일로')}</div>${btn('dismiss', '취소', 'cancel')}`
+  return `<div class="sharePreview">${thumb}<strong class="cut">${esc(x.title)}</strong><small>${esc(x.source)}</small></div>${faces('sendCard', order)}<div class="shareActions">${btn('copy:' + key, icon('copy') + '링크 복사')}${btn('store:' + key, icon('desk') + '데스크에 저장')}${btn('todoLink:' + key, icon('todo') + '할 일로')}</div>`
 }
 function savedLinks() {
   return saved.size
@@ -142,14 +144,15 @@ function message(m) {
   if (m.goal != null)
     return `<div class="mine">${esc(m.text)}<br>${btn('goal:' + m.goal, goals[m.goal].title, 'subtle')}</div>`
   return m.incoming
-    ? `<div class="turn"><div class="by">${by(agent)}</div><p>${esc(m.text)}</p></div>`
+    ? `<div class="turn"><div class="by">${by(agent)}${replyMark()}</div><p>${esc(m.text)}</p></div>`
     : `<div class="mine">${esc(m.text)}</div>`
 }
 function shareWith(a) {
   const ref = sharing
   thread(ref.key).shares++
   messages[a].push({ card: cards.push(ref) - 1 }, { incoming: true, text: ref.answer })
-  talk(a)
+  // On a phone the share page gives way to the conversation, so Back returns to the item.
+  talk(a, null, { replace: current.sub === 'share' })
 }
 function remember(a) {
   recent.splice(recent.indexOf(a), 1)

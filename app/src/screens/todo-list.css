@@ -1,41 +1,59 @@
-.list.todos { width: min(100%, 824px); margin-inline: auto; padding: var(--inset) clamp(var(--inset), 4%, 32px) 48px; background: var(--bg); }
-.list.todos .rows { margin: 0; overflow: visible; }
+.list.todos { --mark-column: calc(var(--touch-min) - var(--gap)); padding-bottom: 48px; }
+.list.todos .rows:has(> .quick-add-row) { margin-inline: 0; overflow: visible; background: transparent; }
 /* The quick add is one soft bar: its fields carry no line of their own, and a plus at the end adds the to-do. */
-.todos .quick-add-form { margin: 0 0 20px; padding: 4px 8px; background: var(--bg-2); border-radius: var(--r-box); }
-.todos .quick-add-form > .note.is-inline:first-child { flex: 1 1 180px; }
-.todos .quick-add-form .note input { min-height: var(--touch-min); border-color: transparent; background: transparent; }
+.todos .quick-add-form { margin: 0; padding: 4px 8px 4px var(--group-inset); background: var(--card-raised); box-shadow: var(--card-shadow); border-radius: var(--r-box); }
+.todos .quick-add-form > .note.is-inline:first-child { position: relative; flex: 1 1 180px; }
+.todos .quick-add-form .note::before { position: absolute; top: 50%; transform: translateY(-50%); left: 0; pointer-events: none; }
+.todos .quick-add-form .note input { min-height: var(--touch-min); border: 0; padding-left: var(--mark-column); background: transparent; }
 .todos .quick-add-form button, .todos .fold-toggle { min-height: var(--touch-min); }
+.quick-add-form select, .quick-add-due { min-height: var(--touch-min); min-width: var(--touch-min); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.quick-add-form select, .quick-add-due input { appearance: none; border-radius: var(--r-ctl); }
+.quick-add-form select { max-width: 80px; padding: 0 24px 0 4px; background: var(--select-arrow); border: 0; text-overflow: ellipsis; cursor: pointer; }
+.quick-add-form select:has(option:first-child:checked) { width: var(--touch-min); }
+.quick-add-due { position: relative; display: grid; place-items: center; }
+.quick-add-due span { display: flex; align-items: center; padding: 4px 8px; white-space: nowrap; }
+.quick-add-due input { position: absolute; inset: 0; width: 100%; min-width: 0; height: 100%; opacity: 0; cursor: pointer; }
+.quick-add-due input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; cursor: pointer; }
+.quick-add-due:focus-within span { outline: var(--ring-width) solid var(--ring); }
 .todos .quick-add-submit { width: var(--touch-min); color: var(--accent); }
-.todos > h2, .todo-head h2 { font-size: var(--heading); font-weight: 660; }
-.todos > h2 { margin-top: 24px; font-size: 17px; }
-.todo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
-.todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: 13px; font-weight: 600; }
+.todos > h2, .todo-head h2 { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
+.todos > h2 { margin-block: var(--section-top) var(--section-bottom); }
+.todo-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); font-size: var(--t-label);
+  margin-top: var(--control-gap);
+}
+.todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-evidence-check:disabled { color: var(--label-2); }
-.todo-filters { display: flex; margin-left: auto; gap: 4px; }
-.todo-filters button { min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border-radius: var(--r-block); color: var(--label); font-size: 13px; }
-.todo-filters [aria-pressed="true"] { background: var(--flat-select); color: var(--flat-ink); font-weight: 600; }
-.todo-section > h3 { margin: 16px 0 5px; padding: 5px 8px; border-bottom: var(--field-line-width) solid var(--separator); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.todo-head .underline-tabs { margin-left: auto; }
+.todo-section > h3 { margin: var(--section-top) 0 var(--section-bottom); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
+/* Start the list after one control gap. The rest of the heading inset belongs to its section. */
+.todo-head + .todo-section { margin-top: var(--list-start); }
+.todo-head + .todo-section > h3 { margin-top: 0; padding-top: calc(var(--section-top) - var(--list-start)); }
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }
-.todo-section .todo-agent-head { padding-block: 0; }
+.todo-agent + .todo-agent { margin-top: var(--list-start); }
+.todo-agent > .todo-agent-head { margin: 0; border-bottom: var(--line) solid var(--separator); }
+.todo-agent > .rows { margin-inline: 0; background: transparent; border-radius: 0; overflow: visible; }
 .todo-agent-head > button { width: 100%; min-height: var(--touch-min); }
 .todo-agent-head .icon { flex: none; width: 20px; height: 20px; margin-left: auto; color: var(--accent); }
 .todos .todo-row { border-radius: var(--r-ctl); }
-.todos .todo-row .title { font-size: 14px; }
+.todos .todo-row .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .todos .todo-row:has(.decision-panel) { margin-block: 6px; box-shadow: var(--shadow-open); }
-.todos .todo-row + .todo-row .lines::before { display: none; }
 .todos .row > .todo-line { padding-left: 0; }
-.todos .todo-line > .row-button { padding: 4px 8px 4px 0; gap: 8px; }
-/* Every mark stands in a column of the touch size, so titles start on one line. */
-.todos .todo-line > .item-card-ring { margin-inline: 12px; }
-.todos .todo-line > .item-card-mark { margin-inline: 12.5px; }
-.todos .todo-line .is-checkbox::after { content: ""; position: absolute; inset: -14px; }
+.todos .todo-line > .row-button { padding: var(--heading-after) 0; gap: 8px; }
+/* The touch target extends into the card inset. All titles and quick add share the remaining width. */
+.todos .todo-line > .item-card-ring, .todos .todo-line > .item-card-mark { width: 20px; margin-inline: 0 calc(var(--mark-column) - 20px); }
+.todos .todo-line > .is-checkbox { display: grid; place-items: center; width: var(--touch-min); height: var(--touch-min); margin: 0 0 0 calc(-1 * var(--gap)); border: 0; background: none; }
+.todos .quick-add-form .note::before, .todos .todo-line > .is-checkbox::before { content: ""; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
+.todos .todo-line > .is-checkbox.is-done::before { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
-.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: 12px; font-weight: 600; }
+.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); margin-left: calc(-1 * var(--gap)); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-decision > .icon { width: 17px; height: 17px; }
 .todo-decision .item-card-mark.is-question { display: grid; place-items: center; border-color: var(--label-2); color: var(--label); }
 .todo-decision .is-question::before { content: "?"; }
-.todo-kind { flex: none; color: var(--label-2); font-size: 12px; }
-.todos .todo-goal { border-radius: var(--r-row); padding: 2px 7px; font-size: 11.5px; }
+.todo-kind { flex: none; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.todo-line .lines { flex-flow: row wrap; align-items: center; gap: var(--heading-after); }
+.todo-line .title { flex: auto; }
+.todos .todo-goal { max-width: 100%; overflow-wrap: anywhere; padding: 2px 7px; background: var(--fill); color: var(--label-2); }
 .todos .decision-panel { grid-template-columns: minmax(0, 1fr); padding: 0 14px 10px var(--touch-min); color: var(--label-2); }
 .todos .canon-actions { flex-wrap: wrap; color: var(--accent); }
 .todos .canon-actions button { overflow-wrap: anywhere; }
@@ -46,16 +64,17 @@
 .todos .decision-panel .item-card:not(.is-approval) > .item-card-row { display: none; }
 .todos .decision-panel .item-card-tiles { padding: 0 0 4px; }
 .todos .decision-panel .item-card-rest { margin: 4px 0; }
-.todos .list-section { margin-top: 24px; }
+.todos .list-section { margin-top: var(--heading-before); }
 .todos .list-section .section-head { padding: 0; }
 @media (hover: hover) {
-  .todos .todo-row:hover, .todo-filters button[aria-pressed="false"]:hover { background: var(--hover); }
+  .todos .todo-row:hover, .todo-filters button:hover { background: var(--hover); }
   .todos .todo-line > .row-button:hover { background: transparent; }
 }
-.phone-main .list.todos { padding-bottom: 0; }
+/* Keep the scroll offset when the quick-add fields wrap or unwrap on resize. */
+.phone-main:has(> .list.todos) { overflow-anchor: none; }
+.phone-main .list.todos { padding-block: 0; }
 [data-layout="phone"] .todo-filters button { padding: 6px 9px; }
-[data-layout="phone"] .todos .quick-add-form > .note.is-inline:first-child { flex-basis: 100px; }
-[data-layout="phone"] .todos .quick-add-due { width: 136px; }
+[data-layout="phone"] .todos .quick-add-form > .note.is-inline:first-child { flex-basis: 80px; }
 [data-layout="phone"] .todos .todo-line > .row-button { gap: 5px; }
 [data-layout="phone"] .todos .todo-goal { padding-inline: 5px; }
 [data-layout="phone"] .todos .decision-panel { padding-left: var(--inset); }

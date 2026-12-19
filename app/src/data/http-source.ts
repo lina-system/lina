@@ -1,3 +1,4 @@
+import { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
@@ -43,6 +44,10 @@ export function eventsUrl(href: string, ticket: string, since: string | null): s
 const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
 
 export class HttpSource implements Source {
+  readonly readFeed = readFeed;
+  readonly readTimeline = readTimeline;
+  readonly readScenarios = readScenarios;
+  readonly readScenario = readScenario;
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;

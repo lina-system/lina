@@ -1,8 +1,5 @@
 const goalSidebar = (() => {
-  Object.assign(paths, {
-    dock: 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18m4-12 3 3-3 3',
-    pin: 'M15 3l6 6-2 1-4 4-1 5-9-9 5-1 4-4zM9 15l-6 6',
-  })
+  paths.dock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18m4-12 3 3-3 3'
   paths.people =
     'M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1'
   paths.undock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18m7-12-3 3 3 3'
@@ -11,14 +8,11 @@ const goalSidebar = (() => {
     prefs = JSON.parse(localStorage.getItem(storeKey)) || {}
   } catch {}
   const folded = new Set(Array.isArray(prefs.folded) ? prefs.folded : [])
-  let pin = prefs.pin ?? true,
-    wideNav = !!prefs.wideNav,
-    hidden = !!prefs.hidden && !pin
-  // Pinning retains the list across visits. Only the close button hides it during navigation.
-  let open = !hidden
+  // The menu's own fold is the only way to hide the list. Navigation never hides it.
+  let open = prefs.open ?? true
   const changeWidth = () => {
     linked = null
-    if (!mobile.matches && current.page === 'goals') open = true
+    if (!mobile.matches && current.page === 'home') open = true
   }
   let mine = false,
     owner = null,
@@ -32,7 +26,7 @@ const goalSidebar = (() => {
     lastFocus
   const save = () => {
     try {
-      localStorage.setItem(storeKey, JSON.stringify({ pin, hidden, wideNav, folded: [...folded] }))
+      localStorage.setItem(storeKey, JSON.stringify({ open, folded: [...folded] }))
     } catch {}
   }
   const layer = $('#goal-layer')
@@ -40,46 +34,29 @@ const goalSidebar = (() => {
     `<button type="button" data-g="${cmd}" class="${cls}" ${label ? `title="${esc(label)}" aria-label="${esc(label)}"` : ''} ${extra}>${text}</button>`
   const tool = (cmd, i, label, pressed) =>
     control(cmd, icon(i), label, 'g-icon', pressed === undefined ? '' : `aria-pressed="${pressed}"`)
-  const profiles = (labelled) =>
-    control(
-      'reset',
-      labelled(icon('people'), '전체 에이전트'),
-      '전체 에이전트',
-      'g-all',
-      `aria-pressed="${owner === null}"`,
-    ) +
-    names
+  // The face row above the list narrows it to one agent, the same on desktop and phone. The rail holds destinations only.
+  const people = () =>
+    `<div class="goal-people">${control('reset', icon('people'), '전체 에이전트', 'g-all', `aria-pressed="${owner === null}"`)}${names
       .map((n, a) =>
-        control(
-          'owner:' + a,
-          labelled(portrait(a), n),
-          owner === a ? n + ' 필터 해제' : n + ' 목표만 보기',
-          'g-profile',
-          `data-agent="${a}" aria-pressed="${owner === a}"`,
-        ),
+        control('owner:' + a, portrait(a), owner === a ? n + ' 필터 해제' : n + ' 목표만 보기', 'g-profile', `aria-pressed="${owner === a}"`),
       )
-      .join('')
+      .join('')}</div>`
   const mini = () => {
-    const wide = wideNav && !mobile.matches
-    const labelled = (art, name) => art + `<span>${name}</span>`
-    const navButton = (k) => btn('go:' + k, labelled(icon(k), labels[k]), page === k ? 'active' : '', labels[k])
-    return `<div class="g-mini ${wide ? 'g-wide' : ''}"><div class="g-tools">${mobile.matches ? '' : control('width', labelled(icon(wide ? 'undock' : 'dock'), '메뉴 접기'), wide ? '메뉴 접기' : '메뉴 펼치기', 'g-resize', `aria-expanded="${wide}"`)}<nav>${['search', 'todo', 'scenario', 'feed', 'world', 'desk'].map(navButton).join('')}</nav><div class="g-faces">${!open ? control('open', labelled(icon('goal'), '목표 열기'), '목표 열기', 'g-reopen') : ''}${profiles(labelled)}</div></div><div class="g-end">${['settings', 'nodes'].map(navButton).join('')}${profileButton(`<span>${profileName}</span>`)}</div></div>`
+    const navButton = (k) => btn('go:' + k, icon(k), page === k ? 'active' : '', labels[k])
+    return `<div class="g-mini"><div class="g-tools">${mobile.matches ? '' : control('width', icon(open ? 'undock' : 'dock'), open ? '메뉴 접기' : '메뉴 펼치기', 'g-resize', `aria-expanded="${open}"`)}<nav>${['search', 'todo', 'scenario', 'feed', 'world', 'desk'].map(navButton).join('')}</nav></div><div class="g-end">${['settings', 'nodes'].map(navButton).join('')}${profileButton('')}</div></div>`
   }
   const filtered = () => goals.filter((g) => (owner === null || owner === g.a) && (!mine || pending(g)))
   const group = (a, list) => {
     const shown = owner === a ? !soloFold : !folded.has(a)
-    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<b>${names[a]}</b><small>${list.length}</small>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
+    return `<section class="g-group" data-owner="${a}"><div class="g-grouphead">${control('fold:' + a, icon(shown ? 'down' : 'next'), names[a] + (shown ? ' 접기' : ' 펼치기'), 'g-fold', `aria-expanded="${shown}"`)}${btn('talk:' + a, `${portrait(a)}<span class="g-who"><b>${names[a]}</b><i>${agents[a][3]}</i><small>${list.length}</small><span class="g-last">${esc(messages[a].at(-1)?.text || agents[a][2])}</span></span>`, 'g-chat' + (page === 'talk' && agent === a ? ' active' : ''), names[a] + ' 대화')}</div>${shown ? `<div class="g-branch">${list.map((g) => `<div class="g-item${current.route === 'goal/' + g.id ? ' chosen' : ''}" data-goal="${g.id}">${control('show:' + g.id, `<span>${g.title}</span><small class="${pending(g) ? 'g-wait' : ''}">${goalStatus(g)}</small>`, '', 'g-row', `aria-label="${g.title} · ${goalStatus(g)}" aria-current="${current.route === 'goal/' + g.id ? 'page' : 'false'}" title="${g.title}"`)}${tool('link:' + g.id, 'link', g.title + (linked === g.id ? ' · 관련 작업 닫기' : ' · 관련 작업 보기'), linked === g.id)}</div>`).join('')}</div>` : ''}</section>`
   }
   const tree = () => {
     const list = filtered()
-    return `<div class="g-tree" aria-label="목표">${mobile.matches ? '<div class="goal-people">' + profiles((art) => art) + '</div>' : `<div class="g-head"><h2>목표</h2>${tool('pin', 'pin', pin ? '고정 해제' : '목표 고정', pin)}${tool('close', 'close', '목표 닫기')}</div>`}<div class="g-switch">${['전체', '내 결정'].map((s, i) => control('filter:' + i, `${s} <span>${goals.filter((g) => (owner === null || owner === g.a) && (!i || pending(g))).length}</span>`, '', '', `aria-pressed="${mine === !!i}"`)).join('')}</div>${owner === null ? '' : control('reset', icon('back') + '모든 에이전트', '모든 에이전트', 'g-reset')}<div class="g-list">${
+    return `<div class="g-tree" aria-label="목표">${mobile.matches ? '' : '<div class="g-head"><h2>목표</h2></div>'}<div class="g-switch">${['전체', '내 결정'].map((s, i) => control('filter:' + i, `${s} <span>${goals.filter((g) => (owner === null || owner === g.a) && (!i || pending(g))).length}</span>`, '', '', `aria-pressed="${mine === !!i}"`)).join('')}</div>${people()}<div class="g-list">${
       names
-        .map((n, a) => {
-          const rows = list.filter((g) => g.a === a)
-          return rows.length ? group(a, rows) : ''
-        })
-        .join('') ||
-      '<small class="g-empty">' + (owner === null ? '' : names[owner] + ' · ') + '결정 대기 없음</small>'
+        // Every agent keeps its group, so its conversation stays one tap away even with nothing open.
+        .map((n, a) => (owner === null || owner === a ? group(a, list.filter((g) => g.a === a)) : ''))
+        .join('')
     }</div></div>`
   }
   function isAncestor(ancestor, id) {
@@ -103,7 +80,7 @@ const goalSidebar = (() => {
       assets = [...new Set(set.flatMap((g) => g.files))]
     for (const g of set)
       document
-        .querySelectorAll(`[data-goal="${g.id}"], [data-agent="${g.a}"], [data-owner="${g.a}"] .g-chat`)
+        .querySelectorAll(`[data-goal="${g.id}"], [data-owner="${g.a}"] .g-chat`)
         .forEach((n) => n.classList.add('g-lit'))
     for (const i of assets)
       host
@@ -157,31 +134,22 @@ const goalSidebar = (() => {
     if (mobile.matches || m4) {
       host.style.paddingLeft = ''
       layer.innerHTML =
-        mobile.matches && page === 'goals'
+        mobile.matches && page === 'home'
           ? '<section class="g-detail g-phone-preview" hidden></section>'
           : ''
       return
     }
-    const width = (wideNav ? 180 : 72) + (open ? (innerWidth > 1120 ? 270 : 244) : 0)
+    const width = 72 + (open ? (innerWidth > 1120 ? 270 : 244) : 0)
     host.style.paddingLeft = width + 'px'
     layer.style.setProperty('--g-width', width + 'px')
-    layer.style.setProperty('--g-rail', wideNav ? '180px' : '72px')
     layer.innerHTML = `<div id="goal-board" role="complementary" aria-label="에이전트별 목표"></div><section class="g-detail" aria-label="관련 작업" hidden></section>`
     updateTree()
   }
   function dismiss() {
     if (linked !== null) linked = null
-    else if (mobile.matches && ['goals', 'related'].includes(page)) return back()
+    else if (mobile.matches && page === 'related') return back()
     else return
     updateTree(lastFocus)
-  }
-  function close() {
-    open = false
-    hidden = !pin
-    linked = null
-    save()
-    mount()
-    layer.querySelector('.g-reopen')?.focus({ preventScroll: true })
   }
   document.addEventListener('click', (e) => {
     const src = e.target.closest('[data-g]')
@@ -194,27 +162,14 @@ const goalSidebar = (() => {
       return
     }
     if (k === 'width') {
-      wideNav = !wideNav
+      open = !open
+      linked = null
       save()
       mount()
       layer.querySelector('[data-g="width"]').focus({ preventScroll: true })
       return
     }
-    if (k === 'open') {
-      open = true
-      hidden = false
-      save()
-      mount()
-      layer.querySelector('.g-head button').focus({ preventScroll: true })
-      return
-    }
-    if (k === 'close') return close()
     if (k === 'dismiss') return dismiss()
-    if (k === 'pin') {
-      pin = !pin
-      hidden = false
-      save()
-    }
     if (k === 'fold') {
       if (owner === i) soloFold = !soloFold
       else {
@@ -230,12 +185,6 @@ const goalSidebar = (() => {
       }
       linked = null
       treeY = 0
-      if (!mobile.matches && !open) {
-        open = true
-        hidden = false
-        save()
-        mount()
-      }
       const scroller = mobile.matches ? host.querySelector('main') : layer.querySelector('.g-list')
       scroller.scrollTop = 0
     }

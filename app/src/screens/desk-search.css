@@ -1,11 +1,12 @@
-.desk-search { min-width: 0; margin-bottom: 18px; }
-.desk-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 8px var(--inset) 10px; }
+.desk-search { min-width: 0; }
+.desk-search-list { padding-top: var(--list-start); }
+.desk-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 0 var(--inset); }
 .desk-search-form > .note.is-inline { flex: 1 1 120px; }
-.desk-search .desk-search-form .note.is-inline input { height: var(--touch-min); border-radius: var(--r-block); padding-inline: var(--gap); font-size: var(--text-read); }
+.desk-search .desk-search-form .note.is-inline input { height: var(--touch-min); border-color: var(--separator); border-radius: var(--r-block); padding-inline: var(--gap); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .desk-search-form > .text-button { flex: none; min-height: var(--touch-min); }
 .desk .rows.desk-search-list { margin: 0 var(--inset); border-radius: 0; background: none; }
 .desk-search-list > li { border-bottom: var(--line) solid var(--separator); }
 .desk-search-hit { display: grid; min-width: 0; min-height: var(--row-tall); align-content: center; padding: 10px 12px; overflow-wrap: anywhere; transition: background-color var(--motion); }
 .desk-search-hit:hover, .desk-search-hit:active { background: var(--hover); }
-.desk-search-hit > .title { font-size: 14px; font-weight: 700; }
-.desk-search-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; min-width: 0; margin-top: 4px; overflow: hidden; color: var(--label-2); font-size: 13px; }
+.desk-search-hit > .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
+.desk-search-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; min-width: 0; margin-top: 4px; overflow: hidden; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }

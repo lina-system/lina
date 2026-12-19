@@ -1,5 +1,6 @@
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { useTheme } from "../theme";
 import { download, PreviewStatus, readFailure, type Content, type PreviewState } from "./desk-media";
 
 const CHUNK = 256 * 1024;
@@ -24,6 +25,7 @@ async function pdfSource(content: Content, size: number, signal: AbortSignal, fa
 }
 
 export function PdfPages({ content, size }: { content: Content; size: number }) {
+  const theme = useTheme();
   const pages = useRef<HTMLDivElement>(null), [state, setState] = useState<PreviewState>("loading");
   useEffect(() => {
     const holder = pages.current!, controller = new AbortController(), { signal } = controller;
@@ -63,5 +65,5 @@ export function PdfPages({ content, size }: { content: Content; size: number }) 
     void draw().then(() => !signal.aborted && setState("drawn"), fail);
     return stop;
   }, [content, size]);
-  return <><div class="desk-pdf" ref={pages} /><PreviewStatus state={state} /></>;
+  return <><div class="desk-pdf" data-paper={theme} ref={pages} /><PreviewStatus state={state} /></>;
 }

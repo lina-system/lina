@@ -127,33 +127,34 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     return render(<App store={new Store(new SyntheticSource({ scene: { ...baseScene(), settings } }))} />);
   };
 
-  test("an installed phone previews the prior visit and restores both menu offsets on back", async () => {
+  test("an installed phone leaves swipe handling to the OS and restores both Home offsets on back", async () => {
     vi.stubGlobal("innerWidth", 390);
     vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(display-mode: standalone)", media, addEventListener() {}, removeEventListener() {} }));
     window.history.replaceState(null, "", "/app/#/talk");
     const view = render(<App store={new Store(new SyntheticSource())} />);
-    const menu = await view.findByTestId("sidebar");
-    const rail = menu.querySelector<HTMLElement>(".sidebar-scroll")!;
+    const rail = view.container.querySelector<HTMLElement>(".phone-main")!;
     rail.scrollLeft = 12;
     rail.scrollTop = 137;
-    fireEvent.click(within(menu).getByTestId("nav-nodes").querySelector("a")!);
-    await view.findByTestId("screen-nodes");
+    fireEvent.click((await view.findByTestId("goal-talk-0")).querySelector("a")!);
+    await view.findByTestId("agent-talk");
     const start = { clientX: 32, clientY: 50 };
     const end = { clientX: 188, clientY: 50 };
     fireEvent.touchStart(document, { touches: [start], changedTouches: [start] });
     fireEvent.touchMove(document, { touches: [end], changedTouches: [end] });
-    const preview = view.container.querySelector<HTMLElement>("[inert] .sidebar-scroll");
-    expect(preview?.scrollTop).toBe(137);
     fireEvent.touchEnd(document, { changedTouches: [end] });
-    await waitFor(() => expect(view.queryByTestId("screen-nodes")).toBeNull());
-    const restored = view.getByTestId("sidebar").querySelector<HTMLElement>(".sidebar-scroll")!;
+    expect(view.container.querySelector(".swipe-preview")).toBeNull();
+    expect(view.getByTestId("agent-talk")).toBeTruthy();
+    window.history.back();
+    await view.findByTestId("goal-list");
+    const restored = view.container.querySelector<HTMLElement>(".phone-main")!;
     expect([restored.scrollLeft, restored.scrollTop]).toEqual([12, 137]);
   });
 
   test("first screen picks named/first agent, renders owner avatar/letter/fallback, and routes phone/notice opens", async () => {
     const scene = baseScene(), first = scene.agents.agents[0].id, named = scene.agents.agents[1].id;
     const vN = mountSettings({ ...scene.settings, linaAgent: named });
-    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${named}`));
+    await waitFor(() => expect(vN.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${named}`));
+    fireEvent.click(vN.getByTestId("nav-settings"));
     const person = vN.getByTestId("person");
     expect(person.querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
     await waitFor(() => { const s = person.querySelector("img")?.getAttribute("src") ?? ""; expect(s.startsWith("data:") || s.startsWith("blob:")).toBe(true); });
@@ -164,12 +165,13 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     const { linaAgent: _l, ...unnamed } = scene.settings;
     for (const s of [unnamed, { ...scene.settings, linaAgent: `${first}-absent` }]) {
       const v = mountSettings(s);
-      await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+      await waitFor(() => expect(v.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${first}`));
       v.unmount();
     }
     const { personPicture: _p, ...nameOnly } = scene.settings;
     const vNoPic = mountSettings(nameOnly);
-    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+    await waitFor(() => expect(vNoPic.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${first}`));
+    fireEvent.click(vNoPic.getByTestId("nav-settings"));
     expect(vNoPic.getByTestId("person").querySelector(".one-line")?.textContent).toBe(SYNTHETIC_OWNER.name);
     expect(vNoPic.getByTestId("person").querySelector(".mark")?.textContent).toBe(Array.from(SYNTHETIC_OWNER.name)[0]);
     expect(vNoPic.getByTestId("person").querySelector("img")).toBeNull();
@@ -177,7 +179,8 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
 
     const { personName: _pn, personPicture: _pp, ...plain } = scene.settings;
     const vPlain = mountSettings(plain);
-    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${first}`));
+    await waitFor(() => expect(vPlain.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toBe(`#/talk/${first}`));
+    fireEvent.click(vPlain.getByTestId("nav-settings"));
     expect(vPlain.getByTestId("person").querySelector(".mark")?.textContent).toBe(Array.from(W.me)[0]);
     expect(vPlain.getByTestId("person").querySelector(".one-line")?.textContent).toBe(W.me);
     expect(vPlain.getByTestId("person").querySelector("img")).toBeNull();
@@ -196,7 +199,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     expect(window.location.hash).not.toContain("#/talk/");
     expect(vPhone.queryByTestId("agent-talk")).toBeNull();
     expect(vPhone.queryByTestId("tabs")).toBeNull();
-    expect(vPhone.container.querySelector(".phone-main > .app-sidebar")).not.toBeNull();
+    expect(vPhone.getByTestId("tab-bar")).toBeTruthy();
     const card = items.data.items.find((it) => it.kind === "task" && (it.doer ?? it.agent) !== firstId)!;
     if (card.kind !== "task") throw new Error("no task");
     await act(async () => choose({ kind: "blocked", target: card.id, hash: `#/talk?card=${card.id}`, tag: `blocked:${card.id}` }));
@@ -262,16 +265,16 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     vChat.unmount();
 
     const vList = await openSynth("#/talk", false);
-    expect(vList.container.querySelector(".navbar")).toBeNull();
-    const head = vList.container.querySelector(".sidebar-head") as HTMLElement;
-    expect(within(head).getByTestId("wordmark")).toBeTruthy();
-    expect(vList.queryByTestId("bell")).toBeNull();
-    expect(within(openProfile(vList)).getByTestId("bell")).toBeTruthy();
+    expect(vList.queryByTestId("back")).toBeNull();
+    expect(vList.getByTestId("screen-title").textContent).toBe(W.home);
+    expect(vList.queryByTestId("person")).toBeNull();
     expect(vList.getByTestId("chat-search")).toBeTruthy();
+    fireEvent.click(vList.getByTestId("nav-settings"));
+    expect(within(openProfile(vList)).getByTestId("bell")).toBeTruthy();
     vList.unmount();
 
     const vWideTodo = await openSynth("#/todos", true);
-    expect(within(vWideTodo.container.querySelector(".toolbar") as HTMLElement).getByTestId("screen-title").textContent).toBe("할 일");
+    expect(within(vWideTodo.container.querySelector(".toolbar") as HTMLElement).getByTestId("screen-title").textContent).toBe("내 할 일");
     vWideTodo.unmount();
 
     const chipIn = (el: Element) => { const c = el.querySelector<HTMLElement>("[data-testid=install-label]")!; expect(c, "chip in the head").toBeTruthy(); return c; };
@@ -285,7 +288,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     }
     for (const hash of ["#/talk", "#/settings", "#/todos", "#/items/T4"]) {
       const v = await openSynth(hash, false, { text: "실제 · 읽기 전용", kind: "real" });
-      const chip = chipIn(v.container.querySelector(hash === "#/talk" ? ".sidebar-head" : ".navbar")!);
+      const chip = chipIn(v.container.querySelector(".navbar")!);
       expect(chip.textContent, hash).toBe("실제 · 읽기 전용");
       expect(chip.classList.contains("is-test"), hash).toBe(false);
       expect(v.getAllByTestId("install-label"), hash).toHaveLength(1);
@@ -319,6 +322,7 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     await drawn;
     await waitFor(() => expect(document.querySelector("[data-testid=search-palette]")).not.toBeNull());
     preactRender(null, root1);
+    window.history.replaceState(null, "", "/app/#/talk");
     root1.remove();
 
     const root2 = document.body.appendChild(document.createElement("div"));
@@ -523,6 +527,8 @@ describe("search palette: visible conversations", () => {
     await waitFor(() => expect(view.container.querySelector("[data-search-hit]")?.textContent).toBe("matched message"));
     expect(window.location.hash).toBe(`#/talk/${b.id}?session=sess-raw-1&message=msg-raw-1`);
     window.history.back();
+    await view.findByDisplayValue("other");
+    window.history.back();
     await waitFor(() => expect(window.location.hash).toBe(`#/talk/${a.id}`));
     await waitFor(() => expect(within(view.getByTestId("agent-talk")).getAllByTestId("talk-reply").map((line) => line.textContent)).toEqual(before));
     expect(view.queryByText("matched message")).toBeNull();
@@ -557,12 +563,13 @@ describe("search palette: visible conversations", () => {
       expect(view.queryByDisplayValue("unsent words")).toBeNull();
       window.history.back();
       await view.findByDisplayValue("unsent words");
+      fireEvent.click(await view.findByTestId("search-close"));
     } else {
       await view.findByTestId("search-failed");
       fireEvent.click(view.getByTestId("search-close"));
     }
     expect(view.queryByText("other preview")).toBeNull();
-    expect(window.location.hash).toBe(`#/talk/${a.id}`);
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${a.id}`));
     expect(store.denied).toBe(false);
     expect(view.getByDisplayValue("unsent words")).toBeTruthy();
     expect(view.getByTestId("talk-reply")).toBeTruthy();

@@ -2,7 +2,8 @@ import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { VIEW_WORD, W } from "../../words";
 import { FileIcon } from "../icons";
-import { onBackdrop } from "../parts";
+import { PhonePage } from "../phone-page";
+import { onBackdrop, useMedia } from "../parts";
 import "./canon.css";
 
 export interface ItemPreview {
@@ -116,41 +117,32 @@ function positionDesktopPopover(dialog: HTMLElement, anchor: HTMLElement) {
 }
 
 export function ShareSheet({ item, anchor, agents, onSend, onCopyLink, onSave, onTodo, onClose }: ShareSheetProps) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useRef<HTMLDialogElement>(null), wide = useMedia("(min-width: 901px)", innerWidth > 900);
 
   useLayoutEffect(() => {
+    if (!wide) return;
     const dialog = ref.current!;
     dialog.showModal();
     return () => {
       dialog.close();
       anchor.focus();
     };
-  }, [anchor]);
+  }, [anchor, wide]);
 
   useLayoutEffect(() => {
+    if (!wide) return;
     const reposition = () => positionDesktopPopover(ref.current!, anchor);
     reposition();
     addEventListener("resize", reposition);
     return () => removeEventListener("resize", reposition);
-  }, [anchor, item, agents]);
+  }, [anchor, item, agents, wide]);
 
   const choose = (action: () => void) => () => {
     onClose();
     action();
   };
 
-  return (
-    <dialog
-      ref={ref}
-      class="canon-share"
-      aria-label={W.share}
-      onClick={(e) => { if (onBackdrop(ref.current, e)) onClose(); }}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-    >
-      <div class="canon-handle" aria-hidden="true" />
+  const content = <>
       <div class="canon-preview">
         {item.thumbnailUrl ? <img src={item.thumbnailUrl} alt="" /> : <FileIcon />}
         <strong>{item.title}</strong>
@@ -169,7 +161,20 @@ export function ShareSheet({ item, anchor, agents, onSend, onCopyLink, onSave, o
         <button type="button" onClick={choose(onSave)}><Glyph name="save" />{W.saveToDesk}</button>
         <button type="button" onClick={choose(onTodo)}><Glyph name="todo" />{W.addToTodo}</button>
       </div>
-      <button type="button" class="canon-cancel" onClick={onClose}>{W.cancel}</button>
+  </>;
+  if (!wide) return <PhonePage title={W.share} testid="share-page" onBack={onClose} bodyClass="canon-share-page">{content}</PhonePage>;
+  return (
+    <dialog
+      ref={ref}
+      class="canon-share"
+      aria-label={W.share}
+      onClick={(e) => { if (onBackdrop(ref.current, e)) onClose(); }}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+    >
+      {content}
     </dialog>
   );
 }

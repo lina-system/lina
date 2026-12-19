@@ -1,25 +1,23 @@
 import type { ComponentChildren } from "preact";
-import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TalkSearch } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
-import { sidebarAgents, type Agent } from "../model";
+import { firstChat, sidebarAgents } from "../model";
 import { useWorkSearch, WorkResults } from "./work-search";
-import { href, linkClick, navigate, type Route } from "../router";
+import { activeTab, back, currentPath, homeList, href, linkClick, navigate, openPage, parse, recentFor, selectTab, type Destination, type Route } from "../router";
 import { containsText } from "../text-match";
 import { dateClock } from "../time";
-import { BrandIcon, ChatIcon, DoneIcon, FolderIcon, NodeIcon, SearchIcon, SlidersIcon } from "../ui/icons";
-import { InstallLabel } from "../ui/install-label";
+import { BackIcon, ChatIcon, DockIcon, DoneIcon, SearchIcon } from "../ui/icons";
+import { PageHeader } from "../ui/page-header";
+import { useGoals } from "./goal-list";
+import { destinations } from "./destinations";
+import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
 import { AgentMark, CountPair, useApp, useDismiss } from "../ui/parts";
-import { navOrder } from "../ui/canon/nav-order";
-import { useSideNav } from "../ui/side-nav";
 import { APP_VERSION } from "../version";
-import { SEP, W } from "../words";
-import { GoalMenu } from "./goal-list";
-import { ProfileMenu } from "./profile-menu";
-import { clearPreviews, hasMessage, TalkNameLine, TalkPreview } from "./talk";
+import { SEP, THREAD_WORD, WORK_GROUP, W } from "../words";
+import { clearPreviews, hasMessage } from "./talk";
 
 export function NavRow({ to, icon, label, name, count, current, testid, children }: { to: Route; icon?: ComponentChildren; label: string; name?: string; count?: number; current: boolean; testid: string; children?: ComponentChildren }) {
   return (
@@ -36,7 +34,7 @@ const TALK_SEARCH_DEBOUNCE_MS = 250;
 type TalkMatch = TalkSearch["matches"][number];
 type Remote = { readonly query: string; readonly kind: "found"; readonly matches: readonly TalkMatch[] } | { readonly query: string; readonly kind: "failed"; readonly offline: boolean };
 
-function useTalkSearch(query: string, current: Route | undefined, onClose: () => void) {
+function useTalkSearch(query: string, current: Route | undefined) {
   const { store } = useApp(), [result, setResult] = useState<Remote | null>(null), request = useRef<AbortController | null>(null);
   useEffect(() => {
     setResult(null);
@@ -68,7 +66,6 @@ function useTalkSearch(query: string, current: Route | undefined, onClose: () =>
         return;
       }
     }
-    onClose();
     navigate({ name: "talk", id: agent, message }, { direction: "none" });
   };
   return { remote: result?.query === query ? result : null, pick };
@@ -84,21 +81,35 @@ function TalkRow({ match, name, onPick }: { match: TalkMatch; name: string; onPi
 }
 
 function SearchPalette({ current, onClose }: { current?: Route; onClose: () => void }) {
-  const { model } = useApp(), [text, setText] = useState(""), work = useWorkSearch(text), { remote, pick } = useTalkSearch(text.trim(), current, onClose);
-  const match = containsText(text.trim().toLowerCase()), rows = sidebarAgents(model).filter((a) => match(a.name.toLowerCase()));
-  const matches = !text.trim()
+  const { model } = useApp(), [text, setText] = useState(() => new URLSearchParams(location.hash.split("?")[1]).get("q") ?? ""), work = useWorkSearch(text), { remote, pick } = useTalkSearch(text.trim(), current);
+  const chips = [THREAD_WORD.all, W.talk, W.goal, WORK_GROUP.file, W.feed];
+  const [chip, setChip] = useState(() => Number(new URLSearchParams(location.hash.split("?")[1]).get("scope")) || 0), list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => { if (list.current) list.current.scrollTop = 0; }, [chip, text]);
+  const conversation = chip === 0 || chip === 1;
+  const match = containsText(text.trim().toLowerCase()), rows = sidebarAgents(model).filter((a) => conversation && match(a.name.toLowerCase()));
+  const results = !text.trim()
     ? model.agentGoals.flatMap(({ agent, goals }) => goals.map(({ id, title }) => ({ kind: "goal" as const, id, title, agent: agent.id })))
     : work?.kind === "found" ? work.matches : [];
-  useDismiss(true, onClose);
-  const names = new Map(model.agents.map((a) => [a.id, a.name])), talks = remote?.kind === "found" ? remote.matches.filter((m) => names.has(m.agent)) : [];
-  return createPortal(
-    <div class="search-back" data-testid="search-palette" data-search onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class="search-palette" role="dialog" aria-label={W.search}>
-        <div class="search-bar"><KoreanInput label={W.search} value={text} onValue={setText} inline autoFocus /><button type="button" class="text-button is-plain" onClick={onClose} data-testid="search-close">{W.close}</button></div>
+  const matches = results.filter(hit => chip === 0 || (chip === 2 && hit.kind === "goal") || (chip === 3 && (hit.kind === "file" || hit.kind === "idea")));
+  useDismiss(true, onClose, { preventDefault: true });
+  const names = new Map(model.agents.map((a) => [a.id, a.name])), talks = conversation && remote?.kind === "found" ? remote.matches.filter((m) => names.has(m.agent)) : [];
+  return (
+      <div class="search-palette" role="dialog" aria-label={W.search} data-testid="search-palette" data-search>
+        <PageHeader kind="search-bar"><button type="button" class="tool chat-back" aria-label={W.back} onClick={onClose} data-testid="search-close"><BackIcon /></button><KoreanInput label={W.search} value={text} onValue={value => { if (!value.trim()) setChip(0); setText(value);
+          const [base, query] = location.hash.split("?"), params = new URLSearchParams(query);
+          if (value) params.set("q", value); else { params.delete("q"); params.delete("scope"); }
+          navigate(`${base}?${params}`, { replace: true }); }} inline autoFocus /></PageHeader>
+        {text.trim() && <ListFilters name={W.search} labels={chips} className="search-chips" active={chip} onPick={index => {
+          const [base, query] = location.hash.split("?"), params = new URLSearchParams(query);
+          params.set("scope", String(index)); setChip(index);
+          navigate(`${base}?${params}`, { replace: true });
+        }} />}
         {rows.length || matches.length || talks.length ? (
-          <ul class="search-list">
-            {rows.map((a) => <li key={a.id}><button type="button" class="search-row" data-testid="search-row" data-kind="agent" onClick={() => { onClose(); navigate({ name: "talk", id: a.id }); }}><AgentMark id={a.id} /><span class="search-lines"><span class="title one-line">{a.name}</span><span class="sub">{W.agents}</span></span></button></li>)}
-            <WorkResults matches={matches} onClose={onClose} />
+          <ul class="search-list" ref={list}>
+            {rows.length > 0 && <li class="search-heading"><h2>{W.agents}</h2></li>}
+            {rows.map((a) => <li key={a.id}><button type="button" class="search-row" data-testid="search-row" data-kind="agent" onClick={() => { navigate({ name: "talk", id: a.id }); }}><AgentMark id={a.id} /><span class="search-lines"><span class="title wrap-line">{a.name}</span></span></button></li>)}
+            <WorkResults matches={matches} />
+            {talks.length > 0 && <li class="search-heading"><h2>{W.talk}</h2></li>}
             {talks.map((m) => <li key={`${m.agent}:${m.session_id}:${m.id}`}><TalkRow match={m} name={names.get(m.agent) ?? ""} onPick={() => void pick(m)} /></li>)}
           </ul>
         ) : null}
@@ -106,59 +117,105 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         {remote?.kind === "failed" ? <p class="search-note" role="status" data-testid="search-failed">{remote.offline ? W.offline : W.readFailed()}</p> : null}
         {work?.kind === "found" && remote?.kind === "found" && !rows.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
       </div>
-    </div>,
-    document.body,
   );
 }
 
-export function AppSidebar({ current }: { current?: Route }) {
-  const { model, wide } = useApp(), side = useSideNav(), [searching, setSearching] = useState(false);
+function closeSearch() {
+  if (currentPath().length > 1) back();
+  else navigate(parse(location.hash), { replace: true, direction: "pop" });
+}
+
+export function SearchLayer() {
+  const open = useApp().page === "search";
   useLayoutEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); setSearching((open) => !open); } };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      if (open) closeSearch(); else openPage("search");
+    };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, []);
-  const rail = useRef<HTMLDivElement>(null);
-  const active = current?.name === "talk" ? current.id : null;
-  useLayoutEffect(() => {
-    if (wide && active) rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
-  }, [wide, active]);
-  const is = (name: Route["name"]) => current?.name === name;
-  const target = (a: Agent): Route => { const top = wide ? side.stackOf(a.id).at(-1) : undefined; return top ? { name: "talk", id: a.id, side: top } : { name: "talk", id: a.id }; };
-  const menu = navOrder("m4");
-  const links = {
-    todo: <NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={is("todos")} testid="nav-todos" />,
-    desk: <NavRow to={{ name: "desk" }} icon={<FolderIcon />} label={W.desk} current={is("desk")} testid="nav-desk" />,
-    settings: <NavRow to={{ name: "settings" }} icon={<SlidersIcon />} label={W.settings} current={is("settings") || is("setting")} testid="nav-settings" />,
-    nodes: <NavRow to={{ name: "nodes" }} icon={<NodeIcon />} label={W.nodes} current={is("nodes")} testid="nav-nodes" />,
+  }, [open]);
+  return open ? <SearchPalette current={parse(location.hash)} onClose={closeSearch} /> : null;
+}
+
+export function SearchButton() {
+  const open = useApp().page === "search";
+  return <button type="button" class="tool open-search" title={W.search} aria-label={W.search} aria-expanded={open} onClick={() => open ? closeSearch() : openPage("search")} data-testid="chat-search"><SearchIcon /></button>;
+}
+
+export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
+  const active = activeTab(), goals = useGoals();
+  const { model, store, wide: split, page } = useApp();
+  const path = currentPath();
+  const address = path[path.length - 1];
+  const listOpen = active === "home" && (split ? goals.open : homeList(parse(address)));
+  const toggleName = listOpen ? THREAD_WORD.hideList : THREAD_WORD.showList;
+  const toggleList = () => {
+    if (active !== "home") {
+      goals.setOpen(true);
+      return selectTab("home", split ? undefined : href({ name: "talks" }));
+    }
+    if (split) return goals.setOpen(!goals.open);
+    // A tablet shows one screen. Reuse normal Home list picks and rewinds.
+    if (!listOpen) return homeList(parse(path[0])) ? navigate(path[0]) : selectTab("home");
+    const recent = recentFor("home").map(hash => parse(hash)).find(route => route.name === "talk");
+    const id = firstChat(model, recent?.id ?? store.get("settings")?.lina_agent);
+    if (id) navigate({ name: "talk", id }, { pick: "home" });
   };
-  return (
-    <nav class="sidebar-list app-sidebar" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
-      {wide ? <GoalMenu /> : <div class="sidebar-head"><a class="wordmark" href={href({ name: "todos" })} onClick={linkClick} data-testid="wordmark"><BrandIcon />{W.wordmark}</a><InstallLabel /></div>}
-      <div class="sidebar-scroll" ref={rail}>
-        <ul class="nav-group">
-          <li class="nav-row"><button type="button" title={W.search} aria-label={W.search} onClick={() => setSearching(true)} data-testid="chat-search"><span class="nav-icon"><SearchIcon /></span><span class="nav-label one-line">{W.search}</span></button></li>
-          {menu.map((key) => key === "todo" || key === "desk" ? links[key] : null)}
-        </ul>
-        <div class="nav-talk-head"><h2 class="nav-head">{W.talk}</h2>{wide ? null : <GoalMenu />}</div>
-        <ul class="nav-group nav-agents" aria-label={W.agents}>
-          {sidebarAgents(model).map((agent) => (
-            <NavRow key={agent.id} to={target(agent)} icon={<AgentMark id={agent.id} />} label={agent.name} name={agent.name} current={current?.name === "talk" && current.id === agent.id} testid={`nav-talk-${agent.index}`}>
-              <span class="lines nav-lines"><TalkNameLine name={agent.name} nameClass="nav-label" waiting={model.todos.waitingSince.has(agent.id)} running={model.running.has(agent.id)} /><TalkPreview agent={agent.id} unseen={model.unseen.has(agent.id)} /></span>
-            </NavRow>
-          ))}
-        </ul>
-      </div>
-      <footer class="sidebar-foot" data-testid="sidebar-foot">
-        <ul class="nav-group" aria-label={W.environment}>{menu.map((key) => key === "settings" || key === "nodes" ? links[key] : null)}</ul>
-        <ProfileMenu />
-      </footer>
-      {searching ? <SearchPalette current={current} onClose={() => setSearching(false)} /> : null}
-    </nav>
-  );
+  const count = waitingCount(model);
+  const bar = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const nav = bar.current, main = nav?.parentElement?.querySelector<HTMLElement>(".phone-main");
+    if (!nav) return;
+    delete nav.dataset.shrunk;
+    if (wide || !main) return;
+    // Feed and the article reader own their own scroll containers.
+    let owner: HTMLElement = main, last = main.scrollTop;
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || target.scrollHeight <= target.clientHeight) return;
+      if (owner !== target) { owner = target; last = 0; }
+      const top = Math.max(0, Math.min(target.scrollTop, target.scrollHeight - target.clientHeight));
+      if (top > 0 && Math.abs(top - last) < 5) return;
+      if (top > last && top > 16) nav.dataset.shrunk = "";
+      else if (top < last || !top) delete nav.dataset.shrunk;
+      last = top;
+    };
+    // Pushed phone pages are siblings of the main scroll container.
+    const stack = main.parentElement!;
+    stack.addEventListener("scroll", onScroll, true);
+    return () => stack.removeEventListener("scroll", onScroll, true);
+  }, [wide, active, address]);
+  const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0);
+  const cancel = () => window.clearTimeout(hold.current);
+  useEffect(() => cancel, []);
+  useDismiss(!!recent, () => setRecent(null));
+  const name = (address: string) => {
+    const route = parse(address);
+    if (route.name === "talk") return model.names.get(route.id) ?? W.talk;
+    if (route.name === "thread") return model.items.get(route.id)?.title ?? W.goal;
+    return route.name === "file" ? route.path : route.name === "setting" ? W.settings : W.feed;
+  };
+  return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+    {wide && <>
+      <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon /></button></div>
+      <SearchButton />
+    </>}
+    <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>
+      {destinations.map(({ id, label, icon: Icon }) => <button key={id} type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+        onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
+        onClick={() => { if (!recent) selectTab(id); }}><Icon />{!wide && <span>{label}</span>}{id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button>)}
+    </div>
+    {recent && <section class="recent-tabs" aria-label={W.recentScreens}>
+      {recentFor(recent).map(hash => <a key={hash} href={hash} onClick={e => { linkClick(e, recent); setRecent(null); }}>{name(hash)}</a>)}
+      <button type="button" onClick={() => setRecent(null)}>{W.close}</button>
+    </section>}
+    {!wide && <SearchButton />}
+  </nav>;
 }
 
 export function Sidebar({ current }: { current?: Route }) {
   const { model } = useApp();
-  return !WORK_ONLY ? <AppSidebar current={current} /> : <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}><ul class="nav-group"><NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={current?.name === "todos"} testid="nav-todos" /></ul></nav>;
+  return !WORK_ONLY ? <AppSidebar /> : <nav class="sidebar-list" aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}><ul class="nav-group"><NavRow to={{ name: "todos" }} icon={<DoneIcon />} label={W.todos} count={model.todos.open} current={current?.name === "todos"} testid="nav-todos" /></ul></nav>;
 }

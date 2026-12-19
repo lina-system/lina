@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Source } from "../data/source";
 import { href, linkClick } from "../router";
 import { agentName, Box, useApp } from "../ui/parts";
+import { PanelIcon } from "../ui/icons";
 import type { Agent } from "./view-sharing";
 import { VIEW_WORD } from "../words";
 import type { ViewSummary } from "./view-model";
@@ -30,9 +31,9 @@ export function useViews(): readonly ViewSummary[] | null {
   return views;
 }
 
-export function ViewRows({ views }: { views: readonly ViewSummary[] }) {
+export function ViewRows({ views, desk = false }: { views: readonly ViewSummary[]; desk?: boolean }) {
   const { selected } = useApp();
-  return <ul class="rows view-list">{views.map((v) => { const to = href({ name: "view", id: v.id }); return <li key={v.id} class="row"><a href={to} class="desk-row" aria-current={selected === to ? "page" : undefined} onClick={linkClick} data-testid="view-row"><span class="desk-name">{v.title}</span></a></li>; })}</ul>;
+  return <ul class="rows view-list">{views.map((v) => { const to = href({ name: "view", id: v.id }); return <li key={v.id} class="row"><a href={to} class="desk-row" aria-current={selected === to ? "page" : undefined} onClick={linkClick} data-testid="view-row">{desk && <PanelIcon />}<span class="desk-name">{v.title}</span></a></li>; })}</ul>;
 }
 
 /** A goal's views, among its results: the same views the Desk lists, opened by id. */

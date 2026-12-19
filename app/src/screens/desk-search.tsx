@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskSearch as Found } from "../data/source";
 import { KoreanInput } from "../korean-input";
@@ -17,7 +18,7 @@ type Search =
 
 const IDLE: Search = { kind: "idle" };
 
-export function DeskSearch() {
+export function DeskSearch({ children }: { children?: ComponentChildren }) {
   const { store } = useApp(), [text, setText] = useState(""), [search, setSearch] = useState<Search>(IDLE);
   const running = useRef<AbortController | null>(null);
   const stop = () => { running.current?.abort(); running.current = null; };
@@ -51,6 +52,7 @@ export function DeskSearch() {
         <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} inline />
         <button type="submit" class="settings-save" disabled={!text.trim()}>{W.search}</button>
         {text || search.kind !== "idle" ? <button type="button" class="text-button is-plain" onClick={clear}>{W.cancel}</button> : null}
+        {children}
       </form>
       <Results search={search} brain={store.get("desk")?.brain?.repo ?? null} onClear={clear} />
     </section>
@@ -75,7 +77,7 @@ function Results({ search, brain, onClear }: { search: Search; brain: string | n
 function HitRow({ hit, brain }: { hit: Hit; brain: boolean }) {
   return (
     <li>
-      <a class="desk-search-hit" href={href({ name: "file", repo: hit.repo, path: hit.path })} onClick={linkClick} data-brain={brain ? "true" : undefined} data-testid="desk-search-hit">
+      <a class="desk-search-hit" href={href({ name: "file", repo: hit.repo, path: hit.path })} onClick={e => linkClick(e, "desk")} data-brain={brain ? "true" : undefined} data-testid="desk-search-hit">
         <span class="title">{hit.path.slice(hit.path.lastIndexOf("/") + 1)}</span>
         <span class="sub">{[brain && FILE_WORDS.brain, `${hit.repo}/${hit.path}`].filter(Boolean).join(SEP)}</span>
         {hit.text ? <span class="desk-search-excerpt">{[hit.line !== null && FILE_WORDS.line(hit.line), hit.text].filter(Boolean).join(SEP)}</span> : null}

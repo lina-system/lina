@@ -1,4 +1,4 @@
-// The app's service worker: every request goes to the network, and the core's Web Push messages (lina#244,
+// The app's service worker: only bundled font subsets are cached. The core's Web Push messages (lina#244,
 // docs/api/platform.yaml PushMessage) show and close notifications. One notification per item: its tag is the
 // item's key, so a later message for the same item replaces it, and a `close` message takes it away.
 
@@ -125,9 +125,25 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Keep only the subsets actually used. The rest of the application always goes to the network.
+const FONT_CACHE = "lina-pretendard-1.3.9";
+const FONT_ROOT = new URL("fonts/pretendard/woff2-dynamic-subset/", self.registration.scope).href;
+
+async function fontSubset(request) {
+  const cache = await caches.open(FONT_CACHE).catch(() => null);
+  if (!cache) return fetch(request);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response.ok) await cache.put(request, response.clone()).catch((error) => console.warn("Font cache write failed", error));
+  return response;
+}
+
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
-  event.respondWith(fetch(event.request));
+  const { request } = event;
+  if (request.method !== "GET") return;
+  const bundled = request.url.startsWith(FONT_ROOT) && /^PretendardVariable\.subset\.\d+\.woff2$/.test(request.url.slice(FONT_ROOT.length));
+  event.respondWith(bundled ? fontSubset(request) : fetch(request));
 });
 
 self.addEventListener("push", (event) => {

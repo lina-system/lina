@@ -34,7 +34,9 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   const alerts = async () => { await page.getByTestId("profile-settings").click(); await page.getByTestId("index-alerts").getByRole("link").click(); };
   await set({ enabled: false, zone: "UTC" });
   await withToken(page, token, "/app/#/talk");
+  await page.getByTestId("nav-settings").click();
   await person.click();
+  await page.getByTestId("profile-menu").waitFor();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await capture("off");
   await set({ enabled: true, until: new Date(Date.now() + 3500).toISOString(), zone: "UTC" });
@@ -70,7 +72,9 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   await expect(hours.getByRole("button", { name: "시간 삭제" })).toBeVisible();
   expect(await state()).toMatchObject(released);
   await page.goto("/app/#/talk");
+  await page.getByTestId("nav-settings").click();
   await person.click();
+  await page.getByTestId("profile-menu").waitFor();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
@@ -132,7 +136,8 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   const charged = runSql(store!, `INSERT INTO public.model_calls (agent_id, purpose, model, usage, started_at, duration_ms, failed, texts)
     SELECT agent_id, 'search', 'fixture', '{"total_tokens":137}', now(), 10, false, 1 FROM world.agents ORDER BY agent_id LIMIT 1
     RETURNING agent_id`);
-  await page.getByTestId("nav-settings").getByRole("link").click();
+  await page.getByTestId("nav-settings").click();
+  await page.getByTestId("me-settings").getByRole("link").click();
   await page.getByTestId("index-models").getByRole("link").click();
   await expect(model).toHaveValue(selected);
   await capture("models");

@@ -1,6 +1,38 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP, drawnContrast, expectCounts, expectVisible, findClippedText, gotoSynthetic, onTop, phoneViewport, settledAnimations, stripTop } from "./helpers";
 
+test("답장 sits beside the timestamp and brightens with its message on desktop", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk/ag-1", "", null);
+  const group = page.locator(".talk-group.is-agent").first();
+  const reply = group.getByRole("button", { name: "답장", exact: true });
+  await expect(reply).toHaveText("답장");
+  const time = group.getByTestId("talk-time");
+  await expect(time).toHaveCSS("font-size", phoneViewport(page) ? "13px" : "12px");
+  await expect(reply).toHaveCSS("font-size", phoneViewport(page) ? "13px" : "12px");
+  const t = (await time.boundingBox())!, r = (await reply.boundingBox())!;
+  expect(r.x).toBeGreaterThanOrEqual(t.x + t.width);
+  expect(Math.abs(r.y + r.height / 2 - t.y - t.height / 2)).toBeLessThan(1);
+  // Muted by color at rest, never by opacity, so the word keeps text contrast before the pointer arrives.
+  await page.mouse.move(0, 0);
+  await expect(reply).toHaveCSS("opacity", "1");
+  expect(await drawnContrast(reply, { bare: true })).toBeGreaterThanOrEqual(4.5);
+  if (phoneViewport(page)) {
+    expect(await reply.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [-21.9, 21.9].every(dx => [-21.9, 21.9].every(dy =>
+        document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy) === el));
+    })).toBe(true);
+  } else {
+    const rest = await reply.evaluate(el => getComputedStyle(el).color);
+    await group.getByTestId("talk-reply").first().hover();
+    await expect(reply).not.toHaveCSS("color", rest);
+    await page.mouse.move(0, 0);
+    await expect(reply).toHaveCSS("color", rest);
+    await reply.focus();
+    await expect(reply).not.toHaveCSS("color", rest);
+  }
+});
+
 test.describe("accent fill contrast", () => {
   test.use({ serviceWorkers: "block" });
   for (const colorScheme of ["light", "dark"] as const) {
@@ -148,7 +180,7 @@ test.describe("phone head", () => {
         await expectCounts([[page.getByTestId("screen-title"), 1]]);
         const [head, mark] = [await bar(page), (await page.locator(".navbar .talk-head > .mark").boundingBox())!];
         expect(mark.height >= 36 && mark.height <= 40 && mark.width === mark.height && mark.y - head.top >= 8 && head.bottom - (mark.y + mark.height) >= 8).toBe(true);
-        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 16, body: 15 });
+        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 18, body: 16 });
       });
 
       test("the conversation is on screen and the card is absent", async ({ page }) => {
@@ -177,22 +209,22 @@ test.describe("bottom strip and detail frame", () => {
       return { lines: lines.sort((a, b) => a.bottom - b.bottom), view: { top: view.top, bottom } };
     });
 
-  test("at 390 the strip covers no line of a goal's sheet at any scroll", async ({ page }, info) => {
+  test("at 390 the strip covers no line of a goal's page at any scroll", async ({ page }, info) => {
     test.skip((page.viewportSize()?.width ?? 0) > 500, "phone layout only");
     await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
-    const body = page.locator(".detail-sheet-body");
+    const body = page.locator(".phone-main[data-frame=page]");
     await expectVisible(body.getByTestId("screen-goal"));
     const strip = (await page.locator(".bottombar").boundingBox())!;
     expect(strip.height).toBe(44);
     const end = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
     for (const at of [0, Math.floor(end / 2), end]) {
       await body.evaluate((el, top) => el.scrollTo({ top, behavior: "instant" }), at);
-      const { lines, view } = await drawnLines(page, ".detail-sheet-body");
+      const { lines, view } = await drawnLines(page, ".phone-main[data-frame=page]");
       const last = lines[lines.length - 1];
-      info.annotations.push({ type: "coords", description: `scroll ${at}: strip ${strip.y}-${strip.y + strip.height}, sheet view ${view.top}-${view.bottom}, last drawn line "${last.text}" ${last.top}-${last.bottom}` });
+      info.annotations.push({ type: "coords", description: `scroll ${at}: strip ${strip.y}-${strip.y + strip.height}, page view ${view.top}-${view.bottom}, last drawn line "${last.text}" ${last.top}-${last.bottom}` });
       expect(last.bottom, `scroll ${at}: ${last.text}`).toBeLessThanOrEqual(strip.y);
     }
-    await page.screenshot({ path: info.outputPath("sheet-strip-390.png") });
+    await page.screenshot({ path: info.outputPath("page-strip-390.png") });
   });
 
   test("at 1280 the head's 연결 중 covers no line of a goal's detail at any scroll", async ({ page }, info) => {
@@ -254,17 +286,19 @@ test.describe("bottom strip and detail frame", () => {
       test("a list screen ends above the strip whether it shows or not", async ({ page }) => {
         for (const query of ["", "&live=down"]) {
           await gotoSynthetic(page, "#/todos", `&todos=many${query}`, query ? "연결 중" : "");
-          const fold = page.getByRole("button", { name: /^내 할 일/ });
-          if (await fold.count()) await fold.first().click();
+          await expect(page.getByTestId("screen-title")).toHaveText("내 할 일");
+          await expect(page.getByTestId("back")).toHaveText("홈");
           await page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight));
           const [row, top] = [(await page.locator(".phone-main .list > *").last().boundingBox())!, await stripTop(page)];
-          expect(row.y + row.height <= top && top - (row.y + row.height) <= 40, query || "quiet").toBe(true);
+          const bar = (await page.getByTestId("tab-bar").boundingBox())!;
+          expect(bar.y + bar.height).toBeLessThanOrEqual(top);
+          expect(row.y + row.height <= bar.y && bar.y - (row.y + row.height) <= 40, query || "quiet").toBe(true);
         }
       });
 
-      test("a detail sheet leaves the strip showing, and its last line ends above it", async ({ page }) => {
+      test("a detail page leaves the strip showing, and its last line ends above it", async ({ page }) => {
         await gotoSynthetic(page, "#/goals/G2", "&live=down", "연결 중");
-        const body = page.locator(".detail-sheet-body");
+        const body = page.locator(".phone-main[data-frame=page]");
         await expectVisible(body);
         await body.evaluate((el) => (el.scrollTop = el.scrollHeight));
         const strip = (await page.locator(".bottombar").boundingBox())!;
@@ -273,11 +307,11 @@ test.describe("bottom strip and detail frame", () => {
         await expect.poll(async () => { const b = (await last.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(strip.y);
       });
 
-      test("every word a phone shows in the 대화 window is at least 13 px", async ({ page }) => {
+      test("phone timestamps and replies are 13 px", async ({ page }) => {
         await gotoSynthetic(page, "#/talk/ag-1", "", null);
         await expectVisible(page.getByTestId("talk-time").first());
-        const sizes = await page.getByTestId("talk-time").evaluateAll((nodes) => nodes.map((n) => parseFloat(getComputedStyle(n).fontSize)));
-        expect(sizes.length > 0 && sizes.every((s) => s >= 13)).toBe(true);
+        const sizes = await page.locator(".talk-time, .talk-reply-button").evaluateAll((nodes) => nodes.map((n) => parseFloat(getComputedStyle(n).fontSize)));
+        expect(sizes.length > 0 && sizes.every((s) => s === 13)).toBe(true);
       });
     });
   }
@@ -287,8 +321,7 @@ test("on a phone the bottom bar never covers the last row of #/todos brought int
   test.skip(!phoneViewport(page), "phone layout only");
   await page.setViewportSize({ width: 390, height: 480 });
   await gotoSynthetic(page, "#/todos", "&todos=many");
-  const fold = page.getByRole("button", { name: /^내 할 일/ });
-  if (await fold.count()) await fold.first().click();
+  await expect(page.getByTestId("screen-todos")).toBeVisible();
   const last = page.locator(".phone-main [data-testid=todo-row], .phone-main [data-testid=goal-row]").last();
   for (const bring of [() => last.evaluate((r) => r.scrollIntoView({ block: "end" })), () => page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight))]) {
     await bring();
@@ -312,29 +345,27 @@ for (const [width, hash, details] of [[320, "#/todos", 0], [1152, "#/todos?detai
   });
 }
 
-test("on a 900 px window a goal's tabs run the whole width of its sheet", async ({ page }) => {
+test("on a 900 px window a goal's tabs run the whole width of its page", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 844 });
   await gotoSynthetic(page, "#/talk/ag-1/items/G9", "&cards=demo");
   const sheet = page.getByTestId("side-panel");
-  await expect(sheet).toHaveAttribute("data-form", "sheet");
+  await expect(sheet).toHaveAttribute("data-form", "page");
   const [outer, tabs] = [(await sheet.boundingBox())!, (await sheet.getByRole("tablist").boundingBox())!];
   expect([tabs.x, tabs.width]).toEqual([outer.x, outer.width]);
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
-  test(`on a phone nothing of the screen behind shows above the sheet's grab handle (${colorScheme})`, async ({ page }) => {
+  test(`on a phone a detail page fills the space below its navbar (${colorScheme})`, async ({ page }) => {
     test.skip(!phoneViewport(page), "phone layout only");
     await page.emulateMedia({ colorScheme });
     await gotoSynthetic(page, "#/goals/G2");
     const frame = page.getByTestId("detail-frame");
-    await expect(frame).toHaveAttribute("data-frame", "sheet");
+    await expect(frame).toHaveAttribute("data-frame", "page");
     await settledAnimations(frame);
-    const [bar, grabber] = [(await page.locator(".navbar").boundingBox())!, (await page.locator(".detail-sheet-grabber").boundingBox())!];
-    const clip = { x: 24, y: bar.y + bar.height, width: 390 - 48, height: grabber.y - (bar.y + bar.height) };
-    expect(clip.height).toBeGreaterThan(0);
-    const withScreen = await page.screenshot({ clip, animations: "disabled" });
-    await page.locator(".phone-main").evaluate((m) => (m.style.visibility = "hidden"));
-    expect(withScreen.equals(await page.screenshot({ clip, animations: "disabled" })), "the screen behind the sheet shows through above its handle").toBe(true);
+    const bar = (await page.locator(".navbar").boundingBox())!;
+    expect(await frame.boundingBox()).toEqual({ x: 0, y: bar.height, width: bar.width, height: page.viewportSize()!.height - bar.height });
+    await expect(page.locator(".detail-scrim, .detail-sheet-grabber, [role=dialog], .phone-main .todos")).toHaveCount(0);
+    expect(await frame.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toMatch(/transparent|rgba\(.*, 0\)$/);
   });
 }
 

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { readJson, writeJson } from "./data/storage";
 import { WORK_ONLY } from "./mode";
 import type { SideItem } from "./side";
 
@@ -6,6 +7,7 @@ export type ListName = "threads" | "settings" | "talks" | "todos" | "desk" | "no
 export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
 export type MessageTarget = { readonly session: string; readonly id: string };
 export type Route =
+  | { readonly name: "feed"; readonly view?: "timeline" | "articles" } | { readonly name: "article"; readonly id: string } | { readonly name: "scenarios" } | { readonly name: "scenario"; readonly id: string }
   | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos" | "talks"> } | { readonly name: "todos"; readonly panel?: TodoPanel; readonly first?: true }
   | { readonly name: "talks"; readonly card?: string }
   | { readonly name: "thread"; readonly agent: string; readonly id: string }
@@ -18,7 +20,7 @@ const LISTS: readonly ListName[] = ["threads", "settings", "talks", "todos", "de
 const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
 const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
 const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["threads", "thread", "talks", "talk", "settings", "setting", "report", "desk", "file", "view", "nodes"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["feed", "article", "scenarios", "scenario", "threads", "thread", "talks", "talk", "settings", "setting", "report", "desk", "file", "view", "nodes"]);
 
 export const isHiddenInWork = (name: Route["name"]) => HIDDEN_IN_WORK.has(name);
 export type Tab = "talk" | "work" | "status";
@@ -32,8 +34,15 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   const [path, query = ""] = hash.replace(/^#\/?/, "").split("?"), parts = path.split("/").filter(Boolean).map(decodeURIComponent), q = new URLSearchParams(query);
   let route: Route = root;
   if (parts.length === 0) route = root;
+  else if (parts[0] === "me") route = { name: "setting", page: "me" };
+  else if (parts[0] === "world" || parts[0] === "timeline") route = { name: "feed" };
+  else if (parts[0] === "feed") {
+    const view = q.get("view");
+    route = parts[1] === "a" && parts[2] ? { name: "article", id: parts[2] } : view === "articles" || view === "timeline" ? { name: "feed", view } : { name: "feed" };
+  }
+  else if (parts[0] === "scenarios") route = parts[1] ? { name: "scenario", id: parts[1] } : { name: "scenarios" };
   else if (parts.length === 1 && Object.hasOwn(RETIRED_LISTS, parts[0])) route = RETIRED_LISTS[parts[0]];
-  else if (parts.length === 1 && parts[0] === "todos") {
+  else if (parts.length === 1 && (parts[0] === "todos" || (parts[0] === "talk" && q.get("view") === "mine"))) {
     const [chat, card, detail] = [q.get("chat"), q.get("card"), q.get("detail")];
     route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : q.get("at") === "first" ? { name: "todos", first: true } : { name: "todos" };
   } else if (parts.length === 1 && parts[0] === "talk") { const card = q.get("card"); route = card ? { name: "talks", card } : { name: "talks" }; }
@@ -82,10 +91,13 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
 
 export function href(route: Route): string {
   switch (route.name) {
+    case "article": return `#/feed/a/${encodeURIComponent(route.id)}`;
+    case "feed": return route.view ? `#/feed?view=${route.view}` : "#/feed";
+    case "scenario": return `#/scenarios/${encodeURIComponent(route.id)}`;
     case "home": return "#/";
     case "thread": return `#/threads/${segs(route.agent, route.id)}`;
     // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
-    case "setting": return route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
+    case "setting": return route.page === "me" ? "#/me" : route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
@@ -98,7 +110,7 @@ export function href(route: Route): string {
   }
 }
 
-export const isList = (route: Route) => (LISTS as readonly string[]).includes(route.name);
+export const isList = (route: Route) => route.name === "feed" || route.name === "scenarios" || (LISTS as readonly string[]).includes(route.name);
 export const isFrame = (route: Route) =>
   route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view" ||
   (route.name === "todos" && route.panel?.kind === "detail") || (route.name === "setting" && route.page.startsWith("device/"));
@@ -123,30 +135,81 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
 const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { thread: { name: "threads" }, setting: { name: "settings" }, file: { name: "desk" }, view: { name: "desk" }, talk: { name: "talks" } };
 export const defaultListFor = (route: Route): Route =>
   route.name === "setting" && isFrame(route) ? { name: "setting", page: "devices" } : (DEFAULT_LIST[route.name] ?? { name: "todos" });
+// Short-lived phone pages keep their owning screen mounted, including its draft and selection.
+export function pageOf(hash: string) {
+  const page = new URLSearchParams(hash.split("?")[1]).get("page");
+  if (!page) return null;
+  if (page === "search" && !WORK_ONLY) return page;
+  const route = parse(hash);
+  if (WORK_ONLY) return page === "bell" ? page : null;
+  if (route.name === "feed" && page === "compose") return page;
+  if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
+  if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
+  return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
+}
+export function openPage(page: string) {
+  const [path, query] = href(parse(currentHash())).split("?"), params = new URLSearchParams(query);
+  params.set("page", page);
+  navigate(`${path}?${params}`);
+}
 export interface NavState { readonly stack: readonly string[]; readonly scroll: Readonly<Record<string, number>>; }
 const currentHash = () => window.location.hash || href(parse(""));
-const readState = (): NavState => { const s = window.history.state as Partial<NavState> | null; return { stack: s?.stack ?? [currentHash()], scroll: s?.scroll ?? {} }; };
-
-function rewriteRoute(): void {
-  const current = readState(), hash = currentHash();
-  if (WORK_ONLY) {
-    if (!isHiddenInWork(parse(hash, false).name)) return;
-    const home = href({ name: "home" });
-    if (hash === home) return;
-    const stack = current.stack.map((e) => (isHiddenInWork(parse(e, false).name) ? home : e));
-    window.history.replaceState({ stack: stack.length ? stack : [home], scroll: current.scroll }, "", home);
-  } else {
-    const side = chatSideOf(parse(hash), current.stack);
-    if (!side) return;
-    const target = href(side);
-    window.history.replaceState({ stack: [...current.stack.slice(0, -1), target], scroll: current.scroll }, "", target);
-  }
+export type Destination = "home" | "feed" | "desk" | "settings";
+const roots = { home: WORK_ONLY ? "#/todos" : "#/talk", feed: "#/feed", desk: "#/desk", settings: "#/me" };
+const sessionKey = "lina-app:paths";
+const positions = new Map<string, NavState["scroll"]>();
+type Paths = Partial<Record<Destination, readonly string[]>>;
+let paths: Paths = {}, active: Destination = "home";
+export const activeTab = () => active;
+export const tabFor = (route: Route): Destination => route.name === "feed" || route.name === "article" ? "feed" : route.name === "desk" || route.name === "file" || route.name === "view" ? "desk" : tabOf(route) === "status" || route.name === "scenario" || route.name === "scenarios" ? "settings" : "home";
+export const homeList = (route: Route) => route.name === "talks" || route.name === "threads" || (WORK_ONLY && route.name === "todos" && !route.panel);
+export const tabRoot = (route: Route) => homeList(route) || route.name === "feed" || route.name === "desk" || (route.name === "setting" && route.page === "me");
+export const homeAgent = () => new URLSearchParams(paths.home?.[0]?.split("?")[1]).get("agent");
+export const currentPath = () => paths[active] ?? [currentHash()];
+const depthOf = (tab: Destination, stack: readonly string[]) => stack.length - (tab === "home" ? 1 : 0);
+let ownBack = false, shownDepth = 0;
+export function nextPath(path: readonly string[], hash: string, pick = false): readonly string[] {
+  const found = path.indexOf(hash);
+  if (found >= 0) return path.slice(0, found + 1);
+  if (pick) return [path[0], hash];
+  return path.length >= 6 ? [path[0], ...path.slice(2), hash] : [...path, hash];
 }
-
+const recent: Partial<Record<Destination, string[]>> = {};
+export const recentFor = (tab: Destination) => recent[tab] ?? [];
+function remember(tab: Destination, stack: readonly string[]) {
+  const route = parse(stack[stack.length - 1]);
+  const last = stack[stack.length - 1];
+  if (!pageOf(last) && (route.name === "talk" || route.name === "thread" || route.name === "file" || route.name === "article" || route.name === "setting")) {
+    const address = route.name === "talk" ? href({ name: "talk", id: route.id }) : last;
+    recent[tab] = [address, ...recentFor(tab).filter(hash => hash !== address)].slice(0, 5);
+  }
+  active = tab;
+  paths = { ...paths, [tab]: stack };
+  writeJson("session", sessionKey, { active, paths });
+}
+function externalAddress(hash: string) {
+  if (WORK_ONLY && isHiddenInWork(parse(hash, false).name)) return "#/";
+  const route = parse(hash);
+  return (route.name === "feed" || (route.name === "todos" && hash.startsWith("#/talk?"))) && !pageOf(hash) ? href(route) : hash;
+}
+function startSession() {
+  shownDepth = history.state?.i ?? 0;
+  paths = {}; positions.clear(); pending = null; ownBack = false;
+  const hash = currentHash(), route = parse(hash);
+  const saved = readJson<{ active: Destination; paths: Paths } | null>("session", sessionKey, null);
+  if (saved && Number.isInteger(history.state?.i) && saved.paths?.[saved.active]?.at(-1) === hash) {
+    active = saved.active; paths = saved.paths;
+    return;
+  }
+  const target = externalAddress(hash);
+  shownDepth = 0;
+  remember(tabFor(route), [target]);
+  history.replaceState({ i: 0 }, "", window.location.hash ? target : undefined);
+}
 type ScrollReader = () => Record<string, number>;
-let readScroll: ScrollReader = () => ({}), ownBack = false;
+let readScroll: ScrollReader = () => ({});
 export const onSaveScroll = (reader: ScrollReader) => { readScroll = reader; };
-export type Direction = "push" | "pop" | "none";
+export type Direction = "push" | "pop" | "none" | "tab";
 export const directionOf = (from: readonly string[], to: readonly string[]): Direction => (to.length > from.length ? "push" : to.length < from.length ? "pop" : "none");
 export type Motion = (direction: Direction, apply: () => Promise<void>) => void;
 const instant: Motion = (_d, apply) => void apply();
@@ -157,31 +220,117 @@ const listeners = new Set<(direction?: Direction) => void>();
 let opensAgain = 0;
 export const openedAgain = () => opensAgain;
 
-/** `again`: a request to open what the address points at even when it is the address already shown, as a notice does. */
-export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean } = {}): void {
-  const hash = typeof to === "string" ? to : href(to), current = readState();
-  window.history.replaceState({ ...current, scroll: readScroll() }, "");
+// A browser entry is only a depth. Switching tabs reuses the depths already
+// available. Only a user navigation that needs more slots can push entries.
+type Move = { tab: Destination; stack: readonly string[]; direction: Direction };
+let pending: Move | null = null;
+function commit({ tab, stack, direction }: Move, depth: number) {
+  shownDepth = depth;
+  remember(tab, stack);
+  history.replaceState({ i: depth }, "", stack[stack.length - 1]);
+  for (const listener of listeners) listener(direction);
+}
+function move(tab: Destination, stack: readonly string[], direction: Direction) {
+  const depth = history.state?.i ?? 0;
+  // A direct address has no physical entries beneath it. Never invent one on a replace.
+  const target = tab === active ? Math.max(0, depth + stack.length - currentPath().length) : depthOf(tab, stack);
+  positions.set(currentHash(), readScroll());
+  const next = { tab, stack, direction };
+  if (target < depth) {
+    pending = next;
+    const nav = (window as Window & { navigation?: {
+      currentEntry?: { index: number };
+      entries(): { index: number; key: string; sameDocument: boolean }[];
+      traverseTo(key: string): unknown;
+    } }).navigation;
+    const entry = nav?.entries().find(item => item.index === (nav.currentEntry?.index ?? 0) + target - depth);
+    if (nav && entry?.sameDocument) nav.traverseTo(entry.key);
+    else history.go(target - depth);
+    return;
+  }
+  for (let i = depth + 1; i <= target; ++i) history.pushState({ i }, "", stack[stack.length - 1 - (target - i)]);
+  commit(next, target);
+}
+export function selectTab(tab: Destination, first?: string) {
+  if (!first && active === tab && currentPath().length === 1 && tabRoot(parse(currentHash()))) {
+    for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
+    return;
+  }
+  const stack = first || active === tab ? [first ?? roots[tab]] : paths[tab] ?? [roots[tab]];
+  if (first) positions.delete(first);
+  move(tab, stack, active === tab ? "none" : "tab");
+}
+function popped() {
+  const depth = history.state?.i, direction = ownBack ? "pop" : "none";
+  ownBack = false;
+  if (pending) {
+    const next = pending;
+    pending = null;
+    commit(next, depth ?? 0);
+    return;
+  }
+  const hash = currentHash();
+  if (typeof depth !== "number") {
+    commit({ tab: tabFor(parse(hash)), stack: [externalAddress(hash)], direction: "none" }, 0);
+    return;
+  }
+  const path = currentPath(), delta = shownDepth - depth;
+  if (delta > 0) {
+    const root = delta >= path.length;
+    commit({ tab: root ? "home" : active, stack: root ? [roots.home] : path.slice(0, -delta), direction }, depth);
+  } else if (hash !== path.at(-1)) {
+    const tab = tabRoot(parse(hash)) ? tabFor(parse(hash)) : active;
+    commit({ tab, stack: tab !== active ? [hash] : nextPath(path, hash), direction: "none" }, depth);
+  }
+}
+export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean; pick?: Destination } = {}): void {
+  const path = currentPath(), tab = options.pick ?? active;
+  let hash = typeof to === "string" ? to : href(to);
   if (hash === currentHash() && (!options.replace || options.again)) {
     if (options.again) opensAgain += 1;
     if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");
     return;
   }
-  const stack = options.replace ? [...current.stack.slice(0, -1), hash] : [...current.stack, hash];
-  window.history[options.replace ? "replaceState" : "pushState"]({ stack, scroll: {} } satisfies NavState, "", hash);
-  const direction = options.direction ?? directionOf(current.stack, stack);
-  for (const listener of listeners) listener(direction);
+  if (options.pick) {
+    const first = paths[tab]?.[0] ?? roots[tab];
+    const stack = [tabRoot(parse(first)) ? first : roots[tab], hash];
+    move(tab, stack, tab === active && path.length === 1 ? "push" : "none");
+    return;
+  }
+  const search = pageOf(currentHash()) === "search";
+  const from = !search && pageOf(currentHash()) && !pageOf(hash) ? path.filter(entry => !pageOf(entry)) : path;
+  const side = !search && !WORK_ONLY && chatSideOf(parse(hash), [...from, hash]);
+  if (side) hash = href(side);
+  const switchView = parse(hash).name === "feed" && parse(currentHash()).name === "feed" && !pageOf(hash);
+  const here = parse(currentHash()), next = parse(hash);
+  const sibling = !search && !options.again && here.name === "talk" && next.name === "talk" && here.id !== next.id && !next.message && !next.card;
+  const stack = nextPath((options.replace && (!search || pageOf(hash) === "search")) || switchView || sibling ? from.slice(0, -1) : from, hash);
+  move(tab, stack, options.direction ?? directionOf(path, stack));
 }
 export function openTodoPanel(panel: TodoPanel): void {
   const shown = parse(currentHash());
   navigate({ name: "todos", panel }, { replace: shown.name === "todos" && shown.panel !== undefined });
 }
-export const back = () => { ownBack = true; window.history.back(); };
+export function back() {
+  ownBack = true;
+  history.back();
+}
+
+function narrow() {
+  const path = currentPath(), hash = currentHash(), route = parse(hash);
+  if (path.length < 3 || path.some(entry => pageOf(entry))) return;
+  const stack = [path[0]];
+  if (route.name === "talk" && route.side) stack.push(href({ name: "talk", id: route.id }));
+  if (route.name === "scenario") stack.push("#/scenarios");
+  stack.push(hash);
+  if (stack.length < path.length && depthOf(active, stack) <= history.state?.i) move(active, stack, "none");
+}
 
 export function useNav(): { route: Route; state: NavState; hash: string } {
-  const read = () => { rewriteRoute(); return { route: parse(currentHash()), state: readState(), hash: currentHash(), again: opensAgain }; };
-  const [nav, setNav] = useState(read), shown = useRef(nav), committed = useRef(nav), settle = useRef<(() => void) | null>(null);
+  const read = () => ({ route: parse(currentHash()), state: { stack: currentPath(), scroll: positions.get(currentHash()) ?? {} }, hash: currentHash(), again: opensAgain });
+  const [nav, setNav] = useState(() => { startSession(); return read(); }), shown = useRef(nav), committed = useRef(nav), settle = useRef<(() => void) | null>(null);
   useLayoutEffect(() => { committed.current = nav; settle.current?.(); settle.current = null; }, [nav]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const update = (direction?: Direction) => {
       const next = read();
       if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && next.again === shown.current.again && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
@@ -189,17 +338,22 @@ export function useNav(): { route: Route; state: NavState; hash: string } {
       shown.current = next;
       motion(way, () => new Promise<void>((resolve) => { if (committed.current === shown.current) return resolve(); settle.current?.(); settle.current = resolve; setNav(shown.current); }));
     };
-    const onHistory = (event: Event) => { const ours = ownBack; if (event.type === "popstate") ownBack = false; update(event.type === "popstate" && !ours ? "none" : undefined); };
+    const onHistory = (event: Event) => {
+      if (event.type === "popstate" || currentHash() !== currentPath().at(-1)) popped();
+    };
+    const media = window.matchMedia?.("(min-width: 900px)");
+    const resize = () => { if (!media?.matches) narrow(); };
+    media?.addEventListener?.("change", resize);
     listeners.add(update); window.addEventListener("popstate", onHistory); window.addEventListener("hashchange", onHistory);
-    return () => { listeners.delete(update); window.removeEventListener("popstate", onHistory); window.removeEventListener("hashchange", onHistory); settle.current?.(); };
+    return () => { media?.removeEventListener?.("change", resize); listeners.delete(update); window.removeEventListener("popstate", onHistory); window.removeEventListener("hashchange", onHistory); settle.current?.(); };
   }, []);
   return nav;
 }
 
 export const plainClick = (event: MouseEvent) => !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-export function linkClick(event: MouseEvent): void {
+export function linkClick(event: MouseEvent, pick?: Destination): void {
   if (!plainClick(event)) return;
   const target = ((event.currentTarget as HTMLAnchorElement | null) ?? null)?.getAttribute("href");
   if (!target || !target.startsWith("#/")) return;
-  event.preventDefault(); navigate(target);
+  event.preventDefault(); navigate(target, { pick });
 }

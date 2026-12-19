@@ -66,18 +66,18 @@ function ThreadContext({ goal }: { goal: GoalItem }) {
   const linked = [[goal.goal.follows, T.earlier], ...goal.goal.followed_by.map((id) => [id, T.later])]
     .flatMap(([id, word]) => { const item = id ? store.item(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
   return <div class="thread-context">
-    <ul class="flat-rows">
-      <li><a class="flat-row" href={href({ name: "goal", id: goal.id })} onClick={linkClick} data-testid="thread-progress">
+    <ul class="talk-card">
+      <li class="item-card is-row"><a class="item-card-row flat-row" href={href({ name: "goal", id: goal.id })} onClick={linkClick} data-testid="thread-progress">
         <CardMark card={cardFor(goal)} />
         <span class="flat-row-text"><strong>{planned ? W.progressOf(done ?? 0, planned) : STATE_WORD[readingOf(goal).state]}</strong>{goal.line && <small>{goal.line}</small>}</span>
         <ChevronIcon />
       </a></li>
-      {todos.map((todo) => <li key={todo.id}><a class="flat-row" href={href({ name: "item", id: todo.id })} onClick={linkClick}>
+      {todos.map((todo) => <li class="item-card is-row" key={todo.id}><a class="item-card-row flat-row" href={href({ name: "item", id: todo.id })} onClick={linkClick}>
         <span class={cardFor(todo).mark.kind === "question" ? "item-card-mark is-question" : "item-card-mark"} aria-hidden="true" />
         <span class="flat-row-text"><strong>{todo.title}</strong><small>{W.todos}</small></span>
         <ChevronIcon />
       </a></li>)}
-      {linked.map(({ item, word }) => <li key={item.id}><a class="flat-row" href={href({ name: "thread", id: item.id, agent: item.agent })} onClick={linkClick} data-testid="thread-linked">
+      {linked.map(({ item, word }) => <li class="item-card is-row" key={item.id}><a class="item-card-row flat-row" href={href({ name: "thread", id: item.id, agent: item.agent })} onClick={linkClick} data-testid="thread-linked">
         <CardMark card={cardFor(item)} />
         <span class="flat-row-text"><strong>{item.title}</strong><small>{[word, goalProgress(item)].join(SEP)}</small></span>
         <ChevronIcon />

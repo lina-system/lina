@@ -1,6 +1,8 @@
 import type { DndState, DndStatus, ModelUsesPatch, ActivityLine, AgentCard, AgentChange, AgentSettings, NotebookDetail, NotebookEntries, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, CodexDevicePrompt, CodexDeviceRequest, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
+import type { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
+import type { FeedReading, PersonalPost } from "../model/feed";
 
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
@@ -34,6 +36,12 @@ export interface ChangeSocket {
 import type { components as Permissions } from "../api/permissions.generated";
 export type OAuth = Permissions["schemas"];
 export interface Source {
+  initialFeedReading?(): FeedReading;
+  readonly personalPosts?: PersonalPost[];
+  readonly readFeed: typeof readFeed;
+  readonly readTimeline: typeof readTimeline;
+  readonly readScenarios: typeof readScenarios;
+  readonly readScenario: typeof readScenario;
   oauthStatus(id: string, signal: AbortSignal): Promise<ReadResult<OAuth["OAuthStatus"]>>;
   startOAuth(input: OAuth["OAuthStart"]): Promise<WriteResult<OAuth["OAuthStarted"]>>;
   completeOAuth(id: string, query: string): Promise<WriteResult<OAuth["OAuthCompleted"]>>;

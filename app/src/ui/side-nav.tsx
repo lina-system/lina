@@ -1,10 +1,10 @@
 import { createContext, type ComponentChildren } from "preact";
-import { useContext, useMemo, useRef } from "preact/hooks";
+import { useContext, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { back, href, linkClick, navigate, openTodoPanel, parse, plainClick, sideOfFrame, type Route } from "../router";
 import { opened, popped, synced, type SideItem, type SideStack } from "../side";
 
 export type OpenedFrom = "chat" | "panel";
-export interface SideNav { readonly agent: string | null; stackOf(agent: string): SideStack; open(agent: string, item: SideItem, from: OpenedFrom): void; back(agent: string): void; close(agent: string): void }
+export interface SideNav { readonly agent: string | null; stackOf(agent: string): SideStack; open(agent: string, item: SideItem, from: OpenedFrom): void; back(agent: string): void; close(agent: string, focusComposer?: boolean): void }
 
 const NO_SIDE: SideNav = { agent: null, stackOf: () => [], open: () => {}, back: () => {}, close: () => {} };
 export const SideNavCtx = createContext<SideNav>(NO_SIDE);
@@ -22,7 +22,12 @@ export function useSideNavFor(route: Route, history: readonly string[]): SideNav
   if (shown) stacks.current.set(shown.id, synced(stacks.current.get(shown.id) ?? [], shown.side));
   const latest = useRef({ route, history });
   latest.current = { route, history };
-  const agent = shown?.id ?? null;
+  const agent = shown?.id ?? null, focus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!focus.current || shown?.side) return;
+    if (agent === focus.current) document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus();
+    focus.current = null;
+  }, [agent, shown?.side]);
   return useMemo<SideNav>(() => {
     const move = (id: string, stack: SideStack) => {
       stacks.current.set(id, stack);
@@ -34,10 +39,11 @@ export function useSideNavFor(route: Route, history: readonly string[]): SideNav
       stackOf: (id) => stacks.current.get(id) ?? [],
       open: (id, item, from) => move(id, opened(stacks.current.get(id) ?? [], item, from)),
       back: (id) => move(id, popped(stacks.current.get(id) ?? [])),
-      close: (id) => {
+      close: (id, focusComposer) => {
+        focus.current = focusComposer ? id : null;
         stacks.current.delete(id);
         const { route: at, history: entries } = latest.current, plain = href(chatAddress(id, at));
-        if (entries.length > 1 && entries[entries.length - 2] === plain) back(); else navigate(plain, { replace: true });
+        if (entries.length > 1 && entries[entries.length - 2] === plain) back(); else navigate(plain, { replace: true, direction: "pop" });
       },
     };
   }, [agent]);

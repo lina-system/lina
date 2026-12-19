@@ -567,7 +567,8 @@ describe("a goal send that did not reach the core, then a chat message", () => {
     const order = () => talk.getAllByTestId("talk-mine").map((each: HTMLElement) => (each.textContent?.includes(toGoal) ? "goal" : each.textContent?.includes(toAgent) ? "agent" : "other")).filter((each: string) => each !== "other");
     await waitFor(() => expect(order()).toEqual(["goal", "agent"]));
     expect(item).toHaveBeenCalledTimes(1);
-    const previews = () => Array.from(document.querySelectorAll("[data-testid^=nav-talk-] [data-testid=talk-preview]"), (each: Element) => each.textContent ?? "");
+    const previews = () => Array.from(document.querySelectorAll(".goal-agent [data-testid=talk-preview]"), (each: Element) => each.textContent ?? "");
+    await waitFor(() => expect(previews().length).toBeGreaterThan(0));
     await waitFor(() => expect(previews().some((each: string) => each.includes(toGoal))).toBe(false));
   });
 });

@@ -89,7 +89,7 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     vi.stubGlobal("innerWidth", 390);
     vi.stubGlobal("navigator", { ...navigator, standalone: true });
     const view = await openAt("#/talk", new SyntheticSource({ layout: true }), false);
-    const row = await view.findByTestId("nav-talk-0");
+    const row = await view.findByTestId("goal-talk-0");
     fireEvent.click(row.querySelector("a")!);
     const chat = await view.findByTestId("agent-talk");
     const screen = chat.closest<HTMLElement>(".stack")!;
@@ -102,6 +102,8 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     fireEvent.touchMove(document, { touches: [end], changedTouches: [end] });
     expect(view.queryByTestId("sidebar")).toBeNull();
     fireEvent.touchEnd(document, { changedTouches: [end] });
+    expect(window.location.hash).toContain("card=l-ask");
+    window.history.back();
     await waitFor(() => expect(window.location.hash).toBe(address));
     expect(view.getByTestId("agent-talk")).toBe(chat);
     expect(screen.style.translate).toBe("");
@@ -200,7 +202,7 @@ describe("a notice opens the chat at its card (lina#33)", () => {
 });
 
 describe("a row of the notice list opens its chat card", () => {
-  const front = new SyntheticSource().scene.agents.agents[0].id, other = new SyntheticSource().scene.agents.agents.at(-1)!.id;
+  const other = new SyntheticSource().scene.agents.agents.at(-1)!.id;
   const arrive = (source: SyntheticSource, item: string, id: string) => source.noticeArrives({ id, agent: other, kind: "word", sentence, data: null, item_id: item, at: Math.floor(Date.now() / 1000) });
   const choose = async (view: Awaited<ReturnType<typeof openAt>>) => {
     fireEvent.click(await within(openProfile(view)).findByTestId("bell"));
@@ -208,12 +210,12 @@ describe("a row of the notice list opens its chat card", () => {
     await waitFor(() => expect(row()).toBeDefined());
     fireEvent.click(row()!.querySelector("a")!);
   };
-  const sentence = "승인이 필요해요", home = (wide: boolean) => (wide ? `#/talk/${front}` : "#/talk");
+  const sentence = "승인이 필요해요", home = () => "#/me";
 
   for (const wide of [true, false]) {
     test(`an approval notice of an item the app has not loaded: read, its chat at the card, the approval unanswered (${wide ? "wide" : "phone"})`, async () => {
       const approval = todo("AP-2", other, { options: ["approve", "reject"], recommend: "", judgement: true, approval: approvalOf("secret-share") });
-      const source = new Unloaded(approval), view = await openAt(home(wide), source, wide);
+      const source = new Unloaded(approval), view = await openAt(home(), source, wide);
       arrive(source, "AP-2", "6f1d2c3a-0000-4000-8000-0000000000a2");
       await choose(view);
       await waitFor(() => expect(window.location.hash).toBe(`#/talk/${other}?card=AP-2`));
@@ -222,12 +224,12 @@ describe("a row of the notice list opens its chat card", () => {
       expect(source.scene.notices.find((n) => n.id === "6f1d2c3a-0000-4000-8000-0000000000a2")?.read).toBe(true);
       expect(source.scene.rows.find((each) => each.id === "AP-2")).toMatchObject({ state: "not_started", on_person: true });
       window.history.back();
-      await waitFor(() => expect(window.location.hash).toBe(home(wide)));
+      await waitFor(() => expect(window.location.hash).toBe(home()));
     });
   }
 
   test("a notice of a removed item says so in the chat list and opens nothing", async () => {
-    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openAt(home(true), source, true);
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openAt(home(), source, true);
     arrive(source, "GONE-1", "6f1d2c3a-0000-4000-8000-0000000000a3");
     await choose(view);
     expect((await view.findByTestId("toast")).textContent).toBe(W.noticeGone);

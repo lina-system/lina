@@ -1,30 +1,31 @@
-.desk-versions { margin: 16px 0; overflow-wrap: anywhere; font-size: var(--text-small); }
+.desk-versions { margin: 16px 0; overflow-wrap: anywhere; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 /* Every version in order, the newest last; the row scrolls sideways before it widens the page. */
 .version-row { display: flex; align-items: center; gap: 6px; min-height: 34px; overflow-x: auto; scrollbar-width: none; }
 .version-step { flex: none; color: var(--label-2); }
-.version-line { margin: 6px 0 10px; color: var(--label-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.version-line { margin: 6px 0 10px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-variant-numeric: tabular-nums; }
 /* The file's actions and the version buttons: outlined, the main action filled; 34 px with a pointer, the touch size on a phone. */
 .file-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 12px; }
-.file-actions > :is(button, a, label), .version-row > button { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 34px; padding: 6px 10px; border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); color: var(--label); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.file-actions > :is(button, a, label), .version-row > button { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 34px; padding: 6px 10px; border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); white-space: nowrap; }
 .file-actions > :is(button, a, label):hover, .version-row > button:hover:enabled { background: var(--hover); }
 .file-actions > .is-main:enabled { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+.desk-file .file-actions > .desk-download { min-height: var(--touch-min); padding: 0 18px; border-radius: var(--r-block); border: 0; background: var(--bg-2); }
 .version-row > button[aria-pressed="true"] { border-color: transparent; background: var(--flat-select); color: var(--flat-ink); }
 .file-actions > button:disabled, .version-row > button:disabled:not([aria-pressed="true"]) { color: var(--label-2); }
 .stack :is(.file-actions > :is(button, a, label), .version-row > button) { min-width: var(--touch-min); min-height: var(--touch-min); }
 .version-upload { cursor: pointer; }
 .version-upload input { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }
 .version-upload:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-.desk-versions label:not(.version-upload) { display: block; color: var(--label-2); font-size: 13px; }
-.desk-versions textarea { display: block; width: 100%; resize: vertical; margin-top: 6px; padding: 12px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: 16px; line-height: 1.65; }
+.desk-versions label:not(.version-upload) { display: block; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.desk-versions textarea { display: block; width: 100%; resize: vertical; margin-top: 6px; padding: 12px; border: var(--line) solid var(--separator); border-radius: var(--r-ctl); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 /* A compare, line by line: what the newer version added on a tint, what it removed struck through. */
-.version-diff { list-style: none; margin: 0 0 12px; padding: 0; border-block: var(--line) solid var(--separator); color: var(--label); font-size: 14px; line-height: 1.65; }
+.version-diff { list-style: none; margin: 0 0 12px; padding: 0; border-block: var(--line) solid var(--separator); color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .version-diff > li { display: grid; grid-template-columns: 22px minmax(0, 1fr); padding: 3px 4px; white-space: pre-wrap; }
-.version-diff b { font-weight: 600; text-align: center; }
+.version-diff b { font-weight: var(--w-strong); text-align: center; }
 .version-diff > [data-sign="+"] { background: color-mix(in srgb, var(--accent) 13%, transparent); }
 .version-diff > :is([data-sign="-"], [data-sign="gap"]) { color: var(--label-2); }
 .version-diff > [data-sign="-"] > span { text-decoration: line-through; }
 .desk-versions [role="alert"] { margin-block: 8px; }
-.version-conflict { padding: 8px 0 8px 12px; border-left: 2px solid var(--accent); font-size: 14px; }
+.version-conflict { padding: 8px 0 8px 12px; border-left: 2px solid var(--accent); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .version-conflict > strong { display: block; margin-bottom: 4px; }
 .version-conflict > p { margin: 4px 0; }
 .version-conflict .desk-text { max-height: 32vh; overflow: auto; margin: 6px 0; padding: 10px; border-radius: var(--r-block); background: var(--bg-2); }

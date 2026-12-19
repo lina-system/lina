@@ -10,7 +10,7 @@ import {
 import { href, type Route } from "../router";
 import { clock, until } from "../time";
 import { BackIcon } from "../ui/icons";
-import { AgentMark, agentName, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
+import { AgentMark, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { PushCtx, PushRow } from "../ui/push-row";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { usageWords as U } from "../usage-words";
@@ -40,8 +40,9 @@ const RUNNER_FIELD_TITLE: Record<string, string> = { model: W.model, effort: W.e
 // A node's name may hold a slash, so everything after `device/` is the name.
 const pageParts = (page: string): string[] => (page.startsWith("device/") ? ["device", page.slice("device/".length)] : page.split("/"));
 
-export function settingTitle(page: string, settings?: Settings): string {
+export function settingTitle(page: string, settings?: Settings, names?: ReadonlyMap<string, string>): string {
   const [kind, name, field] = pageParts(page);
+  if (kind === "agent") return names?.get(name) || W.agentSettings;
   if (kind === "runner") return (field && RUNNER_FIELD_TITLE[field]) || (name && settings ? runnerName(name, settings) : W.workModels);
   return kind === "device" ? (name ?? W.machine) : (PAGE_TITLE[kind] ?? W.settings);
 }
@@ -95,7 +96,9 @@ export function SettingsScreen() {
       <StaleNote />
       {warnings.length > 0 && (
         <ul class="settings-warnings" data-testid="settings-warnings">
-          {warnings.slice(0, WARNINGS_SHOWN).map((line) => <li key={line} class="settings-warning" data-testid="settings-warning">{line}</li>)}
+          {warnings.slice(0, WARNINGS_SHOWN).map((line) => <li key={line} class="settings-warning" data-testid="settings-warning">
+            {line.split(SEP).map((part, index) => <span key={index}>{index ? SEP + part : part}</span>)}
+          </li>)}
           {warnings.length > WARNINGS_SHOWN && <li class="settings-warning" data-testid="settings-warning-more">{W.more(warnings.length - WARNINGS_SHOWN)}</li>}
         </ul>
       )}
@@ -414,12 +417,11 @@ function SettingPageBody({ page }: { page: string }) {
 }
 
 export function SettingPage({ page }: { page: string }) {
-  const { edits, model, settings, store, selected } = useSettings(), parent = settingParent(page), [kind, name] = pageParts(page);
-  const title = (kind === "agent" && agentName(model, name)) || settingTitle(page, settings);
+  const { edits, model, settings, store, selected, wide } = useSettings(), parent = settingParent(page), [kind] = pageParts(page);
   return (
     <article class={`detail settings settings-page${kind === "device" ? " node-page" : ""}`} data-testid={kind === "device" ? "device-page" : "setting-page"} data-page={page} data-revision={edits.view?.revision.id}>
-      {kind !== "device" && <Link href={href(parent)} class="crumb settings-crumb"><BackIcon />{parent.name === "setting" ? settingTitle(parent.page, settings) : W.settings}</Link>}
-      <header class="detail-head"><h1 class="detail-title">{title}</h1></header>
+      {wide && kind !== "device" && parent.name === "setting" && <Link href={href(parent)} class="crumb settings-crumb"><BackIcon />{settingTitle(parent.page, settings)}</Link>}
+      <header class="detail-head" hidden={!wide || kind !== "device"}><h1 class="detail-title">{settingTitle(page, settings, model.names)}</h1></header>
       {showsModels(page) && <StaleNote />}
       {edits.view ? <SettingPageBody key={selected} page={page} /> : <><Pending />{kind === "devices" && store.status("settings") !== "pending" ? <ThisDeviceGroup /> : null}{kind === "advanced" ? <VersionGroup /> : null}</>}
     </article>

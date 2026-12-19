@@ -71,7 +71,8 @@ function Editor({ card, settings }: { card: AgentCard; settings: AgentSettings }
     setSaved(written); setDraft(written); setSave({ kind: "idle" });
   }
   function talk() {
-    if (side.agent === card.id) side.close(card.id); else navigate({ name: "talk", id: card.id });
+    if (side.agent === card.id) return side.close(card.id, true);
+    navigate({ name: "talk", id: card.id });
     window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
   }
   const edit = (change: Partial<typeof draft>) => { setDraft({ ...draft, ...change }); setSave({ kind: "idle" }); };

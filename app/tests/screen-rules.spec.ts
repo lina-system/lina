@@ -20,7 +20,7 @@ const AGENT_VOICE = /(?:[어아해예에이게래네군지]요|죠|세요|까요
 
 for (const { kind, query = "", hash, content, open } of DETAILS) {
   test(`a ${kind} opens in the one detail frame`, async ({ page }) => {
-    const form = phoneViewport(page) ? "sheet" : "panel";
+    const form = phoneViewport(page) ? "page" : "panel";
     await gotoSynthetic(page, hash, query);
     if (open) await open(page);
     const frame = page.locator("[data-frame]");
@@ -36,8 +36,11 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
       expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
     } else {
       expect(Math.abs(box.y + box.height - height), `${kind} ends at ${box.y + box.height} of ${height}`).toBeLessThanOrEqual(1);
-      expect(box.y, `${kind} starts at ${box.y}`).toBeGreaterThan(0);
-      await expect(frame).toHaveAttribute("role", "dialog");
+      expect(box.x).toBe(0);
+      expect(box.width).toBe(width);
+      expect(box.y).toBe(open ? 0 : (await page.locator(".navbar").boundingBox())!.height);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.locator(".detail-scrim, .detail-sheet-grabber, .side-grab")).toHaveCount(0);
     }
   });
 }
@@ -63,7 +66,7 @@ test("a goal with a question, a merge and its close reads one timed line each, o
 test("an agent's real message keeps its first line as written; the words around it stay neutral", async ({ page }) => {
   const message = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
   await gotoSynthetic(page, "#/talk");
-  await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText(message);
+  await expect(page.getByTestId("goal-talk-0").getByTestId("talk-preview")).toHaveText(message);
   await gotoSynthetic(page, "#/talk/ag-1");
   await expect(page.getByTestId("agent-talk").getByTestId("talk-reply").filter({ hasText: message })).toHaveCount(1);
   const line = page.getByTestId("doing-line");

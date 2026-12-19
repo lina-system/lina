@@ -2,7 +2,7 @@ import { act, cleanup, render } from "@testing-library/preact";
 import { h } from "preact";
 import { afterEach, describe, expect, test } from "vitest";
 import { WORK_ONLY } from "./mode";
-import { back, baseOf, chatSideOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
+import { selectTab, currentPath, back, baseOf, chatSideOf, defaultListFor, directionOf, href, isHiddenInWork, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Direction } from "./router";
 import { opened, popped, sameSide, synced, under, type SideItem, type SideStack } from "./side";
 
 afterEach(async () => {
@@ -126,7 +126,53 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
     const vAddr = render(h(Shown, null));
     await act(async () => navigate("#/items/T4"));
     expect(vAddr.getByTestId("shown").textContent).toBe("#/talk/ag-1/items/T4");
-    expect((window.history.state as { stack: string[] }).stack).toEqual(["#/talk/ag-1", "#/talk/ag-1/items/T4"]);
+    expect(currentPath()).toEqual(["#/talk/ag-1", "#/talk/ag-1/items/T4"]);
+  });
+
+  test("list picks replace, links stack, revisits rewind, paths are bounded and tab-local", async () => {
+    history.replaceState(null, "", "#/talk");
+    const view = render(h(Shown, null));
+    const rewind = async (action: () => void) => act(async () => {
+      const done = new Promise(resolve => window.addEventListener("popstate", resolve, { once: true }));
+      action(); await done;
+    });
+    await act(async () => navigate("#/talk/a", { pick: "home" }));
+    const length = history.length;
+    await act(async () => navigate("#/talk/b", { pick: "home" }));
+    expect(history.length).toBe(length);
+    expect(currentPath()).toEqual(["#/talk", "#/talk/b"]);
+    await act(async () => selectTab("desk"));
+    await act(async () => navigate("#/desk/r/a", { pick: "desk" }));
+    for (const id of [1, 2, 3, 4, 5, 6]) await act(async () => navigate(`#/views/${id}`));
+    expect(currentPath()).toEqual(["#/desk", "#/views/2", "#/views/3", "#/views/4", "#/views/5", "#/views/6"]);
+    expect(history.state).toEqual({ i: 6 });
+    await rewind(() => navigate("#/views/3"));
+    expect(currentPath()).toEqual(["#/desk", "#/views/2", "#/views/3"]);
+    await rewind(() => selectTab("home"));
+    expect(currentPath()).toEqual(["#/talk", "#/talk/b"]);
+    await rewind(() => selectTab("home"));
+    expect(currentPath()).toEqual(["#/talk"]);
+    await act(async () => selectTab("desk"));
+    view.unmount();
+    render(h(Shown, null));
+    expect(currentPath()).toEqual(["#/desk", "#/views/2", "#/views/3"]);
+    await rewind(() => selectTab("desk"));
+    await rewind(back);
+    expect(currentPath()).toEqual(["#/talk"]);
+  });
+
+  test("Feed remembers its view, replaces on switch and pushes articles", async () => {
+    history.replaceState(null, "", "#/feed?view=timeline");
+    render(h(Shown, null));
+    expect(parse(location.hash)).toEqual({ name: "feed", view: "timeline" });
+    await act(async () => navigate("#/feed?view=articles"));
+    expect(currentPath()).toEqual(["#/feed?view=articles"]);
+    expect(parse(location.hash)).toEqual({ name: "feed", view: "articles" });
+    await act(async () => navigate("#/feed/a/a%2Fb"));
+    expect(currentPath()).toEqual(["#/feed?view=articles", "#/feed/a/a%2Fb"]);
+    expect(parse(location.hash)).toEqual({ name: "article", id: "a/b" });
+    expect(parse("#/world/old")).toEqual({ name: "feed" });
+    expect(parse("#/scenarios/one")).toEqual({ name: "scenario", id: "one" });
   });
 
   test("side stack transitions (sameSide, under, opened, popped, synced)", () => {

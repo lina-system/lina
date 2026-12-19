@@ -85,23 +85,14 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const canSend = quote?.chosen ? text.trim().length > 0 && !quote.chosen.gone : text.trim().length > 0 || hasAttached(attached);
 
   const again = openedAgain();
-  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card, again]);
-  useLayoutEffect(() => {
-    const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
-    if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
-    const layout = host.closest<HTMLElement>(".stack") ?? host;
-    const read = () => {
-      layout.style.setProperty("--composer-h", `${el.offsetHeight}px`);
-      host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
-    };
-    read();
-    const observer = new ResizeObserver(read);
-    observer.observe(el); observer.observe(turns);
-    return () => {
-      observer.disconnect();
-      layout.style.removeProperty("--composer-h");
-    };
-  }, []);
+  // Desktop opens ready for typing. Paint focus once the owner interacts or returns to the field.
+  const showFocus = () => form.current?.removeAttribute("data-autofocus");
+  useEffect(() => {
+    if (form.current && !coarsePointer() && focusFree(form.current)) {
+      focusField();
+      form.current.setAttribute("data-autofocus", "");
+    }
+  }, [card, again]);
   useLayoutEffect(() => {
     const area = form.current?.querySelector("textarea");
     if (!area) return;
@@ -160,6 +151,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
 
   return (
     <div ref={form} class={`comment-form talk-form${className ? ` ${className}` : ""}${dropping ? " is-dropping" : ""}`}
+      onPointerDown={showFocus} onFocusOut={showFocus} onKeyDown={showFocus}
       onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
       onSelectCapture={rememberSelection} onBeforeInputCapture={rememberSelection}
       onPaste={(event) => {

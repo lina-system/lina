@@ -492,7 +492,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     await waitFor(() => expect(chat.getAllByRole("textbox")).toHaveLength(1));
   });
 
-  test("QA detail chrome: desktop pane 닫기/Esc (except IME), phone sheet single 닫기, and goal in talk adds no textbox", async () => {
+  test("QA detail chrome: desktop pane 닫기/Esc (except IME), phone page single Back, and goal in talk adds no textbox", async () => {
     for (const close of ["button", "escape"] as const) {
       const v = await openApp("#/items/k-101");
       const pane = v.getByTestId("detail-frame");
@@ -510,7 +510,9 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
 
     const vPhone = await openApp("#/items/k-101", { wide: false });
     const sheet = vPhone.getByTestId("detail-frame");
-    expect(within(sheet).getAllByRole("button", { name: "닫기" })).toHaveLength(1);
+    expect(sheet.dataset.frame).toBe("page");
+    expect(within(sheet).queryByRole("button", { name: "닫기" })).toBeNull();
+    expect(vPhone.getAllByRole("button", { name: "내 할 일" })).toHaveLength(1);
     expect(sheet.querySelector(".detail-head [data-testid=frame-close]")).toBeNull();
     vPhone.unmount();
 
@@ -524,7 +526,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     const gEl = await waitFor(() => { const s = vPhoneTalk.container.querySelector("[data-testid=screen-goal]"); expect(s).not.toBeNull(); return s as HTMLElement; });
     expect(within(gEl).queryByRole("textbox", { name: "메시지" })).toBeNull();
     expect(vPhoneTalk.getAllByRole("textbox", { name: "메시지" })).toHaveLength(1);
-    expect(vPhoneTalk.getByTestId("side-panel").getAttribute("data-form")).toBe("sheet");
+    expect(vPhoneTalk.getByTestId("side-panel").getAttribute("data-form")).toBe("page");
     expect(vPhoneTalk.queryByTestId("agent-card")).toBeNull();
   });
 
