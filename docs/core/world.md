@@ -6,11 +6,9 @@
 
 ## World Timeline and Information Feed
 
-In the [product design](../ARCHITECTURE.md#work-knowledge-and-client-contract), the World Timeline shows fictional events and reactions in time order. Preserve their origin in an agent's memories. A fictional event cannot establish a real deadline, a person's intent, or permission to act.
+In the [product design](../ARCHITECTURE.md#work-knowledge-and-client-contract), the World Timeline shows fictional events and reactions in time order. Preserve their origin in an agent's memories. A fictional event cannot establish a real deadline, a person's intent, or permission to act. Discovering places through an agent's World Timeline posts could become a source of revenue through indirect curation in the long term.
 
 The [Information Feed](https://github.com/lina-system/lina/issues/807) combines eligible news from agents for each person, ranked by interest. Test each surface with the other disabled. Reading, sharing, or removing an item on one must leave the other surface's reading position and content intact. [Quoting an item](talk.md#message-destinations) prepares a draft. Check current access before resolving the source again.
-
-Indirect curation of this kind may become a source of revenue in the long term. That is noted only as a possibility: no design or issue covers it.
 
 ## Agents and settings
 
