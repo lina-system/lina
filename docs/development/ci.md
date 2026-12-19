@@ -34,8 +34,8 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | Check | Source | Green when |
 | --- | --- | --- |
 | **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
-| **Rust tests (Linux)** | `ci.yml` | `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
-| **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) when `helper/`, macOS paths, `rust-toolchain.toml`, or the core's node, goals and placement code and their test suites (`_MACOS_CORE_PATHS` in `scripts/ci/classify_changes.py`) change in a merge-queue entry, on `dev-red-fix`, and in every [nightly run](#nightly-run). [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
+| **Rust tests (Linux)** | `ci.yml` | Every queue entry needs a Linux result. Pull requests follow the core lane. Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
+| **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `crates/lina-core/tests/` or `crates/lina-core/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `library/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `dev-red-fix` pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
@@ -64,7 +64,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Core talk (browser smoke)** | On app, API schema, talk route, mock gateway or `scripts/mock-core.sh` edits, reload during a turn and attach a picture and file. | Replaced by the full suite |
 | **Core talk (browser)** | Skip | Run every script, including mid-reply reload and lost-answer recovery. Both jobs start a real core per script and fail on skipped tests. Both budget 8 min until smoke timings are available. |
 | **App glasses lens (simulator)** | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (see `_GLASSES_PATHS` and `_GLASSES_FILES`) | Full simulator |
-| **Rust tests (Linux arm64)** | Only `dev-red-fix` repairs | Full Clippy and tests |
+| **Rust tests (Linux arm64)** | [Selected queue paths](#macos-jobs-run-in-the-merge-queue) and repair PRs | Full Clippy and tests |
 | **Linux binaries (x64)** and **Linux binaries (arm64)** | Skip | Upload both native builds for seven days |
 | **Browser task suite** | `tests/browser/` (including its fixture target) or `scripts/ci/browser-apt.sh` | Manual only |
 
@@ -121,7 +121,13 @@ At 17:17 UTC the Release workflow runs on `dev` as well: the whole release build
 
 ### macOS jobs run in the merge queue
 
-`Rust tests (macOS)`, `LINA Helper (macOS)`, and `Engine add-on and binary (darwin-arm64)` skip on a pull request, which passes their checks there, unless it carries `dev-red-fix`. Its merge-queue entry runs them on the lanes of its diff, and a failure there removes it from the queue, so they still block every merge. GitHub-hosted macOS runners are few: since 2026-12-18 pull requests used 158 of their minutes and the queue 102, running the same jobs twice ([lina#2003](https://github.com/lina-system/lina/issues/2003)). The Release workflow, which a pull request runs only when it changes the release, skips its macOS engine there too; its [nightly run](#nightly-run) builds it. A pull request that touches macOS code can run them before the queue with a manual run (`gh workflow run ci.yml --ref <branch>`).
+`platform_lane()` in `scripts/ci/classify_changes.py` sets both `macos` and `arm64`. Queue entries run Rust tests on macOS and Clippy and Rust tests on Linux arm64 for these changes, or when detection fails. Each job can reuse its own successful result on the same tree. Both run nightly, on manual runs and on repair PRs labeled `dev-red-fix` or `main-red-fix`. Both skip ordinary PRs and pushes.
+
+- Node capacity, placement, goals, workers, judge checks, scheduler scripts and their selected tests. Under `crates/lina-core/`, `_PLATFORM_CORE_PATHS` also includes `src/memory/pages/history.rs`, `src/memory/reembed.rs`, `src/model/parts.rs`, `src/serve/oauth.rs`, `src/tools/skill_view.rs`, `tests/engine_local/reembed.rs` and the `tests/talk/secrets` prefix.
+- Locale and platform paths under `crates/`, `helper/`, and paths containing `macos`, `darwin`, `launchd` or `keychain` outside `app/`, `engine/` and `tests/browser/`.
+- Rust toolchains, Cargo inputs, the core build script, engine native crates and build scripts, worker sources, package manifests, lockfiles and server packaging, plus `.github/workflows/ci.yml` and `.github/actions/`.
+
+`Rust tests (macOS)`, `LINA Helper (macOS)`, and `Engine add-on and binary (darwin-arm64)` skip on ordinary pull requests. Their merge-queue entries run them on the lanes of the diff, and a failure there removes the entry from the queue, so they still block every merge. GitHub-hosted macOS runners are few: since 2026-12-18 pull requests used 158 of their minutes and the queue 102, running the same jobs twice ([lina#2003](https://github.com/lina-system/lina/issues/2003)). The Release workflow, which a pull request runs only when it changes the release, skips its macOS engine there too. Its [nightly run](#nightly-run) builds it. A pull request that touches macOS code can run them before the queue with a manual run (`gh workflow run ci.yml --ref <branch>`).
 
 ## The tests' Postgres image
 

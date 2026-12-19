@@ -1,7 +1,7 @@
 """The app and the core each run on their own paths (scripts/ci/classify_changes.py, ci.yml).
 
-The real classifier's lanes go through the real job conditions of ci.yml, so a change to app/
-alone starts the app's jobs and no core suite, and a change to the core starts no app job.
+An app-only PR skips the Rust suites. Its queue entry also needs Linux x64.
+A change to the core starts no app job.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from tests.ci import _gha_expr as gha
 
 _REPO = Path(__file__).resolve().parents[2]
 _APP_JOBS = {"app", "app-glasses"}
-_CORE_JOBS = {"rust", "rust-macos", "helper-macos"}
+_CORE_JOBS = {"rust", "rust-macos", "rust-arm64", "helper-macos"}
 _TALK_JOB = {"core-talk-smoke", "core-talk"}
 
 
@@ -41,10 +41,10 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
     return {name for name in _APP_JOBS | _CORE_JOBS | _TALK_JOB if gha.condition(jobs[name].get("if"), ctx)}
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_an_app_change_starts_the_apps_jobs_and_no_core_suite(event):
-    assert _started(["app/src/app.tsx", "app/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"}
-    assert _started(["app/src/glasses/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"}
+@pytest.mark.parametrize(("event", "rust_jobs"), [("pull_request", set()), ("merge_group", {"rust"})])
+def test_an_app_change_adds_only_linux_rust_in_the_queue(event, rust_jobs):
+    assert _started(["app/src/app.tsx", "app/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"} | rust_jobs
+    assert _started(["app/src/glasses/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
@@ -53,7 +53,8 @@ def test_an_app_change_starts_the_apps_jobs_and_no_core_suite(event):
     "app/src/model/todos.ts", "app/src/screens/talk.tsx", "app/scripts/version.ts",
 ])
 def test_shared_lens_inputs_run_the_simulator(path: str, event: str) -> None:
-    assert _started([path], event) == _APP_JOBS | {"core-talk-smoke"}
+    rust_jobs = {"rust"} if event == "merge_group" else set()
+    assert _started([path], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])

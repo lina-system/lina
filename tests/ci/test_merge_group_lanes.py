@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[2]
 _CLASSIFIER = _REPO / "scripts" / "ci" / "classify_changes.py"
 
@@ -46,3 +48,28 @@ def test_empty_queue_diff_fails_open():
     lanes = _lanes(_output([]))
     assert not lanes.pop("dev_red_fix")
     assert all(lanes.values())
+
+
+@pytest.mark.parametrize("path", [
+    "crates/lina-core/src/bin/lina-node/probe.rs",
+    "crates/lina-core/src/goals/check.rs",
+    "crates/lina-core/src/serve/oauth.rs",
+    "crates/lina-core/src/wire/worker.rs",
+    "crates/lina-core/tests/engine_local/precheck.rs",
+    "crates/lina-core/src/locale.rs",
+    "crates/lina-core/src/platform/linux.rs",
+    "rust-toolchain.toml",
+    "Cargo.lock",
+    "engine/crates/natives/src/rawproc.rs",
+    "engine/packages/coding-agent/src/subprocess/worker-runtime.ts",
+    "engine/packages/coding-agent/package.json",
+    "engine/lina/build.ts",
+])
+def test_one_platform_risk_selects_both_rust_jobs(path):
+    lanes = _lanes(_output([path]))
+    assert lanes["macos"] and lanes["arm64"]
+
+
+def test_ordinary_changes_leave_both_platform_jobs_off():
+    lanes = _lanes(_output(["docs/core/pages.md", "engine/lina/entry.ts", "app/native/app/src/macos.rs"]))
+    assert not lanes["macos"] and not lanes["arm64"]

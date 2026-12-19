@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk", "glasses")
+LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "library", "browser", "talk", "glasses")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -46,7 +46,7 @@ def _only(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # The targeted checks have their own inputs even on CI edits.
-GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library", "talk")
+GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", "talk")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),

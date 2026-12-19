@@ -82,8 +82,14 @@ def _find_free_port() -> int:
             {"lint-ruff", "core-fmt", "core-clippy"},
             {"app-test", "ci-scripts-pytest", "helper-test"},
         ),
+        (
+            ["crates/lina-core/src/goals/check.rs"],
+            ["arm64", "contract", "core", "macos"],
+            {"core-fmt", "core-clippy"},
+            {"app-test", "helper-test"},
+        ),
     ],
-    ids=["app", "ci-scripts", "plain-doc", "crates"],
+    ids=["app", "ci-scripts", "plain-doc", "crates", "platforms"],
 )
 def test_verify_plan_classifies_surfaces_and_checks(
     files: list[str],

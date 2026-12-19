@@ -6,6 +6,7 @@ name: CI
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), Core talk (browser) smoke and Browser task suite on affected paths.
+# Every queue entry needs Linux Rust. Platform risk also selects Rust on macOS and Linux arm64.
 # A push to dev warms the Linux engine and Postgres caches. Manual runs start every suite in full.
 # Nightly runs include the full talk suite, Linux binaries and macOS jobs, skipping the browser package self-tests.
 # A red nightly run opens an issue
@@ -60,6 +61,7 @@ jobs:
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
+      arm64: ${{ steps.classify.outputs.arm64 }}
       # Pull request or queue entry carries the dev-red-fix label.
       dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
@@ -213,12 +215,10 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   rust:
-    # Required check: format, Clippy and `cargo test --workspace` on Linux, on the `core` lane
-    # (any change outside app/ and engine/) and when detect failed (fail open); skipped (which
-    # passes) for a change to app/ or engine/ alone.
+    # Every queue entry needs a Linux result. Pull requests still follow the core lane.
     name: Rust tests (Linux)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -450,12 +450,12 @@ jobs:
           cargo test --locked --workspace --no-run
 
   rust-arm64:
-    # Clippy and tests on arm64 Linux nightly, manually and for dev-red-fix repairs.
+    # Clippy and tests on arm64 Linux nightly, manually, for repairs and on risky queue entries.
     # No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Rust tests (Linux arm64)
     needs: detect
-    if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -626,7 +626,7 @@ jobs:
 
   rust-macos:
     # Required check: the core's Rust tests on macOS. Runs every night on dev and on a manual run,
-    # and in a merge-queue entry (or a dev-red-fix pull request) when the macos lane is on or detect failed.
+    # on repair pull requests and on queue entries when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
