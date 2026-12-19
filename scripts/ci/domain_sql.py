@@ -31,14 +31,15 @@ def sql_references(tokens: list[tuple[str, str]], owner: str, objects: set[tuple
         return set()
     found, truncating = set(), False
     for k, (kind, word) in enumerate(tokens):
-        before = [w for _, w in tokens[max(0, k - 3):k]]
+        before = [w if tag != "quoted" else "" for tag, w in tokens[max(0, k - 3):k]]
         if kind == "name" and word == "truncate":
             truncating = True
-        elif truncating and not (kind == "name" or word in {",", "."}):
+        elif truncating and not (kind in {"name", "quoted"} or word in {",", "."}):
             truncating = False
-        if kind != "name" or k + 2 >= len(tokens) or tokens[k + 1][1] != "." or tokens[k + 2][0] != "name":
+        if (kind not in {"name", "quoted"} or k + 2 >= len(tokens) or tokens[k + 1] != ("other", ".")
+                or tokens[k + 2][0] not in {"name", "quoted"}):
             continue
-        if k and tokens[k - 1][1] == ".":
+        if k and tokens[k - 1] == ("other", "."):
             continue
         schema, name = word, tokens[k + 2][1]
         if schema == owner or (schema, name) not in objects:
@@ -48,7 +49,7 @@ def sql_references(tokens: list[tuple[str, str]], owner: str, objects: set[tuple
             rule = "write" if copies_in(tokens, k + 3) else "read"
         elif truncating or lead[-1:] == ["update"] or lead in (["insert", "into"], ["merge", "into"], ["delete", "from"]):
             rule = "write"
-        elif k + 3 < len(tokens) and tokens[k + 3][1] == "(":
+        elif k + 3 < len(tokens) and tokens[k + 3] == ("other", "("):
             rule = "call"
         else:
             rule = "read"

@@ -29,8 +29,8 @@ def path_names(tokens: Tokens) -> SearchPath:
     names = []
     for kind, value in tokens:
         if kind == "value":
-            names.extend(word for tag, word in sql_tokens(unquote(value)) if tag == "name")
-        elif kind == "name":
+            names.extend(word for tag, word in sql_tokens(unquote(value)) if tag in {"name", "quoted"})
+        elif kind in {"name", "quoted"}:
             names.append(value)
     # No login-specific schema is available during a static migration replay.
     return tuple(name for name in names if name != "$user")
@@ -203,7 +203,7 @@ class Catalog:
                 i += 3
             elif words[i:i + 2] == ["if", "exists"]:
                 i += 2
-            if words[i:i + 1] == ["only"]:
+            if tokens[i:i + 1] == [("name", "only")]:
                 i += 1
             while i < len(words):
                 homes = search

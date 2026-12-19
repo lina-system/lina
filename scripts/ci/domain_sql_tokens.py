@@ -45,7 +45,7 @@ def sql_tokens(text: str) -> list[tuple[str, str]]:
         if kind == "word":
             out.append(("name", m[0].lower()))
         elif kind == "quoted":
-            out.append(("name", m[0][1:-1].replace('""', '"')))
+            out.append(("quoted", m[0][1:-1].replace('""', '"')))
         elif kind == "value" and not m[0].startswith("$"):
             # A newline continues a literal, with the escape mode of its first part.
             part = ESCAPED_PART if m[0].startswith(("E", "e")) else SQL_TOKEN

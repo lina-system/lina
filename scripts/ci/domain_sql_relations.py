@@ -15,14 +15,19 @@ class Level:
 
     def __init__(self) -> None:
         self.words: list[str] = []
+        self.quoted: dict[int, str] = {}
         self.children: dict[int, Level] = {}
 
     @classmethod
     def parse(cls, tokens: Tokens) -> Level:
         stack = [cls()]
-        for _, word in tokens:
+        for kind, word in tokens:
             level = stack[-1]
-            if word in {"(", "["}:
+            if kind == "quoted":
+                # Only identifier positions may see the spelling of a quoted name.
+                level.quoted[len(level.words)] = word
+                word = '""'
+            elif word in {"(", "["}:
                 child = cls()
                 level.children[len(level.words)] = child
                 stack.append(child)
@@ -38,10 +43,13 @@ class Level:
     def is_query(self) -> bool:
         return self.at(0) in QUERY or (self.at(0) == "(" and self.at(1) in SET_OPS)
 
+    def identifier(self, i: int) -> str:
+        return self.quoted.get(i, self.at(i))
+
     def name(self, i: int) -> tuple[str, str, int]:
         if self.at(i + 1) == ".":
-            return self.at(i), self.at(i + 2), i + 3
-        return "", self.at(i), i + 1
+            return self.identifier(i), self.identifier(i + 2), i + 3
+        return "", self.identifier(i), i + 1
 
 
 class Relations:
@@ -70,7 +78,7 @@ class Relations:
         i += recursive
         bindings = []
         while i < len(level.words):
-            name = level.at(i)
+            name = level.identifier(i)
             j = i + 1
             if level.at(j) == "(":
                 j += 1
@@ -178,8 +186,8 @@ class Relations:
                 i = self.source(level, i + 1, visible)
                 continue
             elif word == "%" and following == "rowtype":
-                schema = level.at(i - 3) if level.at(i - 2) == "." else ""
-                self.record(schema, level.at(i - 1))
+                schema = level.identifier(i - 3) if level.at(i - 2) == "." else ""
+                self.record(schema, level.identifier(i - 1))
             elif i in level.children:
                 self.nested(level.children[i], visible)
             i += 1
