@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { back, href, linkClick, openPage } from "../router";
 import { chooseTheme, useTheme } from "../theme";
 import { BackIcon, BellIcon, ChevronIcon, CloseIcon, NodeIcon, QuietIcon, SlidersIcon } from "../ui/icons";
-import { onBackdrop, PersonMark, personName, useApp, useResize } from "../ui/parts";
+import { Disclosure, onBackdrop, PersonMark, personName, useApp, useResize } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
 import { SEP, W } from "../words";
 import { NoticeList, useNotices } from "./bell";
@@ -87,12 +87,12 @@ export function ProfileMenu() {
   return (
     <>
       <div class="me-controls group-card">
-        <button ref={opener} type="button" class="person-face" data-testid="person" title={name} aria-haspopup={wide ? "dialog" : undefined} aria-expanded={wide ? open : undefined} onClick={() => wide ? setOpen(true) : openPage("profile")}
+        <button ref={opener} type="button" class="person-face profile-row" data-testid="person" title={name} aria-haspopup={wide ? "dialog" : undefined} aria-expanded={wide ? open : undefined} onClick={() => wide ? setOpen(true) : openPage("profile")}
           aria-label={[`${name} ${W.profile}`, unread ? W.unread(unread) : "", quiet ? `${W.dnd} ${W.dndOn}` : ""].filter(Boolean).join(SEP)}>
-          <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" /> : null}</span>
           <span class="one-line">{name}</span>
+          <span class="person-mark"><PersonMark />{unread ? <span class="person-unread" aria-hidden="true" /> : null}</span>
           {quiet ? <span class="person-quiet" aria-hidden="true" data-testid="dnd-mark"><QuietIcon /></span> : null}
-          <ChevronIcon />
+          <Disclosure />
         </button>
         {!open && !page && <><DndSwitch dnd={dnd} /><ThemeSwitch /></>}
       </div>

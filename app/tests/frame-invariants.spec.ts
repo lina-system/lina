@@ -82,9 +82,12 @@ for (const width of [390, 768, 1440]) {
         await page.goto("/app/#/feed");
       } else await gotoSynthetic(page, `#/${route}`);
       const pane = (await page.locator(".phone-main, .list-pane").boundingBox())!;
-      const columnInset = route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
-      const edge = pane.x + columnInset + 16;
+      const layered = ["me", "settings", "scenarios"].includes(route);
+      const columnInset = layered ? Math.max(0, (pane.width - 850) / 2)
+        : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
+        const insideCard = layered && selector !== ".settings-head span";
+        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {

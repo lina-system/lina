@@ -6,7 +6,7 @@ import { readJson, writeJson } from "../data/storage";
 import { href, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../time";
 import { ReferenceCard } from "../ui/canon/item-actions";
-import { FolderIcon } from "../ui/icons";
+import { FileIcon, FolderIcon } from "../ui/icons";
 import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../words";
@@ -66,7 +66,7 @@ export function DeskScreen() {
   return (
     <Pins.Provider value={{ pins, toggle: pin }}><div class="list desk" data-testid="screen-desk">
       <DeskSearch>
-        <button type="button" class="settings-save desk-filter-toggle" aria-expanded={filters} onClick={() => setFilters(!filters)}>
+        <button type="button" class="settings-save desk-filter-toggle" data-active={filterCount > 0 || undefined} aria-expanded={filters} onClick={() => setFilters(!filters)}>
           {W.filterFiles}{filterCount ? ` (${filterCount})` : ""}
         </button>
       </DeskSearch>
@@ -122,7 +122,7 @@ function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { k
   const { changed_at, changed_by, size } = node.entry;
   const { pins, toggle } = useContext(Pins), key = folderKey(repo, node.path), pinned = pins.includes(key);
   return <li class="desk-file-row"><button type="button" class="desk-pin" aria-label={`${node.name} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(key)}>{pinned ? "★" : "☆"}</button><a href={to} class="desk-row desk-entry" style={{ "--depth": depth }} aria-label={node.name} aria-current={selected === to ? "page" : undefined} onClick={e => linkClick(e, "desk")}>
-    <span class="desk-name">{node.name}</span>
+    <span class="desk-name"><FileIcon /><span>{node.name}</span></span>
     <span>{changed_by ? <Author by={changed_by} /> : null}</span>
     <time dateTime={new Date(changed_at * 1000).toISOString()}>{dateClock(changed_at)}</time>
     <span>{size != null && sizeLabel(size)}</span>

@@ -6,9 +6,6 @@
 .person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar); }
 .person-quiet { display: grid; place-items: center; flex: none; width: 18px; height: 18px; margin-left: auto; border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
 .person-quiet > .icon { width: 12px; height: 12px; }
-.person-face > .icon { display: none; flex: none; margin-left: auto; color: var(--label-2); }
-.person-quiet + .icon { margin-left: 0; }
-[data-layout="phone"] .person-face > .icon { display: block; }
 .split[data-rail=compact] .person-quiet { position: absolute; right: 0; bottom: 0; box-shadow: 0 0 0 2px var(--sidebar); }
 
 /* The profile menu, a modal dialog placed by its button (profile-menu.tsx sets --menu-left and --menu-top). */
@@ -31,9 +28,10 @@
 .profile-row > .switch { width: 34px; height: 20px; }
 .profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
 .profile-row[role="switch"][aria-checked="true"] > .switch::after { transform: translateX(14px); }
-.me-screen .person-face, .me-controls .profile-row { padding-inline: 0; }
+.me-controls .profile-row { min-height: calc(var(--touch-min) + var(--control-gap)); padding-inline: 0; }
 .me-screen .person-mark { order: 1; margin-left: auto; }
-.me-screen .person-face > .icon { order: 2; margin-left: 0; }
+.me-screen .person-face > .disclosure { order: 2; }
+.me-controls .profile-mode { padding-block: var(--compact-gap) var(--heading-after); }
 .me-controls .profile-row > .icon { display: none; }
 /* The notices take the menu's place: their list scrolls under its head and reads the older page at its end. */
 .profile-notices { max-height: 60vh; margin: -7px; padding-bottom: 7px; overflow-y: auto; overscroll-behavior: contain; }

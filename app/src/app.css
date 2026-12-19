@@ -294,19 +294,32 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .push-switch:disabled { opacity: 0.5; }
 /* Settings and Nodes: flat rows in one column, no boxes. The index rules off each group once, a page rules off every row. */
 .list-pane:has(> .settings) { padding: 0; }
-.settings { width: min(100%, var(--page)); padding: var(--control-gap) var(--inset) 48px; }
-.nodes { width: min(100%, var(--page-wide)); }
+/* Paint the scroll owner, including unused space below short lists. */
+:is(.phone-main, .pane):has(> :is(.settings, .todos, .scenario-catalog, .scenario-detail), > .detail-frame > .settings),
+.stack:not([data-rail]):has(> .phone-main > :is(.settings, .todos, .scenario-catalog, .scenario-detail)),
+.navbar:has(+ .phone-main > :is(.settings, .todos, .scenario-catalog, .scenario-detail)) {
+  background: var(--talk-ground);
+}
+:is(.settings, .list.todos, .scenario-catalog, .scenario-detail) {
+  --group-inset: var(--inset);
+  --group-outset: 0px;
+  width: min(100%, var(--page-wide));
+  max-width: var(--page-wide);
+  margin-inline: auto;
+  padding-inline: var(--inset);
+}
+.settings { padding-block: var(--control-gap) 48px; }
 .settings-group { margin-top: var(--heading-before); }
 .settings-head { display: flex; justify-content: space-between; gap: var(--gap); margin-bottom: var(--section-bottom); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .settings-head > .sub { font-weight: var(--w-regular); }
-.group-card, .stack .group-card, .scenario-tile, .settings .settings-form {
+.group-card, .stack .group-card, .scenario-tile, .settings .settings-form, .settings-warnings {
   background: var(--card-raised);
   box-shadow: var(--card-shadow);
   border-radius: var(--r-item);
 }
-/* Keep labels on the page inset while the surface extends past them. */
+/* Side panels keep the compact outset. Full lists align the surface with the heading. */
 .group-card, .stack .group-card {
-  margin-inline: calc(-1 * var(--group-inset));
+  margin-inline: calc(-1 * var(--group-outset, var(--group-inset)));
   padding-inline: var(--group-inset);
   overflow: visible;
 }
@@ -316,7 +329,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
 }
-.settings .rows .row > :is(a, .row-body, .row-button) { gap: 12px; min-height: var(--row-tall); padding: 6px 4px; }
+.settings .rows .row > :is(a, .row-body, .row-button) { gap: var(--gap); min-height: var(--row-tall); padding: var(--section-bottom) 0; }
 .settings .row > :is(a, .row-button):hover:not(:disabled) { background: var(--soft); }
 .settings .title { line-height: var(--lh-label); }
 .settings .title > strong { margin-left: 4px; font-variant-numeric: tabular-nums; }
@@ -330,7 +343,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-groups .settings-group { margin-top: 0; }
 .settings-groups .settings-head { margin-top: calc(-1 * var(--leading)); }
 .settings-index .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
-.settings:is(.settings-index, .me-screen) .rows .row > a { padding-inline: 0; }
+.settings .rows .lines { gap: 0; }
 .settings-crumb { display: inline-flex; align-items: center; gap: 2px; min-height: var(--row-dense); color: var(--accent); }
 .settings-crumb > .icon { width: 16px; height: 16px; }
 .settings-page > .detail-head { margin-bottom: 0; }
@@ -342,16 +355,14 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .detail-frame > .detail-sheet-bar:has(+ .settings-page) { position: absolute; top: 0; right: 0; }
 .detail-frame > .settings-page { padding-top: 8px; }
 .detail-frame > .settings-page .detail-title { padding-right: var(--touch-min); }
-.stack .settings { padding: 0 var(--inset); }
+.stack .settings { padding-block: 0; }
 .stack .settings-group:first-child { margin-top: 0; }
 .settings-warnings + .settings-groups { margin-top: var(--heading-before); }
 /* The index keeps the column of the pages it opens, its title with it. The nodes table runs from edge to edge. */
 .stack .nodes { width: 100%; }
 .settings-note { margin-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.settings-warnings { display: grid; gap: var(--compact-gap); }
-.settings-warning:first-child { margin-top: calc(-1 * var(--leading)); }
-.settings-warning:last-child { margin-bottom: calc(-1 * var(--leading)); }
-.settings-warning { color: var(--orange-text); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.settings-warnings { display: grid; gap: var(--control-gap); padding: var(--control-gap) var(--group-inset); }
+.settings-warning { color: var(--orange-text); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-wrap: balance; }
 .settings .empty { margin-top: 22px; padding: 18px 4px; border-block: var(--line) solid var(--separator); }
 .settings .write-error { margin-top: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings .row > .write-error { margin: 0; padding: 0 4px 8px; }
@@ -369,7 +380,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings .push-row:not(:has(> .push-line)) { border-bottom: var(--line) solid var(--separator); }
 .settings .push-line { padding: 0 4px 8px; border-bottom: var(--line) solid var(--separator); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 /* The fields of Settings and of an agent's settings: the label over the field, and one filled button that saves. */
-.settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; gap: 14px 12px; padding: 12px var(--group-inset); }
+.settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; gap: var(--control-gap); padding: var(--control-gap) var(--group-inset); }
 :is(.settings-form label, :is(.settings-sheet, .node-form) > .note) { display: grid; gap: 6px; min-width: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 :is(.settings-form, .settings-row, .settings-sheet, .node-form) :is(input, select) { width: 100%; min-width: 0; height: auto; min-height: var(--field, var(--touch-min)); padding: 6px 12px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-regular); }
 :is(.settings-form, .settings-row) select { appearance: none; padding-right: 28px; background: var(--select-arrow), var(--bg); }
@@ -543,8 +554,8 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .stack .detail { padding-top: 0; }
 .phone-main:not(:has(> .agent-talk)) { padding-top: var(--control-gap); }
 /* The first transparent control includes the gap inside its touch area. */
-:is(.phone-main, .list-pane):has(> .feed-list), .phone-main:has(> .nodes .node-bar), .settings.nodes:has(.node-bar) { padding-top: 0; }
-.feed-tools .underline-tabs button[role=radio], .settings .node-bar > button.text-button, .talk-waiting > button:first-child {
+:is(.phone-main, .list-pane):has(> .feed-list) { padding-top: 0; }
+.feed-tools .underline-tabs button[role=radio], .talk-waiting > button:first-child {
   display: flex; align-items: flex-start; padding-top: calc(var(--control-gap) - var(--leading));
 }
 :is(.side-sheet, [data-frame=page]) .detail { max-width: none; }

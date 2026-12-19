@@ -55,7 +55,7 @@ test("pushed screens put one title beside Back and keep frame targets tappable",
   }
 });
 
-test("the four tabs and pushed screens share the page surface", async ({ page }) => {
+test("the four tabs and pushed screens keep one surface from header to content", async ({ page }) => {
   test.skip(page.viewportSize()?.width !== 390);
   for (const [route, content] of [
     ["", ".goal-list"], ["feed", ".feed-list"], ["feed?view=articles", ".feed-list"],
@@ -75,7 +75,9 @@ test("the four tabs and pushed screens share the page surface", async ({ page })
       return [surface(frame), surface(frame.querySelector("header")!), surface(el.parentElement!), surface(el)]
         .filter(color => color !== "rgba(0, 0, 0, 0)");
     });
-    expect.soft([...new Set(colors)], route).toEqual([await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor)]);
+    const layered = ["me", "todos", "settings", "settings/alerts", "nodes", "scenarios"].includes(route);
+    const expected = layered ? "rgb(243, 246, 244)" : await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor);
+    expect.soft([...new Set(colors)], route).toEqual([expected]);
   }
 });
 
@@ -149,12 +151,14 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
     starts.push(await page.locator(".feed-scroll .empty").evaluate(el => el.getBoundingClientRect().left));
   }
   await gotoSynthetic(page, "#/scenarios");
-  starts.push(await page.locator(".scenario-catalog .empty").evaluate(el => {
+  const emptyCard = page.locator(".scenario-catalog .empty");
+  starts.push(await emptyCard.evaluate(el => el.getBoundingClientRect().left));
+  expect(starts).toEqual([16, 16, 16]);
+  expect(await emptyCard.evaluate(el => {
     const range = document.createRange();
     range.selectNodeContents(el);
-    return range.getBoundingClientRect().left;
-  }));
-  expect(starts).toEqual([16, 16, 16]);
+    return range.getBoundingClientRect().left - el.getBoundingClientRect().left;
+  })).toBe(16);
 });
 
 test("list tabs paint the accent over the bottom rule", async ({ page }) => {
@@ -237,8 +241,8 @@ for (const width of [390, 768, 1024, 1440]) {
     await open("todos");
     if (!phone) await gap(".goal-everyone", ".home-todos", "list-start");
     await gap(head, ".quick-add-form", "control-gap");
-    await gap(".quick-add-form", "@.todo-head h2", "heading-before");
-    await gap("@.todo-head h2", "@.todo-section h3", "heading-before");
+    await gap(".quick-add-form", ".todo-head", "control-gap");
+    await gap(".todo-head", "@.todo-section h3", "heading-before");
     await gap("@.todo-section h3", ".todo-section .rows", "heading-after");
     await gap(".todo-section .rows", "@.todo-section + .todo-section h3", "heading-before");
     await open("desk");
@@ -249,7 +253,7 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(".desk-cards > *", ".desk-columns", "heading-before");
     await gap(".desk-scroll", "@[data-testid=desk-views] h2 span", "heading-before");
     await gap("@[data-testid=desk-views] h2 span", ".view-list", "heading-after");
-    await gap("@.desk-columns button", "@.desk-table h2 span", "heading-before");
+    await gap("@.desk-columns button:nth-child(2)", "@.desk-table h2 span", "heading-before");
     await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
     await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");
     await open("desk/inbox/quote.pdf");
@@ -264,16 +268,19 @@ for (const width of [390, 768, 1024, 1440]) {
       await expect(page.locator(".feed-scroll .empty")).toHaveCSS("height", "44px");
     }
     await open("settings");
-    await gap(head, "@.settings-warning", "control-gap");
-    await gap("@.settings-warning:last-child", "@.settings-head span", "heading-before");
+    await gap(head, ".settings-warnings", "control-gap");
+    await gap(".settings-warning", ".settings-warning + .settings-warning", "control-gap");
+    await expect(page.locator(".settings-warnings")).toHaveCSS("padding-block", "12px");
+    await gap(".settings-warnings", "@.settings-head span", "heading-before");
     for (const index of [1, 2, 3]) {
       const group = `.settings-group:nth-child(${index})`;
       await gap(`@${group} .settings-head span`, `${group} .rows`, "heading-after");
       if (index > 1) await gap(`.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, "heading-before");
     }
     await open("nodes");
-    await gap(head, "@.node-bar button", "control-gap");
-    await gap("@.node-bar button", "@.node-head span", "list-start");
+    await gap(head, ".node-bar button", "control-gap");
+    await gap(".node-bar button", "@.node-head span", "list-start");
+    await gap("@.node-head span", ".nodes .rows", "heading-after");
     if (width === 390) await gap(".nodes .row:first-child", "@.nodes .row:nth-child(2) .node-cells .sub", "heading-after");
     await open("scenarios");
     await gap(head, ".scenario-catalog .empty", "list-start");
