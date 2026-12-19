@@ -49,7 +49,7 @@
 .split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--separator); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
-.goals-head, .goal-filters, .goal-agent, .goal-agent a, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
+.goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding: 0 8px 0 18px; border-bottom: var(--line) solid var(--separator); }
 .home-todos { display: flex; align-items: center; flex: none; gap: 9px; min-height: 35px; padding: 0 9px; margin: 4px 9px 0; transition: background-color var(--motion); }
 .home-todos .icon { width: 19px; height: 19px; }
@@ -71,7 +71,8 @@
 .goal-list .goal-fold { width: 28px; min-width: 28px; border-radius: var(--r-ctl); }
 .goal-fold > .icon { width: 18px; height: 18px; transition: transform var(--motion); }
 .goal-fold[aria-expanded=true] > .icon { transform: rotate(90deg); }
-.goal-list .goal-agent a { flex: 1; min-width: 0; gap: 9px; min-height: 35px; padding: 6px 9px 6px 4px; }
+.goal-list .goal-agent a { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; flex: 1; min-width: 0; gap: 2px 9px; min-height: 35px; padding: 6px 9px 6px 4px; }
+.goal-agent .talk-preview-line { grid-column: 1 / -1; }
 .goal-agent .mark { width: 23px; height: 23px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-agent-title { display: flex; align-items: center; gap: 6px; }
 .goal-agent-name { font-weight: var(--w-regular); }

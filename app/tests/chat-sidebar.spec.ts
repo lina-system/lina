@@ -55,15 +55,17 @@ test.describe("the chat list", () => {
     }
   });
 
-  test("each agent row has a face, a name and its last message in one line", async ({ page }) => {
+  test("each agent row has a face, a name and its last message in at most two lines", async ({ page }) => {
     await page.goto(`${LIST}#/talk`);
     for (const [index, name, preview] of [[0, "Pesk", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."], [2, "Quenna", "금요일까지 정리해서 올릴게요."]] as const) {
       const one = agentRow(page, index), last = one.getByTestId("talk-preview");
       await expectCounts([[one.locator(".mark"), 1]]);
       await expectTexts([[one.locator(".talk-name-line .one-line"), name], [last, preview]]);
       await expect(last).toHaveCSS("font-size", phoneViewport(page) ? "14px" : "13px");
-      const look = await last.evaluate((el) => ({ wrap: getComputedStyle(el).whiteSpace, tall: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), right: el.getBoundingClientRect().right }));
-      expect(look.wrap === "nowrap" && look.tall < look.line * 1.5 && look.right <= (await one.boundingBox())!.x + (await one.boundingBox())!.width).toBe(true);
+      const look = await last.evaluate((el) => ({ tall: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), right: el.getBoundingClientRect().right }));
+      expect(look.tall).toBeLessThanOrEqual(look.line * 2);
+      expect(look.right).toBeLessThanOrEqual((await one.boundingBox())!.x + (await one.boundingBox())!.width);
+      expect(await findClippedText(one)).toEqual([]);
     }
     await expectCounts([[agentRow(page, 1).locator(".mark"), 1], [agentRow(page, 1).getByTestId("talk-preview"), 0]]);
   });

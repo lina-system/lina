@@ -41,10 +41,16 @@ function groupByGoal(rows: readonly TodoRow[]) {
   return Array.from(groups, ([id, rows]) => ({ id: id ? `goal-${id}` : "unlinked", title: rows[0].goal?.title ?? W.me, rows }));
 }
 
-function TodoItemRow({ testid, id, mark, title, expanded, onClick, trail, error, children }: { testid: string; id: string; mark: ComponentChildren; title: string; expanded?: boolean; onClick: () => void; trail?: ComponentChildren; error?: string; children?: ComponentChildren }) {
+function TodoItemRow({ testid, id, mark, title, goal, expanded, onClick, trail, error, children }: { testid: string; id: string; mark: ComponentChildren; title: string; goal?: string; expanded?: boolean; onClick: () => void; trail?: ComponentChildren; error?: string; children?: ComponentChildren }) {
   return (
     <li class="row todo-row" data-testid={testid} data-id={id}>
-      <div class="todo-line">{mark}<button type="button" class="row-button" aria-expanded={expanded} onClick={onClick}><span class="lines"><span class="title wrap-line">{title}</span></span>{trail}</button></div>
+      <div class="todo-line">{mark}<button type="button" class="row-button" aria-expanded={expanded} onClick={onClick}>
+        <span class="lines">
+          <span class="title wrap-line">{title}</span>
+          {goal && <span class="tag todo-goal" title={goal}>{goal}</span>}
+        </span>
+        {trail}
+      </button></div>
       {error !== undefined ? <ErrorLine line={error} /> : null}{children}
     </li>
   );
@@ -105,8 +111,8 @@ function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoR
     </button>
   ) : <CardMark card={card} />;
   return (
-    <TodoItemRow testid="todo-row" id={row.id} mark={mark} title={row.title} expanded={question ? undefined : open} onClick={question ? talk : onToggle} error={open && decision ? undefined : actions.cardError(row.id)}
-      trail={<>{decision ? <span class="todo-kind" data-testid="todo-kind">{card.approval ? W.approvalAsked : W.ask}</span> : null}{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal" title={row.goal.title}>{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
+    <TodoItemRow testid="todo-row" id={row.id} mark={mark} title={row.title} goal={row.goal?.title} expanded={question ? undefined : open} onClick={question ? talk : onToggle} error={open && decision ? undefined : actions.cardError(row.id)}
+      trail={<>{decision ? <span class="todo-kind" data-testid="todo-kind">{card.approval ? W.approvalAsked : W.ask}</span> : null}{row.due ? <DueDate day={row.due} /> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
       {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
       {open ? (
         <div class="decision-panel" data-testid="todo-open">

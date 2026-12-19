@@ -66,7 +66,7 @@ button:disabled { cursor: default; }
 .talk-wait, .talk-unseen, .notice-dot { flex: none; width: 8px; height: 8px; border-radius: var(--r-round); }
 .talk-wait, .talk-unseen, .notice-dot.is-unread { background: var(--accent); }
 .talk-preview-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.talk-preview-line > .talk-preview { flex: 1 1 auto; min-width: 0; }
+.talk-preview-line > .talk-preview { flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .talk-unseen { margin-left: auto; }
 /* The current item of the menu: the flat tint and its ink, no box and no ring. */
 .split .nav-row.is-current a { background: var(--flat-select); color: var(--flat-ink); }
@@ -610,7 +610,6 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .doing-line > .doing-more, .token-entry > .note.is-inline { flex: none; }
 .row > .todo-line { display: flex; align-items: center; padding-left: var(--inset); }
 .todo-line > .row-button { flex: 1; min-width: 0; padding: 6px var(--inset) 6px 10px; text-align: left; }
-.todo-goal { flex: 0 1 auto; max-width: 32%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: var(--fill); color: var(--label-2); font-weight: var(--w-regular); }
 .goal-status { flex: 0 1 auto; max-width: 45%; }
 .todo-agent-head > button { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: inherit; font: inherit; }
 .todo-panel { display: flex; flex-direction: column; padding: 0; overflow: hidden; }

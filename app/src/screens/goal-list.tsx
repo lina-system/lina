@@ -153,14 +153,12 @@ export function GoalList({ route }: { route: Route }) {
             <button type="button" class="goal-fold" aria-expanded={!folded} aria-label={`${name} ${folded ? T.unfold : T.fold}`} onClick={() => owner === id ? nav.setFold(!folded) : nav.save({ folded: toggle(prefs.folded, id) })}><ChevronIcon /></button>
             <a href={href({ name: "talk", id, side: top })} onClick={e => linkClick(e, "home")} aria-label={`${name} ${W.talk}`} aria-current={route.name === "talk" && route.id === id ? "page" : undefined}>
               <AgentMark id={id} />
-              <span class="lines">
-                <span class="goal-agent-title">
-                  <TalkNameLine name={name} nameClass="goal-agent-name" waiting={waiting} running={running} />
-                  <span class="goal-agent-state">{running ? STATE_WORD.in_progress : waiting ? READING_WORD.ceiling : STATE_WORD.waiting}</span>
-                  <small>{rows.length}</small>
-                </span>
-                <TalkPreview agent={id} unseen={model.unseen.has(id)} />
+              <span class="goal-agent-title">
+                <TalkNameLine name={name} nameClass="goal-agent-name" waiting={waiting} running={running} />
+                <span class="goal-agent-state">{running ? STATE_WORD.in_progress : waiting ? READING_WORD.ceiling : STATE_WORD.waiting}</span>
+                <small>{rows.length}</small>
               </span>
+              <TalkPreview agent={id} unseen={model.unseen.has(id)} />
             </a>
           </div>
           {!folded && <div class="goal-branch">{rows.map(goal => <Row key={goal.id} goal={goal} preview={setPreview} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}

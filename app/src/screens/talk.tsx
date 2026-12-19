@@ -537,7 +537,7 @@ export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?:
   }, [agent, store, changes]);
   const box = outbox(store.source, agent), text = boxGoing(box, true) ? doingWord(box.turns) : box.lastLine;
   if (!text && !unseen) return null;
-  return <span class="talk-preview-line">{text && <span class="sub one-line talk-preview" data-testid="talk-preview" title={text}>{text}</span>}{unseen && <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" />}</span>;
+  return <span class="talk-preview-line">{text && <span class="sub talk-preview" data-testid="talk-preview" title={text}>{text}</span>}{unseen && <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" />}</span>;
 }
 
 export function useTurnWord(agent: string): string | null {

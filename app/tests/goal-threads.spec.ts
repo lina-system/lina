@@ -145,7 +145,7 @@ test("Feed draws only the selected radio's accent underline without pushing hist
     }
 });
 
-test("the face row sits above personal tasks and every group offers chat, status and a one-line preview when available", async ({ page }) => {
+test("the face row sits above personal tasks and every group offers chat, status and a message preview when available", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}&chats=demo#/talk`);
   await openList(page);
@@ -164,8 +164,6 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(first.locator(".goal-agent-state")).toHaveText("진행 중");
   await expect(first.getByTestId("talk-wait")).toBeVisible();
   await expect(first.getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
-  await expect(first.getByTestId("talk-preview")).toHaveCSS("white-space", "nowrap");
-  await expect(first.getByTestId("talk-preview")).toHaveCSS("text-overflow", "ellipsis");
   await expect(first.getByTestId("talk-preview")).toHaveAttribute("title", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");
   if (!phone) {
@@ -482,26 +480,42 @@ test("todo titles fit their rows without clipping or reaching the next title", a
   expect(rows.filter(row => !row.fits)).toEqual([]);
 });
 
-test("a long todo goal tag ellipsizes beside the title and retains its full text", async ({ page }) => {
-  await page.goto(`${APP}&todos=many#/todos`);
-  const tag = page.locator(".todo-goal").filter({ hasText: "결제 화면 개편" }).first();
-  await expect(tag).toBeVisible();
-  await expect(tag).toHaveCSS("white-space", "nowrap");
-  await expect(tag).toHaveCSS("text-overflow", "ellipsis");
-  expect(await tag.evaluate(el => {
-    const box = el.getBoundingClientRect();
-    return el.scrollWidth > el.clientWidth && box.left >= el.previousElementSibling!.getBoundingClientRect().right &&
-      box.right <= el.nextElementSibling!.getBoundingClientRect().left;
-  })).toBe(true);
-  expect(await tag.getAttribute("title")).toBe(await tag.textContent());
+test("synthetic last messages and todo goal tags fit in full at phone and desktop widths", async ({ page }, info) => {
+  for (const width of [390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    // The desktop task list leaves the first preview's unread dot in place, reducing its available width.
+    await page.goto(`${APP}&chats=demo&todos=prepared${width === 390 ? "#/talk" : "#/todos"}`);
+    const first = list(page).getByTestId("goal-talk-0").getByTestId("talk-preview");
+    await expect(first).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
+    await expect(list(page).getByTestId("goal-talk-2").getByTestId("talk-preview")).toHaveText("금요일까지 정리해서 올릴게요.");
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const previews = await list(page).getByTestId("talk-preview").evaluateAll(all => all.map(el => {
+      const box = el.getBoundingClientRect(), row = el.closest("a")!.getBoundingClientRect();
+      const name = el.closest("a")!.querySelector(".goal-agent-title")!.getBoundingClientRect();
+      return { text: el.textContent, lines: box.height / parseFloat(getComputedStyle(el).lineHeight),
+        fits: el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && box.top >= name.bottom && box.bottom <= row.bottom };
+    }));
+    expect.soft(previews.filter(p => !p.fits || p.lines > 2), `previews at ${width}`).toEqual([]);
+    await page.goto(`${APP}&chats=demo&todos=many&chat=long#/todos`);
+    const tag = page.locator(".todo-goal").filter({ hasText: "결제 화면 개편" }).first();
+    await expect(tag).toHaveText("결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리");
+    expect(await tag.getAttribute("title")).toBe(await tag.textContent());
+    const clipped = await page.locator(".todo-goal").evaluateAll(tags => tags.filter(el => {
+      const box = el.getBoundingClientRect(), row = el.closest("button")!, title = row.querySelector(".title")!.getBoundingClientRect();
+      return el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1 ||
+        box.right > row.getBoundingClientRect().right || (box.top < title.bottom && box.left < title.right);
+    }).map(el => el.textContent));
+    expect.soft(clipped, `tags at ${width}`).toEqual([]);
+    await page.screenshot({ path: info.outputPath(`todos-${width}.png`) });
+  }
 });
 
 test("phone todo controls and goal rename have real 44px targets", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const [hash, selector] of [["#/todos", ".todo-line button, .quick-add-form :is(input, select, button)"], ["#/threads/ag-1/G1", ".thread-title button"]]) {
+  for (const [hash, selector, required] of [["#/todos", ".todo-line button, .quick-add-form :is(input, select, button)", ".todo-line button.is-checkbox"], ["#/threads/ag-1/G1", ".thread-title button", ".thread-title button.detail-title-edit"]]) {
     await page.goto(`${APP}&todos=many${hash}`);
     const controls = page.locator(selector);
-    await expect(controls.first()).toBeVisible();
+    await expect(page.locator(required).first()).toBeVisible();
     expect.soft(await controls.evaluateAll(all => [...new Set(all.filter(el => {
       const box = el.getBoundingClientRect();
       return Math.min(box.width, box.height) < 44;
@@ -545,7 +559,7 @@ test("a goal row is one line with its state at the right, 35 px tall and 48 px o
   expect(fits.map(row => row.height), "rows whose title fits").toEqual(fits.map(() => (phone ? 48 : 35)));
   expect(rows.filter(row => !row.beside).map(row => row.id), "rows whose state is not beside the title").toEqual([]);
   expect(long.lines, "lines of the long title").toBeGreaterThan(1);
-  // Message previews alone use a single ellipsized line. Goal titles must wrap in full.
+  // Real messages can exceed two lines. Goal titles must wrap in full.
   expect(await findClippedText(list(page), ".talk-preview")).toEqual([]);
 });
 

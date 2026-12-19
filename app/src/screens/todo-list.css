@@ -44,7 +44,9 @@
 .todo-decision .item-card-mark.is-question { display: grid; place-items: center; border-color: var(--label-2); color: var(--label); }
 .todo-decision .is-question::before { content: "?"; }
 .todo-kind { flex: none; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.todos .todo-goal { border-radius: var(--r-row); padding: 2px 7px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.todo-line .lines { flex-flow: row wrap; align-items: center; column-gap: 8px; }
+.todo-line .title { flex: auto; }
+.todos .todo-goal { max-width: 100%; overflow-wrap: anywhere; padding: 2px 7px; background: var(--fill); color: var(--label-2); }
 .todos .decision-panel { grid-template-columns: minmax(0, 1fr); padding: 0 14px 10px var(--touch-min); color: var(--label-2); }
 .todos .canon-actions { flex-wrap: wrap; color: var(--accent); }
 .todos .canon-actions button { overflow-wrap: anywhere; }
