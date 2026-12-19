@@ -6,6 +6,72 @@ Versions follow [docs/development/versioning.md](docs/development/versioning.md)
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-20
+
+### Added
+
+- The synthetic Feed shows everyday posts, shared articles and a Korean reading sample with an editable note and underline (lina#2156)
+- In the sample Feed, you can post text or a photo to the top of the timeline until you reload (lina#2156)
+
+### Changed
+
+- The goal list has no pin or close button; folding the leftmost rail is the only way to hide it, and opening an agent never closes it (lina#2156)
+- The rail no longer lists agent faces; the face filter above the goal list looks the same on desktop and phone and starts at everyone (lina#2156)
+- Back follows the screen hierarchy: switching agents or tabs replaces the current page, and Back or the edge drag goes one level up (lina#2156)
+- The reply control in a conversation is a small muted word beside the time, shown fully on desktop when the message is under the pointer or focused (lina#2156)
+- On a phone, share, menus, pickers and details open as full-screen pages from the right instead of sheets from the bottom (lina#2156)
+- The app has four tabs, Home, Feed, Desk and Me, plus full-screen search. Phones show a floating bar that shrinks as you scroll, desktops keep the rail, and each tab remembers its own Back history (lina#2156)
+- Home is the goal list on desktop and phone, and each agent's group shows its state and last message (lina#2156)
+- Feed centers its desktop lists at the reading width and removes the disabled article filter (lina#2156)
+- The article reader shows underline and memo controls only for the paragraph you select or focus (lina#2156)
+- Desk shows the file columns directly below recent files. Filters open beside Search and tools follow the file table (lina#2156)
+- My tasks, Me, Settings, Nodes, Scenarios and the agent panel group related rows on rounded surfaces with inset dividers (lina#2156)
+- List tabs meet the divider, empty labels occupy the first row, and icons keep a consistent stroke. Desktop panes have lighter borders and dark selections use a quieter tint. Reduced motion also applies to tab changes (lina#2156)
+- Desk filters and task grouping use the same underlined choices as Feed. The rail opens the Home list from every tab, and the phone bar leaves a clear gap after the last row (lina#2156)
+- Phone screens share a page background, consistent spacing and a Back button beside the title. Lists leave room for the bottom bar and Desk stars are easier to tap (lina#2156)
+- Desktop and phone screens use the same visible gaps between controls, section headings and lists (lina#2156)
+- Desk, Feed, Me and Settings align their rows with the page edge. Desktop personal tasks show agent work in a separate section (lina#2156)
+- Home opens personal tasks from a fixed row above the agent groups. The row and the Home badge show the same count (lina#2156)
+- Home goal rows open the conversation across their full width. Hover, keyboard focus or a long press reveals related work (lina#2156)
+- Quick add keeps the task title beside a compact assignee selector and date picker (lina#2156)
+- Personal tasks wrap long titles and goal tags in full. Home shows up to two lines of each agent's last message (lina#2156)
+- Phone users have larger touch targets for checking off tasks and renaming goals (lina#2156)
+- Home aligns unread dots with the goal tree and reserves space for message previews across agent groups (lina#2156)
+- Personal tasks show a leading ring in quick add and group each agent with its tasks on one card (lina#2156)
+- Me uses evenly spaced rows. Settings highlights model warnings and leaves the final card clear of the phone bar (lina#2156)
+- Nodes keeps column labels and device rows on one card. Scenarios shows a plain label when the list is empty (lina#2156)
+- Korean and Latin text share a smaller, consistent type scale in conversations, lists and settings (lina#2156)
+
+### Fixed
+
+- The glasses show the same action label as chat above replies, goals and approval requests (lina#1886)
+- The jump to latest button floats inside the conversation and hides at the bottom, and the approval label stays inside its card (lina#2156)
+- Cards, files, tables and code blocks stand out from messages in agent and goal conversations in both themes (lina#2156)
+- Messages stay hidden beneath phone chat controls, and replies, card actions and file links have larger touch targets (lina#2156)
+- Conversation tables, code headers and request labels use the canvas color and related blocks follow the spacing grid (lina#2156)
+- The desktop waiting bar sits above the scrolling thread, and the composer highlights when you interact with it (lina#2156)
+- Dark mode uses quieter choices and more legible completed checks, and desktop PDF pages sit inside a frame (lina#2156)
+- Compact chats keep messages behind the approval and composer, group task details more closely and use a smaller two-line thread heading (lina#2156)
+- PDF pages have a frame on small screens, and the file filter and current sort stand out from the other columns (lina#2156)
+- The phone connection status stays visible below the composer with the keyboard open or closed (lina#2156)
+- Goal conversations use the same cards as agent chats, the jump button clears messages, and code blocks and writing controls are easier to distinguish (lina#2156)
+- Feed lists leave more space around tabs and dates, keep the selection inside its row, and soften bright document previews in dark mode (lina#2156)
+- Back appears to the left of the page title on desktop and tablet, just as it does on phones (lina#2156)
+- Page headers share a background and follow the start of the content column (lina#2156)
+- Phone tabs stay visible on profile, agent and node setup pages, with room to scroll the last row above the bar (lina#2156)
+- Desk keeps all five sorting buttons on one line on phones and beside an open file, with more space above Inbox (lina#2156)
+- File stars sit beside the filename and leave dates and sizes aligned in narrow lists (lina#2156)
+- Desk tools use full-width rows with icons, and Download matches the other Desk buttons (lina#2156)
+- Search groups agents and goals under separate headings and lets long titles wrap (lina#2156)
+- Search gives the input more room above a full-width divider (lina#2156)
+- The rail uses one panel icon across tabs, and the Home count sits clear of the phone icon (lina#2156)
+- The window edge stands out more clearly against the rail in dark mode (lina#2156)
+- The Home count is a badge on its rail icon, which stays in line with the other icons, and the task date and assignee controls use the app’s corner radius in WebKit (lina#2156)
+- Quick-add aligns with the task groups, Me groups the profile with its controls, and Desk's Filter matches Search until a filter is applied (lina#2156)
+- The synthetic timeline opens up to date. When new posts arrive, the prompt’s divider lines up with the posts (lina#2156)
+- Conversations keep the same message in view when the agent panel opens and closes after a resize (lina#2156)
+- Search keeps the tablet and desktop navigation rail visible. The rail marks Me while Settings or Nodes is open (lina#2156)
+
 ## [0.1.0-alpha.1] - 2026-12-19
 
 ### Added
