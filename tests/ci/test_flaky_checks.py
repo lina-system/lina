@@ -30,6 +30,8 @@ class Repo:
         self.jobs: dict[tuple[int, int], list[dict]] = {}
         self.issues: list[dict] = []
         self.comments: dict[int, list[dict]] = {}
+        self.unlisted: set[int] = set()
+        self.listing_lags = False
 
     def open_issue(self, body, number=None):
         number = number or 100 + len(self.issues)
@@ -59,7 +61,10 @@ class Repo:
         page = int(params.get("page", 1))
         if method == "POST" and route.endswith("/issues"):
             self.before_create(body)
-            return self.open_issue(body)
+            issue = self.open_issue(body)
+            if self.listing_lags:
+                self.unlisted.add(issue["number"])
+            return issue
         if method == "POST":
             self.before_comment(int(parts[-2]))
             self.comments.setdefault(int(parts[-2]), []).append(body)
@@ -74,7 +79,8 @@ class Repo:
         if route.endswith("/milestones"):
             return [{"title": "Upkeep (rolling)", "number": 9}]
         if route.endswith("/issues"):
-            return sorted((i for i in self.issues if params.get("state") == "all" or i["state"] == "open"),
+            return sorted((i for i in self.issues if (params.get("state") == "all" or i["state"] == "open")
+                           and i["number"] not in self.unlisted),
                           key=lambda i: i["number"])
         if route.endswith("/jobs"):
             return {"jobs": self.jobs[(int(parts[-4]), int(parts[-2]))]}
@@ -152,6 +158,16 @@ def test_two_recorders_that_open_a_ledger_at_once_write_into_the_oldest_one():
     [(rival, rival_state), (mine, mine_state)] = [(i["number"], i["state"]) for i in repo.issues]
     assert (rival, rival_state, mine_state) == (50, "open", "closed")
     assert 50 in repo.comments and mine not in repo.comments
+
+
+def test_a_ledger_the_issue_list_does_not_show_yet_still_gets_the_record():
+    repo = Repo()
+    # GitHub lists a new issue some seconds after creating it.
+    repo.listing_lags = True
+    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    _record(repo, 1)
+    [ledger] = repo.issues
+    assert ledger["state"] == "open" and ledger["number"] in repo.comments
 
 
 def test_a_ledger_past_a_thousand_comments_still_records_each_job_once():
