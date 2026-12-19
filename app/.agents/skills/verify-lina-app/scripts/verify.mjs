@@ -1251,7 +1251,7 @@ const drivers = {
     });
     await step("open a PDF from the Desk inbox", async () => {
       await openApp(page, "#/talk");
-      await page.getByTestId("nav-desk").getByRole("link").click();
+      await page.getByRole("navigation").getByRole("button", { name: "데스크", exact: true }).click();
       await tree.getByRole("link", { name: "quote.pdf" }).click();
       await file.locator("canvas").waitFor();
       return new URL(page.url()).hash;
@@ -1259,7 +1259,8 @@ const drivers = {
     await step("follow a nested text link and close it to see its folder", async () => {
       await openApp(page, "#/desk/studio/notes/mix/take-1.txt");
       await file.getByText(/vocal -3 dB/).waitFor();
-      await page.getByTestId(page.viewportSize().width > 900 ? "frame-close" : "back").click();
+      await page.getByRole("banner").getByRole("button", { name: "데스크", exact: true }).click();
+      await file.waitFor({ state: "detached" });
       await tree.getByRole("link", { name: "take-1.txt" }).waitFor();
       return new URL(page.url()).hash;
     });
@@ -1289,11 +1290,12 @@ const drivers = {
   },
 
   async settings(page, step) {
+    const header = page.getByRole("banner");
     await step("change quiet mode in the profile menu; the owner's button marks it only while it is on", async () => {
       await openApp(page, "#/talk");
       const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
       check(!await toggle.count(), "do-not-disturb shows on Home");
-      await page.getByTestId("nav-settings").click();
+      await page.getByRole("button", { name: "나", exact: true }).click();
       await toggle.waitFor();
       await person.click();
       await toggle.waitFor();
@@ -1314,8 +1316,8 @@ const drivers = {
       return "dark, then light";
     });
     await step("save the two daily times and inspect model choices and usage", async () => {
-      await page.getByTestId("profile-settings").click();
-      const back = page.viewportSize().width <= 900 ? page.getByTestId("back") : page.locator(".settings-crumb");
+      await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
+      const back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
         await page.getByTestId("index-" + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
@@ -1346,9 +1348,11 @@ const drivers = {
         await page.getByRole("radio", { name, exact: true }).click();
         await page.getByRole("radio", { name, exact: true, checked: true }).waitFor();
       }
-      await (page.viewportSize().width <= 900 ? page.getByTestId("back") : page.locator(".settings-crumb")).click();
+      await header.getByRole("button", { name: "model-a", exact: true }).click();
+      await page.locator('[data-testid="setting-page"][data-page="runner/claude"]').waitFor();
       await page.getByText("model-a", { exact: true }).first().waitFor();
       await page.getByText("최대", { exact: true }).first().waitFor();
+      await settled(page);
       return "없음 → 최대, model-a";
     });
   },
@@ -2661,12 +2665,12 @@ const drivers = {
 
   async search(page, step) {
     const wide = page.viewportSize().width >= 900, palette = page.getByTestId("search-palette");
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const input = palette.getByRole("textbox", { name: "검색", exact: true });
     const find = async (query, expected) => {
       await openApp(page, "");
-      const field = page.getByTestId("chat-search");
-      await field.waitFor({ state: "visible" });
-      if (wide) await page.keyboard.press("Meta+k"); else await field.click();
-      const input = palette.getByRole("textbox", { name: "검색" });
+      await search.waitFor({ state: "visible" });
+      if (wide) await page.keyboard.press("Meta+k"); else await search.click();
       await input.waitFor({ state: "visible" });
       check(await input.evaluate((el) => document.activeElement === el), "the search field has no focus");
       await input.fill(query);
@@ -2697,11 +2701,18 @@ const drivers = {
       await row("file", "백업 기록 요약").click();
       await palette.waitFor({ state: "detached" });
       await page.waitForFunction((hash) => location.hash !== hash, before);
+      await page.getByTestId("screen-file").waitFor();
       const opened = await hashOf(page);
       await page.goBack();
       await page.waitForFunction((hash) => location.hash === hash, before);
-      await page.getByTestId("chat-search").waitFor({ state: "visible" });
-      return opened + " -> " + before;
+      await input.waitFor();
+      check(await input.inputValue() === "기록 요", "Back did not restore the search query");
+      await row("file", "백업 기록 요약").waitFor();
+      await palette.getByRole("button", { name: "뒤로", exact: true }).click();
+      await palette.waitFor({ state: "detached" });
+      await search.waitFor({ state: "visible" });
+      await settled(page);
+      return opened + " -> " + before + " -> " + hashOf(page);
     });
   },
 
