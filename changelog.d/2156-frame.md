@@ -4,16 +4,14 @@
 - My tasks, Me, Settings, Nodes, Scenarios and the agent panel group related rows on rounded surfaces with inset dividers (lina#2156)
 - List tabs meet the divider, empty labels occupy the first row, and icons keep a consistent stroke. Desktop panes have lighter borders and dark selections use a quieter tint. Reduced motion also applies to tab changes (lina#2156)
 - Desk filters and task grouping use the same underlined choices as Feed. The rail opens the Home list from every tab, and the phone bar leaves a clear gap after the last row (lina#2156)
-
 - Phone screens share a page background, consistent spacing and a Back button beside the title. Lists leave room for the bottom bar and Desk stars are easier to tap (lina#2156)
 - Desktop and phone screens use the same visible gaps between controls, section headings and lists (lina#2156)
 - Desk, Feed, Me and Settings align their rows with the page edge. Desktop personal tasks show agent work in a separate section (lina#2156)
 
 ### Fixed
 
-- The Home count sits beside its icon inside the rail selection, and the task date and assignee controls use the app’s corner radius in WebKit (lina#2156)
-- Quick-add aligns with the task groups, Me groups the profile with its controls, and Desk gives Filter the same shape as Search (lina#2156)
+- The Home count is a badge on its rail icon, which stays in line with the other icons, and the task date and assignee controls use the app’s corner radius in WebKit (lina#2156)
+- Quick-add aligns with the task groups, Me groups the profile with its controls, and Desk's Filter matches Search until a filter is applied (lina#2156)
 - The synthetic timeline opens up to date. When new posts arrive, the prompt’s divider lines up with the posts (lina#2156)
-
 - Conversations keep the same message in view when the agent panel opens and closes after a resize (lina#2156)
 - Search keeps the tablet and desktop navigation rail visible. The rail marks Me while Settings or Nodes is open (lina#2156)
