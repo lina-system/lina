@@ -23,6 +23,7 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
+use crate::text::one_line;
 use crate::world::others::{Other, others};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
@@ -908,10 +909,6 @@ pub(crate) async fn untold(
     let (g, c) = goal_ids(goal);
     let params: goals::Params<'_> = &[&goal.agent.as_str(), &g, &c, &LIMITS.tries, &spent, &since];
     Ok(tx.query_one(UNTOLD, params).await?.get(0))
-}
-
-pub(crate) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn proven_lines(rows: &[Row]) -> Vec<String> {

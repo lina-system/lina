@@ -20,6 +20,7 @@ mod artifact;
 pub mod assign;
 pub(crate) mod attempts;
 pub(crate) mod branch;
+pub(crate) mod cards;
 pub mod check;
 pub mod delivery;
 pub mod drift;

@@ -3,8 +3,8 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::goals;
-use crate::store::{self, AgentId, Store};
+use crate::goals::cards;
+use crate::store::{self, Store};
 use crate::talk::tool_notice::{affix, day_of, field};
 use crate::talk::{self, Notice};
 use crate::voice::checks::{Language, language};
@@ -23,8 +23,7 @@ pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {
 }
 
 async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreError> {
-    let person = store.shared(async |tx| goals::person(tx).await).await?;
-    let Some(lina) = person.lina_agent.map(AgentId::new) else {
+    let Some(lina) = store.shared(async |tx| cards::keeper(tx).await).await? else {
         return Ok(());
     };
     store
