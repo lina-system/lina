@@ -48,7 +48,7 @@ function measure(scrolled: boolean): Measured {
   // shows through any of their parts and none of them overlaps another. On a phone they float: the top edge fades what
   // passes under it and the label sits inside the layer with 8 px of it above. On a wide window they stand under the
   // thread, which ends 6 px above them, and the composer keeps 22 px to the pane's bottom (docs/design/chat.md, Composer).
-  const layer = ".talk-dock, .agent-talk-form, .talk-jump";
+  const layer = phone && pane.hasAttribute("inert") ? '[data-testid="side-panel"][data-form="page"]' : ".talk-dock, .agent-talk-form, .talk-jump";
   for (const el of document.querySelectorAll(".talk-dock, .talk-dock > *, .agent-talk-form, .talk-jump")) {
     if (!drawn(el)) continue;
     const b = rect(el);
@@ -159,6 +159,18 @@ test.describe("chat layout", () => {
           await page.setViewportSize(size.viewport);
           await page.emulateMedia({ colorScheme });
           await openLayout(page, panel);
+          if (panel && size.viewport.width === 390) {
+            // The phone panel is a full page. Check its coverage, then measure the chat after returning to it.
+            const side = page.getByTestId("side-panel");
+            await expect(side).toHaveAttribute("data-form", "page");
+            await expect(page.locator(".phone-main")).toHaveAttribute("inert", "");
+            expect(await side.boundingBox()).toEqual({ x: 0, y: 0, ...size.viewport });
+            expect((await page.evaluate(measure, false)).fails).toEqual([]);
+            await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-covered.png`) });
+            await side.getByTestId("side-close").click();
+            await expect(side).toHaveCount(0);
+            await settledAnimations(page);
+          }
           const m = await page.evaluate(measure, false);
           const capturePath = info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`);
           const captureStartedAt = trace ? performance.now() : undefined;
@@ -215,10 +227,65 @@ test.describe("chat layout", () => {
   }
 });
 
+test("goals, chat and settings use Pretendard and only the five sizes and two weights", async ({ page }) => {
+  for (const { viewport } of [SIZES[0], SIZES[2]]) {
+    // Start each layout independently. A mounted wide shell redirects #/threads to the first chat.
+    await page.goto("about:blank");
+    await page.setViewportSize(viewport);
+    const phone = viewport.width === 390;
+    const sizes = phone ? ["13px", "14px", "15px", "16px", "18px"] : ["12px", "13px", "14px", "15px", "17px"];
+    for (const [route, selector] of [["#/threads", ".goal-agent-name"], ["#/talk/ag-1", ".talk-bubble"], ["#/settings", ".settings-index .title"]]) {
+      await gotoSynthetic(page, route, "", null);
+      const sample = page.locator(selector).first();
+      await expect(sample).toBeVisible();
+      await settledAnimations(page);
+      const type = await page.evaluate(async () => {
+        await document.fonts.ready;
+        const sizes = new Set<string>(), weights = new Set<string>(), families = new Set<string>();
+        const fields = new Set<string>();
+        for (const el of document.querySelectorAll<HTMLElement>("#app *")) {
+          if (!el.getClientRects().length || el.closest(".visually-hidden")) continue;
+          if (!el.matches("input, textarea, select") && ![...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())) continue;
+          const style = getComputedStyle(el);
+          if (style.visibility !== "visible") continue;
+          sizes.add(style.fontSize);
+          weights.add(style.fontWeight);
+          families.add(style.fontFamily.split(",")[0].replace(/['"]/g, ""));
+          if (el.matches("input, textarea, select")) fields.add(style.fontSize);
+        }
+        // check() alone also succeeds for a family missing from the stylesheet.
+        const font = '400 15px "Pretendard Variable"', text = "대화 LINA";
+        const faces = await document.fonts.load(font, text);
+        return { sizes: [...sizes], weights: [...weights], families: [...families], fields: [...fields], loaded: faces.length > 0 && document.fonts.check(font, text) };
+      });
+      const label = `${viewport.width} ${route}`;
+      expect(type.sizes.length, label).toBeLessThanOrEqual(5);
+      expect(sizes, label).toEqual(expect.arrayContaining(type.sizes));
+      expect(type.weights.length, label).toBeLessThanOrEqual(2);
+      expect(["400", "600"], label).toEqual(expect.arrayContaining(type.weights));
+      expect(type.families, label).toEqual(["Pretendard Variable"]);
+      expect(type.loaded, label).toBe(true);
+      if (phone) expect(type.fields.every(size => parseFloat(size) >= 16), label).toBe(true);
+      if (selector === ".talk-bubble") {
+        await expect(page.locator(".talk-name").first()).toHaveCSS("font-size", sizes[1]);
+        await expect(page.locator(".talk-name").first()).toHaveCSS("font-weight", "600");
+        await expect(page.locator(".talk-time").first()).toHaveCSS("font-variant-numeric", "tabular-nums");
+        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-size", sizes[4]);
+        await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "600");
+        await expect(sample).toHaveCSS("font-size", sizes[3]);
+      } else {
+        await expect(sample).toHaveCSS("font-size", sizes[2]);
+        await expect(sample).toHaveCSS("font-weight", "400");
+        await expect(sample).toHaveCSS("line-height", phone ? "21px" : "20px");
+      }
+    }
+  }
+});
+
 test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
   test.use({ serviceWorkers: "block" });
   for (const size of SIZES) {
-    test(`${size.name}: what is read is 16 px with 25.28 px lines, and a turn keeps the 16, 7 and 2 px steps`, async ({ page }) => {
+    test(`${size.name}: messages use the body rhythm, and a turn keeps the 16, 7 and 2 px steps`, async ({ page }) => {
       await page.setViewportSize(size.viewport);
       await openLayout(page, false);
       const m = await page.evaluate(() => {
@@ -236,8 +303,10 @@ test.describe("reading text and rhythm (docs/design/chat.md, Spacing)", () => {
           timeBesideName: by.querySelector(".talk-name + .talk-time + .talk-reply-button") !== null && mine.querySelector(".talk-time, .talk-reply-button") === null,
         };
       });
-      const text = { size: "16px", tracking: "-0.32px", leading: 25.28 };
-      expect(m).toEqual({ question: text, answer: text, field: "16px", speaker: 16, nameRow: 28, nameToStep: 2, stepToWords: 2, toCard: 7, timeBesideName: true });
+      const text = size.viewport.width < 900
+        ? { size: "16px", tracking: "-0.16px", leading: 26 }
+        : { size: "15px", tracking: "-0.15px", leading: 24 };
+      expect(m).toEqual({ question: text, answer: text, field: text.size, speaker: 16, nameRow: 28, nameToStep: 2, stepToWords: 2, toCard: 7, timeBesideName: true });
     });
   }
 });
@@ -482,7 +551,7 @@ test.describe("agent parts (lina#668)", () => {
         await expect(found.locator("a")).toHaveCount(0);
         const lines = await found.locator("li").evaluateAll((items) => items.map((li) => ({ tall: li.getBoundingClientRect().height, right: li.getBoundingClientRect().right, edge: li.closest(".steps")!.getBoundingClientRect().right })));
         for (const line of lines) {
-          expect(line.tall).toBeLessThanOrEqual(19);
+          expect(line.tall).toBe(size.viewport.width === 390 ? 20 : 18);
           expect(line.right).toBeLessThanOrEqual(line.edge);
         }
         // A step's own line is one 22 px row however long what it was given is: that is cut, and the time stays beside it.

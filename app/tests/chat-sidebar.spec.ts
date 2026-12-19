@@ -65,6 +65,7 @@ test.describe("the chat list", () => {
       const one = agentRow(page, index), last = one.getByTestId("talk-preview");
       await expectCounts([[one.locator(".mark"), 1]]);
       await expectTexts([[one.locator(".talk-name-line .one-line"), name], [last, preview]]);
+      await expect(last).toHaveCSS("font-size", phoneViewport(page) ? "14px" : "13px");
       const look = await last.evaluate((el) => ({ wrap: getComputedStyle(el).whiteSpace, tall: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight), right: el.getBoundingClientRect().right }));
       expect(look.wrap === "nowrap" && look.tall < look.line * 1.5 && look.right <= (await one.boundingBox())!.x + (await one.boundingBox())!.width).toBe(true);
     }

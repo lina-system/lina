@@ -5,7 +5,33 @@
   --nav-width: 248px; /* layoutTrial.nav-width */
   --soft: #d6eae2; /* light.accent-soft */
   --hover: #e5eeea; /* light.hover-bg */
-  --heading: 19px; /* type.heading-size */
+  --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif; /* type.font */
+  --t-meta: 12px; /* type.desktop.meta.size */
+  --lh-meta: 16px; /* type.desktop.meta.line */
+  --phone-t-meta: 13px; /* type.phone.meta.size */
+  --phone-lh-meta: 18px; /* type.phone.meta.line */
+  --t-sub: 13px; /* type.desktop.sub.size */
+  --lh-sub: 18px; /* type.desktop.sub.line */
+  --phone-t-sub: 14px; /* type.phone.sub.size */
+  --phone-lh-sub: 20px; /* type.phone.sub.line */
+  --t-label: 14px; /* type.desktop.label.size */
+  --lh-label: 20px; /* type.desktop.label.line */
+  --phone-t-label: 15px; /* type.phone.label.size */
+  --phone-lh-label: 21px; /* type.phone.label.line */
+  --t-body: 15px; /* type.desktop.body.size */
+  --lh-body: 24px; /* type.desktop.body.line */
+  --phone-t-body: 16px; /* type.phone.body.size */
+  --phone-lh-body: 26px; /* type.phone.body.line */
+  --t-title: 17px; /* type.desktop.title.size */
+  --lh-title: 22px; /* type.desktop.title.line */
+  --phone-t-title: 18px; /* type.phone.title.size */
+  --phone-lh-title: 24px; /* type.phone.title.line */
+  --w-regular: 400; /* type.body-weight */
+  --w-strong: 600; /* type.heading-weight */
+  --ls-small: 0; /* type.small-tracking */
+  --ls-label: -0.01em; /* type.tracking */
+  --ls-body: -0.01em; /* type.tracking */
+  --ls-title: -0.02em; /* type.heading-tracking */
   --label: #1d2927; /* light.text */
   --label-2: #52615d; /* light.muted */
   --bg: #fdfefc; /* light.surface */
@@ -74,15 +100,13 @@
   --agent-4: #2a7592;
   --agent-5: #6b3873;
 
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --text-title: 23px;
-  --text-body: 14.5px;
-  --text-small: 12px;
-  /* What is read: conversation text, 16 px on every layout. What is typed takes the interface size, and on a phone the
-     reading size, since a phone zooms into a field under 16 px when it takes focus. */
-  --text-read: 16px;
-  --text-field: var(--text-body);
+  /* Existing prototype roles follow the same responsive scale. */
+  --font: var(--font-sans);
+  --heading: var(--t-title);
+  --text-small: var(--t-sub);
+  --text-body: var(--t-body);
+  --text-read: var(--t-body);
 
   /* The arrow of a select the app draws itself: WebKit gives a native one its own height and corners. */
   --select-arrow: linear-gradient(45deg, transparent 50%, var(--label-2) 50%) right 15px center / 5px 5px no-repeat,
@@ -127,9 +151,19 @@
   --safe-left: env(safe-area-inset-left, 0px);
 }
 
-/* Phone: interface text one step up and small text at 13 px, the least a phone shows; the large title keeps its size. */
+/* The phone body also sets the field size so iOS does not zoom on focus. */
+@media (max-width: 900px) {
+  :root {
+    --t-meta: var(--phone-t-meta); --lh-meta: var(--phone-lh-meta);
+    --t-sub: var(--phone-t-sub); --lh-sub: var(--phone-lh-sub);
+    --t-label: var(--phone-t-label); --lh-label: var(--phone-lh-label);
+    --t-body: var(--phone-t-body); --lh-body: var(--phone-lh-body);
+    --t-title: var(--phone-t-title); --lh-title: var(--phone-lh-title);
+  }
+}
+
 [data-layout="phone"], [data-layout="phone"] ~ .toast-slot, [data-layout="phone"] ~ .settings-sheet {
-  --text-body: 15px; --text-small: 13px; --text-field: var(--text-read); --hit: var(--touch-min); --control: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --hit: var(--touch-min); --control: var(--touch-min); --stack-motion: 350ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* The dark scheme is the system's until the profile menu chooses one. The choice sits on the root as data-theme

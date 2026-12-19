@@ -1,18 +1,18 @@
 .nodes { container-type: inline-size; }
 .node-bar { display: flex; justify-content: flex-end; }
-.settings .node-bar > .text-button { min-height: var(--control); font-size: 13px; }
+.settings .node-bar > .text-button { min-height: var(--control); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 /* The head and the rows share one grid, so a column's word stands over its values. */
 .settings :is(.node-head, .rows .row > a).node-cells { display: grid; grid-template-columns: minmax(0, 1.6fr) 78px 76px minmax(0, 1fr); align-items: center; gap: 8px; padding: 5px 6px; }
-.node-head { min-height: var(--row-dense); color: var(--label-2); font-size: var(--text-small); }
-.settings .rows .row > a.node-cells { min-height: 48px; font-size: 13px; font-weight: 570; }
-.settings .node-cells > .title { font-size: inherit; font-weight: 640; }
-.settings .node-cells > .sub { font-size: var(--text-small); }
+.node-head { min-height: var(--row-dense); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.settings .rows .row > a.node-cells { min-height: 48px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
+.settings .node-cells > .title { font-size: inherit; font-weight: var(--w-regular); }
+.settings .node-cells > .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .node-cells > .sub.is-red { color: var(--red-text); }
-.nodes .node-capacity { padding: 0 6px 10px; color: var(--label-2); font-size: var(--text-small); }
+.nodes .node-capacity { padding: 0 6px 10px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .node-page > .settings-group { margin-top: 14px; }
-.node-page .settings-head { margin-bottom: 6px; font-size: 15px; }
+.node-page .settings-head { margin-bottom: 6px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .nodes-empty { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: min(72dvh, 620px); }
-.nodes-empty > h2 { font-size: 22px; }
+.nodes-empty > h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 @container (max-width: 560px) {
   .settings :is(.node-head, .rows .row > a).node-cells { grid-template-columns: minmax(0, 1.2fr) 64px 36px minmax(0, 1fr); gap: 6px; padding-inline: 2px; }
 }

@@ -6,21 +6,21 @@
 .todos .quick-add-form .note input { min-height: var(--touch-min); border-color: transparent; background: transparent; }
 .todos .quick-add-form button, .todos .fold-toggle { min-height: var(--touch-min); }
 .todos .quick-add-submit { width: var(--touch-min); color: var(--accent); }
-.todos > h2, .todo-head h2 { font-size: var(--heading); font-weight: 660; }
-.todos > h2 { margin-top: 24px; font-size: 17px; }
+.todos > h2, .todo-head h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.todos > h2 { margin-top: 24px; }
 .todo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
-.todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: 13px; font-weight: 600; }
+.todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-evidence-check:disabled { color: var(--label-2); }
 .todo-filters { display: flex; margin-left: auto; gap: 4px; }
-.todo-filters button { min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border-radius: var(--r-block); color: var(--label); font-size: 13px; }
-.todo-filters [aria-pressed="true"] { background: var(--flat-select); color: var(--flat-ink); font-weight: 600; }
-.todo-section > h3 { margin: 16px 0 5px; padding: 5px 8px; border-bottom: var(--field-line-width) solid var(--separator); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.todo-filters button { min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border-radius: var(--r-block); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.todo-filters [aria-pressed="true"] { background: var(--flat-select); color: var(--flat-ink); font-weight: var(--w-strong); }
+.todo-section > h3 { margin: 16px 0 5px; padding: 5px 8px; border-bottom: var(--field-line-width) solid var(--separator); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }
 .todo-section .todo-agent-head { padding-block: 0; }
 .todo-agent-head > button { width: 100%; min-height: var(--touch-min); }
 .todo-agent-head .icon { flex: none; width: 20px; height: 20px; margin-left: auto; color: var(--accent); }
 .todos .todo-row { border-radius: var(--r-ctl); }
-.todos .todo-row .title { font-size: 14px; }
+.todos .todo-row .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .todos .todo-row:has(.decision-panel) { margin-block: 6px; box-shadow: var(--shadow-open); }
 .todos .todo-row + .todo-row .lines::before { display: none; }
 .todos .row > .todo-line { padding-left: 0; }
@@ -30,12 +30,12 @@
 .todos .todo-line > .item-card-mark { margin-inline: 12.5px; }
 .todos .todo-line .is-checkbox::after { content: ""; position: absolute; inset: -14px; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
-.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: 12px; font-weight: 600; }
+.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-decision > .icon { width: 17px; height: 17px; }
 .todo-decision .item-card-mark.is-question { display: grid; place-items: center; border-color: var(--label-2); color: var(--label); }
 .todo-decision .is-question::before { content: "?"; }
-.todo-kind { flex: none; color: var(--label-2); font-size: 12px; }
-.todos .todo-goal { border-radius: var(--r-row); padding: 2px 7px; font-size: 11.5px; }
+.todo-kind { flex: none; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.todos .todo-goal { border-radius: var(--r-row); padding: 2px 7px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .todos .decision-panel { grid-template-columns: minmax(0, 1fr); padding: 0 14px 10px var(--touch-min); color: var(--label-2); }
 .todos .canon-actions { flex-wrap: wrap; color: var(--accent); }
 .todos .canon-actions button { overflow-wrap: anywhere; }

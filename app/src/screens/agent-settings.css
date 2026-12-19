@@ -1,13 +1,13 @@
 .agent-settings { --field: var(--control); display: grid; gap: var(--gap); padding: 14px var(--inset) var(--gap); }
 .settings .agent-settings { padding-inline: 0; }
 .agent-settings-head { display: flex; align-items: center; gap: var(--gap); }
-.agent-settings .agent-settings-head .mark { width: 48px; height: 48px; font-size: 20px; }
+.agent-settings .agent-settings-head .mark { width: 48px; height: 48px; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .agent-settings-head button { margin-left: auto; min-height: var(--hit, 36px); }
-.agent-settings dl { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: var(--gap); align-items: center; margin: 0; padding-block: var(--gap); border-block: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--text-small); }
-.agent-settings dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-body); color: var(--label); }
+.agent-settings dl { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: var(--gap); align-items: center; margin: 0; padding-block: var(--gap); border-block: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.agent-settings dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); color: var(--label); }
 .agent-settings > fieldset { margin: 0; padding-inline: 0; border: 0; }
 .agent-faces { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.agent-faces > legend { padding: 0 0 6px; color: var(--label-2); font-size: 13px; font-weight: 570; }
+.agent-faces > legend { padding: 0 0 6px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 .agent-settings .agent-faces > label { position: relative; place-items: center; width: var(--touch-min); height: var(--touch-min); padding: 3px; border: 2px solid transparent; border-radius: var(--r-round); background: var(--face, var(--bg-2)) content-box; }
 .agent-settings .agent-faces > label:is(.is-own, :has(:checked)) { border-color: var(--accent); }
 .agent-settings .agent-faces > label:has(:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: 1px; }

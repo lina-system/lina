@@ -6,6 +6,7 @@
 LICENSE lina-server lina-engine
 LICENSES/Hermes-MIT.txt lina-server
 LICENSES/Apache-2.0.txt lina-server
+LICENSES/Pretendard-OFL-1.1.txt lina-server
 engine/LICENSE lina-server lina-engine
 engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt lina-server lina-engine
 engine/packages/natives/THIRD-PARTY-NOTICES.txt lina-server lina-engine

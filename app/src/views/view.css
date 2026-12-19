@@ -1,11 +1,11 @@
 /* Views an agent makes (lina#25): one column of parts on the app's tokens, the same in light and dark. */
 .view { display: grid; gap: var(--gap); }
-.view-title { margin: 0; font-size: var(--text-title, 22px); font-weight: 700; }
+.view-title { margin: 0; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
 .view-part { display: grid; gap: 8px; min-width: 0; }
-.view-state { margin: 0; color: var(--label-2); font-size: var(--text-small); }
+.view-state { margin: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .view-part .write-error { margin: 0; }
 .view-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.view-chip { display: inline-flex; align-items: center; gap: 4px; min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border: var(--line) solid transparent; border-radius: var(--r-block); background: none; color: var(--label); font-size: 13px; font-variant-numeric: tabular-nums; }
+.view-chip { display: inline-flex; align-items: center; gap: 4px; min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border: var(--line) solid transparent; border-radius: var(--r-block); background: none; color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-variant-numeric: tabular-nums; }
 .view-chip:hover:not(:disabled) { background: var(--fill); }
 .view-chip[aria-pressed="true"], .view-chip[aria-pressed="true"]:hover:not(:disabled) { background: var(--soft); color: var(--accent); }
 .view-chip.is-pending { border-style: dashed; border-color: var(--accent); }
@@ -13,23 +13,23 @@
 .view-chip:disabled { color: var(--label-3); }
 .view-chip .count { color: inherit; opacity: 0.7; }
 .view-input { display: grid; gap: 14px; width: min(100%, 420px); padding: 16px; border-radius: var(--r-item); background: var(--bg-2); }
-.view-field { display: grid; gap: 6px; min-width: 0; color: var(--label-2); font-size: 14px; }
-.view-field :is(input:where(:not([type="checkbox"])), select, textarea) { box-sizing: border-box; width: 100%; min-height: var(--touch-min); padding: 0 12px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--bg); color: var(--label); font: inherit; font-size: var(--text-read); font-variant-numeric: tabular-nums; }
+.view-field { display: grid; gap: 6px; min-width: 0; color: var(--label-2); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.view-field :is(input:where(:not([type="checkbox"])), select, textarea) { box-sizing: border-box; width: 100%; min-height: var(--touch-min); padding: 0 12px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-variant-numeric: tabular-nums; }
 .view-field select { appearance: none; padding-right: 28px; background: var(--select-arrow), var(--bg); }
 .view-field input[type="checkbox"] { width: 20px; height: 20px; }
-.view-button { flex: none; justify-self: start; min-height: var(--touch-min); padding: 0 18px; border-radius: var(--r-block); background: var(--accent-fill); color: var(--on-accent); font-weight: 600; }
+.view-button { flex: none; justify-self: start; min-height: var(--touch-min); padding: 0 18px; border-radius: var(--r-block); background: var(--accent-fill); color: var(--on-accent); font-weight: var(--w-strong); }
 .view-button:disabled { background: var(--fill); color: var(--label-2); }
 .view-memo { display: grid; gap: 8px; }
-.view-subject { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.view-subject { margin: 0; font-weight: var(--w-strong); font-variant-numeric: tabular-nums; }
 .view-table td svg { width: 16px; height: 16px; color: var(--accent); }
 .view-table td, .view-table th { text-align: left; }
 .view-status { margin: 0; font-variant-numeric: tabular-nums; }
-.view-originals > summary { color: var(--accent); font-size: var(--text-small); cursor: pointer; }
+.view-originals > summary { color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); cursor: pointer; }
 .view-originals .rows { margin-top: 6px; }
-.view-list .desk-name { font-weight: 500; }
+.view-list .desk-name { font-weight: var(--w-regular); }
 .view-tabs { display: inline-flex; align-self: start; padding: 2px; border-radius: var(--r-ctl); background: var(--fill); }
 .view-tab { min-height: 28px; min-width: 44px; padding: 0 12px; border-radius: var(--r-ctl); color: var(--label); font-variant-numeric: tabular-nums; }
-.view-tab[aria-selected="true"] { background: var(--bg); box-shadow: var(--shadow-raise); font-weight: 600; }
+.view-tab[aria-selected="true"] { background: var(--bg); box-shadow: var(--shadow-raise); font-weight: var(--w-strong); }
 .view-tab:disabled { color: var(--label-3); }
 .view-chip svg { width: 14px; height: 14px; }
 .view-table table { width: 100%; }
@@ -39,7 +39,7 @@
 .view-card { display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 8px 12px; }
 .view-card-mark { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--accent); border-radius: var(--r-ctl); background: linear-gradient(var(--accent), var(--accent)) center / 8px 1.5px no-repeat; }
 .view-card-text { display: flex; flex-direction: column; min-width: 0; }
-.view-card .title { min-width: 0; color: var(--label); font-weight: 600; }
+.view-card .title { min-width: 0; color: var(--label); font-weight: var(--w-regular); }
 .view-sharing { margin: 0 0 16px; }
 .view-sharing > summary { cursor: pointer; color: var(--accent); min-height: var(--row); display: flex; align-items: center; }
 .view-share-file { display: flex; align-items: center; gap: 10px; min-height: var(--row); flex: 1; min-width: 0; }

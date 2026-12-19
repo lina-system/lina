@@ -1,13 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP, drawnContrast, expectCounts, expectVisible, findClippedText, gotoSynthetic, onTop, phoneViewport, settledAnimations, stripTop } from "./helpers";
 
-test("답장 shares the timestamp's size and line and brightens with its message on desktop", async ({ page }) => {
+test("답장 sits beside the timestamp and brightens with its message on desktop", async ({ page }) => {
   await gotoSynthetic(page, "#/talk/ag-1", "", null);
   const group = page.locator(".talk-group.is-agent").first();
   const reply = group.getByRole("button", { name: "답장", exact: true });
   await expect(reply).toHaveText("답장");
   const time = group.getByTestId("talk-time");
-  await expect(reply).toHaveCSS("font-size", await time.evaluate(el => getComputedStyle(el).fontSize));
+  await expect(time).toHaveCSS("font-size", phoneViewport(page) ? "13px" : "12px");
+  await expect(reply).toHaveCSS("font-size", phoneViewport(page) ? "13px" : "12px");
   const t = (await time.boundingBox())!, r = (await reply.boundingBox())!;
   expect(r.x).toBeGreaterThanOrEqual(t.x + t.width);
   expect(Math.abs(r.y + r.height / 2 - t.y - t.height / 2)).toBeLessThan(1);
@@ -179,7 +180,7 @@ test.describe("phone head", () => {
         await expectCounts([[page.getByTestId("screen-title"), 1]]);
         const [head, mark] = [await bar(page), (await page.locator(".navbar .talk-head > .mark").boundingBox())!];
         expect(mark.height >= 36 && mark.height <= 40 && mark.width === mark.height && mark.y - head.top >= 8 && head.bottom - (mark.y + mark.height) >= 8).toBe(true);
-        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 16, body: 15 });
+        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 18, body: 16 });
       });
 
       test("the conversation is on screen and the card is absent", async ({ page }) => {
@@ -304,11 +305,11 @@ test.describe("bottom strip and detail frame", () => {
         await expect.poll(async () => { const b = (await last.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(strip.y);
       });
 
-      test("every word a phone shows in the 대화 window is at least 13 px", async ({ page }) => {
+      test("phone timestamps and replies are 13 px", async ({ page }) => {
         await gotoSynthetic(page, "#/talk/ag-1", "", null);
         await expectVisible(page.getByTestId("talk-time").first());
         const sizes = await page.locator(".talk-time, .talk-reply-button").evaluateAll((nodes) => nodes.map((n) => parseFloat(getComputedStyle(n).fontSize)));
-        expect(sizes.length > 0 && sizes.every((s) => s >= 13)).toBe(true);
+        expect(sizes.length > 0 && sizes.every((s) => s === 13)).toBe(true);
       });
     });
   }

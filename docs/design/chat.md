@@ -46,10 +46,10 @@ inside one answer.
 | Paragraphs inside a reply | 8 px |
 | A table or code block and the text around it | 7 px, and 16 px between two of them |
 
-What is read, the owner's message and the agent's reply, is 16 px at every width with 25.28 px lines and letters 0.32 px
-closer (`--text-read`); code and tables keep their own spacing. From text edge to text edge that gives 34 px from a
-question to the answerer's name, 9 px from a tool step to the answer and 10 to 11 px from an answer to the card after
-it; the engines differ by under 1 px.
+The owner's message and the agent's reply use the [body size](web-app.md#app-adoption) with −0.01em letter spacing.
+On desktop that is 15 px with 24 px lines. On a phone it is 16 px with 26 px lines. The composer's field follows
+the same scale. Sender names use secondary text at weight 600. The time and reply action use the metadata size.
+Code and tables keep their own spacing.
 
 ## Corners
 

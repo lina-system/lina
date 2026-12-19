@@ -21,9 +21,10 @@ function token(name: string, fallback: string): string {
 export function themeVariables(): Record<string, string | boolean> {
   const label = token("--label", "#000"), bg = token("--bg", "#fff"), fill = token("--bg-2", "#f2f2f7");
   const line = token("--label-2", "#666"), accent = token("--accent", "#007aff");
-  const font = getComputedStyle(document.documentElement).getPropertyValue("--font").trim() || "sans-serif";
+  const style = getComputedStyle(document.documentElement);
+  const font = style.getPropertyValue("--font-sans").trim() || "sans-serif";
   return {
-    darkMode: currentTheme() === "dark", background: bg, fontFamily: font, fontSize: "14px",
+    darkMode: currentTheme() === "dark", background: bg, fontFamily: font, fontSize: style.getPropertyValue("--t-body").trim(),
     primaryColor: fill, primaryTextColor: label, primaryBorderColor: accent,
     secondaryColor: bg, secondaryTextColor: label, secondaryBorderColor: line,
     tertiaryColor: bg, tertiaryTextColor: label, tertiaryBorderColor: line,

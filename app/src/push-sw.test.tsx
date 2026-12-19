@@ -312,6 +312,36 @@ describe("service worker & PWA manifest", () => {
   }
   const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
 
+  test.each(["app", "app-next"])("sw.js reuses only successful font subsets under /%s/ offline", async (base) => {
+    const scope = `https://hub.example/${base}/`;
+    const listeners = new Map<string, (e: object) => void>();
+    const saved = new Map<string, Response>();
+    const cache = {
+      match: async (req: Request) => saved.get(req.url),
+      put: async (req: Request, res: Response) => saved.set(req.url, res),
+    };
+    const network = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response("subset")).mockRejectedValue(new Error("offline"));
+    runInNewContext(readFileSync("public/sw.js", "utf8"), {
+      self: { registration: { scope }, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) },
+      URL, console, fetch: network, caches: { open: async () => cache },
+    });
+    function get(url: string) {
+      let result: Promise<Response> | undefined;
+      listeners.get("fetch")!({ request: new Request(url), respondWith: (p: Promise<Response>) => (result = p) });
+      return result!;
+    }
+    const path = "fonts/pretendard/woff2-dynamic-subset/PretendardVariable.subset.1.woff2";
+    expect((await get(scope + path)).status).toBe(404);
+    expect(await (await get(scope + path)).text()).toBe("subset");
+    expect(await (await get(scope + path)).text()).toBe("subset");
+    expect(network).toHaveBeenCalledTimes(2);
+    for (const url of [`${scope}index.html`, `${scope}other.woff2`, `https://hub.example/other/${path}`]) {
+      saved.set(url, new Response("unrelated"));
+      await expect(get(url)).rejects.toThrow("offline");
+    }
+  });
+
   test("sw.js network fetch, push deduplication, close, readable filter, client close & focus", async () => {
     const listeners = new Map<string, (e: object) => void>();
     const requested: unknown[] = [];

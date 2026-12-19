@@ -1,13 +1,13 @@
 /* What a file is linked to: one full-width row each, its title over the kind of thing it is. */
 .file-context { margin-bottom: 18px; }
-.file-context-head { margin: 28px 0 4px; color: var(--label-2); font-size: 13px; font-weight: 600; }
+.file-context-head { margin: 28px 0 4px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .file-context:not(:has(.file-link)) > .file-context-head { display: none; }
-.file-link { position: relative; display: flex; align-items: center; gap: 12px; min-height: var(--row-tall); padding: 10px 12px; border-bottom: var(--line) solid var(--separator); font-size: 14px; line-height: 1.4; }
+.file-link { position: relative; display: flex; align-items: center; gap: 12px; min-height: var(--row-tall); padding: 10px 12px; border-bottom: var(--line) solid var(--separator); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .file-link:hover { background: var(--hover); }
 .file-link > .icon { flex: none; width: 20px; height: 20px; color: var(--accent); }
 .file-link-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .file-link-text > small { display: block; margin-top: 2px; }
-.file-link-text > small, .file-link > span:not(.file-link-text) { flex: none; color: var(--label-2); font-size: 12px; }
+.file-link-text > small, .file-link > span:not(.file-link-text) { flex: none; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .file-link a { color: var(--label); overflow-wrap: anywhere; }
 .file-link a::after { content: ""; position: absolute; inset: 0; }
 .file-foot { margin: var(--inset) 0 0; padding-top: 10px; border-top: var(--line) solid var(--separator); }

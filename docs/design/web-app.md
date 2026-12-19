@@ -131,9 +131,19 @@ For the independent [exit review](#m4-exit-review), record the first choice, ste
 
 ### App adoption
 
-Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `app/`. The [generator](../../app/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../app/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors and the Korean font stack.
+Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `app/`. The [generator](../../app/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../app/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors. The shared type tokens define the Korean and Latin font stack.
 
-Read conversation text at 16 px on every layout (`--text-read`). Interface text is 14.5 px on desktop and 15 px on a phone, small text is never under 13 px on a phone, and a phone's text fields take 16 px so focus does not zoom the page (`--text-field`). Keep 44 px touch targets and visible keyboard focus: a ring outside the control with the page color as its inner edge, drawn inside for full-width rows that sit in clipping lists. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. `--on-accent` follows the accent and is dark on the dark scheme's light accent, so white words on a red or agent fill take `--on-fill`. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
+The app serves Pretendard Variable 1.3.9 from its own origin. It loads only the subsets used on the page and caches them for offline use. Use 400 for regular text and 600 for emphasis and titles. Numbers use tabular figures. At 900 CSS px or less the phone scale applies.
+
+| Role | Desktop size / line height (px) | Phone size / line height (px) | Letter spacing |
+| --- | --- | --- | --- |
+| `--t-meta` times, replies and counts | 12 / 16 | 13 / 18 | 0 |
+| `--t-sub` previews, sender names and secondary text | 13 / 18 | 14 / 20 | 0 |
+| `--t-label` list titles, menus and buttons | 14 / 20 | 15 / 21 | −0.01em |
+| `--t-body` messages, reports and fields | 15 / 24 | 16 / 26 | −0.01em |
+| `--t-title` page headings | 17 / 22 | 18 / 24 | −0.02em |
+
+Phone fields use at least 16 px so focus does not zoom the page. Keep 44 px touch targets and visible keyboard focus: a ring outside the control with the page color as its inner edge, drawn inside for full-width rows that sit in clipping lists. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. `--on-accent` follows the accent and is dark on the dark scheme's light accent, so white words on a red or agent fill take `--on-fill`. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
 
 ## Proof
 

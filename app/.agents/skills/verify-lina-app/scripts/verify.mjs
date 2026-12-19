@@ -2320,6 +2320,8 @@ const drivers = {
   // checkbox's pause, a question's tiles, the rest control, a typed answer, the folded line, the file strip and the
   // report row. The writes are read back from the record (window.__linaScene).
   "item-card": async (page, step) => {
+    const phone = page.viewportSize().width <= 900;
+    const labelSize = phone ? "15px" : "14px";
     const card = (id) => page.locator(`[data-testid=item-card][data-item="${id}"]`);
     const row = (id) => page.evaluate((id) => window.__linaScene.rows.find((each) => each.id === id), id);
     const open = async () => {
@@ -2345,7 +2347,7 @@ const drivers = {
         };
       });
       check(look.width === look.column && look.sides === "0px 0px" && look.radius === "0px", `the row is ${look.width} px in a ${look.column} px column, side borders ${look.sides}, ${look.radius}`);
-      check(look.padding === "6px 4px" && look.tall >= 48 && look.gap === 12 && look.title === "14px 600" && look.status === "12px" && look.under && look.faces === 0, "the row reads " + JSON.stringify(look));
+      check(look.padding === "6px 4px" && look.tall >= 48 && look.gap === 12 && look.title === `${labelSize} 600` && look.status === (phone ? "13px" : "12px") && look.under && look.faces === 0, "the row reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
     await step("read the marks: checkbox, rings, done check, none on a question; no chevron, count or time on a face", async () => {
@@ -2458,7 +2460,7 @@ const drivers = {
       await card("c-ask-1").getByRole("button", { name: "친구까지", exact: true }).click();
       const look = await folded("c-ask-1");
       const record = await row("c-ask-1");
-      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === "14px" && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
+      check(record.todo.answer === "친구까지" && look.folded && look.check && look.size === labelSize && look.text === "가족 앨범을 누구까지 볼 수 있게 할까요? 친구까지", `the record answers ${record.todo.answer}; the card reads ${JSON.stringify(look)}`);
       check((await card("c-ask-2").getByRole("button", { name: "나머지는 추천대로" }).count()) === 0, "the rest control stays with one question left on the goal");
       return `answer ${record.todo.answer}; ${JSON.stringify(look)}`;
     });
