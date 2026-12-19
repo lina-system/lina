@@ -184,4 +184,3 @@ html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transi
 .tab-face .person-quiet .icon { width: 12px; height: 12px; }
 .me-screen .person-face { margin-bottom: 8px; }
 .me-screen .me-controls { margin-bottom: 16px; }
-.me-screen .scenario-row { padding-inline: 12px; }

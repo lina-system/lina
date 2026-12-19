@@ -133,7 +133,7 @@ test("interleave changes chronology only to separate adjacent daily posts while 
 });
 
 test("scenario links open the catalog from the profile and conversation", () => {
-  const screen = render(<><ScenarioRow /><ScenarioEntry agent="a/b" /></>);
+  const screen = render(shell(new SyntheticSource())(<><ul><ScenarioRow /></ul><ScenarioEntry agent="a/b" /></>));
   expect(screen.getAllByRole("link", { name: S.title }).map(link => link.getAttribute("href")))
     .toEqual(["#/scenarios", "#/scenarios?agent=a%2Fb"]);
 });

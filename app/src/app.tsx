@@ -13,7 +13,7 @@ import { itemAgent } from "./model/items";
 import { heldQuestion, todoTitle } from "./model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, showingTodos, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, showingTodos, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -244,7 +244,7 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 }
 
 function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
-  const showList = !WORK_ONLY;
+  const showList = !WORK_ONLY && activeTab() === "home";
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>

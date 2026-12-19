@@ -1,4 +1,4 @@
-.scenario-row, .scenario-entry, .scenario-start {
+.scenario-entry, .scenario-start {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6,9 +6,8 @@
   min-height: var(--touch-min);
   padding-inline: var(--inset);
 }
-.scenario-row { width: 100%; justify-content: space-between; border-bottom: var(--line) solid var(--separator); }
 .scenario-entry { color: var(--accent); }
-.scenario-row:hover, .scenario-entry:hover { background: var(--hover); }
+.scenario-entry:hover { background: var(--hover); }
 .scenario-catalog, .scenario-detail { width: min(100%, 1140px); margin-inline: auto; padding: var(--inset) var(--inset) 40px; overflow-wrap: anywhere; }
 .scenario-catalog input { width: 100%; min-height: var(--touch-min); border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); padding-inline: var(--gap); background: var(--bg); color: var(--label); font: inherit; font-size: var(--t-body); }
 .scenario-catalog h2, .scenario-detail h3 { margin: 24px 0 var(--gap); font-size: var(--heading); }

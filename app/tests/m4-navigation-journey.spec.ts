@@ -4,6 +4,23 @@ import { gotoSynthetic, settledAnimations } from "./helpers";
 const desktop = { width: 1280, height: 800 };
 test.use({ viewport: desktop, hasTouch: true });
 
+test("desktop list belongs to the selected tab", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/talk");
+  await expect(page.getByTestId("goal-list").getByRole("heading", { name: "홈", exact: true })).toBeVisible();
+  for (const tab of ["feed", "desk", "me"] as const) {
+    await gotoSynthetic(page, `#/${tab}`);
+    const list = page.getByTestId(`screen-${tab}`);
+    await expect(list).toBeVisible();
+    await settledAnimations(page);
+    await page.screenshot({ path: info.outputPath(`desktop-${tab}.png`) });
+    expect.soft(await page.getByTestId("goal-list").count(), tab).toBe(0);
+    await expect(page.locator(".content").getByTestId(`screen-${tab}`)).toBeVisible();
+    const rail = await page.getByTestId("sidebar").boundingBox();
+    expect((await page.locator(".content").boundingBox())!.x).toBe(rail!.x + rail!.width);
+  }
+});
+
 test("a pending request and a change of screen leave the original conversation intact", async ({ page }) => {
   await gotoSynthetic(page, "#/talk", "&chats=demo&cards=demo&reports=demo&todos=prepared");
   const agent = (name: string) => page.getByTestId("goal-list").getByRole("link", { name: `${name} 대화`, exact: true });
@@ -100,6 +117,13 @@ test("phone profile, notices and details have no bottom dialog or vertical entra
     if (id !== "detail-frame") expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
   };
   await page.getByTestId("nav-settings").tap();
+  const rows = page.getByTestId("screen-me").getByRole("list");
+  const lefts = await Promise.all(["설정", "노드", "시나리오"].map(label => rows.getByText(label, { exact: true }).evaluate(element => {
+    const text = document.createRange();
+    text.selectNodeContents(element.firstChild!);
+    return text.getBoundingClientRect().left;
+  })));
+  expect(lefts).toEqual([lefts[0], lefts[0], lefts[0]]);
   await page.getByTestId("person").tap();
   await check("profile-menu");
   await page.getByTestId("bell").tap();

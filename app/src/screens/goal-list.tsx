@@ -132,7 +132,7 @@ export function GoalList({ route, body = false }: { route: Route; body?: boolean
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
     </div>;
   return <><nav class={body && mine ? "goal-list todo-tabs" : "goal-list"} aria-label={W.goals} data-testid="goal-list">
-    {wide ? <div class="goals-head"><h2>{W.goals}</h2>{tabs}</div> : tabs}
+    {wide ? <div class="goals-head"><h2>{W.home}</h2>{tabs}</div> : tabs}
     {faces}
     {!(body && mine) &&     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
       {pinned && panel(pinned, false)}

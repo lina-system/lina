@@ -1,13 +1,13 @@
 import { useCallback, useState } from "preact/hooks";
 import { useService } from "../data/use-service";
 import { linkClick } from "../router";
-import { ChevronIcon } from "../ui/icons";
+import { SettingRow } from "./settings-parts";
 import { AgentMark, agentName, useApp } from "../ui/parts";
 import { SCENARIO_WORD as S, SEP, W } from "../words";
 import "./scenarios.css";
 
 export function ScenarioRow() {
-  return <a class="scenario-row" href="#/scenarios" onClick={linkClick}>{S.title}<ChevronIcon /></a>;
+  return <SettingRow to="#/scenarios" title={S.title} testid="nav-scenarios" />;
 }
 
 export function ScenarioEntry({ agent }: { agent: string }) {

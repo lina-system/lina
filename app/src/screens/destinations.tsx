@@ -28,7 +28,7 @@ export function MeScreen() {
     <Group label={W.me}>
       <SettingRow to={href({ name: "settings" })} title={W.settings} testid="me-settings" />
       <SettingRow to={href({ name: "setting", page: "device" })} title={W.nodes} testid="nav-nodes" />
-      <li><ScenarioRow /></li>
+      <ScenarioRow />
     </Group>
   </div>;
 }
