@@ -117,7 +117,7 @@ Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on `dev` with full talk in pl
 At 17:17 UTC the Release workflow runs on `dev` as well: the whole release build with its macOS engine, which a pull request leaves out ([lina#2055](https://github.com/lina-system/lina/issues/2055)).
 
 - **A red night:** `nightly-ci.yml` ("Nightly CI report") opens the issue "CI: the nightly CI run on dev is red" or "CI: the nightly Release run on dev is red" with the failed jobs, or comments on it when it is open. The next green nightly run of the same workflow closes it.
-- **A release:** the Release workflow fails a tag while the trunk's last finished nightly run is red or none has finished yet (the trunk is the default branch, `dev` or `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
+- **A release:** the Release workflow fails a tag while the trunk's last finished full run, nightly or manual (`workflow_dispatch`), is red or none has finished yet (the trunk is the default branch, `dev` or `main`), or while the tagged commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`). Push and merge-queue runs never count: they skip the macOS checks. To release without waiting for the night, run `gh workflow run ci.yml --ref <trunk>` on the head to tag and tag it once that run passes; otherwise start one with `gh workflow run ci.yml --ref <tag>` and re-run the release.
 
 ### Automatic revert proposals
 

@@ -84,8 +84,9 @@ A change travels one road, and each step has a gate:
    that passed ([merge queue](ci.md#merge-queue-and-dev-push-split)). A push to the trunk runs the post-merge checks.
 3. **Nightly run.** Every night CI runs every check on the trunk, the slow ones a pull request skips included
    ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in), and the
-   Release workflow builds and installs that night's installers ([Nightly builds](#nightly-builds)). Nothing is
-   released over a red night.
+   Release workflow builds and installs that night's installers ([Nightly builds](#nightly-builds)). A manual run of
+   `ci.yml` on the trunk runs the same checks and can stand in for the night before a release. Nothing is released
+   while the trunk's last nightly or manual run is red.
 4. **Release tag.** With the owner's approval, a commit whose nightly or manual CI run passed is tagged: an alpha after an epic
    closes, later a release when its milestone closes ([Making a release](#making-a-release)). The Release workflow
    checks the tag ([below](#what-the-release-workflow-checks)) and makes a draft the owner publishes.
@@ -113,8 +114,11 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 
 The tag must also equal the version the commit builds, and released store migrations must be unchanged
 (`scripts/ci/check_release_migrations.py`).
-It also fails any release tag while the trunk's last nightly CI run is red or none has finished yet, or whose commit
-has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`, [Nightly run](ci.md#nightly-run)).
+It also fails any release tag while the trunk's last finished nightly or manual CI run is red or none has finished
+yet, or whose commit has no nightly or manual CI run that passed (`scripts/release/ci_passed.py`,
+[Nightly run](ci.md#nightly-run)). A manual run on the trunk's head (`gh workflow run ci.yml --ref <trunk>`) meets
+both when that head is the commit to tag, so a release need not wait for the night; a red run blocks until a newer
+nightly or manual run passes.
 
 ## Making a release
 
