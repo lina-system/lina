@@ -1276,8 +1276,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   );
   return (
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
+      <WaitingBar key={agent} agent={agent} lines={shown} />
       <div class="agent-talk-turns">
-        <WaitingBar key={agent} agent={agent} lines={shown} />
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
           : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}

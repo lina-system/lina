@@ -96,9 +96,11 @@ const PAIRS: [string, string[], number][] = [
   ["label", ["bg", "bg-2", "bubble-mine", "raised"], 4.5],
   ["label-2", ["bg", "bg-2", "raised", "flat-select"], 4.5],
   ["placeholder", ["bg", "raised"], 4.5],
-  ["accent", ["bg", "bg-2"], 4.5],
+  ["accent", ["bg", "bg-2", "soft", "raised"], 4.5],
   ["flat-ink", ["flat-select"], 4.5],
   ["on-accent", ["accent-fill"], 4.5],
+  ["on-fill", ["accent-fill"], 3], // White check on a completed item
+  ["accent-fill", ["bg", "bg-2", "raised"], 3],
   ["on-fill", ["red-fill", "agent-0", "agent-1", "agent-2", "agent-3", "agent-4", "agent-5"], 4.5],
   ["error-text", ["bg", "bg-2"], 4.5],
   ["red-text", ["bg", "bg-2", "sidebar", "fill"], 4.5],

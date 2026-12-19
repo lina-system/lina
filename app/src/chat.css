@@ -49,6 +49,7 @@
 .talk-turn > .talk-reply-button { align-self: flex-start; margin-top: calc(-1 * var(--chat-inside)); }
 .stack .agent-talk :is(.talk-reply-button, button.item-card-title, .prepared-file, .item-card-spend a, .item-card-rest) { min-width: var(--hit); min-height: var(--hit); }
 .stack .agent-talk :is(.prepared-file, .item-card-spend a) { display: inline-flex; align-items: center; max-width: 100%; }
+.stack .agent-talk :is(.item-card-title, .prepared-file, .doing-title, .talk-target-name, .talk-waiting strong) { font-weight: var(--w-regular); }
 /* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
 @media (hover: hover) {
   [data-layout="wide"] :is(.talk-turn, .talk-by):is(:hover, :focus-within) > .talk-reply-button,
@@ -119,13 +120,12 @@
    so the padding holds the edge's width too: 6 and 8 px inside the edge. */
 .agent-talk-form { position: relative; isolation: isolate; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; margin: 0; padding: calc(6px + var(--field-line-width)) calc(8px + var(--field-line-width)); border-radius: var(--r-card); }
 .agent-talk-form::before { content: ""; position: absolute; inset: 0; z-index: -1; border: var(--field-line-width) solid var(--field-line); border-radius: inherit; background: var(--chat-card); box-shadow: var(--shadow-field); pointer-events: none; }
-.agent-talk-form:focus-within::before { border-color: var(--accent); }
+.agent-talk-form:focus-within:not([data-autofocus])::before { border-color: var(--ring); }
 .agent-talk-form > .note.is-inline { flex: 1 1 0; min-width: 0; }
 .talk-form .note.is-inline textarea { display: block; width: 100%; min-height: 44px; max-height: 144px; padding: 11px 6px; border: 0; border-radius: 0; background: transparent; color: var(--label); font: inherit; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); resize: none; overflow-y: auto; }
 /* Who the message goes to stays on one line, cut where the field ends, so an empty field is always one line tall. */
 .talk-form .note.is-inline textarea::placeholder { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .talk-form .note.is-inline textarea:focus { outline: none; box-shadow: none; }
-.agent-talk-form:has(textarea:focus-visible) { outline: var(--ring-width) solid var(--ring); outline-offset: 2px; }
 /* The composer's width is short of a row for the tools, the field and the send button: the field takes a row above them. */
 [data-room~="narrow"] .agent-talk-form > .note.is-inline { order: -1; flex-basis: 100%; }
 /* A low phone window keeps a composer with one tool on one row. */
@@ -134,7 +134,8 @@
 .talk-goals li button { width: 100%; min-height: var(--touch-min); text-align: left; }
 .talk-goals li:hover { background: var(--hover); }
 /* What waits on the owner in this chat: one flat line at the top of the thread, which opens to a line per item. */
-.talk-waiting { position: sticky; top: calc(-1 * var(--chat-top)); z-index: 1; max-width: var(--chat-col); max-height: 35dvh; margin: 0 auto 12px; overflow-y: auto; border-bottom: var(--line) solid var(--separator); background: var(--chat-page); }
+.talk-waiting { flex: none; width: min(var(--chat-col), 100% - 2 * (var(--chat-gutter) + var(--chat-sb, 0px))); max-height: 35dvh; margin: 0 auto var(--chat-related); overflow-y: auto; border-bottom: var(--line) solid var(--separator); background: var(--chat-page); }
+.talk-waiting + .agent-talk-turns { padding-top: 0; }
 .talk-waiting button { display: flex; align-items: center; gap: 10px; min-height: var(--touch-min); width: 100%; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .talk-waiting button:hover { background: var(--hover); }
 .talk-waiting strong { flex: none; color: var(--label); font-weight: var(--w-strong); }
@@ -146,6 +147,7 @@
 .agent-talk-form > .talk-stop, .agent-talk-form > .talk-after { margin-left: auto; }
 .agent-talk-form > :is(.talk-after, .talk-stop) + :is(.talk-stop, .talk-send) { margin-left: 0; }
 .talk-send { background: var(--accent-fill); color: var(--on-accent); }
+.talk-send:disabled { background: var(--fill); color: var(--label-2); }
 .talk-send svg { width: 18px; height: 18px; }
 .talk-jump svg { width: 20px; height: 20px; }
 .mark-person, .talk-stop { background: var(--fill); color: var(--label); }
@@ -237,9 +239,9 @@
 /* Phone: the thread scrolls under one sticky column. Its page backing spans the full measured height of
    the label, approval and composer so even a browser without backdrop blur cannot show messages through them. */
 .stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; }
-.stack .agent-talk-turns { overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
+.stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
 .stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
-.stack .talk-waiting { top: 0; }
+.stack .talk-waiting { position: sticky; top: 0; z-index: 1; margin-bottom: var(--control-gap); }
 .stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; background: var(--chat-page); }
 .stack .talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .stack .talk-dock > .item-card { border-radius: var(--r-bubble); }

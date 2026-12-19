@@ -54,6 +54,7 @@ export const END = "  /* END tokens.json */";
 // The dark values are written once, under the system's scheme. The profile menu can choose dark on a light system, so
 // the same values are written again under the root's data-theme, between these markers.
 const SYSTEM_DARK = /@media \(prefers-color-scheme: dark\) \{\n  :root:not\(\[data-theme="light"\]\) \{\n([\s\S]*?)\n  \}\n\}/;
+const DARK_BEGIN = "    /* BEGIN dark tokens.json */", DARK_END = "    /* END dark tokens.json */";
 export const CHOSEN_BEGIN = "/* BEGIN chosen dark: written by `node scripts/design-tokens.mjs` from the system's dark block above; edit that one. */";
 export const CHOSEN_END = "/* END chosen dark */";
 
@@ -90,8 +91,11 @@ function chosenDark(css) {
 export function render(tokens, css) {
   const json = region(css);
   const light = css.slice(0, json.start) + block(tokens) + css.slice(json.end);
-  const chosen = region(light, CHOSEN_BEGIN, CHOSEN_END);
-  return light.slice(0, chosen.start) + chosenDark(light) + light.slice(chosen.end);
+  const dark = region(light, DARK_BEGIN, DARK_END);
+  const values = Object.entries(tokens.dark).map(([name, value]) => `    --${name}: ${value};`);
+  const system = light.slice(0, dark.start) + [DARK_BEGIN, ...values, DARK_END].join("\n") + light.slice(dark.end);
+  const chosen = region(system, CHOSEN_BEGIN, CHOSEN_END);
+  return system.slice(0, chosen.start) + chosenDark(system) + system.slice(chosen.end);
 }
 
 /** Each app property whose stylesheet value differs from what the JSON gives it. */

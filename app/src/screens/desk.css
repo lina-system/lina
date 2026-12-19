@@ -43,13 +43,15 @@
 }
 .detail.desk-file { padding: 28px; min-width: 0; max-width: 100%; }
 .desk-file .detail-head { gap: 4px; margin-bottom: var(--inset); }
-.desk-file .detail-title { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
+.desk-file .detail-title { font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .desk-file .detail-head :is(.head-line, .file-path) { margin: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
 .desk-file .file-path { margin-bottom: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .file-state[data-state="draft"] { color: var(--accent); font-weight: var(--w-strong); }
 .desk-preview { margin-top: var(--inset); overflow-wrap: anywhere; }
 .desk-preview .desk-text, .desk-preview .desk-audio { padding: var(--inset); background: var(--bg-2); border-radius: var(--r-block); }
 .desk-preview :is(.desk-image, .desk-video, .desk-pdf canvas) { margin-inline: auto; border-radius: var(--r-bubble); }
+[data-layout="wide"] .desk-preview .desk-pdf { padding: var(--inset); border-radius: var(--r-block); background: var(--bg-2); }
+[data-layout="wide"] .desk-pdf canvas { max-width: 560px; }
 .desk-preview .desk-office { border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bg); }
 .desk-csv table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .desk-csv td { padding: 8px var(--gap); border: var(--line) solid var(--separator); white-space: pre; }

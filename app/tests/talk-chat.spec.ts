@@ -6,6 +6,39 @@ import { AGENT_REPLY_DELTAS, TALK_FRAME_MS } from "../src/data/synthetic-source"
 import { APP, LIST_ROUTES, expectCounts, expectTexts, expectVisible, gotoSynthetic, phoneViewport, sendChat, serveCore } from "./helpers";
 
 const NOON = Date.UTC(2026, 10, 10, 12);
+
+test("the waiting bar clears the scrolling viewport and the composer highlights only on interaction", async ({ page }) => {
+  const phone = phoneViewport(page);
+  if (!phone) await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
+  const chat = page.getByTestId("agent-talk"), form = chat.locator(".agent-talk-form");
+  await expect(chat.locator(".talk-card").first()).toBeVisible();
+  if (!phone) {
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      const bar = await chat.getByTestId("talk-waiting").boundingBox();
+      const turns = await chat.locator(".agent-talk-turns").boundingBox();
+      expect.soft(turns!.y - bar!.y - bar!.height).toBeGreaterThanOrEqual(8);
+    }
+  } else {
+    expect.soft(await chat.locator(".item-card-title").last().evaluate(el => getComputedStyle(el).fontWeight)).toBe("400");
+    expect(await chat.getByTestId("talk-waiting").evaluate(bar => {
+      const { right, bottom } = bar.getBoundingClientRect();
+      return bar.contains(document.elementFromPoint(right - 24, bottom - 2));
+    })).toBe(true);
+  }
+  const edge = () => form.evaluate(el => getComputedStyle(el, "::before").borderColor);
+  const rest = await edge();
+  expect.soft(await form.evaluate(el => getComputedStyle(el).outlineStyle)).toBe("none");
+  const send = form.locator(".talk-send");
+  const disabled = await send.evaluate(el => getComputedStyle(el).backgroundColor);
+  await form.locator("textarea").click();
+  expect.soft(await edge()).not.toBe(rest);
+  await form.locator("textarea").fill("확인");
+  await expect(send).toBeEnabled();
+  expect(await send.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(disabled);
+});
+
 const LONG_REPLY = [
   "## 오늘 정리\n\n**배포**는 금요일 오후, 순서는 아래와 같아요. `agents` 목록은 그대로 둬요.\n",
   "1. 변경 목록 모으기\n2. 검토 받기\n- [문서](https://example.com/docs)는 새 탭에서 열려요\n- [x](javascript:alert(1)) 는 링크가 아니에요\n- [ ] 배포 공지 쓰기\n- [x] 변경 목록 확인\n",
