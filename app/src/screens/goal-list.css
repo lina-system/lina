@@ -14,7 +14,8 @@
 .app-sidebar[data-mode=rail] .destinations { flex-direction: column; flex: 1; }
 .app-sidebar[data-mode=rail] button { position: relative; display: grid; place-items: center; flex: none; width: var(--rail-box); height: var(--rail-item); min-height: 0; border-radius: var(--r-block); color: inherit; transition: background-color var(--motion); }
 .app-sidebar[data-mode=rail] button:hover { background: var(--hover); }
-.app-sidebar[data-mode=rail] button[aria-current] { background: var(--flat-select); color: var(--flat-ink); }
+.app-sidebar[data-mode=rail] :is(button[aria-current], .open-search[aria-expanded=true]) { background: var(--flat-select); color: var(--flat-ink); }
+.app-sidebar[data-mode=rail] button[aria-current]::before { content: ""; position: absolute; left: calc(-1 * var(--gap)); width: 3px; height: 50%; border-radius: var(--r-pill); background: currentColor; }
 .app-sidebar[data-mode=rail] button > .icon { width: 19px; height: 19px; stroke-width: 1.65; }
 .app-sidebar[data-mode=rail] .rail-head, .app-sidebar[data-mode=rail] .rail-head button { flex: none; height: var(--toolbar); width: 44px; border-radius: var(--r-ctl); }
 .app-sidebar[data-mode=rail] .destinations button:last-child { margin-top: auto; }
@@ -32,6 +33,7 @@
 .stack[data-rail] > .bottombar { left: var(--rail); right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 /* The phone bar floats above a constant bottom clearance, so shrinking it never scrolls the page. */
 .stack:has(> .app-sidebar[data-mode=bar]) { --bar-height: 64px; }
+.stack:has(> .app-sidebar[data-mode=bar]) > .phone-main:has(> .desk, > .settings-index) { clip-path: inset(0 0 var(--scroll-end)); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 24px; flex-direction: row; position: absolute; z-index: 4; left: calc(16px + var(--safe-left)); right: calc(16px + var(--safe-right)); bottom: calc(var(--phone-end) + 12px); gap: 8px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 52px; --bar-icon: 20px; }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height 200ms, width 200ms; }
@@ -50,7 +52,7 @@
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
-.goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding: 0 8px 0 18px; border-bottom: var(--line) solid var(--separator); }
+.goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding-inline: var(--inset); border-bottom: var(--line) solid var(--separator); }
 .home-todos { --row-height: 35px; --icon-size: 19px; display: flex; align-items: center; flex: none; gap: 9px; min-height: var(--row-height); padding: 0 9px; margin: var(--list-start) 9px 0; transition: background-color var(--motion); }
 .home-todos .icon { width: var(--icon-size); height: var(--icon-size); }
 .split .home-todos:not([aria-current]) { margin-top: calc(var(--list-start) - (var(--row-height) - var(--icon-size)) / 2); }
@@ -58,10 +60,7 @@
 .stack .home-todos { position: sticky; top: 0; z-index: 1; min-height: var(--touch-min); margin: 0; padding-inline: var(--inset); background: var(--bg); }
 @media (hover: hover) { .home-todos:not([aria-current]):hover { background: var(--hover); } }
 .goal-list .home-todos[aria-current], .goal-agent [aria-current] { color: var(--flat-ink); background: var(--flat-select); }
-@media (max-width: 1120px) {
-  .goals-head { gap: 4px; padding-left: 14px; }
-}
-.goal-filters { flex: none; gap: 2px; padding: var(--control-gap) 10px 0; overflow-x: auto; scrollbar-width: none; }
+.goal-filters { flex: none; gap: 2px; padding: var(--control-gap) var(--inset) 0; overflow-x: auto; scrollbar-width: none; }
 .goal-filters button { width: 36px; border-radius: var(--r-block); color: var(--label); }
 .goal-filters .mark { width: 25px; height: 25px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-filters .goal-everyone[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
@@ -132,11 +131,10 @@
 /* What the goal is doing, what waits on the owner and its reports, after the latest answer. */
 .thread-context { display: grid; gap: 16px; max-width: var(--chat-col); margin: 16px auto 0; }
 
-/* A wide phone layout keeps the list a 600 px column on the page. */
-.stack .goal-list { width: 100%; max-width: 600px; min-height: 100%; margin-inline: auto; }
+.stack .goal-list { width: 100%; max-width: 600px; min-height: 100%; }
 .stack .goals-body { overflow: visible; padding: 0 8px; }
 .stack .goal-list button, .stack .goal-agent a { min-height: var(--touch-min); min-width: var(--touch-min); }
-.stack .goal-filters { gap: 6px; margin-bottom: var(--list-start); padding: 0 6px; }
+.stack .goal-filters { gap: 6px; margin-bottom: var(--list-start); padding-top: 0; }
 .stack .goal-filters button { width: var(--touch-min); min-height: 48px; }
 .stack .goal-filters .mark { width: 30px; height: 30px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .stack .goal-group { margin-block: 8px 0; }
@@ -162,7 +160,8 @@
 
 
 .tab-badge { position: absolute; top: 1px; right: 5px; color: inherit; font-size: var(--t-meta); font-weight: var(--w-strong); font-variant-numeric: tabular-nums; }
-.app-sidebar[data-mode=rail] .tab-badge { right: -6px; }
+.app-sidebar[data-mode=rail] button:has(.tab-badge) { display: flex; justify-content: center; gap: var(--compact-gap); }
+.app-sidebar[data-mode=rail] .tab-badge { position: static; line-height: var(--lh-meta); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }

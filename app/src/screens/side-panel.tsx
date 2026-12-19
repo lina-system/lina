@@ -74,7 +74,7 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
 }
 
 export function SidePanel({ agent, form, drag, handle }: { agent: string; form: "aside" | "sheet" | "page"; drag?: ReturnType<typeof useSheetDrag>; handle?: ComponentChildren }) {
-  const { model, wide } = useApp(), side = useSideNav(), stack = side.stackOf(agent), top = stack[stack.length - 1], title = useTitle(top ?? { kind: "agent" });
+  const { model, wide, page } = useApp(), side = useSideNav(), stack = side.stackOf(agent), top = stack[stack.length - 1], title = useTitle(top ?? { kind: "agent" });
   useDismiss(Boolean(top), () => side.close(agent), { preventDefault: true, skip: (e) => Boolean((e.target as Element | null)?.closest?.("input, textarea, select") || document.querySelector(".popover, [data-testid=report-lightbox], [data-testid=search-palette]")) });
   if (!top) return null;
   const phone = !wide && form === "page", root = stack.length === 1;
@@ -94,7 +94,7 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
     </>
   );
   if (form === "aside") return <aside class="pane side-panel" aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form="aside" data-frame="panel">{handle}{content}</aside>;
-  if (form === "page") return <section class="phone-page" aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form="page" data-frame="page">{content}</section>;
+  if (form === "page") return <section class="phone-page" inert={page === "search"} aria-label={title || agentName(model, agent)} data-testid="side-panel" data-form="page" data-frame="page">{content}</section>;
   return (
     <section class="side-sheet" role="dialog" aria-label={title || W.panel} data-testid="side-panel" data-form="sheet" data-frame="sheet" data-height={drag?.height} style={drag && drag.offset > 0 ? { transform: `translateY(${drag.offset}px)`, transition: "none" } : undefined}>
       <div class="side-grab" {...(drag ? drag.bar : {})} data-testid="side-grab"><span aria-hidden="true" /></div>{content}

@@ -168,7 +168,7 @@ for (const width of [390, 768, 1024, 1440]) {
     for (const index of [1, 2, 3]) {
       const group = `.settings-group:nth-child(${index})`;
       await gap(`@${group} .settings-head span`, `${group} .rows`, "heading-after");
-      if (index > 1) await gap(!phone && index === 2 ? "@.settings-warning:last-child" : `.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, "heading-before");
+      if (index > 1) await gap(`.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, "heading-before");
     }
     await open("nodes");
     await gap(head, "@.node-bar button", "control-gap");

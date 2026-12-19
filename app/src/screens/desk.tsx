@@ -26,7 +26,7 @@ function RecentFiles({ tree, pinned = false }: { tree: DeskTree; pinned?: boolea
     <h2 class="section-head">{pinned ? W.pinned : FILE_WORDS.recent}</h2>
     <div class="desk-cards">{recent.map(({ repo, entry: { path, changed_at, size } }) => {
       const cut = path.lastIndexOf("/");
-      const item = { title: path.slice(cut + 1), source: cut < 0 ? repo : `${repo}/${path.slice(0, cut)}`, firstLine: [dateClock(changed_at), size == null ? null : sizeLabel(size)].filter(Boolean).join(SEP) };
+      const item = { title: path.slice(cut + 1), source: cut < 0 ? repo : `${repo}/${path.slice(0, cut)}`, firstLine: [dateClock(changed_at), size == null ? null : sizeLabel(size).replace(" ", "\u00a0")].filter(Boolean).join(SEP) };
       return <ReferenceCard key={folderKey(repo, path)} item={item} onOpen={() => navigate({ name: "file", repo, path }, { pick: "desk" })} />;
     })}</div>
   </section>;

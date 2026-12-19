@@ -1,4 +1,4 @@
-.list.todos { width: min(100%, 824px); margin-inline: auto; padding: 0 clamp(var(--inset), 4%, 32px) 48px; background: var(--bg); }
+.list.todos { width: min(100%, 824px); padding: 0 var(--inset) 48px; background: var(--bg); }
 .list.todos .rows { margin: 0; overflow: visible; }
 /* The quick add is one soft bar: its fields carry no line of their own, and a plus at the end adds the to-do. */
 .todos .quick-add-form { margin: 0; padding: 4px 8px; background: var(--bg-2); border-radius: var(--r-box); }
@@ -23,9 +23,9 @@
 .todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-evidence-check:disabled { color: var(--label-2); }
 .todo-filters { display: flex; margin-left: auto; gap: 4px; }
-.todo-filters button { min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; border-radius: var(--r-block); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
-.todo-filters [aria-pressed="true"] { background: var(--flat-select); color: var(--flat-ink); font-weight: var(--w-strong); }
-.todo-section > h3 { margin: var(--section-top) 0 var(--section-bottom); padding-inline: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
+.todo-filters button { display: flex; align-items: center; gap: var(--compact-gap); min-height: var(--touch-min); padding-inline: var(--gap); border-radius: var(--r-block); color: var(--accent); }
+.todo-filters .icon { width: 16px; height: 16px; transform: rotate(90deg); }
+.todo-section > h3 { margin: var(--section-top) 0 var(--section-bottom); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
 .todo-section > .rows { border-top: var(--field-line-width) solid var(--separator); border-radius: 0; }
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }
 .todo-section .todo-agent-head { padding-block: 0; }
@@ -38,13 +38,12 @@
 .todos .row > .todo-line { padding-left: 0; }
 .todos .todo-line > .row-button { padding: 4px 8px 4px 0; gap: 8px; }
 /* Every mark stands in a column of the touch size, so titles start on one line. */
-.todos .todo-line > .item-card-ring { margin-inline: 12px; }
-.todos .todo-line > .item-card-mark { margin-inline: 12.5px; }
-.todos .todo-line > .is-checkbox { display: grid; place-items: center; width: var(--touch-min); height: var(--touch-min); margin: 0; border: 0; background: none; }
+.todos .todo-line > .item-card-ring, .todos .todo-line > .item-card-mark { margin-inline: 0 var(--gap); }
+.todos .todo-line > .is-checkbox { display: grid; place-items: center; width: var(--touch-min); height: var(--touch-min); margin: 0 0 0 calc(-1 * var(--gap)); border: 0; background: none; }
 .todos .todo-line > .is-checkbox::before { content: ""; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
 .todos .todo-line > .is-checkbox.is-done::before { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
-.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); margin-left: calc(-1 * var(--gap)); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-decision > .icon { width: 17px; height: 17px; }
 .todo-decision .item-card-mark.is-question { display: grid; place-items: center; border-color: var(--label-2); color: var(--label); }
 .todo-decision .is-question::before { content: "?"; }
@@ -65,7 +64,7 @@
 .todos .list-section { margin-top: var(--heading-before); }
 .todos .list-section .section-head { padding: 0; }
 @media (hover: hover) {
-  .todos .todo-row:hover, .todo-filters button[aria-pressed="false"]:hover { background: var(--hover); }
+  .todos .todo-row:hover, .todo-filters button:hover { background: var(--hover); }
   .todos .todo-line > .row-button:hover { background: transparent; }
 }
 /* Keep the scroll offset when the quick-add fields wrap or unwrap on resize. */

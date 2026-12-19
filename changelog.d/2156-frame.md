@@ -2,7 +2,9 @@
 
 - Phone screens share a page background, consistent spacing and a Back button beside the title. Lists leave room for the bottom bar and Desk stars are easier to tap (lina#2156)
 - Desktop and phone screens use the same visible gaps between controls, section headings and lists (lina#2156)
+- Desk, Feed, Me and Settings align their rows with the page edge. Desktop personal tasks show agent work in a separate section (lina#2156)
 
 ### Fixed
 
 - Conversations keep the same message in view when the agent panel opens and closes after a resize (lina#2156)
+- Search keeps the tablet and desktop navigation rail visible. The rail marks Me while Settings or Nodes is open (lina#2156)

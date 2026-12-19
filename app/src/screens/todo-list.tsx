@@ -57,7 +57,7 @@ function TodoItemRow({ testid, id, mark, title, goal, expanded, onClick, trail, 
 }
 
 export function TodoListScreen() {
-  const { model, store } = useApp(), openItem = useOpen(), actions = useActions(), cardFor = useCards(), [opened, setOpened] = useState<string | null>(null);
+  const { model, store, wide } = useApp(), openItem = useOpen(), actions = useActions(), cardFor = useCards(), [opened, setOpened] = useState<string | null>(null);
   const { agents, finished } = model.todoList, [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
   const [byGoal, setByGoal] = useState(false);
   const groups = model.todoList.groups;
@@ -67,13 +67,14 @@ export function TodoListScreen() {
   const pick = (id: string) => setLeftOut((left) => { const next = new Set(left); if (!next.delete(id)) next.add(id); return next; }), checkError = actions.error(CHECK_TOGETHER)?.line;
   if (store.version === 0 || store.unread()) return <Empty />;
   return (
-    <div class="list todos" data-testid="screen-todos">
+    <div class="list todos">
+      <section data-testid="screen-todos" aria-label={WORK_GROUP.todo}>
       <ul class="rows" aria-label={W.quickAdd}><li class="row quick-add-row" data-testid="todo-quick-add"><QuickAddForm /></li></ul>
       <div class="todo-head">
-        <h2>{WORK_GROUP.todo}</h2><span class="sub">{mine.length}</span>
+        <h2>{WORK_GROUP.todo}</h2>
         {withEvidence.length ? <button type="button" class="todo-evidence-check" disabled={!picked.length || actions.busy(CHECK_TOGETHER)} onClick={() => void actions.checkTogether(picked)} data-testid="todo-evidence-check">{W.checkEvidence(picked.length)}</button> : null}
         <div class="todo-filters">
-          <button type="button" aria-label={W.groupBy} onClick={() => setByGoal(!byGoal)}>{W.groupBy} · {byGoal ? W.goal : W.todoDate}</button>
+          <button type="button" aria-label={W.groupBy} onClick={() => setByGoal(!byGoal)}>{byGoal ? W.goal : W.todoDate}<ChevronIcon /></button>
         </div>
       </div>
       {withEvidence.length && checkError !== undefined ? <ErrorLine line={checkError} /> : null}
@@ -85,8 +86,11 @@ export function TodoListScreen() {
           </ul>
         </section>
       ))}
-      {WORK_ONLY && agents.length ? <h2>{W.agentWork}</h2> : null}
-      {WORK_ONLY && agents.map(({ agent, goals }) => (
+      <FinishedFold cardFor={cardFor} onOpen={(id) => openItem({ kind: "item", id })} actions={actions} />
+      {groups.length || (WORK_ONLY && agents.length) || finished.rows.length ? null : <Empty />}
+      </section>
+      {(wide || WORK_ONLY) && agents.length ? <h2>{W.agentWork}</h2> : null}
+      {(wide || WORK_ONLY) && agents.map(({ agent, goals }) => (
         <section key={agent.id} class="todo-section" data-testid="todo-agent" data-agent={agent.id}>
           <h3 class="todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span><ChevronIcon /></button></h3>
           <ul class="rows" aria-label={agent.name}>
@@ -94,8 +98,6 @@ export function TodoListScreen() {
           </ul>
         </section>
       ))}
-      <FinishedFold cardFor={cardFor} onOpen={(id) => openItem({ kind: "item", id })} actions={actions} />
-      {groups.length || (WORK_ONLY && agents.length) || finished.rows.length ? null : <Empty />}
     </div>
   );
 }

@@ -10,9 +10,9 @@
 .feed-reading { grid-template-rows: minmax(0, 1fr); }
 .feed-reading:has(> .feed-list) { grid-template-columns: minmax(280px, 36%) minmax(0, 1fr); }
 .feed-reading > .feed-list { border-right: var(--line) solid var(--separator); }
-.feed-tools, .feed-scroll, .feed-reader { width: min(100%, 690px); margin-inline: auto; }
-.feed-tools .underline-tabs { padding-bottom: var(--control-gap); border-bottom: var(--line) solid var(--separator); }
-.split .feed-tools .underline-tabs { justify-content: center; }
+.feed-tools, .feed-scroll, .feed-reader { width: min(100%, 690px); }
+.feed-reader { margin-inline: auto; }
+.feed-tools .underline-tabs { margin-inline: var(--inset); padding-bottom: var(--control-gap); border-bottom: var(--line) solid var(--separator); }
 .feed-reader button { min-width: var(--touch-min); min-height: var(--touch-min); color: var(--label-2); }
 .feed-list:has(> .feed-new) { grid-template-rows: auto auto minmax(0, 1fr); }
 .feed-new, .feed-since { display: grid; place-items: center; color: var(--accent); border-bottom: var(--line) solid var(--separator); min-height: var(--touch-min); }

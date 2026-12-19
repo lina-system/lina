@@ -92,7 +92,7 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
 }
 
 export function GoalList({ route }: { route: Route }) {
-  const { model, wide, store } = useApp(), nav = useGoals(), { owner, prefs, solo } = nav;
+  const { model, wide, store, page } = useApp(), nav = useGoals(), { owner, prefs, solo } = nav;
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
@@ -115,7 +115,7 @@ export function GoalList({ route }: { route: Route }) {
   useLayoutEffect(() => {
     if (!solo && !preview) return;
     const release = () => setPreview(null);
-    const close = (e: KeyboardEvent) => { if (e.key === "Escape") { if (preview) release(); else nav.setSolo(null); } };
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { if (preview) release(); else nav.setSolo(null); } };
     window.addEventListener("keydown", close);
     window.addEventListener("blur", release);
     return () => { window.removeEventListener("keydown", close); window.removeEventListener("blur", release); };
@@ -134,7 +134,7 @@ export function GoalList({ route }: { route: Route }) {
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
     </div>;
-  return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list">
+  return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list" inert={page === "search"}>
     {wide && <div class="goals-head"><h2>{W.home}</h2></div>}
     {faces}
     <a class="home-todos" data-testid="home-todos" href={href({ name: "todos" })} onClick={event => linkClick(event, "home")}

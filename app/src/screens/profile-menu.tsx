@@ -33,7 +33,7 @@ function ThemeSwitch() {
   const theme = useTheme();
   return (
     <div class="profile-row profile-mode"><NodeIcon /><span>{W.theme}</span>
-      <div role="group" aria-label={W.theme}>{(["light", "dark"] as const).map((kind) => <button key={kind} type="button" aria-pressed={theme === kind} onClick={() => chooseTheme(kind)} data-testid={`theme-${kind}`}>{kind === "light" ? W.themeLight : W.themeDark}</button>)}</div>
+      <div class="underline-tabs" role="group" aria-label={W.theme}>{(["light", "dark"] as const).map((kind) => <button key={kind} type="button" aria-pressed={theme === kind} onClick={() => chooseTheme(kind)} data-testid={`theme-${kind}`}>{kind === "light" ? W.themeLight : W.themeDark}</button>)}</div>
     </div>
   );
 }

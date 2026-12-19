@@ -1,5 +1,4 @@
 import type { ComponentChildren } from "preact";
-import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TalkSearch } from "../api/client";
 import { KoreanInput } from "../korean-input";
@@ -91,11 +90,10 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
     ? model.agentGoals.flatMap(({ agent, goals }) => goals.map(({ id, title }) => ({ kind: "goal" as const, id, title, agent: agent.id })))
     : work?.kind === "found" ? work.matches : [];
   const matches = results.filter(hit => chip === 0 || (chip === 2 && hit.kind === "goal") || (chip === 3 && (hit.kind === "file" || hit.kind === "idea")));
-  useDismiss(true, onClose);
+  useDismiss(true, onClose, { preventDefault: true });
   const names = new Map(model.agents.map((a) => [a.id, a.name])), talks = conversation && remote?.kind === "found" ? remote.matches.filter((m) => names.has(m.agent)) : [];
-  return createPortal(
-    <div class="search-back" data-testid="search-palette" data-search onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class="search-palette" role="dialog" aria-label={W.search}>
+  return (
+      <div class="search-palette" role="dialog" aria-label={W.search} data-testid="search-palette" data-search>
         <div class="search-bar"><button type="button" class="tool" aria-label={W.back} onClick={onClose} data-testid="search-close"><BackIcon /></button><KoreanInput label={W.search} value={text} onValue={value => { if (!value.trim()) setChip(0); setText(value);
           const [base, query] = location.hash.split("?"), params = new URLSearchParams(query);
           if (value) params.set("q", value); else { params.delete("q"); params.delete("scope"); }
@@ -116,26 +114,31 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         {remote?.kind === "failed" ? <p class="search-note" role="status" data-testid="search-failed">{remote.offline ? W.offline : W.readFailed()}</p> : null}
         {work?.kind === "found" && remote?.kind === "found" && !rows.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
       </div>
-    </div>,
-    document.body,
   );
 }
 
-export function SearchLayer({ current, open }: { current: Route; open: boolean }) {
+function closeSearch() {
+  if (currentPath().length > 1) back();
+  else navigate(parse(location.hash), { replace: true, direction: "pop" });
+}
+
+export function SearchLayer() {
+  const open = useApp().page === "search";
   useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== "k" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       e.preventDefault();
-      if (open) back(); else openPage("search");
+      if (open) closeSearch(); else openPage("search");
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open]);
-  return open ? <SearchPalette current={current} onClose={back} /> : null;
+  return open ? <SearchPalette current={parse(location.hash)} onClose={closeSearch} /> : null;
 }
 
 export function SearchButton() {
-  return <button type="button" class="tool open-search" title={W.search} aria-label={W.search} onClick={() => openPage("search")} data-testid="chat-search"><SearchIcon /></button>;
+  const open = useApp().page === "search";
+  return <button type="button" class="tool open-search" title={W.search} aria-label={W.search} aria-expanded={open} onClick={() => open ? closeSearch() : openPage("search")} data-testid="chat-search"><SearchIcon /></button>;
 }
 
 export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {

@@ -243,17 +243,18 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 }
 
 function WideFrame({ route, tab, title, titleNode, tools, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
-  const goals = useGoals();
+  const goals = useGoals(), { page } = useApp();
   const showList = !WORK_ONLY && activeTab() === "home" && goals.open;
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
       {showList && <GoalList route={route} />}
-      <div class="content">
+      <div class="content" inert={page === "search"}>
         <header class="toolbar"><div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div><div class="toolbar-tools"><InstallLabel />{tools}</div></header>
         <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}>{children}</div>
       </div>
       {after}
+      {!WORK_ONLY && <SearchLayer />}
     </div>
   );
 }
@@ -340,6 +341,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
       {!WORK_ONLY && (rail || (!conversation && !page)) && <AppSidebar rail={rail} />}
       <footer class="bottombar"><span /><Freshness /><span /></footer>
       {talkAgent && sideOpen ? <SidePanel agent={talkAgent} form="page" /> : null}
+      {!WORK_ONLY && <SearchLayer />}
     </div>
   );
 }
@@ -396,11 +398,11 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
   const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); setKept(null); } : null;
-  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice, page: wide ? null : pageOf(nav.hash) }, sideNav = useSideNavFor(route, nav.state.stack);
+  const page = pageOf(nav.hash);
+  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice, page: wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
-      {!WORK_ONLY && <SearchLayer current={nav.route} open={pageOf(nav.hash) === "search"} />}
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
     </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
