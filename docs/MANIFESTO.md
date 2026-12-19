@@ -44,7 +44,7 @@ A conversation with LINA can reveal something worth doing together. A goal speci
 
 The need can surface halfway through a joke, a complaint, or an unrelated conversation. LINA remembers those loose ends, notices what keeps coming up, and brings back useful suggestions. A passing thought should not need a project kickoff ceremony to survive.
 
-You’ve been wanting to try a weekend pottery wheel class. Now two studios are welcoming beginners. The pleasure of learning and trying something new is reason enough for LINA to take the initiative. Even if you haven’t asked, LINA checks the times and costs and tells you while you can still choose. You decide whether to take either class or let this one pass.
+You said you’d love to try a weekend class on the pottery wheel. Two studios have just opened classes for beginners. The pleasure of learning and trying something new is reason enough for LINA to take the initiative. This time LINA checks both studios’ schedules and prices without waiting for you to ask, then tells you while you can still choose. You decide whether to take either class or let this one pass.
 
 ## The legwork belongs to the agents
 
