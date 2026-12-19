@@ -33,7 +33,7 @@ def test_engine_jobs_cover_full_targets_and_feature_gated_cases() -> None:
     jobs = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text())["jobs"]
     whole = set()
     extra = False
-    for job in ("engine_talk", "engine_only", "engine_contract_goal"):
+    for job in ("engine_talk", "engine_only", "goal_shard"):
         assert jobs[job]["needs"] == "detect"
         for step in jobs[job]["steps"]:
             for line in step.get("run", "").splitlines():
@@ -46,7 +46,7 @@ def test_engine_jobs_cover_full_targets_and_feature_gated_cases() -> None:
                     assert job == "engine_only"
                     extra = True
                 else:
-                    assert job == ("engine_talk" if "engine_talk" in args else "engine_contract_goal")
+                    assert job == ("engine_talk" if "engine_talk" in args else "goal_shard")
                     assert args[args.index("--features") + 1] == "engine"
                     whole.update(args[i + 1] for i, arg in enumerate(args) if arg == "--test")
     assert whole == full
@@ -112,6 +112,7 @@ def test_an_exact_batch_must_pass_every_selected_test() -> None:
     assert finished(0, partial, ["--exact", "first", "second"]) == 1
     assert finished(0, partial, ["--exact", "second"]) == 1
     assert finished(0, partial, ["--exact", "first"]) == 0
+    assert finished(0, b"test first - should panic ... ok\n", ["--exact", "first"]) == 0
 
 
 def test_empty_exact_selection_cannot_pass_by_running_the_whole_binary() -> None:
