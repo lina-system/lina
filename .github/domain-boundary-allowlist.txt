@@ -210,6 +210,7 @@ crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacit
 crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure
 crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
 crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure::Ok
+crates/lina-core/src/bin/lina-node/main.rs use lina_core::permissions::keep::remote::collect_unused
 crates/lina-core/src/bin/lina-node/main.rs use lina_core::permissions::keep::remote::remove
 crates/lina-core/src/bin/lina-node/measure.rs use lina_core::goals::sizing::class_of
 crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::check::Reading
@@ -218,6 +219,11 @@ crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::delivery::Key
 crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::delivery::Key::open
 crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::resume::hash
 crates/lina-core/src/bin/lina-node/outbox/launch.rs use lina_core::goals::resume::hash
+crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Live
+crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure
+crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
+crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Drain
+crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Ok
 crates/lina-core/src/bin/lina-node/probe.rs use lina_core::goals::node_tools::ENGINE
 crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::VERSION
 crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::artifacts
@@ -267,6 +273,10 @@ crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::local
 crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::run_after::AfterFile
 crates/lina-core/src/bin/lina-node/resume.rs use lina_core::permissions::redact
 crates/lina-core/src/bin/lina-node/resume.rs use lina_core::permissions::redact::stored
+crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep
+crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::FOLDER
+crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::store_size
+crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::stored
 crates/lina-core/src/bin/lina-node/secrets.rs use lina_core::permissions::redact::Exact
 crates/lina-core/src/bin/lina-node/secrets.rs use lina_core::permissions::redact::Exact::labelled
 crates/lina-core/src/bin/lina-node/skills.rs use lina_core::artifacts
