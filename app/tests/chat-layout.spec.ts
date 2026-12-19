@@ -416,6 +416,75 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
 test.describe("conversation surfaces", () => {
   test.use({ serviceWorkers: "block", viewport: SIZES[2].viewport });
 
+  for (const width of [390, 768]) {
+    test(`${width}: long replies cannot paint through the dock, composer or bottom inset`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1024 });
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=many&finished=many&chat=long");
+      if (width === 390) await page.addStyleTag({ content: ":root { --safe-top: 47px; --safe-bottom: 34px }" });
+      const controls = page.locator(".talk-controls"), pane = page.locator(".phone-main");
+      await expect(controls.locator(".talk-dock .kind-label")).toBeVisible();
+      await expect(controls.locator(".doing-line")).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await pane.evaluate(el => { el.scrollTop = 0; });
+      await settledAnimations(page);
+      const { x, y, width: w } = (await controls.boundingBox())!;
+      const clip = { x, y, width: w, height: page.viewportSize()!.height - y };
+      const before = await page.screenshot({ clip, animations: "disabled", path: info.outputPath("dock.png") });
+      const after = await page.screenshot({ clip, animations: "disabled", style: ".agent-talk-turns { visibility: hidden }" });
+      expect.soft(before.equals(after)).toBe(true);
+      await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await settledAnimations(page);
+      const last = (await page.locator("ol.talk").boundingBox())!;
+      expect((await controls.boundingBox())!.y - last.y - last.height).toBeGreaterThanOrEqual(24);
+    });
+  }
+
+  test("compact PDF previews leave a frame around the page and clear the bottom bar", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+    await page.addStyleTag({ content: ":root { --safe-top: 47px; --safe-bottom: 34px }" });
+    const preview = page.locator(".desk-pdf");
+    await expect(preview.locator("canvas")).toBeVisible();
+    const box = (await preview.boundingBox())!, paper = (await preview.locator("canvas").boundingBox())!;
+    expect.soft(paper.x - box.x).toBeGreaterThanOrEqual(12);
+    expect.soft((await page.getByTestId("tab-bar").boundingBox())!.y - paper.y - paper.height).toBeGreaterThanOrEqual(16);
+  });
+
+  test("the tablet question clears the waiting bar with the last prepared file in view", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
+    const file = page.locator(".agent-talk .prepared-file").last();
+    await expect(file).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await settledAnimations(page);
+    const bar = (await page.locator(".talk-waiting").boundingBox())!;
+    const question = (await page.locator(".talk-card .item-card.is-question").first().boundingBox())!;
+    expect(question.y - bar.y - bar.height).toBeGreaterThanOrEqual(8);
+    const last = (await file.boundingBox())!;
+    expect(last.y + last.height).toBeLessThanOrEqual((await page.locator(".talk-controls").boundingBox())!.y);
+  });
+
+  test("the two-line thread heading uses body size and retains its full rename target", async ({ page }) => {
+    await gotoSynthetic(page, "#/threads/ag-1/G1");
+    const title = page.locator(".thread-title .detail-title-edit");
+    await expect(title).toBeVisible();
+    expect(await title.evaluate(el => getComputedStyle(el).fontSize)).toBe("16px");
+    expect((await title.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  });
+
+  test("the file list distinguishes the filter and active sort from inactive columns", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+    const filter = page.locator(".desk-filter button");
+    await expect(filter).toBeVisible();
+    const ink = (pressed: boolean) => page.locator(`.desk-columns [aria-pressed="${pressed}"]`).first().evaluate(el => getComputedStyle(el).color);
+    expect.soft(await ink(true)).not.toBe(await ink(false));
+    const closed = await filter.evaluate(el => getComputedStyle(el).backgroundColor);
+    await filter.click();
+    await expect(filter).toHaveAttribute("aria-expanded", "true");
+    expect(await filter.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(closed);
+  });
+
   test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: "light" });
     await gotoSynthetic(page, "#/talk/ag-1", "&chat=long", null);
@@ -445,6 +514,18 @@ test.describe("conversation surfaces", () => {
     const prepared = chat.getByTestId("item-card").filter({ has: page.locator(".prepared-file") }).first();
     const left = async (selector: string) => (await prepared.locator(selector).boundingBox())!.x;
     expect(await left(".prepared-file")).toBeCloseTo(await left(".item-card-title"), 0);
+    const gaps = await prepared.evaluate(el => {
+      const ink = (selector: string) => {
+        const range = document.createRange();
+        range.selectNodeContents(el.querySelector(selector)!);
+        return range.getBoundingClientRect();
+      };
+      return [
+        ink(".item-card-status > span").top - ink(".item-card-title").bottom,
+        ink(".prepared-file").top - ink("[data-testid=prepared-needs]").bottom,
+      ];
+    });
+    for (const gap of gaps) expect.soft(gap).toBeLessThanOrEqual(10);
     writeFileSync(info.outputPath("targets.json"), JSON.stringify(measurements));
     await page.screenshot({ path: info.outputPath("targets.png") });
   });

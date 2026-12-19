@@ -48,8 +48,13 @@
 .talk-reply-button { flex: none; }
 .talk-turn > .talk-reply-button { align-self: flex-start; margin-top: calc(-1 * var(--chat-inside)); }
 .stack .agent-talk :is(.talk-reply-button, button.item-card-title, .prepared-file, .item-card-spend a, .item-card-rest) { min-width: var(--hit); min-height: var(--hit); }
-.stack .agent-talk :is(.prepared-file, .item-card-spend a) { display: inline-flex; align-items: center; max-width: 100%; }
+.stack .agent-talk .item-card-spend a { display: inline-flex; align-items: center; max-width: 100%; }
 .stack .agent-talk :is(.item-card-title, .prepared-file, .doing-title, .talk-target-name, .talk-waiting strong) { font-weight: var(--w-regular); }
+/* The whole row opens the item. Reserve the bottom of its touch target for the status line. */
+.stack .agent-talk .item-card.is-row > .item-card-row { padding-block: var(--chat-inside); }
+.stack .agent-talk .item-card.is-row button.item-card-title:has(+ .item-card-status) { padding-bottom: calc(var(--lh-meta) + var(--chat-inside)); margin-bottom: calc(-1 * var(--lh-meta)); }
+.stack .agent-talk .item-card.is-row > .item-card-prepared:has(.prepared-file) { padding-bottom: 0; }
+.stack .agent-talk .prepared-file { display: block; width: fit-content; max-width: 100%; }
 /* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
 @media (hover: hover) {
   [data-layout="wide"] :is(.talk-turn, .talk-by):is(:hover, :focus-within) > .talk-reply-button,
@@ -240,14 +245,16 @@
    the label, approval and composer so even a browser without backdrop blur cannot show messages through them. */
 .stack .agent-talk { --chat-gutter: var(--inset); --chat-top: 10px; --chat-dock: 16px; --chat-below: calc(8px + var(--phone-end)); --chat-fade: 16px; height: auto; min-height: 100%; }
 .stack .agent-talk-turns { isolation: isolate; overflow: visible; padding-bottom: var(--chat-dock); scrollbar-gutter: auto; }
-.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
+.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: calc(var(--chat-fade) + var(--chat-dock)); }
 .stack .talk-waiting { position: sticky; top: 0; z-index: 1; margin-bottom: var(--control-gap); }
-.stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; background: var(--chat-page); }
+.stack .talk-controls { position: sticky; bottom: var(--chat-below); margin-top: 0; }
+.stack .talk-controls::before { content: ""; position: absolute; inset: 0 calc(-1 * var(--chat-gutter)) calc(-1 * var(--chat-below)); z-index: -1; background: var(--chat-page); }
 .stack .talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .stack .talk-dock > .item-card { border-radius: var(--r-bubble); }
 .stack .talk-dock > .item-card > .item-card-row { padding: 8px 12px; }
 .stack .talk-dock > .item-card > .item-card-tiles { padding: 0 12px 8px; }
-.stack .agent-talk-form::after { content: ""; position: absolute; top: calc(-1 * var(--chat-fade)); left: 0; right: 0; bottom: calc(-1 * var(--chat-below)); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page)) top / 100% var(--chat-fade) no-repeat, linear-gradient(var(--chat-page), var(--chat-page)) bottom / 100% var(--chat-below) no-repeat; pointer-events: none; }
+.stack .agent-talk-form::after { content: ""; position: absolute; bottom: 100%; left: 0; right: 0; height: var(--chat-fade); z-index: -2; background: linear-gradient(to bottom, transparent, var(--chat-page)); pointer-events: none; }
+.stack .thread-title > h1 { font-size: var(--t-body); line-height: var(--lh-body); }
 .stack .phone-main:has(> .agent-talk) { overflow-anchor: none; padding-bottom: 0; scroll-padding-bottom: 0; }
 .stack .agent-talk-turns .talk :is(button, a, [data-item], [data-search-hit]) { scroll-margin-block: calc(var(--touch-min) + 8px) calc(var(--chat-controls) + var(--touch-min)); }
 .stack .agent-talk-form > button.doing-line { min-height: var(--hit); }

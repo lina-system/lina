@@ -21,9 +21,9 @@
 .desk .desk-table .desk-row[aria-current] { background: var(--flat-select); color: var(--flat-ink); }
 .desk-columns, .desk .desk-table .desk-entry { display: grid; grid-template-columns: var(--desk-columns); align-items: stretch; padding: 0 var(--pin-width) 0 0; gap: 0; }
 .desk-columns { border-top: var(--line) solid var(--separator); }
-.desk-columns button { min-height: var(--control); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); color: var(--accent); }
+.desk-columns button { min-height: var(--control); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); color: var(--label-2); }
 .desk-columns + .list-section .section-head { margin-top: calc(var(--section-top) - (var(--control) - var(--ink-height)) / 2); }
-.desk-columns button[aria-pressed=true] { font-weight: var(--w-strong); }
+.desk-columns button[aria-pressed=true] { color: var(--accent); font-weight: var(--w-strong); }
 .stack .desk-columns button, .stack .desk .desk-table .desk-row { min-height: var(--touch-min); }
 .desk-author { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .desk .desk-author > .mark { width: 19px; height: 19px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
@@ -53,8 +53,8 @@
 .desk-preview { margin-top: var(--inset); overflow-wrap: anywhere; }
 .desk-preview .desk-text, .desk-preview .desk-audio { padding: var(--inset); background: var(--bg-2); border-radius: var(--r-block); }
 .desk-preview :is(.desk-image, .desk-video, .desk-pdf canvas) { margin-inline: auto; border-radius: var(--r-bubble); }
-[data-layout="wide"] .desk-preview .desk-pdf { padding: var(--inset); border-radius: var(--r-block); background: var(--bg-2); }
-[data-layout="wide"] .desk-pdf canvas { max-width: 560px; }
+.desk-preview .desk-pdf { padding: var(--inset); border-radius: var(--r-block); background: var(--bg-2); }
+.desk-preview .desk-pdf canvas { max-width: 560px; }
 .desk-preview .desk-office { border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bg); }
 .desk-csv table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .desk-csv td { padding: 8px var(--gap); border: var(--line) solid var(--separator); white-space: pre; }
@@ -74,7 +74,8 @@
 .stack .desk-filter:not(:has(select)) { --button-height: var(--touch-min); }
 .desk-filter:has(select) { margin-block: var(--control-gap) var(--list-start); }
 .desk-filter h2 { font-size: var(--t-label); font-weight: var(--w-strong); }
-.desk-filter .text-button { margin-left: auto; font-weight: var(--w-regular); }
+.desk-filter .text-button { margin-left: auto; padding-inline: var(--gap); border-radius: var(--r-ctl); background: var(--bg-2); font-weight: var(--w-regular); }
+.desk-filter .text-button[aria-expanded=true] { background: var(--soft); }
 .desk-filter select { font: inherit; background: var(--bg); color: var(--label); min-height: var(--touch-min); max-width: 160px; }
 .desk-file-row { position: relative; }
 .desk-pin { position: absolute; z-index: 1; right: 0; top: 0; height: 100%; width: var(--pin-width); color: var(--label-2); }
