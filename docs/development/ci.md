@@ -36,14 +36,14 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | Check | Source | Green when |
 | --- | --- | --- |
 | **Lint** | `ci.yml` | `check_migration_numbers.py`, `check_migration_data.py`, `check_domain_boundaries.py` (known crossings in `.github/domain-boundary-allowlist.txt`; [Domain boundaries](#domain-boundaries)), `check_release_migrations.py`, `check_agent_text.sh`, `check_arch_doc_links.py`, `check_ported_notices.py`, `check_skill_homes.py`, `check_old_names.py`, `check_anti_slop.py`, `check_action_pins.sh`, `check_core_loop_stays_deleted.sh`, `check_changelog.py` (edits to `CHANGELOG.md` require a change to `[workspace.package] version` in `Cargo.toml`), `check_blob_size.py` (500 KiB cap; exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, `ruff check .`, and `check-clean-worktree` (blocking) pass. |
-| **Rust tests (Linux)** | `ci.yml` | Every queue entry needs a Linux result. Pull requests follow the core lane. Runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --workspace` via `scripts/ci/cargo_test_parallel.py --jobs 1` (fails on any `#[ignore]`). |
+| **Rust tests (Linux)** | `ci.yml` | Every queue entry needs a Linux result. Pull requests follow the core lane. All three workspace partitions must pass. The first runs doc tests and the second runs formatting and Clippy with warnings denied. |
 | **Rust tests (macOS)** | `ci.yml` | `cargo test --locked --package lina-core` on macOS (Homebrew Postgres with pgvector, no locale) for [selected queue paths](#macos-jobs-run-in-the-merge-queue), repair PRs, manual runs and every [nightly run](#nightly-run). |
 | **CI script tests** | `ci.yml` | `pytest tests/ci` passes when `tests/ci/`, `scripts/ci/`, `.github/`, `crates/lina-core/tests/` or `crates/lina-core/Cargo.toml` change. |
 | **Library script tests** | `ci.yml` | `check_library_tests.py` passes, and `node --test`, `bun test`, and `statechart` (with pinned TLC and Lean) pass when `library/`, `scripts/ci/check_library_tests.py`, `ci.yml`, or `.github/actions/` change. |
 | **LINA Helper (macOS)** | `ci.yml` | Swift tests, `unlock` native checks, and helper app build pass when `helper/`, `ci.yml`, or `.github/actions/` change in a merge-queue entry or a `dev-red-fix` pull request. [Skipped on a pull request](#macos-jobs-run-in-the-merge-queue). |
 | **App (build, test and capture)** | `ci.yml` | In `app/`: `check:personal`, `npm run generate` (clean git diff on `src/api`), `npm test`, `npm run build`, and Playwright captures pass. |
 | **Engine contract** | `ci.yml` | Requires both parallel jobs. One runs `engine_talk`, the other runs `python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only` for `node_suite`, `calendar_reader`, `worker_engine` and `transfer_general`. Each builds its own `lina-engine`. |
-| **Engine contract (goal)** | `ci.yml` | `cargo_test_parallel.py --jobs 2 --package lina-core --features engine` builds once and runs two binaries at a time against a built `lina-engine`, starting with `goal_suite` and `voice`. All six must pass, including `engine_contract`, `contract`, `engine_api` and `todo_suite`. |
+| **Engine contract (goal)** | `ci.yml` | All three partitions of `goal_suite`, `voice`, `engine_contract`, `contract`, `engine_api` and `todo_suite` must pass against a built `lina-engine`. |
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `engine/`, `crates/lina-mock-magpie/`, `ci.yml`, or `.github/actions/` change. |
 | **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
 | **Engine add-on and binary (linux-arm64)** | `ci.yml` | Same on `ubuntu-24.04-arm`. |
@@ -71,6 +71,14 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Browser task suite** | `tests/browser/` (including its fixture target) or `scripts/ci/browser-apt.sh` | Manual only |
 
 The lens and browser paths also apply to CI edits. An unknown diff runs both. The stage table describes ordinary runs without `dev-red-fix`.
+
+### Linux workspace and goal partitions
+
+Each runner builds with the dependency cache warmed on `dev`. `cargo nextest list --partition` assigns
+tests by binary and test name. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
+with `--exact` so they share one Postgres cluster per binary. An ignored or missing case fails the
+run. The forge timing test runs alone at the end of its partition. Only the required aggregate
+name can suppress a repeat on an identical queue tree.
 
 ### Engine-only tests
 

@@ -4,6 +4,13 @@ description: Run workspace tests with the shipped lina-node profile and require 
 runs:
   using: composite
   steps:
+    - name: Build the workspace and locate both node executables
+      shell: bash
+      run: |
+        # Link the node harness alongside the other binaries instead of building it first.
+        cargo test --locked --workspace --no-run --message-format=json-render-diagnostics |
+          jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable)' \
+          > "$RUNNER_TEMP/node.jsonl"
     - name: Check make before loading the profile
       shell: bash
       run: |
@@ -16,9 +23,6 @@ runs:
       run: |
         # Namespace setup runs before exec in the unit test harness and in the node
         # started by integration tests. Use Cargo's exact paths, including the test hash.
-        cargo test --locked --workspace --no-run --message-format=json-render-diagnostics |
-          jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable)' \
-          > "$RUNNER_TEMP/node.jsonl"
         harness=$(jq -er 'select(.profile.test) | .executable' "$RUNNER_TEMP/node.jsonl")
         node=$(jq -er 'select(.profile.test == false) | .executable' "$RUNNER_TEMP/node.jsonl")
         test -x "$harness"

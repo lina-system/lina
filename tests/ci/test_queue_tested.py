@@ -92,12 +92,47 @@ def _started(tested: str, detect: str = "success", *, event: str = "merge_group"
     return {key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
 
+@pytest.mark.parametrize(("name", "worker"), [
+    ("Rust tests (Linux)", "rust_shard"),
+    ("Engine contract (goal)", "goal_shard"),
+])
+def test_required_check_requires_every_partition(name: str, worker: str) -> None:
+    [gate_id] = [key for key, job in _JOBS.items() if job["name"] == name]
+    gate = _JOBS[gate_id]
+    assert set(gate["needs"]) == {"detect", worker}
+    strategy = _JOBS[worker]["strategy"]
+    assert strategy["fail-fast"] is False
+    parts = strategy["matrix"]["partition"]
+    assert len(parts) > 1
+    assert sorted(parts) == [f"hash:{i}/{len(parts)}" for i in range(1, len(parts) + 1)]
+    [selection] = [s["env"]["TEST_PARTITION"] for s in _JOBS[worker]["steps"] if "TEST_PARTITION" in s.get("env", {})]
+    assert [gha.render(selection, {"matrix": {"partition": part}}) for part in parts] == parts
+    for event in ("pull_request", "merge_group"):
+        for tested, active, detect in (("[]", "true", "success"), ("[]", "false", "success"),
+                                       (f'["{name}"]', "true", "success"), ("", "", "failure")):
+            started = _started(tested, detect, event=event, lanes={"core": active, "contract": active})
+            required = event == "merge_group" and name == "Rust tests (Linux)"
+            expected = detect == "failure" or (tested == "[]" and (active == "true" or required))
+            assert (worker in started) == (gate_id in started) == expected
+    [step] = gate["steps"]
+    for result in ("success", "failure", "cancelled", "skipped"):
+        ctx = {
+            "github": {"event_name": "merge_group"},
+            "needs": {"detect": {"result": "success", "outputs": _ALL_LANES}, worker: {"result": result}},
+            "__status__": {"always": True, "cancelled": result == "cancelled"},
+        }
+        assert gha.condition(gate["if"], ctx) and gha.condition(step["if"], ctx)
+        env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
+        check = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
+        assert check.returncode == (0 if result == "success" else 1)
+
+
 def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     everything = _started("[]")
     assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS <= everything
     assert everything - _started(
         '["Rust tests (macOS)", "App (build, test and capture)", "Engine contract", "Engine contract (goal)", "Engine checks", "Engine tests (lina)"]'
-    ) == {"rust-macos", "app", "engine_contract_goal", "engine-check", "engine-test-lina"} | _PARTS
+    ) == {"rust-macos", "app", "engine_contract_goal", "goal_shard", "engine-check", "engine-test-lina"} | _PARTS
 
 
 @pytest.mark.parametrize(("event", "detect", "lane", "tested", "skip"), [

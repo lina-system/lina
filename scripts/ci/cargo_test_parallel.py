@@ -55,10 +55,15 @@ def _run(binary: Run) -> tuple[str, int, float, bytes]:
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
     if code == 0 and extra[:1] == ["--exact"]:
-        passed = {match[1].decode() for match in re.finditer(rb"^test (.+?) \.\.\. ok$", output, re.MULTILINE)}
+        # A child harness in forge_pulls shares stdout with concurrent siblings.
+        # Only the parent prints its summary after every child has exited.
+        passed = {m[1].decode() for m in re.finditer(rb"^test (.+?)(?: - should panic)? \.\.\. ok$", output, re.MULTILINE)}
+        counts = re.findall(rb"^test result: ok\. (\d+) passed;", output, re.MULTILINE)
         expected = set(extra[1:])
-        if not expected or passed != expected:
-            print(f"::error::Exact test selection mismatch: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
+        total = int(counts[-1]) if len(counts) > 1 else len(passed)
+        if not expected or total != len(expected) or expected - passed:
+            print(f"::error::Exact test selection mismatch: expected {len(expected)}, passed {total}, "
+                  f"missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
             return 1
     return 1 if code == 0 and ((extra and extra[0] != "--skip" and b"ok. 0 passed" in output) or ignored(output)) else code
 
@@ -125,19 +130,61 @@ def engine_only() -> list[Run]:
         runs.append((*binary, ["--exact", *names]))
     return runs
 
+def partitioned(selection: list[str], partition: str) -> tuple[list[Run], list[Run]]:
+    # A separate process per case would bootstrap Postgres hundreds of times.
+    # Let nextest assign cases, then run each binary's exact batch in one process.
+    listing = subprocess.run(
+        ["cargo", "nextest", "list", "--locked", *selection, "--partition", partition, "--message-format", "json"],
+        check=True, stdout=subprocess.PIPE,
+    )
+    parallel: list[Run] = []
+    after: list[Run] = []
+    for suite in json.loads(listing.stdout)["rust-suites"].values():
+        label = f"{suite['package-name']} {suite['binary-name']}"
+        binary = label, suite["binary-path"], suite["cwd"]
+        if suite["status"] != "listed":
+            sys.exit(f"::error::Unlisted test binary: {label}")
+        cases = suite["testcases"]
+        for target, name in ALONE:
+            if label == target and name not in cases:
+                sys.exit(f"::error::Missing isolated test: {label} {name}")
+        names = []
+        for name, case in cases.items():
+            match = case["filter-match"]
+            if case["ignored"]:
+                sys.exit(f"::error::Ignored test: {label} {name}")
+            if match.get("reason") == "partition":
+                continue
+            if match["status"] != "matches":
+                sys.exit(f"::error::Unexpected test filter: {label} {name} {match}")
+            if (label, name) in ALONE:
+                after.append((*binary, ["--exact", name]))
+            else:
+                names.append(name)
+        if names:
+            parallel.append((*binary, ["--exact", *names]))
+    if not parallel and not after:
+        sys.exit(f"::error::Empty test partition: {partition}")
+    return parallel, after
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, required=True)
     args, selection = parser.parse_known_args()
     engine_batch = selection == ["--engine-only"]
-    if not engine_batch and "--test" not in selection:
+    partition = os.environ.get("TEST_PARTITION")
+    if not engine_batch and "--test" not in selection and (not partition or partition.startswith("hash:1/")):
         docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(docs.stdout)
         sys.stdout.buffer.flush()
         if count := ignored(docs.stdout):
             print(f"::error::the doc tests ignored {count} tests: none may be skipped (lina#117)")
             return 1
-    parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
+    if partition:
+        parallel, after = partitioned(selection, partition)
+    else:
+        parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         failed = _report(pool.map(_run, parallel))
     failed.extend(_report(map(_run, after)))
