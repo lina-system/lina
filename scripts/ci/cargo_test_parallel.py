@@ -55,19 +55,15 @@ def _run(binary: Run) -> tuple[str, int, float, bytes]:
 
 def finished(code: int, output: bytes, extra: list[str]) -> int:
     if code == 0 and extra[:1] == ["--exact"]:
-        # forge_pulls runs a child test harness that inherits stdout.
-        passed: set[str] = set()
-        depth = 0
-        for line in output.splitlines():
-            if re.fullmatch(rb"running \d+ tests?", line):
-                depth += 1
-            elif line.startswith(b"test result:"):
-                depth -= 1
-            elif depth <= 1 and (match := re.fullmatch(rb"test (.+?)(?: - should panic)? \.\.\. ok", line)):
-                passed.add(match[1].decode())
+        # A child harness in forge_pulls shares stdout with concurrent siblings.
+        # Only the parent prints its summary after every child has exited.
+        passed = {m[1].decode() for m in re.finditer(rb"^test (.+?)(?: - should panic)? \.\.\. ok$", output, re.MULTILINE)}
+        counts = re.findall(rb"^test result: ok\. (\d+) passed;", output, re.MULTILINE)
         expected = set(extra[1:])
-        if not expected or passed != expected:
-            print(f"::error::Exact test selection mismatch: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
+        total = int(counts[-1]) if len(counts) > 1 else len(passed)
+        if not expected or total != len(expected) or expected - passed:
+            print(f"::error::Exact test selection mismatch: expected {len(expected)}, passed {total}, "
+                  f"missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
             return 1
     return 1 if code == 0 and ((extra and extra[0] != "--skip" and b"ok. 0 passed" in output) or ignored(output)) else code
 

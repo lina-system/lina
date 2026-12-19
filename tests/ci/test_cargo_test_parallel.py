@@ -128,6 +128,14 @@ def test_nested_harness_cannot_add_or_satisfy_an_exact_case() -> None:
     assert finished(0, output, ["--exact", "repository", "smoke"]) == 1
 
 
+def test_exact_batch_counts_a_sibling_finishing_during_a_child_run() -> None:
+    output = (b"running 2 tests\nrunning 1 test\ntest sibling ... ok\ntest smoke ... ok\n"
+              b"test result: ok. 1 passed; 0 failed; 0 ignored;\n"
+              b"test repository ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored;\n")
+    assert finished(0, output, ["--exact", "repository", "sibling"]) == 0
+    assert finished(0, output, ["--exact", "repository"]) == 1
+
+
 def test_a_build_without_the_forge_binary_runs_nothing_after_the_batch():
     entry = ("lina-mock-magpie entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-mock-magpie")
     parallel, after = schedule([entry])
