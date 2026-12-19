@@ -130,7 +130,7 @@ Measured classes in that installation, from build machines in the week before th
 | Heavy (workspace build and tests) | 39 | 6.0 / 6.8 / 7.1 GiB | 3.7 / 5.6 / 7.6 | 8.5 GiB |
 | Light (one crate, app checks) | 23 | 1.8 / 2.0 / 2.5 GiB | | 2.5 GiB |
 
-On 2026-12-19, one installation ran an agent session (omo) in one container on a build node and ran builds and tests inside it. The session itself is light; the builds set the size. A session container therefore takes `W` from its peak anonymous memory plus shmem, builds inside it included. Until there are 20 session records, build measurements from the same nodes stand in.
+On 2026-12-19, one installation ran an agent session in one container on a build node and ran builds and tests inside it. The session itself is light; the builds set the size. A session container therefore takes `W` from its peak anonymous memory plus shmem, builds inside it included. Until there are 20 session records, build measurements from the same nodes stand in.
 
 | What | Value |
 | --- | --- |
