@@ -5,7 +5,8 @@ import type { TalkTarget } from "../ui/talk-target";
 import { W } from "../words";
 import { type Attached, hasAttached, NO_ATTACHED } from "./talk-attach";
 
-interface Fields { readonly needsTarget?: boolean; readonly question?: string; readonly text: string; readonly attached: Attached; readonly afterThis: boolean; }
+export interface ReplyTo { readonly id: string; readonly text: string; }
+interface Fields { readonly replyTo?: ReplyTo; readonly needsTarget?: boolean; readonly question?: string; readonly text: string; readonly attached: Attached; readonly afterThis: boolean; }
 export interface Quoted { readonly source: TalkSource; readonly gone: boolean; }
 export type Draft = Fields & ({ readonly prior: null; readonly priorTarget?: never; readonly quote: null } | { readonly prior: Draft; readonly priorTarget?: TalkTarget | null; readonly quote: Quoted | null });
 export const EMPTY_DRAFT: Draft = { text: "", attached: NO_ATTACHED, afterThis: false, prior: null, quote: null };
@@ -19,7 +20,7 @@ export const restore = (draft: Draft): Draft => draft.prior ?? EMPTY_DRAFT;
 // A send from a draft with a prior one puts that prior back in the field, so on refusal the field is not the person's
 // new words: the refused message returns over it, and cancel brings it back.
 export function afterRefusal(draft: Draft, text: string, attached: Attached, quote: Quoted | null, overPrior: boolean, priorTarget: TalkTarget | null): Draft {
-  if (draft.quote) return draft;
+  if (draft.quote || draft.replyTo) return draft;
   if (quote || overPrior) return { text, attached, afterThis: false, quote, prior: draft, priorTarget };
   return draft.text.trim() || hasAttached(draft.attached) ? draft : { ...draft, text, attached };
 }

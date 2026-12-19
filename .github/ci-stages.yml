@@ -22,6 +22,8 @@ jobs:
   engine_only: {stages: [pull_request, merge_group, schedule], minutes: 12}
   engine_contract: {stages: [pull_request, merge_group, push, schedule], minutes: 1}
   engine_contract_goal: {stages: [pull_request, merge_group, schedule], minutes: 21}
+  rust-cache-linux: {stages: [push], minutes: 15}
+  rust-cache-contract: {stages: [push], minutes: 15}
   test-image: {stages: [push, schedule], minutes: 1}
   rust-arm64: {stages: [schedule], minutes: 13}
   ci-scripts: {stages: [pull_request, merge_group, schedule], minutes: 1}

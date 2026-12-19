@@ -26,7 +26,7 @@ _TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "
 _ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
-DEV_RED_FIX_LABEL = "dev-red-fix"
+RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _MACOS_PREFIXES = ("helper/", ".github/workflows/ci.yml", ".github/actions/", "rust-toolchain.toml")
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
@@ -152,7 +152,7 @@ def main() -> int:
     elif not files and (recovered := pull_request_changed_files()):
         print(f"compare API returned no files; recovered {len(recovered)} path(s) from the pull request files endpoint", file=sys.stderr)
         files = recovered
-    red_fix = DEV_RED_FIX_LABEL in pull_request_labels()
+    red_fix = not RED_FIX_LABELS.isdisjoint(pull_request_labels())
     lanes = classify(files)
     lanes["macos"] = macos_lane(files, red_fix=red_fix)
     lanes["dev_red_fix"] = red_fix

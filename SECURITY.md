@@ -15,7 +15,7 @@ LINA does not operate a bug bounty program.
 
 ## Supported versions
 
-Only the latest `v0.0.1-alpha.N` release receives security fixes. Older alpha releases and development builds do not receive fixes.
+During the alpha, fixes ship in the next alpha `v0.1.0-alpha.N`; there are no fix releases of an older one. Candidates, nightly and development builds do not receive fixes.
 
 ## Scope
 

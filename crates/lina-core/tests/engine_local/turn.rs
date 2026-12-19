@@ -52,6 +52,15 @@ impl TurnCtx {
         setup: &[&str],
         args: impl FnOnce(&Path) -> Vec<String>,
     ) -> Self {
+        Self::with_env(name, setup, args, &[]).await
+    }
+
+    async fn with_env(
+        name: &str,
+        setup: &[&str],
+        args: impl FnOnce(&Path) -> Vec<String>,
+        vars: &[(&str, &str)],
+    ) -> Self {
         let database = support::database(&format!("engine_turn_{name}"));
         if setup.is_empty() {
             alpha(&database);
@@ -63,7 +72,7 @@ impl TurnCtx {
         let extra = args(stand_in.home.parent().unwrap());
         let mut flags = vec!["--engine", stand_in.script.to_str().unwrap()];
         flags.extend(extra.iter().map(String::as_str));
-        let core = Core::start_with_args(&database, &magpie, &flags);
+        let core = Core::launch(&database, &magpie, vars, &flags);
         let owner = owner_client(&database).await;
         Self {
             database,

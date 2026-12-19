@@ -16,6 +16,7 @@ use uuid::Uuid;
 pub(crate) type Fleet = HashMap<Uuid, Offer>;
 
 struct Node {
+    stable: bool,
     facts: Facts,
     live: Live,
     active: u64,
@@ -66,6 +67,8 @@ static ELIGIBLE: LazyLock<String> = LazyLock::new(|| {
     );
     format!(
         "SELECT f.node_id, ARRAY({gpu}) AS gpus, q.run_id,
+        ($3::jsonb->f.node_id::text) @> jsonb_build_array(
+          jsonb_build_object('repo',t.repo,'base',COALESCE(t.base,'HEAD'))) OR
         EXISTS (SELECT FROM goals.runs old JOIN goals.tasks prior USING(task_id)
           WHERE old.node_id=f.node_id AND old.started_runtime IS NOT NULL AND
           (prior.task_id=t.task_id OR (prior.repo=t.repo AND prior.base IS NOT DISTINCT FROM t.base
@@ -103,6 +106,7 @@ impl Queue {
             let id: Uuid = row.get(0);
             let report = &fleet[&id];
             let node = nodes.entry(id).or_insert_with(|| Node {
+                stable: report.stable,
                 facts: row.get::<_, Json<Facts>>(1).0,
                 live: report.live.clone(),
                 active: 0,
@@ -133,9 +137,13 @@ impl Queue {
             .iter()
             .map(|(id, node)| (id.to_string(), serde_json::json!(node.live.free_gpus)))
             .collect();
+        let generations: serde_json::Value = nodes
+            .iter()
+            .map(|(id, node)| (id.to_string(), serde_json::json!(node.live.warm)))
+            .collect();
         let runs: Vec<Uuid> = candidates.iter().map(|r| r.get("run_id")).collect();
         let mut eligible = HashMap::<Uuid, Vec<Row>>::new();
-        for row in tx.query(&*ELIGIBLE, &[&runs, &free]).await? {
+        for row in tx.query(&*ELIGIBLE, &[&runs, &free, &generations]).await? {
             eligible.entry(row.get("run_id")).or_default().push(row);
         }
         Ok(Self {
@@ -182,6 +190,8 @@ impl Queue {
         };
         let run: Uuid = candidate.get("run_id");
         let aged: bool = candidate.get("aged");
+        let former: Option<Uuid> = candidate.get("requeue_from");
+        let repeated = candidate.get::<_, i32>("requeue_count") >= 2;
         let mut best = None;
         let mut wait_warm = false;
         for row in self.eligible.remove(&run).unwrap_or_default() {
@@ -189,6 +199,7 @@ impl Queue {
             let node = &self.nodes[&id];
             let live = &node.live;
             if live.pressure != Pressure::Ok
+                || (repeated && !node.stable)
                 || live.disk_mib.is_none_or(|disk| disk < size.disk_mib)
             {
                 continue;
@@ -206,7 +217,7 @@ impl Queue {
                 continue;
             }
             let needed = size.memory_mib.saturating_sub(card.map_or(0, host_share));
-            let warm: bool = row.get("warm");
+            let warm = row.get::<_, bool>("warm") && Some(id) != former;
             let idle = live.idle_memory_mib.unwrap_or(node.facts.memory);
             if live.avail_memory_mib < needed
                 || (!gpu && live.avail_cpus <= 0.0)
@@ -224,6 +235,7 @@ impl Queue {
             let cpu = (live.avail_cpus - if gpu { 0.0 } else { size.parallelism }).max(0.0)
                 / f64::from(node.facts.cpus.max(1));
             let score = (
+                Some(id) != former,
                 warm,
                 gpu || node.facts.gpus.is_empty(),
                 memory.min(cpu),
@@ -236,7 +248,7 @@ impl Queue {
                 best = Some(score);
             }
         }
-        let Some((warm, _, _, _, here, id, card)) = best else {
+        let Some((_, warm, _, _, _, here, id, card)) = best else {
             return Ok(None);
         };
         if wait_warm && !warm {

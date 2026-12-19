@@ -198,6 +198,15 @@ fn agents(work: &Path) -> io::Result<Option<String>> {
 }
 
 pub fn worker_prompt(work: &Path, checkout: bool, worker: &Worker) -> io::Result<String> {
+    worker_prompt_at(work, checkout, worker, None)
+}
+
+pub fn worker_prompt_at(
+    work: &Path,
+    checkout: bool,
+    worker: &Worker,
+    visible: Option<&Path>,
+) -> io::Result<String> {
     worker.check_agents().map_err(refused)?;
     let skills = &worker.kit;
     check_kit(skills)?;
@@ -261,7 +270,7 @@ pub fn worker_prompt(work: &Path, checkout: bool, worker: &Worker) -> io::Result
     let mut prompt = worker.system_prompt.trim_end().to_owned();
     prompt.push_str(&format!(
         "\n\n## Work\n\nYour work folder is {}.\n",
-        work.display()
+        visible.unwrap_or(&work).display()
     ));
     if !listed.is_empty() {
         prompt.push_str(&format!(

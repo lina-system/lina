@@ -1239,6 +1239,17 @@ const drivers = {
 
   async desk(page, step) {
     const tree = page.getByTestId("screen-desk"), file = page.getByTestId("screen-file");
+    await step("open the review tool from the Desk and keep a draft when returning", async () => {
+      await openApp(page, "#/desk");
+      const tool = page.getByTestId("desk-views").getByText("Review queue");
+      await tool.click();
+      const field = page.getByLabel("What to review");
+      await field.fill("Review the contract");
+      await page.goBack();
+      await tool.click();
+      check(await field.inputValue() === "Review the contract", "lost the draft when reopening the tool");
+      return field.inputValue();
+    });
     await step("open a PDF from the Desk inbox", async () => {
       await openApp(page, "#/talk");
       await page.getByTestId("nav-desk").getByRole("link").click();
@@ -1439,6 +1450,15 @@ const drivers = {
       const command = (await page.getByTestId("node-command").innerText()).trim();
       check(COMMAND.test(command), "the command reads " + command);
       return "renamed to 다른 노드; " + command;
+    });
+    await step("renewed token waits for a fresh report before showing measurements", async () => {
+      await page.waitForFunction(() => window.__linaScene.devices.nodes.some(
+        (n) => n.name === "다른 노드" && n.joined && !n.reported && n.seenAt !== null,
+      ));
+      await page.getByTestId("node-waiting").waitFor();
+      check(await page.getByTestId("node-measured").count() === 0, "previous measurements shown");
+      await page.getByTestId("node-joined").waitFor({ timeout: 10_000 });
+      return page.getByTestId("node-measured").innerText();
     });
     await step("removal waits for the node's name and goes back to the list without the node", async () => {
       await page.getByTestId("node-close").click();
@@ -1826,6 +1846,25 @@ const drivers = {
       }, null, { timeout: 5_000 });
       return "the first message is in view above the composer";
     });
+    await step("reply to one agent message and cancel without losing text", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const answer = box().getByTestId("talk-reply").first();
+      const reply = answer.getByRole("button", { name: "답장", exact: true });
+      const field = box().getByRole("textbox", { name: "메시지" });
+      const cancel = box().getByRole("button", { name: "답장 취소" });
+      await reply.click();
+      await field.fill("1 done");
+      await cancel.click();
+      check(await field.inputValue() === "1 done", "cancelling a reply lost the draft");
+      await reply.click();
+      check((await text(box().locator(".talk-target"))).includes("변경 목록"), "wrong reply target");
+      await settled(page);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `reply-${page.viewportSize().width}.png`) });
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      await box().getByTestId("talk-mine").filter({ hasText: "1 done" }).waitFor();
+      await cancel.waitFor({ state: "detached" });
+      return "cancel kept 1 done, send cleared the reply target";
+    });
     await step("open an agent: the sidebar stays closed", async () => {
       await openApp(page, "", "&todos=delegated");
       await agentsList.locator('a[href="#/talk/ag-4"]').click();
@@ -1833,6 +1872,20 @@ const drivers = {
       check((await page.getByTestId("agent-card").count()) === 0, "the work panel is beside the chat");
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
       return "ag-4, no work panel, no sidebar";
+    });
+    await step("keep a goal instruction on its retry line after a gateway error", async () => {
+      await openApp(page, "#/talk/ag-1", "&talk=down");
+      const goal = "릴리스 노트 정리", words = "날짜를 확인해 주세요";
+      await box().getByTestId("choose-goal").click();
+      await box().getByTestId("goal-options").getByText(goal, { exact: true }).click();
+      const field = box().getByRole("textbox", { name: "메시지" });
+      await field.fill(words);
+      await box().getByRole("button", { name: "보내기", exact: true }).click();
+      const line = box().getByTestId("talk-mine").filter({ hasText: words });
+      await line.getByTestId("talk-resend").waitFor();
+      check(await field.inputValue() === "" && await text(line.getByTestId("talk-to-goal")) === goal, "lost the pending goal");
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `goal-timeout-${page.viewportSize().width}.png`) });
+      return text(line);
     });
     await step("send to one goal and read its receipt without claiming a result", async () => {
       await openApp(page, "#/talk/ag-1");

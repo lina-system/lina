@@ -261,6 +261,20 @@ def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypa
     assert all(f"{lane}=true" in out for lane in LANES)
 
 
+@pytest.mark.parametrize("label,expected", [
+    ("dev-red-fix", "true"), ("main-red-fix", "true"),
+    ("dev-red-approved", "false"), ("main-red-approved", "false"),
+])
+def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, label, expected):
+    monkeypatch.setattr(_mod, "pull_request_labels", lambda: [label])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert main() == 0
+    output = capsys.readouterr().out.splitlines()
+    assert f"dev_red_fix={expected}" in output
+    assert f"macos={expected}" in output
+
+
 def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp_path, monkeypatch):
     """A rerun replays the push's payload; a label added since must still count."""
     event = tmp_path / "event.json"

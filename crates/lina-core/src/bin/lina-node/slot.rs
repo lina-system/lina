@@ -456,6 +456,9 @@ impl SlotSpec {
             "--workdir".to_owned(),
             workdir.to_string_lossy().into_owned(),
         ];
+        if self.gpu.is_none() && Path::new("/etc/systemd/system/linabuild.slice").is_file() {
+            args.extend(["--cgroup-parent".to_owned(), "linabuild.slice".to_owned()]);
+        }
         if let Some(user) = &self.user {
             args.push("--user".to_owned());
             args.push(user.clone());
@@ -579,6 +582,16 @@ impl SlotContainer {
         owner: &Owner,
         spec: &SlotSpec,
     ) -> Result<Self, SlotError> {
+        Self::create_with_cache(node_folder, config, owner, spec, None)
+    }
+
+    pub fn create_with_cache(
+        node_folder: &Path,
+        config: &ContainerConfig,
+        owner: &Owner,
+        spec: &SlotSpec,
+        cache: Option<&str>,
+    ) -> Result<Self, SlotError> {
         let runtime = config.resolve_runtime()?;
         let ledger = Ledger::in_folder(node_folder);
         let owned = if owner.node.is_some() {
@@ -586,12 +599,11 @@ impl SlotContainer {
         } else {
             owner.clone().with_node(node_id_for_folder(node_folder))
         };
-        runtime.create_object_with_env(
-            &ledger,
-            &owned,
-            &spec.to_object_spec(),
-            &spec.secret_env,
-        )?;
+        let mut object = spec.to_object_spec();
+        if let (Some(volume), ObjectSpec::Container { args, .. }) = (cache, &mut object) {
+            args.splice(0..0, ["--mount".into(), cache_mount(volume)]);
+        }
+        runtime.create_object_with_env(&ledger, &owned, &object, &spec.secret_env)?;
         Ok(Self {
             runtime,
             name: spec.name.clone(),
@@ -779,6 +791,7 @@ where
     }
 
     let mut reclaimed_keys: HashSet<(ObjectKind, String)> = HashSet::new();
+    let mut blocked = HashSet::new();
 
     // Remove containers first so volumes and networks attached to them can be removed in this sweep.
     if let Some(rt) = runtime {
@@ -791,9 +804,12 @@ where
                     reclaimed_keys.insert((ObjectKind::Container, name.clone()));
                     report.removed_containers.push(name);
                 }
-                Err(err) => report
-                    .errors
-                    .push(format!("remove container {name}: {err}")),
+                Err(err) => {
+                    blocked.insert(run);
+                    report
+                        .errors
+                        .push(format!("remove container {name}: {err}"));
+                }
             }
         }
         for (name, (run, expires)) in volumes {
@@ -805,7 +821,10 @@ where
                     reclaimed_keys.insert((ObjectKind::Volume, name.clone()));
                     report.removed_volumes.push(name);
                 }
-                Err(err) => report.errors.push(format!("remove volume {name}: {err}")),
+                Err(err) => {
+                    blocked.insert(run);
+                    report.errors.push(format!("remove volume {name}: {err}"));
+                }
             }
         }
         for (name, (run, expires)) in networks {
@@ -825,6 +844,16 @@ where
     for (dir, (run, expires)) in temp_dirs {
         if !should_reclaim_with(run, expires, is_active, now) {
             continue;
+        }
+        if dir.ends_with(format!("warm-{run}")) && dir.exists() {
+            let Some(rt) = runtime else { continue };
+            if blocked.contains(&run) || is_active(run) {
+                continue;
+            }
+            if let Err(err) = clean_layer(rt, &ledger, &dir, run) {
+                report.errors.push(format!("remove warm layer: {err}"));
+                continue;
+            }
         }
         match fs::remove_dir_all(&dir) {
             Ok(()) => {
@@ -848,6 +877,48 @@ where
     }
 
     report
+}
+
+pub fn cache_mount(name: &str) -> String {
+    format!("type=volume,source={name},target=/lina-cache,volume-nocopy")
+}
+
+fn clean_layer(rt: &Runtime, ledger: &Ledger, dir: &Path, run: Uuid) -> io::Result<()> {
+    if !dir.symlink_metadata()?.is_dir() || dir.canonicalize()? != dir {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // A crash before writing the metadata cannot have mounted anything.
+    if !dir.join("image").try_exists()? {
+        return Ok(());
+    }
+    let owner = RunTemp::read_owner(dir)?;
+    if owner.run != run {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let image = fs::read_to_string(dir.join("image"))?;
+    let name = format!("lina-clean-{}", Uuid::new_v4());
+    let helper = ObjectSpec::Container {
+        name: name.clone(),
+        op: ContainerOp::Run,
+        args: vec![
+            "--rm".into(),
+            "--network=none".into(),
+            "--user=0".into(),
+            "--read-only".into(),
+            "--entrypoint=/bin/rm".into(),
+            "--mount".into(),
+            format!("type=bind,source={},target=/layer", dir.display()),
+            image,
+            "-rf".into(),
+            "/layer/upper".into(),
+            "/layer/work".into(),
+            "/layer/source".into(),
+            "/layer/output".into(),
+        ],
+    };
+    rt.create_object(ledger, &owner, &helper)
+        .map_err(io::Error::other)?;
+    ledger.retain(|e| e.kind != ObjectKind::Container || e.id != name)
 }
 
 pub fn unix_now() -> i64 {

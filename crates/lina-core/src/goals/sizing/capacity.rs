@@ -4,6 +4,8 @@ pub const WORKSPACE_MIB: u64 = 16 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct Offer {
+    pub healthy_since: std::time::SystemTime,
+    pub stable: bool,
     pub live: Live,
     pub claims: Vec<uuid::Uuid>,
     pub build: String,
@@ -18,7 +20,16 @@ pub enum Pressure {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Warm {
+    pub repo: String,
+    pub base: String,
+    pub commit: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Live {
+    #[serde(default)]
+    pub warm: Vec<Warm>,
     pub avail_memory_mib: u64,
     #[serde(deserialize_with = "read_cpus")]
     pub avail_cpus: f64,

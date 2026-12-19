@@ -11,6 +11,9 @@ name: CI
 # A red nightly run opens an issue
 # (nightly-ci.yml) and blocks a release tag (scripts/release/ci_passed.py). A skipped job passes its check.
 #
+# Rust caches (Swatinem/rust-cache) are saved only on a push to dev, which every pull request and queue entry can
+# read; Rust cache (Linux) and Rust cache (engine contract) build there for the keys of the jobs that skip the push.
+#
 # The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
 # before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
 #
@@ -20,7 +23,7 @@ on:
   pull_request:
     branches: [dev, main]
   push:
-    branches: [dev]
+    branches: [dev, main]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
   # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
   # entry's diff, as on a pull request. A skip passes a check.
@@ -28,7 +31,7 @@ on:
   # (scripts/ci/queue_tested.py).
   merge_group:
     types: [checks_requested]
-    branches: [dev]
+    branches: [dev, main]
   workflow_dispatch:
   # Every night on dev (02:17 KST), including macOS and the full talk suite.
   schedule:
@@ -234,6 +237,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-linux
+          save-if: ${{ github.event_name == 'push' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
@@ -267,7 +271,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -277,7 +281,7 @@ jobs:
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
@@ -289,6 +293,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the contract test
@@ -354,7 +359,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -364,7 +369,7 @@ jobs:
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
@@ -376,6 +381,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
       - name: Run the goal, voice, to-do and API contract tests
@@ -398,6 +404,51 @@ jobs:
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 
+  rust-cache-linux:
+    # Builds what Rust tests (Linux) builds, with its environment, on a push to dev, so dev's cache under that key exists
+    # and pull requests and queue entries start warm (lina#2003: they found no cache). Not a check of anything.
+    name: Rust cache (Linux)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-linux
+      - name: Build Clippy's and the tests' dependencies
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features
+          cargo test --locked --workspace --no-run
+
+  rust-cache-contract:
+    # The same for the engine contract jobs and Core talk (browser), which share their key and environment.
+    name: Rust cache (engine contract)
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      BUN_VERSION: 1.4.5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: engine-contract
+      - name: Build the contract tests' dependencies
+        run: |
+          cargo test --locked --package lina-core --features engine --no-run
+          cargo test --locked --workspace --no-run
+
   rust-arm64:
     # Clippy and tests on arm64 Linux nightly, manually and for dev-red-fix repairs.
     # No `cargo fmt`: it does not depend on the architecture, and `rust` runs it. The
@@ -418,6 +469,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-arm64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Put the pinned ripgrep on PATH
@@ -470,7 +522,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
@@ -490,7 +542,7 @@ jobs:
 
       - name: Restore pinned TLC and Lean for statechart
         id: statechart-tools
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/statechart-tools
           key: statechart-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('library/skills/statechart/scripts/run.ts', 'library/skills/statechart/scripts/lean/toolchain.ts') }}
@@ -552,7 +604,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -589,6 +641,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-macos
+          # A push to dev runs no macOS job (lina#2003): the nightly run of dev saves this cache instead.
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
 
       - name: Put the pinned ripgrep on PATH
         uses: ./.github/actions/pinned-ripgrep
@@ -656,7 +710,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -698,7 +752,10 @@ jobs:
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
           npx playwright install --with-deps chromium webkit
 
-      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
+      # Both owner-core specs invoke Cargo. Finish rustup's first install before workers race for it.
+      - name: Prepare the pinned Rust toolchain for browser tests
+        run: cargo --version
+
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 
@@ -744,7 +801,7 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
@@ -754,7 +811,7 @@ jobs:
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
@@ -766,6 +823,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: engine-contract
+          save-if: ${{ github.event_name == 'push' }}
       # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
       # of services/store/compose.yaml (the distribution's package is older), built from its release tarball.
       - name: Build pgvector for the runner's Postgres
@@ -783,7 +841,7 @@ jobs:
           # No LLVM bitcode (the runner has no matching clang), and no -march=native.
           make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
           sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -806,7 +864,7 @@ jobs:
           set -euo pipefail
           talk() {
             local script=$1 title=$2 json
-            json="$RUNNER_TEMP/talk-$(basename "$1").json"
+            json="$RUNNER_TEMP/talk-${script##*/}-$title.json"
             PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "app/tests/$script" -- \
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
@@ -820,6 +878,7 @@ jobs:
           talk reload-stream.mock.json "a reload mid-reply"
           talk attach-reply.mock.json "a picture and a file"
           talk safe-retry.mock.json "lost its answer"
+          talk safe-retry.mock.json "goal gateway timeout"
 
       # What a failed Playwright test left: its screenshot and its attachments.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -854,7 +913,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -900,6 +959,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: binaries-x64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \
@@ -929,6 +989,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: binaries-arm64
+          save-if: ${{ github.event_name == 'push' }}
       - name: Build the release binaries
         run: |
           cargo build --release --locked \

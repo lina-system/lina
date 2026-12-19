@@ -27,6 +27,7 @@ skills:
 tools: [read, bash]
 machine: {gpu_memory: 24000}
 outbound: [rental.example]
+writes: [upload]
 secrets: [RENTAL_KEY]
 spend_limit: budget
 paid_tools:
@@ -49,6 +50,7 @@ origin: {source: lina, commit: lina, approval: merge, sandbox: true}
 | `tools` | The tools the kit's skills use. |
 | `machine` | What the machine must have, in the fields a task's needs use (`os`, `memory` and `gpu_memory` in MiB, `permissions`, `steady`, `fast_link`). `{}` for none. |
 | `outbound` | Hosts a run may send to, besides the core and the model gateway. It covers sending only: what a run may read is a separate matter the manifest does not state. |
+| `writes` | Optional list of operations implemented by trusted adapters. Omitting it allows no kit writes. The code kit declares `git_push`, `pull_request` and `merge`. The image kit declares `upload`, `mail_send`, `message_send` and `order_place`. Only `upload` is card-free over worker HTTP. |
 | `secrets` | Names of the secrets the kit reads. The owner's config says which stored secret each name is. |
 | `spend_limit` | `none` when the kit makes no paid call, `budget` when its paid calls run inside the budgets the person set. |
 | `paid_tools` | Each paid tool with how its cost is estimated. The spend gate owns the shape of an entry. |
@@ -72,7 +74,7 @@ Rules the parser holds:
 A manifest declares. It approves nothing and runs nothing.
 
 - **Spending.** `spend_limit` is a reference to the person's budgets and sets no amount. The parser reads `paid_tools` by the spend gate's rules into the gate's own form, so an entry the gate would refuse fails the kit. A declared tool is only priced: whether a call runs is the spend gate's decision.
-- **Sending.** `outbound` names candidates. Whether a send goes out is the node gate's decision.
+- **Sending.** `outbound` names candidates. The node matches `writes` against the [actual request](../../docs/core/nodes.md#worker-outbound-gate). Listing an operation cannot remove its approval requirement.
 - **Outward steps.** `ask_first` names the steps. Whether a run may take one is for its task to say.
 
 The manifest is the ceiling, and the owner's config chooses inside it. A config says which stored secret a declared name is, which declared paid tools and sources are on, and the owner's order and thresholds. It adds no host, paid tool, secret name or machine permission: those come from the manifest alone, and a kit gains one through a pull request.

@@ -93,6 +93,7 @@ fn recorded(outcome: Outcome) -> &'static str {
 
 fn begun(key: String, begun: Begun) -> Value {
     match begun {
+        Begun::Refused(why) => json!({"answer":"refused","why":why}),
         Begun::Go => json!({"answer": "go", "key": key}),
         Begun::Done { result } => json!({"answer": "done", "key": key, "result": result}),
         Begun::OutcomeUnknown => json!({"answer": "outcome_unknown", "key": key}),

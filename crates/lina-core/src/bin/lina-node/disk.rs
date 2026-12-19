@@ -51,6 +51,11 @@ pub fn bytes(gib: u64) -> u64 {
     gib.saturating_mul(1 << 30)
 }
 
+pub(super) fn free(path: &Path) -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(path)?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
 pub(crate) fn present<T>(read: io::Result<T>) -> io::Result<Option<T>> {
     match read {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -76,6 +81,38 @@ pub(super) fn size(path: &Path) -> io::Result<u64> {
     } else {
         Ok(if found.is_file() { found.len() } else { 0 })
     }
+}
+
+/// Only allocated blocks can reduce a physical reservation. In particular
+/// sparse output must not unlock space for another run.
+pub(super) fn allocated(path: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let mut links = HashSet::new();
+    let mut stack = vec![path.to_owned()];
+    let mut bytes = 0u64;
+    while let Some(path) = stack.pop() {
+        let Some(meta) = present(fs::symlink_metadata(&path))? else {
+            continue;
+        };
+        if meta.nlink() > 1 && !links.insert((meta.dev(), meta.ino())) {
+            continue;
+        }
+        bytes = bytes.saturating_add(meta.blocks().saturating_mul(512));
+        if meta.is_dir() {
+            for entry in present(fs::read_dir(path))?.into_iter().flatten() {
+                stack.push(entry?.path());
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+pub(super) fn layer_bytes(dir: &Path) -> io::Result<u64> {
+    // Overlay's work/work is kernel-private. Charge only visible growth
+    // against the remaining reservation. statvfs includes kernel blocks.
+    Ok(allocated(&dir.join("upper"))?
+        .saturating_add(allocated(&dir.join("output"))?)
+        .saturating_add(allocated(&dir.join("source"))?))
 }
 
 fn locked(path: &Path) -> bool {

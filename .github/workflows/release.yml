@@ -6,9 +6,14 @@ name: Release
 # licence and notice files of LICENSES/release-notices.txt and the crate or npm package licences of its build, a
 # SHA256SUMS file and a build provenance attestation per archive. Before the release page exists, the Install job
 # installs each `lina-server` archive of this run on a clean machine with scripts/release/check_install.sh.
-# A tag `v0.0.1-alpha.N` gets a draft pre-release with the release notes, which the owner publishes; a tag
-# `v0.0.1-alpha.N.K` gets a pre-release with its changelog section. A pull request that changes the release, or a
-# nightly or manual run, builds the same archives as a workflow artifact and makes no release.
+# A release tag (`v0.1.0-alpha.N`, then `v0.M.P`; scripts/release/milestone_closed.py) gets a draft release with every
+# archive attached, which the owner publishes; any other tag fails. A pull request that changes the release, or a manual
+# run, builds the same archives as a workflow artifact with the build's `dev` version and makes no release; a pull
+# request leaves out the macOS engine, which the nightly build makes (lina#2055). After the alpha, a manual run on the
+# trunk (or on `release/0.M` for a fix release) with `candidate: K` builds `<version>-rc.K`.
+# Every night it builds the trunk's archives as a nightly build, macOS engine included, installs them on a clean machine
+# and keeps them 7 days as a workflow artifact: no tag, no release page, no deployment. A red night opens an issue
+# (nightly-ci.yml).
 
 on:
   push:
@@ -24,10 +29,15 @@ on:
       - services/server/install-node.sh
       - services/server/lina-server.service
       - services/server/lina-node.apparmor
-  # Rehearse the whole archive and install chain after the nightly CI start.
-  schedule:
-    - cron: "37 18 * * *"
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: "Candidate number K after the alpha, on the trunk or release/0.M: the archives report <version>-rc.K"
+        required: false
+        default: ""
+  # The nightly archives of the trunk, at the time of CI's nightly run.
+  schedule:
+    - cron: "17 17 * * *"
 
 permissions:
   contents: read
@@ -40,6 +50,9 @@ env:
   # ci.yml's pin
   BUN_VERSION: 1.4.5
   CARGO_INCREMENTAL: "0"
+  # Read by crates/lina-core/build.rs and app/scripts/version.ts: `<version>-rc.K` instead of a development build's. The
+  # jobs that build take the Version job's value, which a nightly run sets once for every job.
+  LINA_PRERELEASE: ${{ inputs.candidate && format('rc.{0}', inputs.candidate) || '' }}
 
 jobs:
   version:
@@ -52,14 +65,43 @@ jobs:
       actions: read # CI's nightly runs and the runs of the tagged commit
     outputs:
       version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+      # An alpha follows a newly closed epic of milestone 0.1.0, a release its closed milestone, each with its evidence in
+      # the notes; a fix release is tagged on release/0.M after the one before it (docs/development/versioning.md).
+      - name: The release may be made
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" > "$RUNNER_TEMP/milestones.json"
+          git branch --remotes --contains "$GITHUB_SHA" --format '%(refname:lstrip=3)' > "$RUNNER_TEMP/branches.txt"
+          git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
+          for epic in $(python3 scripts/release/milestone_closed.py --epics-of "docs/releases/$version.md"); do
+            gh api "repos/$GITHUB_REPOSITORY/issues/$epic"
+          done | jq -s . > "$RUNNER_TEMP/issues.json"
+          python3 scripts/release/milestone_closed.py "$version" --notes "docs/releases/$version.md" \
+            --branches "$RUNNER_TEMP/branches.txt" --tags "$RUNNER_TEMP/tags.txt" --issues "$RUNNER_TEMP/issues.json" \
+            < "$RUNNER_TEMP/milestones.json"
+      - name: A candidate is built from the trunk
+        if: inputs.candidate != ''
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^(main|dev|release/0\.[1-9][0-9]*)$ || ! "$LINA_PRERELEASE" =~ ^rc\.[1-9][0-9]*$ ]]; then
+            echo "::error::a candidate is a manual run on main or release/0.M with a candidate number of 1 or more"
+            exit 1
+          fi
+      # One date for every job of the run, even one that starts after midnight.
+      - name: A nightly names itself by today's date
+        if: github.event_name == 'schedule'
+        run: echo "LINA_PRERELEASE=nightly.$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       # The rule the core and the app report by; it also fails when app/package.json and Cargo.toml disagree.
       - name: The version this commit builds
         id: version
@@ -70,28 +112,19 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$LINA_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Version: $version"
-      # alpha.N waits for MN to have no open issue; alpha.5 for M2, M3, M4 and M5 closed with their exit checks in the
-      # notes; no alpha.2, alpha.3 or alpha.4; alpha.5.K follows alpha.5 (docs/development/versioning.md).
-      - name: The release may be made
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/milestones?state=all&per_page=100" > "$RUNNER_TEMP/milestones.json"
-          git tag --list 'v*' > "$RUNNER_TEMP/tags.txt"
-          python3 scripts/release/milestone_closed.py "$VERSION" --tags "$RUNNER_TEMP/tags.txt" \
-            --notes "docs/releases/$VERSION.md" < "$RUNNER_TEMP/milestones.json"
       # The macOS checks run only in CI's nightly and manual runs (docs/development/ci.md#nightly-run).
-      - name: Dev's nightly CI is green and a full CI run passed on the tagged commit
+      - name: The trunk's nightly CI is green and a full CI run passed on the tagged commit
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          # The nightly runs on the default branch, so after the rename it reads main's runs, not dev's last ones.
+          TRUNK: ${{ github.event.repository.default_branch }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
             --jq .workflow_runs > "$RUNNER_TEMP/tag-runs.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=dev&event=schedule&per_page=20" \
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$TRUNK&event=schedule&per_page=20" \
             --jq .workflow_runs > "$RUNNER_TEMP/nightly-runs.json"
           python3 scripts/release/ci_passed.py --tag-runs "$RUNNER_TEMP/tag-runs.json" \
             --nightly-runs "$RUNNER_TEMP/nightly-runs.json"
@@ -108,7 +141,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Check README, changelog and release notes
@@ -132,6 +165,8 @@ jobs:
           - { target: linux-arm64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      LINA_PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -206,13 +241,12 @@ jobs:
         include:
           - { target: linux-x86_64, os: ubuntu-24.04 }
           - { target: linux-arm64, os: ubuntu-24.04-arm }
-          - { target: macos-arm64, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
-    defaults:
+    defaults: &engine_defaults
       run:
         working-directory: engine
-    steps:
+    steps: &engine_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
@@ -237,11 +271,28 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  engine-macos:
+    # A pull request builds no macOS engine: macOS runners are few and the merge queue waits on them. The nightly run on
+    # dev, a tag and a manual run build it here (lina#2055).
+    name: Engine (${{ matrix.target }})
+    if: github.event_name != 'pull_request'
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { target: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults: *engine_defaults
+    steps: *engine_steps
+
   app:
     name: App
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      LINA_PRERELEASE: ${{ needs.version.outputs.prerelease }}
     defaults:
       run:
         working-directory: app
@@ -251,7 +302,7 @@ jobs:
           # app/scripts/version.ts reads the version from the tags.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -277,7 +328,9 @@ jobs:
 
   package:
     name: Archives and checksums
-    needs: [version, public-text, core, crate-notices, engine, app]
+    needs: [version, public-text, core, crate-notices, engine, engine-macos, app]
+    # engine-macos skips on a pull request.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.public-text.result == 'success' && needs.core.result == 'success' && needs.crate-notices.result == 'success' && needs.engine.result == 'success' && needs.app.result == 'success' && (needs.engine-macos.result == 'success' || (github.event_name == 'pull_request' && needs.engine-macos.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -288,7 +341,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: built
       - name: Pack the archives
@@ -301,12 +354,14 @@ jobs:
               "built/core-$target" "built/engine-$target/lina-engine" built/app/dist \
               built/crate-notices/CRATE-NOTICES.txt built/app/NPM-NOTICES.txt out
           done
-          name="lina-engine-$VERSION-macos-arm64"
-          mkdir -p "stage/$name"
-          cp built/engine-macos-arm64/lina-engine "stage/$name/"
-          chmod 755 "stage/$name/lina-engine"
-          scripts/release/add_notices.sh lina-engine "stage/$name"
-          tar -C stage -czf "out/$name.tar.gz" --owner=0 --group=0 --numeric-owner "$name"
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            name="lina-engine-$VERSION-macos-arm64"
+            mkdir -p "stage/$name"
+            cp built/engine-macos-arm64/lina-engine "stage/$name/"
+            chmod 755 "stage/$name/lina-engine"
+            scripts/release/add_notices.sh lina-engine "stage/$name"
+            tar -C stage -czf "out/$name.tar.gz" --owner=0 --group=0 --numeric-owner "$name"
+          fi
           (cd out && sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS)
       - name: Attest the archives' provenance
         if: github.ref_type == 'tag'
@@ -317,13 +372,16 @@ jobs:
         with:
           name: release-${{ needs.version.outputs.version }}
           path: out/
-          retention-days: 14
+          # A nightly's archives are kept 7 days (docs/development/versioning.md#nightly-builds).
+          retention-days: ${{ github.event_name == 'schedule' && 7 || 14 }}
           if-no-files-found: error
 
   install:
     # The archives of this run, installed on a clean machine, answer a first message, and a second run changes nothing.
     name: Install (${{ matrix.target }})
     needs: [version, package, core]
+    # A skipped engine-macos (a pull request) would otherwise skip this job through package.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.package.result == 'success' && needs.core.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -336,11 +394,11 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ needs.version.outputs.version }}
           path: archives
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mock-magpie-${{ matrix.target }}
           path: mock
@@ -362,7 +420,7 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ needs.version.outputs.version }}
           path: out
@@ -377,8 +435,9 @@ jobs:
             awk -v head="## [$VERSION]" 'index($0, head) == 1 { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$notes"
             test -s "$notes" || { echo "::error::CHANGELOG.md has no section ## [$VERSION]"; exit 1; }
           fi
-          # alpha.N closes a milestone: a draft the owner publishes. alpha.N.K: published as it is built.
-          draft=()
-          if [[ "$VERSION" =~ ^0\.0\.1-alpha\.[0-9]+$ ]]; then draft=(--draft); fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease "${draft[@]}" \
+          # A draft the owner publishes; releases are immutable, so every asset goes on before. An alpha release is
+          # marked a pre-release.
+          pre=()
+          if [[ "$VERSION" =~ -alpha\. ]]; then pre=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${pre[@]}" --draft \
             --title "LINA $VERSION" --notes-file "$notes" out/*.tar.gz out/SHA256SUMS

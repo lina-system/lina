@@ -18,6 +18,7 @@ mod measure;
 mod outbound;
 mod outbox;
 pub mod owner;
+mod pressure;
 mod preview;
 mod probe;
 pub mod protocol;
@@ -29,6 +30,7 @@ pub mod skills;
 pub mod slot;
 mod state;
 mod upkeep;
+mod warm;
 
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -67,12 +69,14 @@ usage: lina-node --version
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>] [--build-cache <path>] [--agent <name>]...
+                        [--warm-root <path>] [--warm-cap <GiB>]
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
                         [--os-only] [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>] [--build-cache <path>]
+                        [--warm-root <path>] [--warm-cap <GiB>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -122,6 +126,8 @@ enum Error {
 
 #[derive(Deserialize, Serialize)]
 struct State {
+    #[serde(default)]
+    warm: warm::Config,
     #[serde(default)]
     capacity: Option<capacity::Policy>,
     core: String,
@@ -261,8 +267,11 @@ struct Holding {
 
 struct Runner {
     check: Option<forge_check::Active>,
+    pressure: pressure::Monitor,
     policy: Option<capacity::Policy>,
     live: Option<Live>,
+    warm: Option<warm::Store>,
+    building: Option<JoinHandle<()>>,
     folder: PathBuf,
     core: Arc<Core>,
     facts: Facts,
@@ -576,6 +585,7 @@ impl Runner {
             self.mac_account.clone(),
             self.build_cache.clone(),
         );
+        let warm = self.warm.clone();
         let active_runs = Arc::clone(&self.active_runs);
         let sweep_gate = Arc::clone(&self.sweep_gate);
         {
@@ -602,6 +612,7 @@ impl Runner {
                 let _ = before.await;
             }
             let ties = drive::Ties {
+                warm: warm.as_ref(),
                 accepted: &accepted,
                 led: &led,
                 notes: noted,
@@ -757,8 +768,10 @@ impl PollDriver for Runner {
             let charges = self.charges();
             let facts = self.facts.clone();
             let limit = disk::bytes(self.limits.disk);
+            let mut monitor = std::mem::take(&mut self.pressure);
             self.live = tokio::task::spawn_blocking(move || {
-                policy.report(
+                let report = monitor.report(
+                    policy,
                     &capacity::WorkVolume {
                         folder: &folder,
                         limit,
@@ -766,12 +779,18 @@ impl PollDriver for Runner {
                     },
                     &facts,
                     &charges,
-                )
+                );
+                (monitor, report)
             })
             .await
+            .map(|(monitor, report)| {
+                self.pressure = monitor;
+                report
+            })
             .unwrap_or_else(|err| {
                 eprintln!("lina-node: capacity probe failed: {err}");
                 Live {
+                    warm: Vec::new(),
                     avail_memory_mib: 0,
                     avail_cpus: 0.0,
                     free_gpus: Vec::new(),
@@ -798,6 +817,11 @@ impl PollDriver for Runner {
     }
 
     async fn poll_once(&mut self, avail: u32) -> PollStep {
+        let build = if let Some(store) = self.warm.clone() {
+            store.poll(self).await.map(|job| (store, job))
+        } else {
+            None
+        };
         let gpus = if avail > 0 {
             self.free_gpus()
         } else {
@@ -816,6 +840,7 @@ impl PollDriver for Runner {
                 claim: h.claim,
             })
             .collect();
+        let sent = std::time::Instant::now();
         let answer = match self
             .core
             .poll(
@@ -838,11 +863,13 @@ impl PollDriver for Runner {
                 return PollStep::Error;
             }
         };
+        self.pressure.latency(sent.elapsed());
         if let Err(e) = self.exits.acknowledged() {
             eprintln!("lina-node: could not clear worker exits: {e}");
         }
         for run in answer.stop {
             if let Some(h) = self.held.get_mut(&run)
+                && claims.iter().any(|c| c.run == run && c.claim == h.claim)
                 && let Some(stop) = h.stop.take()
             {
                 let _ = stop.send(());
@@ -912,6 +939,11 @@ impl PollDriver for Runner {
             self.run_probe(given);
         }
         let wait = Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE);
+        let wait = if self.policy.is_some() && !self.held.is_empty() {
+            wait.min(Duration::from_secs(1))
+        } else {
+            wait
+        };
         if claimed {
             PollStep::Claimed(wait)
         } else {
@@ -935,9 +967,17 @@ impl PollDriver for Runner {
             if avail > 0
                 && self.held.is_empty()
                 && self.check.is_none()
-                && let (Some(config), Some(live)) = (&self.container, &self.live)
+                && self.building.as_ref().is_none_or(JoinHandle::is_finished)
             {
-                self.check = forge_check::offer(self.core.clone(), config, live).await;
+                if let (Some(config), Some(live)) = (&self.container, &self.live) {
+                    self.check = forge_check::offer(self.core.clone(), config, live).await;
+                }
+                if self.check.is_none()
+                    && !answer.reclaim_check
+                    && let Some((store, job)) = build
+                {
+                    store.start(self, job);
+                }
             }
             PollStep::Idle(wait, answer.queue_epoch)
         }
@@ -1040,6 +1080,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
     let mut mac_account = MacAccountFlags::default();
     let mut build_cache = None;
     let mut agents = Vec::new();
+    let mut warm = warm::Config::default();
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -1070,6 +1111,8 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
             "--unconfined" => unconfined = true,
             "--os-only" => os_only = true,
             "--folder" => folder = Some(PathBuf::from(it.next()?)),
+            "--warm-root" => warm.root = Some(it.next()?.into()),
+            "--warm-cap" => warm.cap = Some(gib(it.next()?)?),
             "--container-image" => container.image = Some(it.next()?.clone()),
             "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
             "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
@@ -1102,6 +1145,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         return None;
     }
     let state = State {
+        warm,
         capacity: (!legacy).then_some(policy),
         core: core.to_owned(),
         token: String::new(),
@@ -1121,6 +1165,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
 }
 
 struct RunOptions {
+    warm: warm::Config,
     limits: Limits,
     every: Every,
     container: ContainerFlags,
@@ -1130,6 +1175,7 @@ struct RunOptions {
 }
 
 fn parse_run(flags: &[String]) -> Option<RunOptions> {
+    let mut warm = warm::Config::default();
     let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
     let mut container = ContainerFlags::default();
     let mut mac_account = MacAccountFlags::default();
@@ -1139,6 +1185,8 @@ fn parse_run(flags: &[String]) -> Option<RunOptions> {
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--disk" => limits.disk = gib(it.next()?)?,
+            "--warm-root" => warm.root = Some(it.next()?.into()),
+            "--warm-cap" => warm.cap = Some(gib(it.next()?)?),
             "--push-every" => limits.push_every = seconds(it.next()?)?,
             "--wall" => limits.wall = seconds(it.next()?)?,
             "--update-every" => every.update = seconds(it.next()?)?,
@@ -1160,6 +1208,7 @@ fn parse_run(flags: &[String]) -> Option<RunOptions> {
         }
     }
     Some(RunOptions {
+        warm,
         limits,
         every,
         container,
@@ -1252,6 +1301,7 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
     run(
         &folder,
         RunOptions {
+            warm: warm::Config::default(),
             limits: DEFAULT_LIMITS,
             every: DEFAULT_EVERY,
             container: ContainerFlags::default(),
@@ -1264,17 +1314,39 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
 }
 
 async fn retain_snapshots(core: &Core, folder: &Path) -> bool {
+    use lina_core::permissions::keep::remote::collect_unused;
+    let dir = folder.to_owned();
+    if tokio::task::spawn_blocking(move || collect_unused(&dir))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    fit_snapshots(core, folder).await
+}
+
+async fn fit_snapshots(core: &Core, folder: &Path) -> bool {
     use lina_core::permissions::keep::remote::{Inventory, Retention, remove};
+    let mut rechecked = Vec::new();
     loop {
         let dir = folder.to_owned();
-        let Ok(inventory) = tokio::task::spawn_blocking(move || Inventory::read(&dir)).await else {
+        let Ok(mut inventory) = tokio::task::spawn_blocking(move || Inventory::read(&dir)).await
+        else {
             return false;
         };
-        if inventory.snapshots.is_empty() {
+        inventory.rechecked = std::mem::take(&mut rechecked);
+        if inventory.snapshots.is_empty() && inventory.restored.is_empty() {
             return true;
         }
         match core.retention(&inventory).await {
-            Ok(Retention::Fit) => return true,
+            Ok(Retention::Recheck(ids)) if inventory.rechecked.is_empty() => rechecked = ids,
+            Ok(Retention::Fit) => {
+                let dir = folder.to_owned();
+                return matches!(
+                    tokio::task::spawn_blocking(move || inventory.acknowledge(&dir)).await,
+                    Ok(Ok(()))
+                );
+            }
             Ok(Retention::Remove(id)) if inventory.snapshots.contains(&id) => {
                 let dir = folder.to_owned();
                 if !tokio::task::spawn_blocking(move || remove(&dir, id))
@@ -1306,7 +1378,7 @@ async fn snapshots(core: Arc<Core>, folder: PathBuf, now: impl Fn() -> std::time
                     .await
                     .unwrap_or(Outcome::Unavailable);
                 if let Outcome::Kept { id, .. } = outcome
-                    && !retain_snapshots(&core, &folder).await
+                    && !fit_snapshots(&core, &folder).await
                 {
                     let dir = folder.clone();
                     let _ = tokio::task::spawn_blocking(move || remove(&dir, id)).await;
@@ -1377,11 +1449,21 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         .await
         .map_err(io::Error::other)??
     };
+    let warm = warm::Store::open(
+        &folder_path,
+        options.warm,
+        state.warm,
+        container.as_ref(),
+        state.capacity,
+    )?;
     let runner = Runner {
+        pressure: pressure::Monitor::default(),
         folder: folder_path,
         policy: state.capacity,
         live: None,
         check: None,
+        warm,
+        building: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,
@@ -1545,6 +1627,9 @@ pub(crate) mod test_support {
         cmd
     }
 }
+
+#[cfg(test)]
+mod retention_tests;
 
 #[cfg(test)]
 #[rustfmt::skip]

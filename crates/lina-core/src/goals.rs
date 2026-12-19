@@ -45,6 +45,7 @@ pub(crate) use pull_request::{
 mod read;
 pub mod recovery;
 pub(crate) mod requests;
+pub mod requeue;
 pub mod resume;
 mod run;
 pub mod run_after;
@@ -100,6 +101,7 @@ pub use goal::{
 };
 pub(crate) use goal::{goal_playbook, task_recheck, uncovered};
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
+pub(crate) use outward::blocked_send;
 pub use outward::{OutwardAct, outward_begin};
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use pull_request::{

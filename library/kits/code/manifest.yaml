@@ -11,6 +11,7 @@ tools: [lina-engine]
 machine: {}
 # The node, not the run, pushes the branch to the task's repository after the run; the run sends nowhere.
 outbound: []
+writes: [git_push, pull_request, merge]
 secrets: []
 spend_limit: none
 paid_tools: []

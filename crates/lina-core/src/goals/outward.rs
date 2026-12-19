@@ -43,6 +43,72 @@ struct Holder {
     conversation: Uuid,
 }
 
+impl Holder {
+    async fn load(tx: &Transaction<'_>, run: RunId, claim: Claim) -> Result<Self, StoreError> {
+        let row = tx.query_one(RUN, &[&run.0, &claim.0]).await?;
+        Ok(Self {
+            task: TaskId(row.get(0)),
+            n: row.get(1),
+            goal: GoalId(row.get(2)),
+            agent: AgentId::new(row.get::<_, String>(3)),
+            conversation: row.get(4),
+        })
+    }
+
+    async fn question(
+        &self,
+        tx: &Transaction<'_>,
+        once: &str,
+        what: &str,
+        why: &str,
+        material: &str,
+    ) -> Result<(), StoreError> {
+        let question = NewTodo {
+            goal: Some(self.goal),
+            task: Some(self.task),
+            what,
+            why,
+            recommend: "",
+            material,
+            once_key: Some(once),
+            options: &[],
+            due: None,
+            judgement: true,
+            held: false,
+            opened_by: OpenedBy::Agent,
+        };
+        store::within(tx, &self.agent, async || {
+            if let Some(todo) = todo_open(tx, &self.agent, question).await? {
+                drive::point_card(tx, &self.agent, todo).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// An unsupported write has no act to approve. Ask for direction without creating a grant.
+pub(crate) async fn blocked_send(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    host: &str,
+    size: Option<u64>,
+) -> Result<(crate::nodes::outbound::Answer, &'static str), StoreError> {
+    let holder = Holder::load(tx, run, claim).await?;
+    let decision = crate::permissions::send::decide(tx, &holder.agent, run.0, host, size).await?;
+    let once = format!("blocked-send:{}:{}:{host}", run.0, claim.0);
+    let what = format!(
+        "Task {} could not send to {host}. How should it proceed?",
+        holder.n
+    );
+    let material = size.map(|n| format!("{n} bytes")).unwrap_or_default();
+    holder
+        .question(tx, &once, &what, decision.1, &material)
+        .await?;
+    Ok(decision)
+}
+
 /// Declares a run's outward act and asks Permissions about it in this transaction. `None` when the claim does not hold
 /// the run. An act the record holds as done, started or unknown is answered from the record and asked of nobody. A new
 /// act, or one that failed, waits on its own card ([`Begun::Wait`], nothing recorded) until the person approves it;
@@ -71,22 +137,72 @@ async fn ask(
     key: &str,
 ) -> Result<Standing, StoreError> {
     // act_begin found the run under this claim and holds the lock, so its row is there.
-    let row = tx.query_one(RUN, &[&run.0, &claim.0]).await?;
-    let holder = Holder {
-        task: TaskId(row.get(0)),
-        n: row.get(1),
-        goal: GoalId(row.get(2)),
-        agent: AgentId::new(row.get::<_, String>(3)),
-        conversation: row.get(4),
-    };
+    let holder = Holder::load(tx, run, claim).await?;
     let card = Card::new(run.0, claim.0, holder.n, act.kind, key, act.content);
     let again = asked_again(tx, holder.task, key).await?;
+    let checkout = matches!(act.kind.as_str(), "order_place" | "payment");
+    let amount = if checkout {
+        let blocked = async |why: &'static str| {
+            let once = format!("blocked-checkout:{}:{}", run.0, claim.0);
+            let what = format!(
+                "Task {} could not check out. How should it proceed?",
+                holder.n
+            );
+            crate::permissions::decision::refused(
+                tx,
+                &holder.agent,
+                holder.conversation,
+                &what,
+                why,
+            )
+            .await?;
+            holder
+                .question(tx, &once, &what, why, &card.material())
+                .await?;
+            Ok(Standing::Refused(why))
+        };
+        let terms = act
+            .content
+            .get("body")
+            .filter(|_| act.content.get("request_sha256").is_some())
+            .unwrap_or(act.content);
+        let Some(amount) = terms["amount_micros"].as_i64().filter(|n| *n >= 0) else {
+            return blocked("The checkout needs a price in millionths.").await;
+        };
+        if !super::spend::checkout_fits(tx, holder.goal, &holder.agent, amount).await? {
+            return blocked("The checkout exceeds the remaining spending limit.").await;
+        }
+        if let Some(deadline) = terms.get("valid_until") {
+            let Some(until) = deadline.as_i64() else {
+                return blocked("The offer deadline is invalid.").await;
+            };
+            if !tx
+                .query_one(
+                    "SELECT extract(epoch FROM clock_timestamp()) < $1::bigint",
+                    &[&until],
+                )
+                .await?
+                .get::<_, bool>(0)
+            {
+                return blocked("The offer expired.").await;
+            }
+        }
+        Some(amount)
+    } else {
+        None
+    };
     // The grant the person's approval wrote, like the card and its pointer, is a row of the goal's agent, which only
     // that agent's scope reads. The caller's scope comes back before the transaction goes on, on an error too.
     let decided = store::within(tx, &holder.agent, async || {
         decide(tx, &card, run, &holder, again).await
     });
-    decided.await
+    let standing = decided.await?;
+    if let Some(price) = amount
+        && matches!(standing, Standing::Go { .. })
+    {
+        super::spend::reserve_checkout(tx, holder.goal, run, key, price).await?;
+    }
+    Ok(standing)
 }
 
 async fn decide(

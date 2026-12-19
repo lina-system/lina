@@ -1314,4 +1314,75 @@ mod real_linux_container {
         let (cause, exit_code, _, _) = h.reaches(run_a, "proven").await;
         assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
     }
+
+    /// lina#2083: Docker 29 leaves the Volumes key out of an image that declares none. The slot still starts from such
+    /// an image, and still refuses an image whose declared volume no mount covers.
+    #[test]
+    fn real_image_volume_check_starts_an_image_without_volumes_and_refuses_an_uncovered_one() {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        use std::time::Duration;
+
+        use super::super::owner::{ContainerOp, ObjectSpec, Owner, OwnerError};
+
+        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
+        let Some(runtime) = find_real_runtime() else {
+            assert!(
+                !require_real,
+                "LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available"
+            );
+            eprintln!("skipping real Linux container test: no docker/podman daemon available");
+            return;
+        };
+        let Some(image) = find_local_image(&runtime) else {
+            assert!(
+                !require_real,
+                "LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available"
+            );
+            eprintln!("skipping real Linux container test: no local image available");
+            return;
+        };
+        let scratch = Scratch::new("real_image_volumes");
+        let ledger = Ledger::in_folder(&scratch.0.join("node"));
+        let run = uuid::Uuid::new_v4();
+        let owner =
+            Owner::for_run(run, Some(uuid::Uuid::new_v4()), Duration::from_secs(600)).unwrap();
+        let rt = Runtime::new(runtime.clone());
+
+        let plain = ObjectSpec::Container {
+            name: format!("lina-plain-{run}"),
+            op: ContainerOp::Run,
+            args: vec!["--rm".to_owned(), image.clone(), "true".to_owned()],
+        };
+        if let Err(e) = rt.create_object(&ledger, &owner, &plain) {
+            panic!("an image that declares no volume must start: {e}");
+        }
+
+        let tag = format!("lina-volume-{}:t", run.simple());
+        let mut build = Command::new(&runtime)
+            .args(["build", "-q", "-t", &tag, "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(build.stdin.take().unwrap(), "FROM {image}\nVOLUME /data").unwrap();
+        assert!(
+            build.wait().unwrap().success(),
+            "building the volume image failed"
+        );
+        let declared = ObjectSpec::Container {
+            name: format!("lina-volume-{run}"),
+            op: ContainerOp::Run,
+            args: vec!["--rm".to_owned(), tag.clone(), "true".to_owned()],
+        };
+        let refused = rt.create_object(&ledger, &owner, &declared).err();
+        let _ = Command::new(&runtime).args(["rmi", "-f", &tag]).output();
+        match refused {
+            Some(OwnerError::Unlabelled { reason }) => {
+                assert!(reason.contains("declares VOLUME \"/data\""), "{reason}");
+            }
+            Some(other) => panic!("an uncovered volume must be refused for it, got: {other}"),
+            None => panic!("an image whose volume no mount covers must be refused"),
+        }
+    }
 }

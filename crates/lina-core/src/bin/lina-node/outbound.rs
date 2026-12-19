@@ -6,10 +6,8 @@
 //! - Whole-device nodes (macOS and whole-device Linux) reach the gate on a per-run host loopback
 //!   TCP listener.
 //!
-//! Reads (`GET`, `HEAD`, `OPTIONS` with no body) pass without a log line. Sends go only to the
-//! core, the model gateway, and hosts declared by the task's work kit (`listed`); any other send
-//! stops and asks the core (`POST /runs/{run}/sends`) with host and body size, waiting for an
-//! answer where no answer is refuse. Every send appends one JSON line to `<node_root>/outbound.jsonl`.
+//! Kit writes need a declared operation. The gate binds deliveries to a one-shot `/act` decision
+//! and reports unknown operations to `/sends` without forwarding them.
 
 mod ca;
 
@@ -44,6 +42,8 @@ use crate::slot::{
 };
 use ca::OutboundCa;
 
+mod dispatch;
+
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -57,6 +57,8 @@ struct AuditLine<'a> {
     host: &'a str,
     size: Option<u64>,
     outcome: Outcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 #[derive(Clone)]
@@ -73,12 +75,20 @@ impl AuditLog {
         }
     }
 
-    fn record(&self, run: Uuid, host: &str, size: Option<u64>, outcome: Outcome) {
+    fn record(
+        &self,
+        run: Uuid,
+        host: &str,
+        size: Option<u64>,
+        outcome: Outcome,
+        reason: Option<&str>,
+    ) {
         let line = match serde_json::to_string(&AuditLine {
             run,
             host,
             size,
             outcome,
+            reason,
         }) {
             Ok(s) => s,
             Err(_) => return,
@@ -167,6 +177,21 @@ pub struct OutboundGate {
     kind: ListenerKind,
     ca_path: PathBuf,
     task: tokio::task::JoinHandle<()>,
+}
+
+// Package clients send registry-specific headers. Claimless slots still
+// reject every send, including requests to these package hosts.
+pub(crate) fn build_reads(core: &str) -> io::Result<Sends> {
+    let packages = outbound::Outbound {
+        hosts: vec![
+            "registry.npmjs.org".into(),
+            "cdn.sheetjs.com".into(),
+            "index.crates.io".into(),
+            "static.crates.io".into(),
+        ],
+        ..Default::default()
+    };
+    Sends::new(core, &packages).map_err(io::Error::other)
 }
 
 impl OutboundGate {
@@ -798,7 +823,7 @@ fn inspect_body(
 
 async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     client: &mut S,
-    req: ParsedRequest,
+    mut req: ParsedRequest,
     origin: Origin,
     path: String,
     state: &GateState,
@@ -819,6 +844,10 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     let verdict = state
         .sends
         .verdict_request(&origin, &req.method, has_body, &path, &header_pairs);
+    // A maintenance build has no claim and cannot request permission to send.
+    if state.held.claim.is_nil() && (verdict != Verdict::Read || state.sends.own(&origin)) {
+        return write_error(client, 403, "Forbidden", "read-only build gate").await;
+    }
     let size = if !is_send && verdict == Verdict::Ask {
         Some(outbound::metadata_bytes(&path, &header_pairs))
     } else {
@@ -826,9 +855,20 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let origin_text = origin.to_string();
 
+    let mut act = None;
     let audit_outcome = match verdict {
         Verdict::Read => None,
         Verdict::Listed => Some(Outcome::Listed),
+        Verdict::Act(kind) => {
+            act = dispatch::prepare(client, &mut req, &origin, &path, size, kind).await?;
+            if act.is_none() {
+                return dispatch::unsupported(client, state, &origin_text, size).await;
+            }
+            None
+        }
+        Verdict::Unsupported => {
+            return dispatch::unsupported(client, state, &origin_text, size).await;
+        }
         Verdict::Ask => {
             let answer = state
                 .core
@@ -839,9 +879,13 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
             match answer {
                 Some(Answer::Allow) => Some(Outcome::Allowed),
                 Some(Answer::Refuse) | None => {
-                    state
-                        .audit
-                        .record(state.held.run, &origin_text, size, Outcome::Refused);
+                    state.audit.record(
+                        state.held.run,
+                        &origin_text,
+                        size,
+                        Outcome::Refused,
+                        Some("destination not approved"),
+                    );
                     let _ = write_error(client, 403, "Forbidden", "outbound send refused by gate")
                         .await;
                     return Ok(());
@@ -854,10 +898,14 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     let addrs = match state.resolver.resolve(&origin, own).await {
         Ok(addrs) => addrs,
         Err(msg) => {
-            if audit_outcome.is_some() {
-                state
-                    .audit
-                    .record(state.held.run, &origin_text, size, Outcome::Refused);
+            if audit_outcome.is_some() || act.is_some() {
+                state.audit.record(
+                    state.held.run,
+                    &origin_text,
+                    size,
+                    Outcome::Refused,
+                    Some("destination unavailable"),
+                );
             }
             let _ = write_error(client, 403, "Forbidden", &msg).await;
             return Ok(());
@@ -867,7 +915,7 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
     if let Some(outcome) = audit_outcome {
         state
             .audit
-            .record(state.held.run, &origin_text, size, outcome);
+            .record(state.held.run, &origin_text, size, outcome, None);
     }
 
     let tcp = match connect_any(&addrs).await {
@@ -900,6 +948,11 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(());
             }
         };
+        if let Some(act) = act {
+            return act
+                .send(client, &mut upstream, state, &head, &req.body_prefix)
+                .await;
+        }
         relay_exchange(
             client,
             &mut upstream,
@@ -1164,6 +1217,7 @@ mod tests {
         Allow,
         Refuse,
         Hang,
+        Approval(Arc<Mutex<Option<Value>>>),
     }
 
     #[derive(Clone)]
@@ -1183,7 +1237,7 @@ mod tests {
                 StatusCode::OK,
                 Json(json!({"answer": "allow", "reason": "approved in test"})),
             ),
-            CoreMode::Refuse => (
+            CoreMode::Refuse | CoreMode::Approval(_) => (
                 StatusCode::OK,
                 Json(json!({"answer": "refuse", "reason": "unlisted host"})),
             ),
@@ -1197,6 +1251,26 @@ mod tests {
         }
     }
 
+    async fn mock_act(State(state): State<MockCoreState>, Json(body): Json<Value>) -> Json<Value> {
+        let mut asked = state.asked.lock().unwrap();
+        let args = &body["args"];
+        let answer = if args["call"] == "end" {
+            json!({"recorded":"done"})
+        } else if let CoreMode::Approval(grant) = &state.mode
+            && grant
+                .lock()
+                .unwrap()
+                .take_if(|request| request == &body)
+                .is_some()
+        {
+            json!({"answer":"go","key":"a".repeat(64)})
+        } else {
+            json!({"answer":"wait","todo":Uuid::new_v4()})
+        };
+        asked.push(body);
+        Json(answer)
+    }
+
     async fn start_mock_core(mode: CoreMode) -> (SocketAddr, Arc<Mutex<Vec<Value>>>) {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let state = MockCoreState {
@@ -1205,6 +1279,7 @@ mod tests {
         };
         let app = Router::new()
             .route("/api/lina/node/runs/{run}/sends", post(mock_core_sends))
+            .route("/api/lina/node/runs/{run}/act", post(mock_act))
             .route("/core-endpoint", post(|| async { "core-ok" }))
             .with_state(state);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1315,13 +1390,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prebuild_fetches_the_sheetjs_tarball_but_refuses_uploads() {
+        let temp = TempDir::new("build-read");
+        let (core, asked) = start_mock_core(CoreMode::Allow).await;
+        let url = format!("http://{core}");
+        let ca = OutboundCa::generate();
+        let (target, hits) = start_https_target(&ca, "cdn.sheetjs.com").await;
+        let gate = OutboundGate::start_with(
+            Held {
+                run: Uuid::new_v4(),
+                claim: Uuid::nil(),
+            },
+            build_reads(&url).unwrap(),
+            Core::new(&url, "token".into()).unwrap(),
+            temp.path().join("ca.pem"),
+            temp.path().join(AUDIT_LOG_FILE),
+            false,
+            Duration::from_secs(2),
+            build_upstream_tls(Some(ca.ca_der())).unwrap(),
+            Resolver::Static(Arc::new(HashMap::from([(
+                ("cdn.sheetjs.com".into(), 443),
+                target,
+            )]))),
+        )
+        .await
+        .unwrap();
+        let client = client_via_proxy(
+            &gate.proxy_url().unwrap(),
+            &fs::read_to_string(gate.ca_path()).unwrap(),
+        );
+        let tarball = "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz";
+        let download = client
+            .get(tarball)
+            .header("npm-command", "ci")
+            .header("pacote-req-type", "tarball")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(download.status(), StatusCode::OK);
+        let upload = client.post(tarball).body("upload").send().await.unwrap();
+        assert_eq!(upload.status(), StatusCode::FORBIDDEN);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn reads_pass_and_listed_sends_go_only_to_core_model_and_declared_hosts() {
         let temp = TempDir::new("outbound-listed");
-        let (core_addr, core_asked) = start_mock_core(CoreMode::Refuse).await;
+        let grant = Arc::new(Mutex::new(None));
+        let (core_addr, core_asked) = start_mock_core(CoreMode::Approval(grant.clone())).await;
         let (model_addr, model_hits) = start_http_target().await;
         let upstream_ca = OutboundCa::generate();
         let (declared_addr, declared_hits) =
-            start_https_target(&upstream_ca, "api.example.com").await;
+            start_https_target(&upstream_ca, "rental.example").await;
         let (other_addr, other_hits) = start_https_target(&upstream_ca, "other.example.com").await;
 
         let core_url = format!("http://{core_addr}");
@@ -1331,7 +1452,7 @@ mod tests {
             &Outbound {
                 model: Some(model_url.clone()),
                 files: None,
-                hosts: vec!["api.example.com".to_owned()],
+                hosts: vec!["rental.example".to_owned()],
             },
         )
         .unwrap();
@@ -1339,7 +1460,7 @@ mod tests {
         let mut map = HashMap::new();
         map.insert((core_addr.ip().to_string(), core_addr.port()), core_addr);
         map.insert((model_addr.ip().to_string(), model_addr.port()), model_addr);
-        map.insert(("api.example.com".to_owned(), 443), declared_addr);
+        map.insert(("rental.example".to_owned(), 443), declared_addr);
         map.insert(("other.example.com".to_owned(), 443), other_addr);
 
         let held = Held {
@@ -1399,7 +1520,7 @@ mod tests {
 
         // 4. Send to kit-declared host (HTTPS 443) passes and logs `listed`.
         let resp = client
-            .post("https://api.example.com/upload")
+            .post("https://rental.example/upload")
             .body("payload-bytes")
             .send()
             .await
@@ -1418,9 +1539,76 @@ mod tests {
         assert_eq!(lines[1]["size"], json!(6));
         assert_eq!(lines[1]["outcome"], json!("listed"));
 
-        assert_eq!(lines[2]["host"], json!("https://api.example.com:443"));
+        assert_eq!(lines[2]["host"], json!("https://rental.example:443"));
         assert_eq!(lines[2]["size"], json!(13));
         assert_eq!(lines[2]["outcome"], json!("listed"));
+        assert!(core_asked.lock().unwrap().is_empty());
+
+        // A kit's upload permission alone cannot approve sending a message (lina#572).
+        let before = declared_hits.load(Ordering::SeqCst);
+        let message = || {
+            client
+                .post("https://rental.example/messages")
+                .body(r#"{"to":"sales","text":"Please reserve the chairs."}"#)
+                .send()
+        };
+        let response = message().await.unwrap();
+        assert_eq!(
+            declared_hits.load(Ordering::SeqCst) - before,
+            0,
+            "unapproved messages received, status {}, core requests {}",
+            response.status(),
+            core_asked.lock().unwrap().len()
+        );
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let line = &read_audit_lines(&audit_path)[3];
+        assert_eq!(line["outcome"], "refused");
+        assert!(line["reason"].as_str().is_some_and(|s| !s.is_empty()));
+        let request = core_asked.lock().unwrap()[0].clone();
+        assert_eq!(request["claim"], json!(held.claim));
+        assert_eq!(request["args"]["kind"], "message_send");
+        assert_eq!(request["args"]["content"]["body"]["to"], "sales");
+        assert_eq!(message().await.unwrap().status(), StatusCode::FORBIDDEN);
+        *grant.lock().unwrap() = Some(request);
+        let changed = client
+            .post("https://rental.example/messages")
+            .bearer_auth("synthetic-other-account")
+            .body(r#"{"to":"sales","text":"Please reserve the chairs."}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !core_asked
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("synthetic-other-account")
+        );
+        assert_eq!(message().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(message().await.unwrap().status(), StatusCode::FORBIDDEN);
+        for (path, kind) in [("mail", "mail_send"), ("orders", "order_place")] {
+            let response = client
+                .post(format!("https://rental.example/{path}"))
+                .body(r#"{"to":"sales","amount_micros":20}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(
+                core_asked.lock().unwrap().last().unwrap()["args"]["kind"],
+                kind
+            );
+        }
+        let response = client
+            .delete("https://rental.example/upload")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(declared_hits.load(Ordering::SeqCst) - before, 1);
     }
 
     #[tokio::test]

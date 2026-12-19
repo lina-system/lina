@@ -108,6 +108,100 @@ fn lead_total() -> i64 {
     i64::try_from(LEAD_FIRST.0 + LEAD_FIRST.1 + LEAD_LAST.0 + LEAD_LAST.1).unwrap()
 }
 
+fn delegate(id: &str) -> Reply {
+    call1(
+        id,
+        "task",
+        json!({"context": "Check the build.", "tasks": [
+            {"task": format!("Look at {id}."), "solutionSpace": "one look", "name": id}
+        ]}),
+    )
+}
+
+#[tokio::test]
+async fn one_subagent_budget_across_retry_and_reopen() {
+    let db = alpha_db("subagent_turn_budget");
+    db_exec(
+        &db,
+        "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+        &[&WINDOW],
+    )
+    .await;
+    let mut lead = 0;
+    let mut spent = 0;
+    let m = Magpie::answering(move |req| {
+        if sys(req).starts_with(SUMMARISING) {
+            return says("The person asked the agent to remember a snack.");
+        }
+        if subagent(req) {
+            spent += 1;
+            // Four helpers spend 30 + 30 + 30 + 29. The next wants two requests.
+            return match spent {
+                30 | 60 | 90 | 119 | 121.. => says("Looked."),
+                _ => call1(
+                    &format!("step_{spent}"),
+                    "bash",
+                    json!({"command": format!("echo {spent}")}),
+                ),
+            };
+        }
+        lead += 1;
+        match lead {
+            1 => Reply::Stream(vec![earlier_answer()], Some(usage(500, 3))),
+            2 => says("Second answer."),
+            3..=6 => delegate(&format!("helper{lead}")),
+            7 => Reply::Cut,
+            8 => delegate("last"),
+            // Cross the window threshold on a tool round to hold and reopen.
+            9 => Reply::Asked(
+                vec![call("lookup", "search", json!({"query": "zzqxvk"}))],
+                usage(3_500, 3),
+            ),
+            10 => delegate("reopened"),
+            12 => delegate("fresh"),
+            _ => says("Done."),
+        }
+    });
+    let core = Core::start(&db, &m);
+    for msg in ["Remember the snack.", "A second request.", "Delegate."] {
+        say_ok(&core, msg).await;
+    }
+    let sent = m.requests();
+    let leads: Vec<_> = sent
+        .iter()
+        .filter(|r| !subagent(r) && !sys(r).starts_with(SUMMARISING))
+        .collect();
+    assert_eq!(leads.len(), 11);
+    assert!(
+        leads[9].body["messages"]
+            .to_string()
+            .contains("Earlier in this conversation")
+    );
+    let count = |id: &str| {
+        sent.iter()
+            .take_while(|r| !results(&r.body).iter().any(|(call, _)| call == id))
+            .filter(|r| subagent(r))
+            .count()
+    };
+    assert_eq!(
+        (count("helper6"), count("last"), count("reopened")),
+        (119, 120, 120)
+    );
+    assert!(result(&m, "last").contains("are used up"));
+    assert!(result(&m, "reopened").contains("no more can start in this turn"));
+    let rows = "SELECT count(*) FROM public.model_calls WHERE purpose = 'subagent' AND turn_id = (SELECT turn_id FROM talk.turns ORDER BY seq DESC LIMIT 1)";
+    assert_eq!(db_one::<i64>(&db, rows).await, 120);
+    say_ok(&core, "Delegate again.").await;
+    assert_eq!(
+        m.requests()[sent.len()..]
+            .iter()
+            .filter(|r| subagent(r))
+            .count(),
+        1
+    );
+    assert_eq!(db_one::<i64>(&db, rows).await, 1);
+}
+
 #[tokio::test]
 async fn a_subagent_that_answers_at_once_leaves_a_row() {
     let db = alpha_db("subagent_calls_at_once");
