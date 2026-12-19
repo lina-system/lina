@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "release" / "fold_changelog.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
@@ -39,6 +41,12 @@ def test_fragments_join_their_block_and_a_missing_block_takes_its_place_in_order
     assert out.startswith("# Changelog\n\n## [Unreleased]\n") and out.endswith("## Before 0.0.1\n\nEarlier.\n")
 
 
+@pytest.mark.parametrize("fragment", ["- A change with no heading (lina#4)\n", "### Upgrading\n\n- Run a migration (lina#4)\n"])
+def test_a_fragment_outside_the_four_headings_fails_instead_of_being_dropped(fragment: str) -> None:
+    with pytest.raises(ValueError):
+        fold(CHANGELOG, "0.0.1-alpha.1", [fragment])
+
+
 def test_command_folds_by_issue_into_unreleased_once(tmp_path: Path) -> None:
     path = tmp_path / "CHANGELOG.md"
     path.write_text(CHANGELOG)
@@ -46,6 +54,7 @@ def test_command_folds_by_issue_into_unreleased_once(tmp_path: Path) -> None:
     directory.mkdir()
     (directory / "README.md").write_text("Instructions\n")
     (directory / "10.md").write_text("### Fixed\n\n- Later fix (lina#10)\n")
+    (directory / "3-b.md").write_text("### Fixed\n\n- Second part (lina#3)\n")
     (directory / "2.md").write_text("### Fixed\n\n- First fix (lina#2)\n")
     (directory / "3.md").write_text("### Added\n\n- New item (lina#3)\n")
 
@@ -58,6 +67,7 @@ def test_command_folds_by_issue_into_unreleased_once(tmp_path: Path) -> None:
 ### Fixed
 
 - First fix (lina#2)
+- Second part (lina#3)
 - Later fix (lina#10)
 
 """)

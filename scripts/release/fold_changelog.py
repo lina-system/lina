@@ -16,7 +16,9 @@ def bullets(text: str) -> dict[str, list[str]]:
             kind = head.group(1)
             if kind not in KINDS:
                 raise ValueError(f"unknown heading ### {kind}")
-        elif kind is not None and line.strip():
+        elif line.strip():
+            if kind is None:
+                raise ValueError(f"a change before its ### heading: {line.strip()[:60]}")
             if line.startswith("- "):
                 found.setdefault(kind, []).append(line)
             else:
@@ -51,7 +53,8 @@ def main() -> int:
     version = sys.argv[1] if len(sys.argv) > 1 else "Unreleased"
     root = Path(sys.argv[2] if len(sys.argv) > 2 else ".")
     fragments = (file for file in (root / "changelog.d").glob("*.md") if file.name != "README.md")
-    files = sorted(fragments, key=lambda path: int(path.stem))
+    # One issue may have several fragments, `<issue>-<part>.md`: they sort by issue, then by name.
+    files = sorted(fragments, key=lambda path: (int(path.stem.split("-", 1)[0]), path.stem))
     if files:
         path = root / "CHANGELOG.md"
         path.write_text(fold(path.read_text(), version, [file.read_text() for file in files]))
