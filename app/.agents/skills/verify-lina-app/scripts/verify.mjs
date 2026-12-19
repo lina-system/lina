@@ -1009,9 +1009,12 @@ const drivers = {
       }
       await name.fill(edits["이름"]);
       await save.click();
-      await page.getByTestId("agent-talk-name").filter({ hasText: "Elm" }).waitFor();
+      await side().getByText("Elm", { exact: true }).waitFor();
+      const chatName = page.getByTestId("agent-talk-name").filter({ hasText: /^Elm$/ });
+      if (wide) await chatName.waitFor();
       await side().getByTestId("side-close").click();
       await side().waitFor({ state: "detached" });
+      await chatName.waitFor();
       await settings();
       for (const [label, value] of Object.entries(edits)) check(await input(label).inputValue() === value, label);
       await side().getByRole("button", { name: "대화로 바꾸기" }).click();
@@ -1022,11 +1025,12 @@ const drivers = {
       await side().getByText("아직 관계 기록이 없어요.").waitFor();
       check(await side().getByText("취향").count() === 0, "empty tastes section");
     });
-    await step("the panel button opens the agent's page with one close and no back; a card's item has back and close; back returns; closing clears the stack", async () => {
+    await step("the agent's page has one way back to chat; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
       await panel().click();
       await side().getByTestId("side-agent").waitFor();
-      check((await side().getByTestId("side-back").count()) === 0 && (await side().getByTestId("side-close").count()) === 1, "the agent's page has a back control or not one close");
+      check((await side().getByTestId("side-back").count()) === 0 && (await side().getByTestId("side-close").count()) === 1, "expected one control to close the agent's page");
+      if (!wide) check(await side().getByRole("button", { name: "뒤로", exact: true }).isVisible(), "the agent's page has no Back button");
       check(hash() === "#/talk/ag-1/me", "the address is " + hash());
       await side().getByTestId("side-close").click();
       await side().waitFor({ state: "detached" });
@@ -1485,11 +1489,16 @@ const drivers = {
   },
 
   async talk(page, step) {
-    await step("open a goal conversation, then switch to the keeper's ordinary conversation", async () => {
+    const phone = page.viewportSize().width < 900;
+    const openList = async () => {
       await openApp(page, "#/talk/ag-1");
-      const phone = page.viewportSize().width <= 900;
-      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
+      if (phone) await page.getByRole("button", { name: "뒤로", exact: true }).click();
       const list = page.getByTestId("goal-list");
+      await list.waitFor();
+      return list;
+    };
+    await step("open a goal conversation, then switch to the keeper's ordinary conversation", async () => {
+      const list = await openList();
       const everyone = list.getByLabel("전체 에이전트");
       check(await everyone.getAttribute("aria-pressed") === "true", "the list did not start at everyone");
       await list.getByTestId("goal-talk-0").getByTestId("talk-preview").waitFor();
@@ -1527,24 +1536,26 @@ const drivers = {
       check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
       return new URL(page.url()).hash;
     });
-    await step("a goal's related-work button waits for the pointer on a wide window, shows on a phone, and opens the related work", async () => {
-      await openApp(page, "#/talk/ag-1");
-      const phone = page.viewportSize().width <= 900;
-      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
-      const list = page.getByTestId("goal-list"), row = list.locator('[data-goal="G2"]'), button = row.getByRole("button");
-      const shown = () => button.evaluate((el) => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none");
+    await step("hover on desktop or hold a goal on a phone to reveal its related-work button, then open and close related work", async () => {
+      const list = await openList(), row = list.locator('[data-goal="G2"]'), button = row.getByRole("button");
+      const preview = list.getByTestId("goal-solo").getByText("결제 화면 개편", { exact: true });
       await row.waitFor();
       await page.mouse.move(0, 0);
-      const before = await shown();
-      check(before === phone, phone ? "the phone hides the related-work button" : "the button shows on a goal that is neither chosen nor under the pointer");
-      await row.hover();
-      await page.waitForFunction((el) => getComputedStyle(el).opacity === "1", await button.elementHandle());
+      check(await button.evaluate(el => getComputedStyle(el).opacity === "0" && getComputedStyle(el).pointerEvents === "none"), "the button occupies the row at rest");
+      await row.getByRole("link").hover();
+      if (phone) {
+        await page.mouse.down();
+        await preview.waitFor();
+        await page.mouse.up();
+        await preview.waitFor({ state: "detached" });
+      }
+      await page.waitForFunction(el => getComputedStyle(el).opacity === "1" && getComputedStyle(el).pointerEvents !== "none", await button.elementHandle());
       await button.click();
-      await list.getByTestId("goal-solo").getByText("결제 화면 개편", { exact: true }).waitFor();
+      await preview.waitFor();
       check((await button.getAttribute("aria-label")) === "결제 화면 개편 · 관련 작업 닫기", "the open button is named " + (await button.getAttribute("aria-label")));
       await page.keyboard.press("Escape");
       await list.getByTestId("goal-solo").waitFor({ state: "detached" });
-      return (before ? "shown" : "hidden") + " at rest, opened and closed";
+      return "hidden at rest, revealed by " + (phone ? "long press" : "hover") + ", opened and closed";
     });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
@@ -1937,14 +1948,20 @@ const drivers = {
       await page.setViewportSize(size);
       return label + " -> at the bottom";
     });
-    await step("a goal opened in 대화 is the agent's sidebar beside or over the window, and closing it returns to the plain conversation", async () => {
+    await step("a goal opens beside the chat on desktop or as a phone page, and closing it returns to the plain conversation", async () => {
       const talk = new URL(page.url()).hash.split("?")[0].split("/").slice(0, 3).join("/");
       await openApp(page, talk + "/items/G1");
       const panel = page.getByTestId("side-panel");
       await panel.locator("article.detail .detail-title").filter({ hasText: "릴리스 노트 정리" }).waitFor({ timeout: 5_000 });
       const hash = new URL(page.url()).hash;
       check(hash === talk + "/items/G1", "the goal opened at " + hash);
-      check((await box().isVisible()) && (await panel.getByTestId("side-back").count()) === 1, "the chat is hidden or the sidebar has no back");
+      check(await panel.getByRole("button", { name: "뒤로", exact: true }).isVisible(), "the goal has no visible Back button");
+      if (wide) {
+        check(await panel.getAttribute("data-form") === "aside" && await box().isVisible(), "the goal is not beside the chat");
+      } else {
+        check(await panel.getAttribute("data-form") === "page", "the goal did not open as a phone page");
+        check(await box().evaluate(chat => !!chat.closest("[inert]")) && await box().isHidden(), "the covered chat must stay mounted, inert and hidden");
+      }
       await panel.getByTestId("side-close").click();
       await panel.waitFor({ state: "detached", timeout: 5_000 });
       check(new URL(page.url()).hash === talk && (await box().isVisible()), "closing went to " + new URL(page.url()).hash);
