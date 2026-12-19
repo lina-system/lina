@@ -10,7 +10,7 @@ import { bindKeyboardInset, type InsetHost } from "./keyboard-inset";
 import { talkError } from "./screens/talk";
 import { writeError } from "./screens/write-error";
 import { REDUCED_MOTION, slideMotion, type MotionHost } from "./stack-motion";
-import { isStandalone, stackBusy, swipeBack } from "./swipe-back";
+import { isStandalone } from "./standalone";
 import { containsText } from "./text-match";
 import { ago, clockAt, dateClock, duration, until } from "./time";
 import * as words from "./words";
@@ -142,7 +142,7 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
   });
 });
 
-describe("time, text matching, swipe-back, motion and keyboard inset", () => {
+describe("time, text matching, motion and keyboard inset", () => {
   afterEach(() => {
     delete (globalThis as { document?: unknown }).document;
   });
@@ -158,46 +158,9 @@ describe("time, text matching, swipe-back, motion and keyboard inset", () => {
     expect([containsText("(금요일?)")("배포 (금요일?) 3.5"), containsText("3.5")("335"), containsText("요일?")("요일"), containsText("2 *")("2 "), containsText("\\ 끝")("\\ 끝"), containsText("\\ 끝")(" 끝")]).toEqual([true, false, false, false, true, false]);
   });
 
-  test("swipe-back, isStandalone, stackBusy, slideMotion and bindKeyboardInset", async () => {
-    const rec = (opts: { standalone?: boolean; atRoot?: boolean; busy?: boolean } = {}) => {
-      const onBack = vi.fn();
-      const sw = swipeBack({ standalone: () => opts.standalone ?? true, atRoot: () => opts.atRoot ?? false, busy: () => opts.busy ?? false, onBack });
-      const drag = (from: { x: number; y: number }, to: { x: number; y: number }) => {
-        sw.start({ clientX: from.x, clientY: from.y, timeStamp: 0 }, 390);
-        for (let s = 1; s <= 5; s += 1) sw.move({ clientX: from.x + ((to.x - from.x) * s) / 5, clientY: from.y + ((to.y - from.y) * s) / 5, timeStamp: s * 100 });
-        return sw.end({ clientX: to.x, clientY: to.y, timeStamp: 510 });
-      };
-      return { onBack, drag };
-    };
-    const rOk = rec();
-    expect(rOk.drag({ x: 4, y: 300 }, { x: 4 + 156, y: 310 })).toBe(true);
-    expect(rOk.onBack).toHaveBeenCalledTimes(1);
-    expect([
-      rec().drag({ x: 33, y: 300 }, { x: 233, y: 300 }),
-      rec().drag({ x: 4, y: 300 }, { x: 4 + 155, y: 300 }),
-      rec().drag({ x: 4, y: 100 }, { x: 4 + 176, y: 500 }),
-      rec({ standalone: false }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
-      rec({ atRoot: true }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
-      rec({ busy: true }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
-    ]).toEqual([false, false, false, false, false, false]);
-
+  test("isStandalone, slideMotion and bindKeyboardInset", async () => {
     const match = (standalone: boolean) => (q: string) => ({ matches: standalone && q === "(display-mode: standalone)" });
     expect([isStandalone({ matchMedia: match(true), navigator: {} }), isStandalone({ matchMedia: match(false), navigator: { standalone: true } }), isStandalone({ matchMedia: match(false), navigator: { standalone: false } }), isStandalone({ navigator: {} })]).toEqual([true, true, false, false]);
-
-    let html = "";
-    const dataset: Record<string, string | undefined> = {};
-    (globalThis as { document?: unknown }).document = {
-      documentElement: { dataset },
-      querySelector: (sel: string) => sel.includes("alertdialog") && html.includes("alertdialog") ? {} : null,
-    };
-    expect(stackBusy()).toBe(false);
-    dataset.nav = "push";
-    expect(stackBusy()).toBe(true);
-    delete dataset.nav;
-    html = '<div role="alertdialog"></div>';
-    expect(stackBusy()).toBe(true);
-    html = '<section class="phone-page" data-frame="page"></section>';
-    expect(stackBusy()).toBe(false);
 
     const makeHost = (transitions: boolean, reduced: boolean) => {
       const ds: Record<string, string | undefined> = {};

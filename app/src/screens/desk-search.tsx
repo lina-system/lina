@@ -75,7 +75,7 @@ function Results({ search, brain, onClear }: { search: Search; brain: string | n
 function HitRow({ hit, brain }: { hit: Hit; brain: boolean }) {
   return (
     <li>
-      <a class="desk-search-hit" href={href({ name: "file", repo: hit.repo, path: hit.path })} onClick={linkClick} data-brain={brain ? "true" : undefined} data-testid="desk-search-hit">
+      <a class="desk-search-hit" href={href({ name: "file", repo: hit.repo, path: hit.path })} onClick={e => linkClick(e, "desk")} data-brain={brain ? "true" : undefined} data-testid="desk-search-hit">
         <span class="title">{hit.path.slice(hit.path.lastIndexOf("/") + 1)}</span>
         <span class="sub">{[brain && FILE_WORDS.brain, `${hit.repo}/${hit.path}`].filter(Boolean).join(SEP)}</span>
         {hit.text ? <span class="desk-search-excerpt">{[hit.line !== null && FILE_WORDS.line(hit.line), hit.text].filter(Boolean).join(SEP)}</span> : null}

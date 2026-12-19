@@ -265,7 +265,11 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 /* A push or pop moves only sideways (lina#665): the whole phone screen, its bar included, is the one moving box, so the list
    and the chat have the same box, and the group runs no animation of its own that could move it down. */
 .stack { view-transition-name: phone-screen; }
-.stack.swipe-preview { position: fixed; inset: 0; width: 100%; view-transition-name: none; pointer-events: none; }
+/* Preserve geometry and scroll for the covered chat without painting it. */
+.stack > [inert], .talk-pane[inert] { visibility: hidden; pointer-events: none; }
+.talk-panes:has(> .phone-page) { position: relative; }
+.talk-panes > .phone-page { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+.stack[data-rail] > .phone-page { left: 72px; }
 ::view-transition-group(phone-screen) { animation: none; }
 ::view-transition-old(phone-screen), ::view-transition-new(phone-screen) { animation-duration: 260ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); animation-fill-mode: both; mix-blend-mode: normal; }
 html[data-nav="push"]::view-transition-old(phone-screen) { animation-name: stack-under; }
@@ -273,13 +277,14 @@ html[data-nav="push"]::view-transition-new(phone-screen) { animation-name: stack
 html[data-nav="pop"]::view-transition-old(phone-screen) { z-index: 1; animation-name: stack-out; }
 html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-back; }
 @keyframes stack-in { from { transform: translateX(100%); } }
-@keyframes stack-out { from { transform: translateX(var(--pop-from, 0%)); } to { transform: translateX(100%); } }
+@keyframes stack-out { from { transform: translateX(0%); } to { transform: translateX(100%); } }
 @keyframes stack-under { to { transform: translateX(-30%); } }
-@keyframes stack-back { from { transform: translateX(var(--pop-under, -30%)); } }
+@keyframes stack-back { from { transform: translateX(-30%); } }
 .disclosure, .bottombar .tool:disabled { color: var(--label-3); }
 .push-switch:disabled { opacity: 0.5; }
 /* Settings and Nodes: flat rows in one column, no boxes. The index rules off each group once, a page rules off every row. */
 .list-pane:has(> .settings) { padding: 0; }
+.split:has(.settings-index, .nodes) .toolbar { padding-left: 20px; }
 .settings { width: min(100%, var(--page)); margin-inline: auto; padding: 20px 20px 48px; }
 .settings-index, .nodes { width: min(100%, var(--page-wide)); }
 .settings-group { margin-top: 22px; }
@@ -637,8 +642,11 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 @keyframes talk-running-turn { to { transform: rotate(360deg); } }
 .stack .phone-main:has(> .app-sidebar) { display: flex; flex-direction: column; overflow: hidden; padding-bottom: var(--phone-end); background: var(--bg); }
 .stack .phone-main > .app-sidebar { padding-top: var(--safe-top); background: var(--bg); }
-.search-back { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: center; align-items: flex-start; padding-top: 96px; background: var(--scrim); }
-.search-palette { display: flex; flex-direction: column; width: min(92vw, 600px); max-height: 70vh; overflow: hidden; border-radius: var(--r-box); background: var(--raised); color: var(--label); box-shadow: var(--shadow-float); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.search-back { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: center; background: var(--bg); }
+.search-palette { display: flex; flex-direction: column; width: min(100%, var(--page)); height: 100%; overflow: hidden; color: var(--label); font-size: var(--t-body); padding-top: var(--safe-top); }
+.search-chips { display: flex; gap: 4px; margin: 10px 12px; }
+.search-chips button { flex: 1; min-height: var(--touch-min); border-radius: var(--r-pill); color: var(--label); }
+.search-chips button[aria-checked=true] { background: var(--flat-select); color: var(--flat-ink); }
 .search-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: var(--line) solid var(--separator); }
 .search-bar > .note { flex: 1; min-width: 0; margin: 0; }
 .search-bar > .note.is-inline input { height: auto; padding: 12px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
@@ -654,7 +662,6 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .search-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .search-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .search-note { flex: none; margin: 0; padding: 12px 16px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-@media (max-width: 899px) { .search-back { padding-top: 0; } .search-bar { padding-top: calc(6px + var(--safe-top)); } .search-palette { width: 100%; max-height: none; height: 100%; border-radius: 0; } }
 .talk-head-open { text-align: left; }
 .decision-panel .crumb, .menu-button, .chat-back, .side-back, .story-link, .report-callout[data-tone="decision"] .report-callout-word, .panel-button[aria-pressed="true"] { color: var(--accent); }
 /* The panel's head: what it shows as a title, then icon buttons, the close button last. */

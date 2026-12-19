@@ -37,7 +37,7 @@ async function open(hash: string, options: { wide: boolean; source?: Source }) {
   return view;
 }
 
-test("only the menu toggle changes goal list visibility, including across reloads", async () => {
+test("the desktop goal column stays visible across reloads and preserves group folds", async () => {
   const key = "lina-app:goal-list";
   localStorage.setItem(key, JSON.stringify({ pinned: false, hidden: true, folded: ["ag-1"] }));
   try {
@@ -48,34 +48,31 @@ test("only the menu toggle changes goal list visibility, including across reload
     fireEvent.click(v.getByLabelText("Mirel 대화"));
     await waitFor(() => expect(location.hash).toBe("#/talk/ag-2"));
     expect(v.getByTestId("goal-list")).toBeTruthy();
-    const toggle = v.getByLabelText("메뉴 접기");
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(toggle);
-    expect(v.queryByTestId("goal-list")).toBeNull();
+    expect(v.queryByLabelText("메뉴 접기")).toBeNull();
     v.unmount();
     const folded = await open("#/threads", { wide: true });
-    await waitFor(() => expect(location.hash).toBe("#/talk/ag-1"));
-    expect(folded.queryByTestId("goal-list")).toBeNull();
-    expect(folded.getByLabelText("메뉴 펼치기").getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(folded.getByLabelText("메뉴 펼치기"));
+    expect(folded.getByTestId("goal-list")).toBeTruthy();
     expect(folded.getByLabelText("Pesk 펼치기")).toBeTruthy();
-    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ open: true, folded: ["ag-1"] });
+    expect(folded.getByTestId("rail")).toBeTruthy();
   } finally {
     localStorage.removeItem(key);
   }
 });
 
-test("both goal lists keep the chat link for an agent with no goals, even under 내 결정", async () => {
+test("both goal lists keep the chat link for an agent with no goals, even under 내 할 일", async () => {
   for (const wide of [true, false]) {
     const source = new SyntheticSource();
     source.scene.agents.agents.push({ id: "empty", name: "Empty", specialty: "", color: null, model: null, reasoning_effort: null });
     const v = await open(wide ? "#/talk/ag-1" : "#/threads", { wide, source });
-    const list = within(v.getByTestId("goal-list"));
+    let list = within(v.getByTestId("goal-list"));
     expect(list.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true");
     expect(list.getByLabelText("Empty 대화").querySelector("small")?.textContent).toBe("0");
     fireEvent.click(list.getByLabelText("Empty 목표만 보기"));
-    fireEvent.click(list.getByRole("button", { name: /^내 결정/ }));
-    expect(list.getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["#/talk/empty"]);
+    fireEvent.click(list.getByRole("radio", { name: /^내 할 일/ }));
+    await v.findByTestId("todo-quick-add");
+    list = within(v.getByTestId("goal-list"));
+    if (wide) expect(list.getAllByRole("link").map(a => a.getAttribute("href"))).toEqual(["#/talk/empty"]);
+    else expect(list.queryByRole("link")).toBeNull();
     fireEvent.click(list.getByLabelText("Empty 필터 해제"));
     expect(list.getByLabelText("전체 에이전트").getAttribute("aria-pressed")).toBe("true");
     v.unmount();
@@ -160,7 +157,7 @@ describe("freshness, navigation, split view & retired addresses", () => {
 
   test("phone back button, folded wide split view, and retired addresses across widths", async () => {
     const vPhone = await open("#/todos", { wide: false });
-    expect([vPhone.getByTestId("screen-title").textContent, vPhone.getByTestId("back").textContent]).toEqual(["할 일", "대화"]);
+    expect([vPhone.getByTestId("screen-title").textContent, vPhone.queryByTestId("back")]).toEqual(["홈", null]);
     expect(vPhone.getByTestId("screen-todos")).toBeTruthy();
     vPhone.unmount();
 
@@ -309,7 +306,7 @@ describe("agent talk", () => {
     }
     for (const wide of [true, false]) {
       const vm = await open(wide ? "#/talk/ag-1" : "#/talk", { wide, source: new Multiline() });
-      const preview = (i: number) => vm.getByTestId(`${wide ? "goal" : "nav"}-talk-${i}`).querySelector("[data-testid=talk-preview]");
+      const preview = (i: number) => vm.getByTestId(`goal-talk-${i}`).querySelector("[data-testid=talk-preview]");
       await waitFor(() => expect(preview(0)?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
       expect([preview(1), preview(2)]).toEqual([null, null]);
       vm.unmount();
@@ -331,7 +328,7 @@ describe("agent talk", () => {
     expect(sidebar.filter(Boolean)).toHaveLength(3);
     w.unmount();
     const ph = await open("#/talk", { wide: false });
-    expect([0, 1, 2].map((i) => shape(ph.getByTestId(`nav-talk-${i}`)))).toEqual(sidebar);
+    expect([0, 1, 2].map((i) => shape(ph.getByTestId(`goal-talk-${i}`), true))).toEqual(sidebar);
   });
 
   test("slow initial history, duplicate sends & other-device merges (#154, #155, #205, #209)", async () => {

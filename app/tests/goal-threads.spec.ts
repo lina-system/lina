@@ -7,7 +7,7 @@ test.use({ serviceWorkers: "block" });
 
 const list = (page: Page) => page.getByTestId("goal-list");
 const openList = async (page: Page) => {
-  if (phoneViewport(page)) await page.getByRole("link", { name: "목표 목록" }).click();
+  if (phoneViewport(page) && await page.getByTestId("chat-back").count()) await page.getByTestId("chat-back").click();
   await expect(list(page)).toBeVisible();
 };
 const goal = (page: Page, id: string) => list(page).locator(`[data-goal="${id}"] a`);
@@ -99,11 +99,7 @@ test("the face row sits below the tabs and every group offers chat, status and a
   await expect(first.getByTestId("talk-preview")).toHaveCSS("white-space", "nowrap");
   await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");
   if (!phone) {
-    await page.getByLabel("메뉴 접기").click();
-    await page.reload();
-    await expect(page.getByLabel("메뉴 펼치기")).toHaveAttribute("aria-expanded", "false");
-    await expect(list(page)).toHaveCount(0);
-    await page.getByLabel("메뉴 펼치기").click();
+    await expect(page.getByLabel("메뉴 접기")).toHaveCount(0);
     await page.reload();
     await expect(first).toBeVisible();
   }
@@ -119,15 +115,11 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
     await list(page).getByRole("link", { name: "Mirel 대화" }).click();
     await expect(page.getByTestId("agent-talk-name")).toHaveText("Mirel");
     await expect(list(page)).toBeVisible();
-    await expect(page.getByLabel("메뉴 접기")).toHaveAttribute("aria-expanded", "true");
-    await page.getByLabel("메뉴 접기").click();
-    await expect(list(page)).toHaveCount(0);
-    await expect(page.getByLabel("메뉴 펼치기")).toHaveAttribute("aria-expanded", "false");
-    await page.getByLabel("메뉴 펼치기").click();
+    await expect(page.getByTestId("rail")).toBeVisible();
   }
-  await list(page).getByRole("button", { name: /^내 결정/ }).click();
+  await list(page).getByRole("radio", { name: /^내 할 일/ }).click();
   await expect(goal(page, "G12")).toHaveCount(0);
-  await list(page).getByRole("button", { name: /^전체 [0-9]/ }).click();
+  await list(page).getByRole("radio", { name: "전체" }).click();
   await expect(goal(page, "G12")).toBeVisible();
   await list(page).getByLabel("Pesk 접기").click();
   await expect(goal(page, "G1")).toHaveCount(0);
@@ -328,31 +320,30 @@ test("a narrow goal list returns to the previous scroll position and the full De
   expect(await date.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
-for (const [name, hash, shown] of [["goal list", "#/threads", "goal-list"], ["goal thread", "#/threads/ag-1/G1", "goal-thread"]] as const) test(`on a phone the ${name}'s header ends with a menu icon that pushes the root menu, and back returns to the ${name}`, async ({ page }) => {
+for (const [name, hash, shown] of [["goal list", "#/threads", "goal-list"], ["goal thread", "#/threads/ag-1/G1", "goal-thread"]] as const) test(`phone ${name} puts search on the correct surface and never shows a menu`, async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${APP}${hash}`);
-  const bar = page.locator(".navbar"), menu = bar.getByRole("link", { name: "메뉴" }), screen = page.getByTestId(shown);
-  await expect(screen).toBeVisible();
-  const [edge, back, icon] = [(await bar.boundingBox())!, (await bar.getByTestId("back").boundingBox())!, (await menu.boundingBox())!];
-  // A 44 px icon at the header's right end, level with the back control, with no words of its own.
-  expect({ wide: icon.width, tall: icon.height, level: Math.abs(back.y - icon.y) < 0.5, fromEnd: Math.round(edge.x + edge.width - icon.x - icon.width), words: (await menu.innerText()).trim() }).toEqual({ wide: 44, tall: 44, level: true, fromEnd: 8, words: "" });
-  await menu.click();
-  await expect(page).toHaveURL(/#\/talk$/);
-  await expect(page.getByTestId("sidebar")).toBeVisible();
-  await expect(screen).toHaveCount(0);
+  await expect(page.getByTestId(shown)).toBeVisible();
+  await expect(page.locator(".navbar .menu-button")).toHaveCount(0);
+  const root = shown === "goal-list";
+  await expect(page.getByTestId("tab-bar")).toHaveCount(root ? 1 : 0);
+  await expect(page.getByTestId("back")).toHaveCount(root ? 0 : 1);
+  const button = page.locator(root ? ".app-sidebar" : ".navbar").getByRole("button", { name: "검색" });
+  await button.click();
+  await expect(page.getByTestId("search-palette").getByRole("textbox")).toBeFocused();
   await page.goBack();
   await expect.poll(() => new URL(page.url()).hash).toBe(hash);
-  await expect(screen).toBeVisible();
+  await expect(page.getByTestId(shown)).toBeVisible();
 });
 
-test("at 320 px a goal thread's title has all the room its header's five buttons leave", async ({ page }) => {
+test("at 320 px a goal thread's title has all the room its header's four buttons leave", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto(`${APP}#/threads/ag-1/G1`);
   const bar = page.locator(".navbar"), title = bar.getByRole("heading");
   await expect(title).toBeVisible();
   const buttons = await bar.locator("a, button:not(h1 *)").evaluateAll((all) => all.map((el) => el.getBoundingClientRect().width));
-  expect(buttons).toEqual([44, 44, 44, 44, 44]);
-  expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(320 - 5 * 44 - 8);
+  expect(buttons).toEqual([44, 44, 44, 44]);
+  expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(320 - 4 * 44 - 8);
 });
 
 test("reading a goal preserves the ordinary chat's message position", async ({ page }) => {
@@ -420,14 +411,14 @@ test("a goal row is one line with its state at the right, 35 px tall and 48 px o
   expect(await findClippedText(list(page), ".talk-preview")).toEqual([]);
 });
 
-test("the goal list is 270 px wide, 244 px in a window up to 1120 px, and its head is one 60 px band at every wide width", async ({ page }) => {
+test("the goal list is 270 px wide, 244 px in a window below 1120 px and 300 px from 1600 px, and its head is one 60 px band at every wide width", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
-  for (const [width, wide] of [[901, 244], [960, 244], [1120, 244], [1121, 270], [1440, 270]] as const) {
+  for (const [width, wide] of [[900, 244], [1119, 244], [1120, 270], [1440, 270], [1600, 300]] as const) {
     await page.setViewportSize({ width, height: 720 });
     await page.goto(`${APP}#/threads/ag-1/G1`);
     await expect(list(page)).toBeVisible();
     const shape = await list(page).evaluate(el => ({ list: el.getBoundingClientRect().width, head: el.querySelector(".goals-head")!.getBoundingClientRect().height, tabs: el.querySelector(".goals-head .goal-tabs")!.getBoundingClientRect().height }));
-    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 59 });
+    expect(shape, `at ${width}`).toEqual({ list: wide, head: 60, tabs: 34 });
   }
 });
 
@@ -446,8 +437,7 @@ test("holding a goal or Space previews links until release and restores a previo
   await expect(panel).toHaveCount(0);
   if (!phoneViewport(page)) {
     // A native WebKit link drag can swallow pointerup and the next pointerdown.
-    await page.getByLabel("메뉴 접기").click();
-    await page.getByLabel("메뉴 펼치기").click();
+    await page.mouse.click(8, 8);
     for (let attempt = 0; attempt < 2; attempt++) {
       await row.hover();
       await page.mouse.down();

@@ -32,7 +32,7 @@ const group = ({ kind }: WorkMatch) => kind === "run" || kind === "report" ? "re
 const KIND_ICON = { goal: TargetIcon, todo: DoneIcon, idea: NoteIcon, task: ActivityIcon, card: DoneIcon, result: ReportIcon, file: FileIcon } as const satisfies Record<ReturnType<typeof group>, unknown>;
 const key = (hit: WorkMatch) => "id" in hit ? hit.id : hit.kind === "idea" ? hit.path : hit.kind === "file" ? `${hit.run}/${hit.path}` : hit.run;
 
-export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[]; onClose: () => void }) {
+export function WorkResults({ matches }: { matches: readonly WorkMatch[] }) {
   const open = useOpen(), { model, store } = useApp();
   const pending = useRef<WorkMatch | null>(null);
   useEffect(() => () => { pending.current = null; }, [matches]);
@@ -47,11 +47,9 @@ export function WorkResults({ matches, onClose }: { matches: readonly WorkMatch[
       const history = await store.source.agentTalkHistory(hit.agent);
       if (pending.current !== hit) return;
       if (history.kind === "data" && history.data.messages.some((m) => m.role === "assistant" && m.ref?.kind === "item" && m.ref.id === hit.id)) {
-        onClose();
         return navigate({ name: "todos", panel: { kind: "chat", agent: hit.agent, card: hit.id } });
       }
     }
-    onClose();
     switch (hit.kind) {
       case "idea": return navigate({ name: "file", repo: "brain", path: hit.path });
       case "file": return open({ kind: "result", run: hit.run, path: hit.path });

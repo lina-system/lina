@@ -15,7 +15,7 @@ export function PhonePage({ title, testid, step, children, onBack = back, onScro
   useDismiss(true, onBack, { preventDefault: true });
   useLayoutEffect(() => {
     const opener = document.activeElement;
-    setHost(document.querySelector(".stack:not(.swipe-preview)") ?? document.body);
+    setHost(document.querySelector(".stack") ?? document.body);
     return () => { if (opener instanceof HTMLElement) opener.focus({ preventScroll: true }); };
   }, []);
   useLayoutEffect(() => {

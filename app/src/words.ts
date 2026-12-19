@@ -114,8 +114,8 @@ export const W = {
   } as Readonly<Record<string, string>>,
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
-  tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
-  todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
+  home: "홈", feed: FEED_WORD.title, scenarios: SCENARIO_WORD.title, tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
+  recentScreens: "최근 항목", pinned: "핀 고정", filterFiles: "필터", groupBy: "묶기", todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
   prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,
   evidenceKind: { approval_mail: "결재 메일", sent_mail: "보낸 메일", approval_notice: "결재 알림" }, checkEvidence: (count: number) => `근거 있는 ${count}건 확인`, checkWith: (title: string) => `${title} 함께 확인`,
@@ -123,7 +123,7 @@ export const W = {
     const last = name.charCodeAt(name.length - 1) - 0xac00;
     return `${name}${last >= 0 && last < 11172 && last % 28 ? "과" : "와"} 대화 ›`;
   },
-  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", quickAddField: "할 일",
+  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", assignee: "담당", quickAddField: "할 일",
   save: "저장", errTextMax: (n: number) => `글은 ${n}자까지`, saveFailed: "저장하지 못함 · 다시 시도",
   errGuide: (rules: string, subject: string) => `글쓰기 규칙 · ${rules} 없는 ${subject}만 저장됨`,
   errGuideAny: (subject: string) => `글쓰기 규칙에 맞지 않는 ${subject} · 번호, 명령·옵션, 경로, 내부 이름, 괄호, 앞의 '이름: ' 꼬리표는 뺌`,
@@ -280,7 +280,7 @@ export const VIEW_WORD = { share: "같이 쓰기", agent: "에이전트", allowR
 
 export const THREAD_WORD = {
   list: "목표 목록", expand: "메뉴 펼치기", collapse: "메뉴 접기",
-  decision: "내 결정", all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
+  decision: WORK_GROUP.todo, all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
   solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noDecision: "결정할 일 없음", noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

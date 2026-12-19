@@ -11,7 +11,7 @@ A goal's detail has no talk box. Its head names the keeper and gives one way to 
 ## Intended behavior
 
 - The goal list opens `#/threads/<agent>/<goal>` in the main pane. The conversation uses the goal's item history and keeps a separate draft per agent, goal and conversation. On phones `#/threads` is its own screen. Back returns to the list. A goal detail remains a separate record.
-- Both widths place the face filters just below `전체` and `내 결정`. `전체 에이전트` starts selected. Choose a face to see one group, then choose it again or press the people icon to see everyone. Every group keeps its name link, status, latest message when available, fold button and goal count, including a count of zero.
+- Both widths place the face filters just below `전체` and `내 할 일`. `전체 에이전트` starts selected. Choose a face to see one group, then choose it again or press the people icon to see everyone. Every group keeps its name link, status, latest message when available, fold button and goal count, including a count of zero.
 - The thread's header holds the goal's title with its state beside it (under it on a phone), an icon to the goal's detail (`진행 상황과 결과물`) and the agent's face and name, which lead to the ordinary chat (`<agent> 일반 대화`; the face alone on a phone and in a window up to 1120 px wide). A press on the title (`<title> 이름 바꾸기`) turns the header into the name field `목표 이름` with `취소` and `저장`: Enter or `저장` saves, Escape or `취소` cancels, and leaving the field saves a changed name.
 - What the goal is doing now, what waits on the owner in it and its reports stand after the latest answer. The composer's top row reads `보낼 곳` and the goal's title, and its empty field `<title>에 메시지`.
 

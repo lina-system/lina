@@ -704,7 +704,7 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
 
     const vList = await openApp("#/talk", { wide: false });
     const agents = vList.source.scene.agents.agents;
-    const rows = agents.map((_, i) => vList.getByTestId(`nav-talk-${i}`));
+    const rows = agents.map((_, i) => vList.getByTestId(`goal-talk-${i}`));
     const marks = rows.map((r) => r.querySelector(".mark") as HTMLElement);
     expect(marks.map((m) => Boolean(m.querySelector("img")))).toEqual(agents.map((a) => "avatar" in a && a.avatar === true));
     expect(marks[1].textContent).toBe(Array.from(agents[1].name)[0].toUpperCase());
@@ -1010,7 +1010,7 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
       const quenna = src.scene.agents.agents.find((a) => a.name === "Quenna")!;
       rows.splice(0, rows.length, ...rows.filter((r) => !(r.kind === "todo" && r.agent === quenna.id)));
       const view = await openApp(wide ? "#/talk/ag-3" : "#/talk", { wide, source: src });
-      const row = (i: number) => view.getByTestId(`${wide ? "goal" : "nav"}-talk-${i}`);
+      const row = (i: number) => view.getByTestId(`goal-talk-${i}`);
       await waitFor(() => expect(row(0).querySelector("[data-testid=talk-preview]")?.textContent).toBe("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요."));
       expect(row(1).querySelector("[data-testid=talk-preview]")).toBeNull();
       expect(row(2).querySelector("[data-testid=talk-preview]")).toBeNull();
@@ -1023,7 +1023,7 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
       const nums: string[] = [];
       for (let n = w.nextNode(); n; n = w.nextNode()) if (/^\s*\d+\s*$/.test(n.textContent ?? "")) nums.push(n.textContent!);
       const group = row(1).closest(".goal-group");
-      expect(nums).toEqual(wide ? [String(group!.querySelectorAll(".goal-row").length)] : []);
+      expect(nums).toEqual([String(group!.querySelectorAll(".goal-row").length)]);
       if (wide) expect(row(1).querySelector(".goal-agent-state")?.textContent).toBe("진행 중");
       expect(row(2).querySelector("[data-testid=talk-wait]")).toBeNull();
       expect(row(2).textContent).not.toMatch(/진행 중|중단됨/);
@@ -1073,7 +1073,7 @@ describe("doing line, agent rows, unseen dots and preview throttling", () => {
     const vHold = await openApp("#/talk/ag-2", { source: sHold });
     await waitFor(() => expect(dotted(vHold.container)).toEqual(["ag-3"]));
     navigate({ name: "talk", id: "ag-3" });
-    await waitFor(() => expect(vHold.container.querySelector("[aria-current=page]")?.getAttribute("href")).toMatch(/ag-3$/));
+    await waitFor(() => expect(vHold.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toMatch(/ag-3$/));
     navigate({ name: "talk", id: "ag-2" });
     await new Promise((r) => setTimeout(r, 40));
     expect(dotted(vHold.container)).toEqual(["ag-3"]);

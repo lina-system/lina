@@ -95,7 +95,7 @@ function measure(scrolled: boolean): Measured {
 
 async function openLayout(page: Page, panel: boolean): Promise<void> {
   await gotoSynthetic(page, `#/talk/ag-1${panel ? "/me" : ""}`, "&chat=layout", null);
-  await expect(page.locator(".item-card.is-docked")).toBeVisible();
+  if (!panel || page.viewportSize()!.width >= 1280) await expect(page.locator(".item-card.is-docked")).toBeVisible();
   if (panel) await expect(page.getByTestId("side-head")).toBeVisible();
   await settledAnimations(page);
   const scroller = page.locator((page.viewportSize()?.width ?? 0) < 900 ? ".phone-main" : ".agent-talk-turns");
@@ -165,9 +165,14 @@ test.describe("chat layout", () => {
             await expect(side).toHaveAttribute("data-form", "page");
             await expect(page.locator(".phone-main")).toHaveAttribute("inert", "");
             expect(await side.boundingBox()).toEqual({ x: 0, y: 0, ...size.viewport });
-            expect((await page.evaluate(measure, false)).fails).toEqual([]);
+            await expect(page.locator(".phone-main")).toBeHidden();
+            await expect(page.locator(".agent-talk-form")).toBeHidden();
+            await expect(page.getByTestId("side-body")).toBeVisible();
+            const position = await page.locator(".phone-main").evaluate(el => el.scrollTop);
             await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-covered.png`) });
             await side.getByTestId("side-close").click();
+            await expect(page.locator(".phone-main")).toBeVisible();
+            expect(await page.locator(".phone-main").evaluate(el => el.scrollTop)).toBe(position);
             await expect(side).toHaveCount(0);
             await settledAnimations(page);
           }
@@ -341,7 +346,8 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
       const [column, controls] = [box("ol.talk"), box(".talk-controls")];
       return { phone: document.querySelector(".stack") !== null, column: column.width, controls: controls.width, composer: box(".agent-talk-form").width, card: box(".item-card.is-docked").width, left: Math.round((controls.left - column.left) * 10) / 10 };
     });
-    expect(m).toEqual({ phone: true, column: 760, controls: 760, composer: 760, card: 760, left: 0 });
+    const width = 834 - 72 - 32; // Rail and two 16px insets
+    expect(m).toEqual({ phone: true, column: width, controls: width, composer: width, card: width, left: 0 });
   });
 
   test("390: choosing a goal for the next message leaves the thread at its end", async ({ page }) => {

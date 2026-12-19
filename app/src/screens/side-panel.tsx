@@ -1,4 +1,5 @@
 import type { ComponentChildren } from "preact";
+import { SearchButton } from "./chat-list";
 import { reportKey } from "../api/client";
 import { ReportView, type useSheetDrag } from "../report/viewer";
 import type { SideItem } from "../side";
@@ -83,6 +84,7 @@ export function SidePanel({ agent, form, drag, handle }: { agent: string; form: 
         {stack.length > 1 ? <button type="button" class="tool side-back" aria-label={W.back} onClick={() => side.back(agent)} data-testid="side-back"><BackIcon /></button> : null}
         <h2 class="side-title one-line" data-testid="side-title">{title}</h2>
         {form === "sheet" && drag ? <button type="button" class="tool" aria-label={drag.height === "full" ? W.sheetShorter : W.sheetTaller} onClick={drag.toggle} data-testid="side-expand"><ExpandIcon open={drag.height === "full"} /></button> : null}
+        {form === "page" && innerWidth < 600 && <SearchButton />}
         <CloseButton onClose={() => side.close(agent)} testid="side-close" />
       </header>
       <FromPanel><div class="side-body" data-testid="side-body" key={screenOf(top)}><Body agent={agent} top={top} /></div></FromPanel>

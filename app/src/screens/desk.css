@@ -54,3 +54,11 @@
 .desk-csv td { padding: 8px var(--gap); border: var(--line) solid var(--separator); white-space: pre; }
 .desk-csv tr:first-child { font-weight: var(--w-strong); background: var(--bg-2); }
 :is(.stack, .side-panel) .detail.desk-file { padding: var(--inset); }
+
+.desk-filter { display: flex; gap: var(--gap); flex-wrap: wrap; align-items: center; padding-inline: var(--inset); }
+.desk-filter h2 { font-size: var(--t-label); font-weight: var(--w-strong); }
+.desk-filter select { font: inherit; background: var(--bg); color: var(--label); min-height: var(--touch-min); max-width: 160px; }
+.desk-file-row { position: relative; }
+.desk-pin { position: absolute; z-index: 1; left: 0; top: 0; height: 100%; width: 32px; color: var(--label-2); }
+.desk-pin[aria-pressed=true] { color: var(--accent); }
+.desk-file-row .desk-entry .desk-name { padding-left: calc(32px + min(var(--depth), 5) * 14px); }

@@ -1,3 +1,4 @@
+import { navigate } from "./router";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { type Approval, approvalOf } from "./fixtures/approvals";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -33,7 +34,8 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     const view = await openApp(hash);
     expect(view.queryByTestId("screen-running")).toBeNull();
     const list = view.getByTestId("screen-todos");
-    fireEvent.click(within(list).getAllByTestId("goal-row")[0].querySelector("button")!);
+    expect(within(list).getByTestId("todo-quick-add")).toBeTruthy();
+    await act(async () => navigate("#/todos?detail=G1"));
     await waitFor(() => expect(view.getByTestId("todo-panel")).toBeTruthy());
     expect(view.getByTestId("screen-todos")).toBeTruthy();
     expect(view.queryByTestId("screen-running")).toBeNull();
@@ -74,9 +76,12 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(ids("todo-group-today")).toEqual(["T14", "T2", "G3-ask", "T12", "k-102-ask"]);
     expect(ids("todo-group-week")).toEqual(["T3"]);
     expect(ids("todo-group-later")).toEqual(["T9", "T15"]);
-    expect(within(list).getAllByTestId("todo-agent").map((s) => [s.getAttribute("data-agent"), [...s.querySelectorAll("[data-testid=goal-row]")].map((r) => r.getAttribute("data-id"))])).toEqual([
-      ["ag-1", ["G1"]], ["ag-2", ["G2", "G5", "G12"]], ["ag-3", ["G3", "G10", "G11", "G6"]],
-    ]);
+    expect(within(list).queryByTestId("todo-agent")).toBeNull();
+    expect(within(list).getByRole("combobox", { name: W.assignee })).toBeTruthy();
+    expect(view.getByTestId("home-count").textContent).toBe(String(buildModel(view.store.input(), nowSeconds()).todoList.groups.flatMap(g => g.rows).filter(r => r.kind === "question" || r.dueToday).length));
+    expect(view.getByTestId("nav-feed").querySelector("small")).toBeNull();
+    fireEvent.click(view.getByRole("radio", { name: "전체" }));
+    await waitFor(() => expect([...view.container.querySelectorAll(".goal-row")].map(el => el.getAttribute("data-goal")).sort()).toEqual(["G1", "G10", "G11", "G12", "G2", "G3", "G5", "G6"]));
   });
 
   test("grouping by goal keeps the same rows and lets a person answer without leaving the list", async () => {
@@ -87,7 +92,7 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     const ids = () => list.getAllByTestId("todo-row").map((row) => row.dataset.id).sort();
     const before = ids();
     expect(list.getByRole("heading", { name: WORK_GROUP.todo, level: 2 })).toBeTruthy();
-    fireEvent.click(list.getByRole("button", { name: W.goal }));
+    fireEvent.click(list.getByRole("button", { name: W.groupBy }));
     expect(ids()).toEqual(before);
     const goal = source.scene.rows.find((item) => item.id === "G1")!;
     const group = within(list.getByRole("list", { name: goal.title }));
@@ -453,7 +458,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
 
     const vOrd1 = await openApp("#/talks", { source: fourAgents() });
     await waitFor(() => expect(listed(vOrd1.container)).toEqual(["ag-3", "ag-2", "ag-4", "ag-1"]));
-    await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1"));
+    await waitFor(() => expect(window.location.hash).toBe("#/talks"));
     expect(vOrd1.getByTestId("goal-talk-0").querySelector("a")?.getAttribute("aria-current")).toBe("page");
     vOrd1.unmount();
 
@@ -462,7 +467,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     const thread = vOrd2.container.querySelector(".talk-pane")!.firstElementChild;
     await sOrd2.message(vOrd2.store, "ag-4");
     await waitFor(() => expect(listed(vOrd2.container)).toEqual(["ag-4", "ag-3", "ag-2", "ag-1"]));
-    expect(vOrd2.container.querySelector("[aria-current=page]")?.getAttribute("href")).toMatch(/ag-2$/);
+    expect(vOrd2.container.querySelector(".goal-agent [aria-current=page]")?.getAttribute("href")).toMatch(/ag-2$/);
     expect(vOrd2.container.querySelector(".talk-pane")!.firstElementChild).toBe(thread);
     vOrd2.unmount();
 
@@ -474,11 +479,9 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     await waitFor(() => expect(listed(vOrd3.container)).toEqual(["ag-1", "ag-3", "ag-2", "ag-4"]));
     vOrd3.unmount();
 
-    const goalRow = (v: ReturnType<typeof render>, id: string) => within(v.getByTestId("screen-todos")).getAllByTestId("goal-row").find((r) => r.getAttribute("data-id") === id)!;
     const headState = (v: ReturnType<typeof render>) => waitFor(() => { const s = v.container.querySelector("article.detail [data-testid=state]") as HTMLElement | null; if (!s) throw new Error("wait"); return s; });
     const vHeld = await openApp("#/todos");
-    expect(goalRow(vHeld, "G12").querySelector(".goal-status")?.textContent).toBe(READING_WORD.ceiling);
-    fireEvent.click(goalRow(vHeld, "G12").querySelector("button")!);
+    await act(async () => navigate("#/todos?detail=G12"));
     const sHeld = await headState(vHeld);
     expect(sHeld.textContent).toBe(READING_WORD.ceiling);
     fireEvent.click(within(sHeld).getByRole("link", { name: READING_WORD.ceiling }));
@@ -486,8 +489,7 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     vHeld.unmount();
 
     const vPlan = await openApp("#/todos", { source: new SyntheticSource({ todoList: true, now: NOW }) });
-    expect(goalRow(vPlan, "G6").querySelector(".goal-status")?.textContent).not.toBe(READING_WORD.ceiling);
-    fireEvent.click(goalRow(vPlan, "G6").querySelector("button")!);
+    await act(async () => navigate("#/todos?detail=G6"));
     const sPlan = await headState(vPlan);
     expect(sPlan.textContent).toBe(STATE_WORD.in_progress);
     expect(within(sPlan).queryByRole("link")).toBeNull();

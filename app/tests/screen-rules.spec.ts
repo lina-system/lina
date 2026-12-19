@@ -66,7 +66,7 @@ test("a goal with a question, a merge and its close reads one timed line each, o
 test("an agent's real message keeps its first line as written; the words around it stay neutral", async ({ page }) => {
   const message = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
   await gotoSynthetic(page, "#/talk");
-  await expect(page.getByTestId(phoneViewport(page) ? "nav-talk-0" : "goal-talk-0").getByTestId("talk-preview")).toHaveText(message);
+  await expect(page.getByTestId("goal-talk-0").getByTestId("talk-preview")).toHaveText(message);
   await gotoSynthetic(page, "#/talk/ag-1");
   await expect(page.getByTestId("agent-talk").getByTestId("talk-reply").filter({ hasText: message })).toHaveCount(1);
   const line = page.getByTestId("doing-line");

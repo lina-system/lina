@@ -9,6 +9,8 @@ function Icon({ children, size = 18 }: { children: ComponentChildren; size?: num
 }
 
 export const BrandIcon = () => <svg class="icon" width="28" height="28" viewBox="0 0 28 28" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9" /></svg>;
+export const FeedIcon = () => <Icon><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h4v4H7zM15 9h2m-2 4h2M7 16h10" /></Icon>;
+export const HomeIcon = () => <Icon><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z" /></Icon>;
 export const DoneIcon = () => <Icon><path d="M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9M8 11l4 4 9-11" /></Icon>;
 export const SlidersIcon = () => <Icon><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></Icon>;
 export const CheckIcon = () => <Icon size={18}><path d="m5.5 12.5 4 4 9-9" /></Icon>;

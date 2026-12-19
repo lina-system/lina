@@ -286,11 +286,12 @@ test.describe("bottom strip and detail frame", () => {
       test("a list screen ends above the strip whether it shows or not", async ({ page }) => {
         for (const query of ["", "&live=down"]) {
           await gotoSynthetic(page, "#/todos", `&todos=many${query}`, query ? "연결 중" : "");
-          const fold = page.getByRole("button", { name: /^내 할 일/ });
-          if (await fold.count()) await fold.first().click();
+          await expect(page.getByRole("radio", { name: /^내 할 일/ })).toBeChecked();
           await page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight));
           const [row, top] = [(await page.locator(".phone-main .list > *").last().boundingBox())!, await stripTop(page)];
-          expect(row.y + row.height <= top && top - (row.y + row.height) <= 40, query || "quiet").toBe(true);
+          const bar = (await page.getByTestId("tab-bar").boundingBox())!;
+          expect(bar.y + bar.height).toBeLessThanOrEqual(top);
+          expect(row.y + row.height <= bar.y && bar.y - (row.y + row.height) <= 40, query || "quiet").toBe(true);
         }
       });
 

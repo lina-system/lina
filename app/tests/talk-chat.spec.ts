@@ -182,7 +182,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     const phone = phoneViewport(page);
     const openAgent = async (index: number) => {
       if (phone && (await page.getByTestId("chat-back").count())) await page.getByTestId("chat-back").click();
-      await page.getByTestId(`${phone ? "nav" : "goal"}-talk-${index}`).getByRole("link").click();
+      await page.getByTestId(`goal-talk-${index}`).getByRole("link").click();
       await expectVisible(page.getByTestId("agent-talk"));
     };
     await page.clock.install();

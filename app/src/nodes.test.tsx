@@ -38,19 +38,16 @@ describe("nodes screen", () => {
     const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 }, reported = machineRow("새 노드", "ag-1", 1_700_000_000, 1, 0, []);
     expect([joinStep(invite, [{ ...reported, seenAt: null, os: null, arch: null, cpus: null, memory: null }]).kind, joinStep(invite, [reported]).kind]).toEqual(["invited", "joined"]);
   });
-  test("only the phone menu has conversations after Desk and the footer opens nodes at both widths", async () => {
+  test("both layouts reach nodes from the same four destinations", async () => {
     for (const wide of [true, false]) {
       const view = await openApp("#/talk", { wide });
-      const foot = view.getByTestId("sidebar-foot");
-      const menu = view.getByTestId("sidebar");
-      const entries = [...menu.querySelectorAll<HTMLElement>('[data-testid="chat-search"], [data-testid^="nav-"]:not([data-testid="nav-count"]), [data-testid="person"]')].map((el) => el.dataset.testid);
-      const chats = wide ? [] : view.getAllByTestId(/^nav-talk-/).map(row => row.dataset.testid);
-      expect(entries).toEqual(["chat-search", "nav-todos", "nav-desk", ...chats, "nav-settings", "nav-nodes", "person"]);
-      expect([...foot.querySelectorAll("li")].map((li) => li.getAttribute("data-testid"))).toEqual(["nav-settings", "nav-nodes"]);
-      fireEvent.click(within(foot).getByRole("link", { name: W.nodes }));
-      await waitFor(() => expect(view.getByTestId("screen-nodes")).toBeTruthy());
-      expect(window.location.hash).toBe("#/nodes");
-      if (wide) expect(view.getByTestId("nav-nodes").classList.contains("is-current")).toBe(true);
+      const bar = view.getByTestId(wide ? "rail" : "tab-bar");
+      expect([...bar.querySelectorAll("button")].map(el => el.dataset.testid)).toEqual(["nav-home", "nav-feed", "nav-desk", "nav-settings"]);
+      fireEvent.click(view.getByTestId("nav-settings"));
+      fireEvent.click(await within(view.getByTestId("screen-settings")).findByRole("link", { name: W.nodes }));
+      await view.findByTestId("screen-nodes");
+      expect(window.location.hash).toBe("#/settings/device");
+      expect(view.getByTestId("nav-settings").getAttribute("aria-current")).toBe("page");
       await act(async () => cleanup());
     }
   });

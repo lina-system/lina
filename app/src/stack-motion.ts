@@ -15,7 +15,7 @@ export function slideMotion(host: MotionHost = window as unknown as MotionHost):
   return (direction: Direction, apply) => {
     const doc = host.document;
     const reduced = host.matchMedia?.(REDUCED_MOTION).matches ?? false;
-    if (direction === "none" || reduced || typeof doc.startViewTransition !== "function") {
+    if (direction === "none" || (reduced && direction !== "tab") || typeof doc.startViewTransition !== "function") {
       void apply();
       return;
     }

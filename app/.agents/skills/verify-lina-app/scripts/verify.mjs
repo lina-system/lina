@@ -36,7 +36,7 @@ const viteBin = path.join(repo, "node_modules", "vite", "bin", "vite.js");
 const APP_PATH = "/app/?source=synthetic";
 // A 10 by 10 picture for the picker.
 const PICTURE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAGElEQVQYV2NkYPhfz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
-const FIXTURE = { todos: "6", agents: "Pesk, Mirel, Quenna" };
+const FIXTURE = { todos: "4", agents: "Pesk, Mirel, Quenna" };
 const WIDTHS = [1280, 390];
 // A device that already keeps a token (the key tests/kept-token.json holds), for a page that loads /app/ without ?source=synthetic.
 const keptTokenAt = (page) => ({ cookies: [], origins: [{ origin: new URL(page.url()).origin, localStorage: [{ name: "lina-app:token", value: "token-a" }] }] });
@@ -186,7 +186,7 @@ async function checkInstance(state) {
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
     const version = await page.getByTestId("sidebar").first().getAttribute("data-version");
     if (version !== state.version) problems.push(`page shows version ${version}, the build of this run has ${state.version}`);
-    const todos = (await page.getByTestId("nav-todos").getByTestId("nav-count").textContent())?.trim();
+    const todos = (await page.getByTestId("home-count").textContent())?.trim();
     const labels = [];
     for (const index of [0, 1, 2]) {
       const label = await page.getByTestId(`goal-talk-${index}`).locator(".goal-agent-name").innerText();
@@ -952,7 +952,7 @@ const drivers = {
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {
     const wide = page.viewportSize().width >= 900;
-    const prefix = wide ? "goal-talk-" : "nav-talk-";
+    const prefix = "goal-talk-";
     const agent = index => page.getByTestId(prefix + index);
     const QUERY = "&chats=demo&cards=demo&reports=demo";
     const side = () => page.getByTestId("side-panel");
@@ -1210,7 +1210,7 @@ const drivers = {
       const order = await rows.evaluateAll(rows => rows.map(row => row.dataset.testid));
       check(JSON.stringify(order) === JSON.stringify([0, 2, 1].map(i => prefix + i)), "the rows read " + JSON.stringify(order));
       const first = await dotted();
-      check(JSON.stringify(first) === JSON.stringify(wide ? ["goal-talk-2"] : ["nav-talk-0", "nav-talk-2"]), "the dots read " + JSON.stringify(first));
+      check(JSON.stringify(first) === JSON.stringify(wide ? ["goal-talk-2"] : ["goal-talk-0", "goal-talk-2"]), "the dots read " + JSON.stringify(first));
       await agent(2).getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
       if (!wide) await page.getByTestId("chat-back").click();
@@ -1223,16 +1223,15 @@ const drivers = {
       check(!after.includes(prefix + 2), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("only the phone menu lists chats after Desk, and Settings precedes Nodes", async () => {
+    await step("the same four tabs reach the nodes list through settings", async () => {
       await openApp(page, "#/talk");
-      const foot = page.getByTestId("sidebar-foot");
-      const order = await page.getByTestId("sidebar").locator("li[data-testid], [data-testid=person]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
-      const chats = wide ? [] : ["nav-talk-0", "nav-talk-2", "nav-talk-1"];
-      check(JSON.stringify(order) === JSON.stringify(["nav-todos", "nav-desk", ...chats, "nav-settings", "nav-nodes", "person"]), "the menu reads " + JSON.stringify(order));
-      await foot.getByTestId("nav-nodes").getByRole("link").click();
+      const order = await page.locator(".destinations > button").evaluateAll(rows => rows.map(row => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", "nav-settings"]), "unexpected tabs " + order);
+      await page.getByTestId("nav-settings").click();
+      await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
-      check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
-      if (wide) check((await page.getByTestId("nav-nodes").getAttribute("class")).includes("is-current"), "the nodes row is not current");
+      check(new URL(page.url()).hash === "#/settings/device", "the address is " + new URL(page.url()).hash);
+      check(await page.getByTestId("nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
       return order.join(" ") + "; " + new URL(page.url()).hash;
     });
   },
@@ -1603,180 +1602,45 @@ const drivers = {
 
   async "phone-nav"(page, step) {
     const wide = page.viewportSize().width >= 900;
-    const firstGoal = () => page.locator("[data-testid=goal-row] .row-button").first();
-    if (wide) {
-      await step("the split view shows the sidebar, the 할 일 list and a goal's panel side by side", async () => {
-        await openApp(page, "#/todos");
-        await firstGoal().click();
-        await page.getByTestId("detail-frame").getByTestId("todo-panel").waitFor();
-        check(await page.getByRole("navigation", { name: "메뉴" }).isVisible(), "no sidebar");
-        check(await page.getByTestId("goal-list").isVisible(), "the goal list closed on navigation");
-        check(await page.getByTestId("sidebar").locator(".nav-agents, .nav-talk-head").count() === 0, "agent rows on the wide rail");
-        check((await page.getByTestId("screen-todos").isVisible()) && (await page.getByTestId("todo-panel").isVisible()), "the list and the panel do not show together");
-        return new URL(page.url()).hash;
-      });
-      await step("browser back closes the panel", async () => {
-        await page.goBack();
-        await page.waitForFunction(() => location.hash === "#/todos");
-        check((await page.getByTestId("todo-panel").count()) === 0, "the panel is still drawn");
-        return new URL(page.url()).hash;
-      });
-      return;
-    }
-    await step("the first screen is the chat list: no chat drawn, no menu, the to-do row and the agents", async () => {
-      await openApp(page, "#/");
-      check((await page.getByTestId("sidebar").isVisible()) && (await page.getByTestId("nav-todos").isVisible()), "the chat list is not the first screen");
-      check((await page.getByTestId("agent-talk").count()) === 0, "a chat is drawn on the first screen");
-      check((await page.getByTestId("menu").count()) === 0 && (await page.getByTestId("chat-back").count()) === 0, "a menu or a back control is drawn on the first screen");
-      check((await page.locator(".large-title").count()) === 0, "a large title repeats the list");
-      return "the list; " + new URL(page.url()).hash;
-    });
-    await step("a list row pushes the next screen; back names the screen it returns to; an item opens as a full-screen page", async () => {
-      await page.getByTestId("nav-todos").getByRole("link").click();
-      await page.waitForFunction(() => location.hash === "#/todos");
-      const back = (await page.getByTestId("back").innerText()).trim();
-      check(back === "대화", "back reads " + back);
-      await firstGoal().click();
-      await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="));
-      const goal = page.getByTestId("detail-frame").getByTestId("screen-goal");
-      await goal.getByRole("link").first().click();
-      await page.getByTestId("screen-item").waitFor();
-      await page.getByTestId("detail-frame").waitFor();
-      check(await page.getByTestId("detail-frame").getAttribute("data-frame") === "page", "missing item page");
-      check((await text(page.getByTestId("back"))).length > 0, "missing back label");
-      check(!(await page.locator(".detail-scrim, .detail-sheet-grabber, [role=dialog]").count()), "unexpected dialog");
-      return "To-dos → goal → item page";
-    });
-    await step("Back closes the item page and restores the goal", async () => {
-      await page.getByTestId("back").click();
-      await page.getByTestId("screen-goal").waitFor();
-      await settled(page);
-      check((await page.getByTestId("screen-item").count()) === 0, "the item page is still drawn");
+    await step("Home and the same four destinations", async () => {
+      await openApp(page, "#/talk");
+      const tabs = page.getByTestId(wide ? "rail" : "tab-bar");
+      await tabs.waitFor();
+      check(await tabs.locator("button").count() === 4, "missing destinations");
+      check(!await page.locator(".menu-button, .navbar .back").count(), "extra root control");
+      check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
+      await page.getByRole("radio", { name: /^내 할 일/ }).click();
+      await page.getByTestId("todo-quick-add").waitFor();
+      check(await page.getByTestId("home-count").innerText() === await page.locator(".goal-tabs small").innerText(), "different counts");
       return new URL(page.url()).hash;
     });
-    await step("the browser back button restores the screen and its scroll", async () => {
+    await step("selection, search and browser Back", async () => {
+      await page.getByRole("radio", { name: "전체" }).click();
+      await page.getByTestId("goal-talk-1").getByRole("link").click();
+      await page.getByTestId("agent-talk").waitFor();
+      check(!await page.getByTestId("tab-bar").count(), "tab bar over chat");
+      await page.getByTestId("chat-search").click();
+      const overlay = page.getByTestId("search-palette");
+      await overlay.waitFor();
+      check(await overlay.getByRole("textbox").evaluate(el => document.activeElement === el), "search not focused");
       await page.goBack();
-      await page.waitForFunction(() => location.hash === "#/todos");
-      check((await title(page)) === "할 일", "back did not restore the list");
-      // A short window, so the list has something to scroll.
-      await page.setViewportSize({ width: 390, height: 480 });
-      await openApp(page, "#/todos");
-      await page.evaluate(() => document.querySelector(".phone-main").scrollTo(0, 120));
-      const before = await page.evaluate(() => document.querySelector(".phone-main").scrollTop);
-      check(before === 120, "the list scrolled to " + before + ", not 120");
-      await page.evaluate(() => document.querySelector("[data-testid=goal-row] .row-button").click());
-      await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="));
+      await overlay.waitFor({ state: "detached" });
+      check(new URL(page.url()).hash === "#/talk/ag-2", "lost chat");
       await page.goBack();
-      await page.waitForFunction(() => location.hash === "#/todos");
-      const after = await page.evaluate(() => document.querySelector(".phone-main").scrollTop);
-      check(after === before, "scroll " + after + " after back, " + before + " before");
-      await page.setViewportSize({ width: 390, height: 844 });
-      return "scroll kept at " + after;
+      await page.getByTestId("goal-list").waitFor();
+      return new URL(page.url()).hash;
     });
-    for (const [name, hash, shown] of [["목표", "#/threads", "goal-list"], ["릴리스 노트 정리", "#/threads/ag-1/G1", "goal-thread"]]) await step(`the header of ${hash} ends with the menu icon, which pushes the root menu; back returns to it`, async () => {
-      await openApp(page, hash);
-      const menu = page.locator(".navbar").getByRole("link", { name: "메뉴" });
-      const [bar, icon] = [await page.locator(".navbar").boundingBox(), await menu.boundingBox()];
-      check(icon.width >= 44 && icon.height >= 44, "the menu icon is " + icon.width + " by " + icon.height);
-      check(icon.x + icon.width / 2 > bar.x + bar.width / 2, "the menu icon is not at the header's right end");
-      check((await menu.innerText()).trim() === "", "the menu icon carries words");
-      await menu.click();
-      await page.waitForFunction(() => location.hash === "#/talk");
-      await page.getByTestId("sidebar").waitFor();
-      await page.goBack();
-      await page.waitForFunction((hash) => location.hash === hash, hash);
-      await page.getByTestId(shown).waitFor();
-      return `${name} → 메뉴 (#/talk) → back → ${name}`;
-    });
-    await step("under reduced motion the screens swap at once", async () => {
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await openApp(page, "#/");
-      await page.evaluate(() => {
-        window.__nav = [];
-        new MutationObserver(() => window.__nav.push(document.documentElement.dataset.nav ?? "")).observe(document.documentElement, { attributes: true, attributeFilter: ["data-nav"] });
-      });
-      await page.getByTestId("nav-todos").getByRole("link").click();
-      await page.waitForFunction(() => location.hash === "#/todos");
-      const nav = await page.evaluate(() => window.__nav);
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      check(nav.length === 0, "a slide ran under reduced motion: " + JSON.stringify(nav));
-      return "no slide";
-    });
-    await step("in the installed app a swipe from the left edge goes back; not in a tab, not vertical, not on the first screen", async () => {
-      const tab = await touchContext(page);
-      const app = await touchContext(page);
-      const countBacks = () => {
-        window.__backs = 0;
-        const back = history.back.bind(history);
-        history.back = () => {
-          window.__backs += 1;
-          back();
-        };
-      };
-      await tab.addInitScript(countBacks);
-      await app.addInitScript(countBacks);
-      await app.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
-      try {
-        const results = [];
-        const tryIt = async (context, hash, from, to) => {
-          const touchPage = await context.newPage();
-          await openApp(touchPage, hash);
-          await swipe(touchPage, from, to);
-          // The swipe goes back inside touchend, so a swipe that went back has called history.back by now.
-          const backs = await touchPage.evaluate(() => window.__backs);
-          const after = new URL(touchPage.url()).hash;
-          await touchPage.close();
-          return backs ? "back" : after;
-        };
-        await (async () => {
-          const touchPage = await app.newPage();
-          await openApp(touchPage, "#/");
-          const root = new URL(touchPage.url()).hash;
-          await touchPage.getByTestId("nav-todos").getByRole("link").click();
-          // A person swipes once the push has slid in.
-          await touchPage.waitForFunction(() => location.hash === "#/todos" && !document.documentElement.dataset.nav);
-          await swipe(touchPage, { x: 6, y: 400 }, { x: 200, y: 410 });
-          await touchPage.waitForFunction((hash) => location.hash === hash, root, { timeout: 5_000 }).catch(() => null);
-          results.push(["installed, edge to the right", new URL(touchPage.url()).hash, root]);
-          await touchPage.close();
-        })();
-        results.push(["installed, from the middle", await tryIt(app, "#/todos", { x: 120, y: 400 }, { x: 320, y: 410 }), "#/todos"]);
-        results.push(["installed, mostly vertical", await tryIt(app, "#/todos", { x: 6, y: 300 }, { x: 60, y: 600 }), "#/todos"]);
-        results.push(["installed, short and slow", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
-        results.push(["installed, on the first screen", await tryIt(app, "#/", { x: 6, y: 400 }, { x: 200, y: 400 }), "#/"]);
-        results.push(["browser tab, edge to the right", await tryIt(tab, "#/todos", { x: 6, y: 400 }, { x: 200, y: 410 }), "#/todos"]);
-        const wrong = results.filter(([, got, want]) => got !== want);
-        check(wrong.length === 0, wrong.map(([what, got, want]) => what + " ended on " + got + ", not " + want).join("; "));
-        return results.map(([what, got]) => what + " -> " + got).join("; ");
-      } finally {
-        await tab.close();
-        await app.close();
-      }
-    });
-    await step("the bars keep clear of the status bar and the home indicator; a quiet strip draws nothing and the screen still clears the indicator", async () => {
-      // Headless Chromium has no notch, so the driver sets the safe-area tokens the page reads from env().
-      const notch = () =>
-        page.evaluate(() => {
-          document.documentElement.style.setProperty("--safe-top", "47px");
-          document.documentElement.style.setProperty("--safe-bottom", "34px");
-        });
-      // A stream that cannot open says 연결 중: the strip shows that word above the home indicator.
-      await openApp(page, "#/todos", "&live=down", "연결 중");
-      await notch();
-      const back = await page.getByTestId("back").evaluate((element) => element.getBoundingClientRect().top);
-      const bar = await page.locator(".bottombar").evaluate((element) => {
-        const line = element.querySelector("[data-testid=freshness]").getBoundingClientRect();
-        return { viewport: innerHeight, lineBottom: line.bottom };
-      });
-      check(back >= 47, "the back control starts at " + back + " px, under a 47 px status bar");
-      check(bar.lineBottom <= bar.viewport - 34, "the freshness line ends at " + bar.lineBottom + " px, under the home indicator");
-      // All well: no strip at all (lina-app#187); the screen's own bottom padding keeps its end above the indicator.
-      await openApp(page, "#/todos");
-      await notch();
-      const quiet = await page.evaluate(() => ({ strip: getComputedStyle(document.querySelector(".bottombar")).display, padding: parseFloat(getComputedStyle(document.querySelector(".phone-main")).paddingBottom) }));
-      check(quiet.strip === "none", "a quiet strip is drawn: " + quiet.strip);
-      check(quiet.padding >= 34 + 20, "the screen's bottom padding is " + quiet.padding + " px with a 34 px home indicator");
-      return "back at " + back + " px, 연결 중 ends " + (bar.viewport - bar.lineBottom) + " px above the bottom; quiet: no strip, padding " + quiet.padding + " px";
+    await step("a tab remembers its child until re-tapped", async () => {
+      await page.getByTestId("nav-settings").click();
+      await page.getByTestId("nav-nodes").getByRole("link").click();
+      await page.getByTestId("screen-nodes").waitFor();
+      await page.getByTestId("nav-desk").click();
+      await page.getByTestId("screen-desk").waitFor();
+      await page.getByTestId("nav-settings").click();
+      await page.getByTestId("screen-nodes").waitFor();
+      await page.getByTestId("nav-settings").click();
+      await page.getByTestId("screen-settings").waitFor();
+      return new URL(page.url()).hash;
     });
   },
 
@@ -1814,8 +1678,8 @@ const drivers = {
   "talk-tab": async (page, step) => {
     const wide = page.viewportSize().width >= 900;
     const box = () => page.getByTestId("agent-talk");
-    const rows = page.locator(wide ? ".goal-agent" : "[data-testid^=nav-talk-]");
-    const row = index => page.getByTestId((wide ? "goal-talk-" : "nav-talk-") + index);
+    const rows = page.locator(".goal-agent");
+    const row = index => page.getByTestId(("goal-talk-") + index);
     await step("open the full app without a hash: the chat list shows, and on a wide window the first agent's chat beside it", async () => {
       await openApp(page, "");
       await rows.getByRole("link").first().waitFor({ state: "visible" });
@@ -1934,13 +1798,9 @@ const drivers = {
       if (wide) {
         const list = page.getByTestId("goal-list");
         check(await page.getByLabel(/^(목표 고정|고정 해제|목표 닫기|목표 열기)$/).count() === 0, "extra goal list control");
-        await page.getByLabel("메뉴 접기").click();
-        await list.waitFor({ state: "detached" });
         await page.reload();
-        const expand = page.getByLabel("메뉴 펼치기");
-        check(await expand.getAttribute("aria-expanded") === "false" && !await list.isVisible(), "the fold did not persist");
-        await expand.click();
         await list.waitFor();
+        check(await page.getByTestId("rail").isVisible(), "missing rail after reload");
       }
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
@@ -1957,7 +1817,7 @@ const drivers = {
         check((await one.getByTestId("talk-stopped").count()) === 0, "row " + index + " shows a stopped count");
         const name = await one.locator("a").getAttribute("aria-label");
         const shown = (await one.getByTestId("talk-name-line").locator(".one-line").innerText()).trim();
-        check(name === (wide ? shown + " 대화" : shown) && !/진행 중|중단됨/.test(name), "row " + index + " is named " + name);
+        check(name === (shown + " 대화") && !/진행 중|중단됨/.test(name), "row " + index + " is named " + name);
         if (wide) {
           check(await text(one.locator(".goal-agent-state")) === (index === 1 ? "결정 대기" : "진행 중"), "wrong agent status");
           check(Number(await text(one.locator("small"))) === await one.locator("..").locator(".goal-row").count(), "wrong goal count");

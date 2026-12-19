@@ -31,18 +31,20 @@ test("a pending request and a change of screen leave the original conversation i
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await expect(field).toHaveValue("");
   await expect(photo).toHaveCount(0);
-  await page.getByTestId("nav-todos").getByRole("link").click();
+  await page.getByRole("radio", { name: /^내 할 일/ }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   const request = page.locator('[data-testid=todo-row][data-id="T16"]');
   await request.locator(".row-button").tap();
   await expect(request.getByRole("link", { name: "quote.pdf" })).toHaveAttribute("href", "#/desk/inbox/quote.pdf");
-  await page.goBack();
+  await page.getByRole("radio", { name: "전체" }).click();
+  await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await page.getByTestId("talk-panel").tap();
   await page.getByTestId("side-close").tap();
   await expect(page.getByTestId("side-panel")).toHaveCount(0);
   await page.goBack();
-  await expect(page).toHaveURL(/#\/talk\/ag-1$/);
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await agent("Pesk").click();
   await expect(field).toHaveValue(draft);
   await expect(photo).toHaveAttribute("src", source);
   await expect(page.getByTestId("talk-jump")).toBeVisible();
@@ -61,6 +63,32 @@ test("a pending request and a change of screen leave the original conversation i
   await expect.poll(() => position()).toEqual(before);
 });
 
+test("native Back after reload keeps the six most recent levels including Home", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/talk", "&chats=demo");
+  await page.getByTestId("goal-talk-0").getByRole("link").click();
+  const search = page.getByTestId("search-palette");
+  for (const [name, id] of [["Mirel", 2], ["Quenna", 3], ["Pesk", 1]] as const) {
+    await page.locator(".navbar").getByRole("button", { name: "검색" }).click();
+    await search.getByRole("textbox").fill(name);
+    await search.locator('[data-kind="agent"]').filter({ hasText: name }).click();
+    await expect(page).toHaveURL(new RegExp(`/talk/ag-${id}$`));
+    await expect(search).toHaveCount(0);
+  }
+  expect(await page.evaluate(() => history.state)).toEqual({ i: 5 });
+  await page.reload();
+  await expect(page.getByTestId("chat-back")).toBeVisible();
+  for (const [name, id] of [["Pesk", 3], ["Quenna", 2]] as const) {
+    await page.goBack();
+    await expect(search.getByRole("textbox")).toHaveValue(name);
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/talk/ag-${id}$`));
+  }
+  await page.goBack();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  expect(await page.evaluate(() => history.state)).toEqual({ i: 0 });
+});
+
 test("phone profile, notices and details have no bottom dialog or vertical entrance", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/");
@@ -71,6 +99,7 @@ test("phone profile, notices and details have no bottom dialog or vertical entra
     expect(await page.locator(".stack *").evaluateAll(els => els.some(el => getComputedStyle(el).animationName.includes("sheet-up")))).toBe(false);
     if (id !== "detail-frame") expect(await frame.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
   };
+  await page.getByTestId("nav-settings").tap();
   await page.getByTestId("person").tap();
   await check("profile-menu");
   await page.getByTestId("bell").tap();
@@ -82,4 +111,58 @@ test("phone profile, notices and details have no bottom dialog or vertical entra
   await expect(page.getByTestId("person")).toBeVisible();
   await gotoSynthetic(page, "#/items/T2");
   await check("detail-frame");
+});
+
+for (const theme of ["light", "dark"] as const) test(`navigation continuity and Back in ${theme}`, async ({ page }, info) => {
+  await page.emulateMedia({ colorScheme: theme });
+  await gotoSynthetic(page, "#/talk", "&chats=demo&todos=prepared");
+  for (const width of [390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: width < 900 ? 844 : 900 });
+    const tabs = page.getByTestId(width < 600 ? "tab-bar" : "rail");
+    await expect(tabs).toBeVisible();
+    await expect(tabs.locator("button[aria-current=page]")).toHaveAttribute("data-testid", "nav-home");
+    await expect(tabs.locator("button > span")).toHaveCount(4);
+    await expect(page.getByTestId("goal-list")).toBeVisible();
+    await expect(page.getByTestId("home-count")).toHaveText(await page.locator(".goal-tabs small").innerText());
+    await settledAnimations(page);
+    await page.screenshot({ path: info.outputPath(`navigation-${theme}-${width}.png`) });
+  }
+  for (const index of [0, 1, 2, 0]) {
+    await page.getByTestId(`goal-talk-${index}`).getByRole("link").click();
+    await expect(page).toHaveURL(new RegExp(`/talk/ag-${index + 1}$`));
+    expect(await page.evaluate(() => history.state)).toEqual({ i: 1 });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId("tab-bar")).toHaveCount(0);
+  await page.getByTestId("chat-back").click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await page.getByRole("radio", { name: /^내 할 일/ }).click();
+  await expect(page.getByTestId("todo-quick-add")).toBeVisible();
+  await expect(page.getByTestId("todo-group-today")).toBeVisible();
+  await page.getByTestId("nav-settings").click();
+  await page.getByTestId("nav-nodes").getByRole("link").click();
+  await expect(page.getByTestId("tab-bar")).toBeVisible();
+  await page.getByTestId("nav-desk").click();
+  await expect(page.getByTestId("screen-desk")).toBeVisible();
+  await page.getByTestId("nav-settings").click();
+  await expect(page.getByTestId("screen-nodes")).toBeVisible();
+  await page.getByTestId("nav-settings").click();
+  await expect(page.getByTestId("screen-settings")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await page.getByTestId("goal-talk-1").getByRole("link").click();
+  await page.locator(".navbar").getByRole("button", { name: "검색" }).click();
+  const search = page.getByTestId("search-palette");
+  await expect(search.getByRole("textbox")).toBeFocused();
+  await expect(search.getByRole("radio")).toHaveCount(0);
+  await search.getByRole("textbox").fill("Pesk");
+  await expect(search.getByRole("radio")).toHaveCount(5);
+  await search.getByRole("radio", { name: "대화" }).click();
+  await search.getByTestId("search-row").first().click();
+  await expect(search).toHaveCount(0);
+  await page.goBack();
+  await expect(search.getByRole("textbox")).toHaveValue("Pesk");
+  await expect(search.getByRole("radio", { name: "대화" })).toBeChecked();
+  await page.getByTestId("search-close").click();
+  await expect(page).toHaveURL(/talk\/ag-2$/);
 });

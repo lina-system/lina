@@ -5,43 +5,43 @@ import { readJson, writeJson } from "../data/storage";
 import { sidebarAgents } from "../model";
 import { goalCounts } from "../model/card";
 import { readingOf, type GoalLine } from "../model/items";
-import { href, linkClick, type Route } from "../router";
-import { ChevronIcon, CloseIcon, DockIcon, LinkIcon, PeopleIcon, TargetIcon } from "../ui/icons";
+import { href, linkClick, selectTab, homeAgent, type Route } from "../router";
+import { ChevronIcon, CloseIcon, LinkIcon, PeopleIcon } from "../ui/icons";
+import { ListFilters, waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
 import { useSideNav } from "../ui/side-nav";
 import { READING_WORD, SEP, STATE_WORD, THREAD_WORD as T, W } from "../words";
+import { TodoListScreen } from "./todo-list";
 import { GoalPlan } from "./goal-plan";
 import { TalkNameLine, TalkPreview } from "./talk";
 import "./goal-list.css";
 
 const key = "lina-app:goal-list";
-const defaults = { open: true, folded: [] as string[] };
-export function useGoalNavigation() {
+const defaults = { folded: [] as string[] };
+export function useGoalNavigation(mine: boolean) {
   const [prefs, setPrefs] = useState(() => {
     const saved = readJson("local", key, defaults);
-    return { open: saved?.open !== false, folded: Array.isArray(saved?.folded) ? saved.folded : [] };
+    return { folded: Array.isArray(saved?.folded) ? saved.folded : [] };
   });
-  const [owner, setOwner] = useState<string | null>(null), [mine, setMine] = useState(false);
+  const owner = homeAgent();
   const [solo, setSolo] = useState<string | null>(null), [fold, setFold] = useState(false);
   const top = useRef(0);
   const save = (patch: Partial<typeof defaults>) => {
     const next = { ...prefs, ...patch };
     writeJson("local", key, next); setPrefs(next);
   };
-  const filter = (id: string | null) => { setOwner(owner === id ? null : id); setFold(false); setSolo(null); top.current = 0; };
-  return { prefs, save, owner, filter, mine, setMine, solo, setSolo, fold, setFold, top };
+  const choose = (personal: boolean, agent: string | null) => {
+    setFold(false); setSolo(null); top.current = 0;
+    const params = new URLSearchParams();
+    if (personal) params.set("view", "mine");
+    if (agent) params.set("agent", agent);
+    selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
+  };
+  const filter = (id: string | null) => choose(mine, id === owner ? null : id);
+  return { prefs, save, owner, filter, choose, mine, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;
-
-export function GoalMenu() {
-  const { wide } = useApp(), nav = useGoals();
-  if (!wide) return <a class="goal-menu" aria-label={T.list} title={T.list} href={href({ name: "threads" })} onClick={linkClick}><TargetIcon /><span>{W.goals}</span></a>;
-  const { open } = nav.prefs, label = open ? T.collapse : T.expand;
-  return <div class="goal-menu">
-    <button type="button" aria-label={label} title={label} aria-expanded={open} onClick={() => { nav.setSolo(null); nav.save({ open: !open }); }}><span class="nav-icon"><DockIcon open={open} /></span></button>
-  </div>;
-}
 
 // A press held this long peeks at the row's related work; a pointer that moves further first is scrolling or dragging.
 const HOLD_MS = 360, HOLD_SLOP_PX = 9;
@@ -81,14 +81,14 @@ function Row({ goal, decision, active, related, preview }: { goal: GoalLine; dec
       onContextMenu={e => { if (held.current) e.preventDefault(); }} onBlur={release}
       onKeyDown={e => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(heldAt(id, e.currentTarget)); } }}
       onKeyUp={e => { if (e.key === " ") { e.preventDefault(); release(); } }}
-      onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e); }}>
+      onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e, "home"); }}>
       <span class="wrap-line">{title}</span><small class={decision ? "is-decision" : ""}>{decision ? T.decision : goalProgress(item)}</small>
     </a>
     <button type="button" aria-pressed={linked} aria-label={`${title}${SEP}${linked ? T.unsolo : T.solo}`} onClick={focus}><LinkIcon /></button>
   </div>;
 }
 
-export function GoalList({ route }: { route: Route }) {
+export function GoalList({ route, body = false }: { route: Route; body?: boolean }) {
   const { model, wide, store } = useApp(), nav = useGoals(), { owner, mine, prefs, solo } = nav;
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
@@ -126,14 +126,15 @@ export function GoalList({ route }: { route: Route }) {
       <GoalPlan item={goal.item} />
     </section>;
   };
-  const tabs = <div class="goal-tabs">{[false, true].map(value => <button type="button" aria-pressed={mine === value} onClick={() => { nav.setMine(value); nav.setSolo(null); nav.top.current = 0; }}>{value ? T.decision : T.all} <small>{(value ? waiting : all).length}</small></button>)}</div>;
-  return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list">
-    {wide ? <div class="goals-head"><h2>{W.goals}</h2>{tabs}</div> : tabs}
-    <div class="goal-filters">
+  const tabs = <ListFilters className="goal-tabs" name={W.home} labels={[T.all, T.decision]} active={mine ? 1 : 0} count={waitingCount(model)} onPick={index => nav.choose(index === 1, owner)} />;
+  const faces = <div class="goal-filters">
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
-    </div>
-    <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
+    </div>;
+  return <><nav class={body && mine ? "goal-list todo-tabs" : "goal-list"} aria-label={W.goals} data-testid="goal-list">
+    {wide ? <div class="goals-head"><h2>{W.goals}</h2>{tabs}</div> : tabs}
+    {faces}
+    {!(body && mine) &&     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
       {pinned && panel(pinned, false)}
       {held && panel(held, true)}
       {groups.map(({ agent: { id, name, index }, goals }) => {
@@ -144,7 +145,7 @@ export function GoalList({ route }: { route: Route }) {
         return <section key={id} class="goal-group">
           <div class="goal-agent" data-testid={`goal-talk-${index}`}>
             <button type="button" class="goal-fold" aria-expanded={!folded} aria-label={`${name} ${folded ? T.unfold : T.fold}`} onClick={() => owner === id ? nav.setFold(!folded) : nav.save({ folded: toggle(prefs.folded, id) })}><ChevronIcon /></button>
-            <a href={href({ name: "talk", id, side: top })} onClick={linkClick} aria-label={`${name} ${W.talk}`} aria-current={route.name === "talk" && route.id === id ? "page" : undefined}>
+            <a href={href({ name: "talk", id, side: top })} onClick={e => linkClick(e, "home")} aria-label={`${name} ${W.talk}`} aria-current={route.name === "talk" && route.id === id ? "page" : undefined}>
               <AgentMark id={id} />
               <span class="lines">
                 <span class="goal-agent-title">
@@ -160,6 +161,6 @@ export function GoalList({ route }: { route: Route }) {
         </section>;
       })}
       {!(mine ? waiting : all).length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : mine ? T.noDecision : T.noGoal}</p>}
-    </div>
-  </nav>;
+    </div>}
+  </nav>{body && mine && <TodoListScreen owner={owner} />}</>;
 }

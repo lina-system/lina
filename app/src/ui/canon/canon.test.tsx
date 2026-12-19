@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { ItemActions, ReferenceCard, ShareSheet } from "./item-actions";
 import { navOrder } from "./nav-order";
-import { createPhoneStack, edgeSwipe } from "./phone-stack";
+import { createPhoneStack } from "./phone-stack";
 
 const item = { source: "Feed", title: "Studio notes", firstLine: "Start with the window.", thumbnailUrl: "room.jpg" };
 
@@ -72,18 +72,4 @@ test("back restores independent scroll positions for each visit, including repea
   stack.restore({ list: restored });
   expect([restored.scrollLeft, restored.scrollTop]).toEqual([11, 320]);
   expect(stack.back()).toBeUndefined();
-});
-
-test("edge swipe requires 40% distance or speed strictly above 0.45 px/ms", () => {
-  const swipe = (dx: number, ms: number, start = 32, dy = 0) => {
-    const drag = edgeSwipe({ clientX: start, clientY: 0, timeStamp: 0 }, 390);
-    drag?.move({ clientX: start + dx, clientY: dy, timeStamp: ms });
-    return drag?.finish(ms) ?? false;
-  };
-  expect(swipe(155, 500)).toBe(false);
-  expect(swipe(156, 500)).toBe(true);
-  expect(swipe(45, 100)).toBe(false);
-  expect(swipe(46, 100)).toBe(true);
-  expect(swipe(156, 500, 33)).toBe(false);
-  expect(swipe(46, 100, 0, 80)).toBe(false);
 });

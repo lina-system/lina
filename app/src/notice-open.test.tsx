@@ -89,7 +89,7 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     vi.stubGlobal("innerWidth", 390);
     vi.stubGlobal("navigator", { ...navigator, standalone: true });
     const view = await openAt("#/talk", new SyntheticSource({ layout: true }), false);
-    const row = await view.findByTestId("nav-talk-0");
+    const row = await view.findByTestId("goal-talk-0");
     fireEvent.click(row.querySelector("a")!);
     const chat = await view.findByTestId("agent-talk");
     const screen = chat.closest<HTMLElement>(".stack")!;
@@ -102,6 +102,8 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     fireEvent.touchMove(document, { touches: [end], changedTouches: [end] });
     expect(view.queryByTestId("sidebar")).toBeNull();
     fireEvent.touchEnd(document, { changedTouches: [end] });
+    expect(window.location.hash).toContain("card=l-ask");
+    window.history.back();
     await waitFor(() => expect(window.location.hash).toBe(address));
     expect(view.getByTestId("agent-talk")).toBe(chat);
     expect(screen.style.translate).toBe("");
@@ -208,7 +210,7 @@ describe("a row of the notice list opens its chat card", () => {
     await waitFor(() => expect(row()).toBeDefined());
     fireEvent.click(row()!.querySelector("a")!);
   };
-  const sentence = "승인이 필요해요", home = (wide: boolean) => (wide ? `#/talk/${front}` : "#/talk");
+  const sentence = "승인이 필요해요", home = (wide: boolean) => (wide ? `#/talk/${front}` : "#/settings");
 
   for (const wide of [true, false]) {
     test(`an approval notice of an item the app has not loaded: read, its chat at the card, the approval unanswered (${wide ? "wide" : "phone"})`, async () => {

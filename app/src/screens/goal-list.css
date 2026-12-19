@@ -1,28 +1,39 @@
 /* The wide layout of the full app: the rail on the mat, then the goal list and the content in one frame. */
 .split[data-rail] { --rail: 72px; --rail-box: 42px; --rail-item: 44px; --goals: 0px; --sidebar-width: calc(var(--rail) + var(--goals)); position: relative; grid-template-columns: var(--rail) minmax(0, 1fr); padding: var(--frame-inset) var(--frame-inset) var(--frame-inset) 0; background: var(--sidebar); }
 .split[data-rail]:has(> .goal-list) { --goals-wide: 270px; --goals: var(--goals-wide); grid-template-columns: var(--rail) var(--goals) minmax(0, 1fr); }
-@media (max-width: 1120px) { .split[data-rail]:has(> .goal-list) { --goals-wide: 244px; } }
+@media (max-width: 1119px) { .split[data-rail]:has(> .goal-list) { --goals-wide: 244px; } }
+@media (min-width: 1600px) { .split[data-rail]:has(> .goal-list) { --goals-wide: 300px; } }
 .split[data-rail]::before { content: ""; position: absolute; inset: var(--frame-inset) var(--frame-inset) var(--frame-inset) var(--rail); border-radius: var(--r-frame); box-shadow: 0 0 0 var(--line) var(--edge), var(--frame-shadow); pointer-events: none; }
 .split[data-rail] > .content { overflow: hidden; border-radius: var(--r-frame); background: var(--bg); }
 .split[data-rail]:has(> .goal-list) > .content { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .split[data-rail] > .side-sheet { right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-right-radius: var(--r-frame); }
 
-/* The goal list folds away while the icon rail stays in place. */
-.split[data-rail] > .sidebar { padding: 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-.split[data-rail] .app-sidebar :is(.goal-menu, .nav-group, .sidebar-foot) { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 0; }
-.split[data-rail] .app-sidebar :is(.nav-row :is(a, button), .goal-menu button, .person-face) { position: relative; display: flex; align-items: center; justify-content: center; width: var(--rail-box); height: var(--rail-item); min-height: 0; padding: 0; gap: 0; border-radius: var(--r-block); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); transition: background-color var(--motion); }
-.split[data-rail] .goal-menu button:hover { background: var(--hover); }
-.split[data-rail] .app-sidebar .goal-menu button { height: var(--toolbar); width: 44px; border-radius: var(--r-ctl); }
-.split[data-rail] .app-sidebar :is(.nav-icon, .person-mark) { width: 32px; color: inherit; }
-.split[data-rail] .app-sidebar .nav-icon > .icon { width: 19px; height: 19px; stroke-width: 1.65; }
-.split[data-rail] .app-sidebar .person-mark { justify-items: center; }
-.split[data-rail] .app-sidebar :is(.nav-label, .person-face > .one-line) { display: none; }
-.split[data-rail] .sidebar-scroll { scrollbar-width: none; }
-.split[data-rail] .sidebar-foot { padding-block: 8px; }
-@media (max-height: 900px) { .split[data-rail] .sidebar-foot { padding-block: 5px; } }
-.split[data-rail] .nav-row .count-pair { position: absolute; top: 3px; right: 3px; width: auto; }
-.split[data-rail] .nav-row .count-pair .count { font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-@media (pointer: coarse) { .split[data-rail] { --rail-item: var(--touch-min); } }
+/* The same four controls form a rail beside a single screen or the split view. */
+.split[data-rail] > .sidebar { padding: 0; border: 0; background: var(--bg-2); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.app-sidebar { color: var(--label); display: flex; align-items: center; gap: 12px; }
+.destinations { display: flex; gap: 2px; padding: 4px; border-radius: var(--r-pill); }
+.destinations button { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--label); border-radius: var(--r-pill); font-size: var(--t-meta); line-height: var(--lh-meta); position: relative; font-weight: var(--w-regular); transition: background-color 120ms; }
+.destinations button[aria-current] { color: var(--accent); background: var(--soft); }
+.destinations :is(.icon, .mark), .open-search .icon { width: 24px; height: 24px; }
+.app-sidebar[data-mode=rail] { flex-direction: column; width: 72px; height: 100%; padding: 12px 4px; border-right: 1px solid var(--separator); overflow-y: auto; background: var(--bg-2); }
+.app-sidebar[data-mode=rail] .destinations { flex-direction: column; width: 100%; gap: 6px; padding: 0; }
+.app-sidebar[data-mode=rail] .destinations button { flex: none; height: 56px; font-size: var(--t-meta); border-radius: var(--r-item); }
+/* Rail labels keep the desktop scale when the phone metadata token is 13px. */
+@media (max-width: 900px) { .app-sidebar[data-mode=rail] .destinations button { font-size: calc(var(--t-meta) * 12 / 13); } }
+.app-sidebar[data-mode=rail] .open-search { order: -1; width: 48px; height: 48px; flex: none; }
+.app-sidebar .sidebar-foot { margin-top: auto; }
+.app-sidebar .person-face > :is(.one-line, .icon) { display: none; }
+.stack[data-rail] { padding-left: 72px; }
+.stack[data-rail] > .app-sidebar { position: absolute; inset: 0 auto 0 0; }
+.stack > .app-sidebar[data-mode=bar] { position: absolute; z-index: 4; left: calc(16px + var(--safe-left)); right: calc(16px + var(--safe-right)); bottom: calc(var(--phone-end) + 12px); flex-direction: row; gap: 8px; }
+.app-sidebar[data-mode=bar] .destinations, .app-sidebar .open-search { background: color-mix(in srgb, var(--bg) 88%, transparent); -webkit-backdrop-filter: saturate(150%) blur(20px); backdrop-filter: saturate(150%) blur(20px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); }
+.app-sidebar[data-mode=bar] .destinations { flex: 1; height: 56px; transition: height 200ms; }
+.app-sidebar .open-search { border-radius: var(--r-round); color: var(--label); }
+.app-sidebar[data-mode=bar] .open-search { width: 56px; height: 56px; transition: height 200ms, width 200ms; }
+.stack:has(> .app-sidebar[data-mode=bar]) > .phone-main { padding-bottom: calc(var(--phone-end) + 88px); scroll-padding-bottom: calc(var(--phone-end) + 88px); }
+.stack .goal-list.todo-tabs { min-height: 0; }
+.split .goals-head { gap: 4px; padding-inline: 10px 4px; }
+.split .goal-tabs button { gap: 4px; padding-inline: 5px; }
 
 .goal-list { display: flex; flex-direction: column; min-width: 0; background: var(--bg-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--separator); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -31,11 +42,10 @@
 .goals-head, .goal-tabs, .goal-filters, .goal-agent, .goal-agent a, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding: 0 8px 0 18px; border-bottom: var(--line) solid var(--separator); }
 .goal-tabs { align-items: stretch; }
-.goals-head > .goal-tabs { align-self: stretch; margin-left: auto; }
+.goals-head > .goal-tabs { height: 34px; align-self: center; margin-left: auto; }
 .goal-agent [aria-current] { color: var(--flat-ink); background: var(--flat-select); }
-.goal-tabs button { position: relative; gap: 6px; min-height: 0; padding: 0 7px; border-radius: 0; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); white-space: nowrap; }
-.goal-tabs button[aria-pressed=true] { color: var(--accent); font-weight: var(--w-strong); }
-.goal-tabs button[aria-pressed=true]::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 2px; background: var(--accent); }
+.goal-tabs button { position: relative; gap: 6px; min-height: 0; padding: 0 7px; border-radius: var(--r-pill); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); white-space: nowrap; }
+.goal-tabs button[aria-checked=true] { color: var(--accent); background: var(--soft); font-weight: var(--w-strong); }
 .goal-tabs small { font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-variant-numeric: tabular-nums; }
 @media (max-width: 1120px) {
   .goals-head { gap: 4px; padding-left: 14px; }
@@ -112,11 +122,6 @@
 .thread-context { display: grid; gap: 16px; max-width: var(--chat-col); margin: 16px auto 0; }
 
 /* The phone reaches the goal list by an icon in a pushed screen's header and by a pill in the root menu. */
-.stack .goal-menu { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); }
-.stack .navbar .goal-menu > span { display: none; }
-.stack .navbar .goal-menu > .icon { width: 23px; height: 23px; }
-.stack .app-sidebar .goal-menu { padding: 0 12px; border-radius: var(--r-pill); background: var(--flat-select); color: var(--flat-ink); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
-.stack .app-sidebar .goal-menu > .icon { width: 20px; height: 20px; }
 .stack .navbar > .toolbar-name { flex: 1; margin-inline: 6px; }
 /* A wide phone layout keeps the list a 600 px column on the page. */
 .stack .phone-main:has(> .goal-list) { padding-bottom: 0; background: var(--bg); }
@@ -128,7 +133,6 @@
 .stack .goal-filters .mark { width: 30px; height: 30px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .stack .goal-tabs { flex: none; margin-inline: 16px; border-bottom: var(--line) solid var(--separator); }
 .stack .goal-tabs button { flex: 1; gap: 5px; }
-.stack .goal-tabs button[aria-pressed=true]::after { left: 8px; right: 8px; }
 .stack .goal-group { margin-block: 8px 0; }
 .stack .goal-list .goal-fold { width: var(--touch-min); }
 .stack .goal-list .goal-agent a { min-height: var(--touch-min); padding-inline: 0 10px; }
@@ -141,7 +145,7 @@
 .stack .thread-head, .stack .thread-head + .toolbar-tools { gap: 0; }
 @media (max-width: 360px) { .stack .navbar:has(> .thread-head) { padding-inline: calc(4px + var(--safe-left)) calc(4px + var(--safe-right)); } }
 .stack .thread-title { flex-direction: column; align-items: flex-start; gap: 0; }
-.stack .thread-title > h1 { max-width: 100%; }
+.stack .thread-title > h1 { width: 100%; max-width: 100%; }
 .stack .thread-title .detail-title-edit { position: relative; }
 .stack .thread-title .detail-title-edit::after { content: ""; position: absolute; inset: -4px 0 -18px; }
 .stack .thread-head a { min-width: var(--touch-min); min-height: var(--touch-min); }
@@ -149,3 +153,25 @@
 .stack .thread-keeper { padding: 0 8px; }
 .stack .thread-label { display: none; }
 .stack .thread-keeper .mark { width: 28px; height: 28px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+
+
+.destinations button[aria-current] { font-weight: var(--w-strong); }
+.destinations button[aria-current] .icon { fill: currentColor; }
+.destinations button[aria-current] .icon :not(:first-child) { stroke: var(--bg); }
+.tab-badge { position: absolute; top: 0; left: 56%; padding: 0 4px; border-radius: var(--r-pill); background: var(--accent-fill); color: var(--on-accent); font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .app-sidebar[data-mode=bar] .destinations, .app-sidebar .open-search { background: var(--bg); }
+}
+
+.stack .phone-main > .goal-list { background: var(--bg); }
+
+.recent-tabs { position: fixed; left: var(--inset); bottom: calc(var(--phone-end) + 80px); background: var(--bg); border-radius: var(--r-menu); box-shadow: var(--shadow-float); z-index: 10; }
+.recent-tabs > * { display: flex; align-items: center; min-height: var(--touch-min); padding-inline: var(--inset); }
+@media (min-width: 600px) { .recent-tabs { left: 72px; bottom: auto; top: 72px; } }
+.destinations button[aria-current] { view-transition-name: current-tab; }
+html[data-nav=tab]::view-transition-group(current-tab) { animation-duration: 200ms; }
+html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transition-old(phone-screen), html[data-nav=tab]::view-transition-new(phone-screen) { animation-duration: 120ms; }
+@media (prefers-reduced-motion: reduce) {
+  .destinations button[aria-current] { view-transition-name: none; }
+  html[data-nav=tab]::view-transition-group(root), html[data-nav=tab]::view-transition-old(phone-screen), html[data-nav=tab]::view-transition-new(phone-screen) { animation-duration: 100ms; }
+}

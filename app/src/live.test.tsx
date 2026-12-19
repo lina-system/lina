@@ -415,7 +415,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     const view = render(<App store={new Store(source, { stored: copyIn() })} />);
     const line = () => view.queryByTestId("freshness-line")?.textContent ?? "";
     const words = trackWords(view.container, line);
-    expect(view.getAllByTestId("goal-row").length).toBeGreaterThan(0);
+    expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
     expect(read).not.toHaveBeenCalled();
     await stepUi(LIVE_SETTLE_MS * 2);
     expect(line()).toBe("갱신 지연");

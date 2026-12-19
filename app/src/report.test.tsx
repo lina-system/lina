@@ -12,7 +12,7 @@ import { imagesOnly, Markdown, plainLine } from "./markdown";
 import { parseBlock } from "./report/blocks";
 import { ownImage, ReportBody } from "./report/body";
 import { messageParts, referencesAsSummaries, reportOfPage } from "./report/reference";
-import { href, isFrame, parse } from "./router";
+import { currentPath, href, isFrame, parse } from "./router";
 import { setWide, typeText } from "./test/helpers";
 
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 
 describe("report viewer, references, versions, inspector and live report card", () => {
-  const stack = () => (window.history.state as { stack?: string[] } | null)?.stack ?? [window.location.hash];
+  const stack = currentPath;
   const openRep = async (hash: string, wide: boolean, prepare: (s: SyntheticSource) => void = () => {}) => {
     vi.stubGlobal("matchMedia", (q: string) => ({ matches: wide && !q.includes("prefers-color-scheme"), media: q, addEventListener() {}, removeEventListener() {} }));
     window.history.replaceState(null, "", `/app/${hash}`);
@@ -144,7 +144,7 @@ describe("report viewer, references, versions, inspector and live report card", 
         fireEvent.click(talk.getAllByTestId("report-card")[0]);
         if (expectSheet) {
           const frame = await waitFor(() => view.getByTestId("side-panel"));
-          expect([frame.getAttribute("data-form"), frame.getAttribute("role"), frame.getAttribute("data-height")]).toEqual(["sheet", "dialog", "half"]);
+          expect([frame.getAttribute("data-form"), frame.getAttribute("role"), frame.getAttribute("data-height")]).toEqual(["page", null, null]);
           expect(view.queryByTestId("side-resize")).toBeNull();
           fireEvent.click(within(frame).getByTestId("side-close"));
           await waitFor(() => expect(view.queryByTestId("side-panel")).toBeNull());

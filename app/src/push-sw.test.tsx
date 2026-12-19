@@ -176,7 +176,7 @@ describe("push notifications and bell notices", () => {
       [{ kind: "reply", target: "G2", hash: "#/talk?card=G2", tag: "reply:G2:n1" }, chatOf("G2")],
       [{ kind: "blocked", target: "k-101", hash: "#/talk?card=k-101", tag: "blocked:k-101" }, chatOf("k-101")],
       [{ kind: "question", target: "k-102-ask", hash: "#/talk?card=k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
-      [{ kind: "ask", target: "gone", hash: "#/talk?card=gone", tag: "ask:gone:1" }, `#/talk/${src2.scene.agents.agents[0].id}`],
+      [{ kind: "ask", target: "gone", hash: "#/talk?card=gone", tag: "ask:gone:1" }, "#/talk"],
     ] as const) {
       await act(async () => dev.open(req));
       await waitFor(() => expect(window.location.hash).toBe(hash));

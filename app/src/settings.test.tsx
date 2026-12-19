@@ -45,8 +45,9 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   test("groups order, model/warning counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");
-    expect([...scr.children].map((c) => c.className)).toEqual(["settings-warnings", "settings-groups"]);
+    expect([...scr.children].map((c) => c.className)).toEqual(["person-face", "settings-warnings", "settings-groups"]);
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
+      [W.nodes, "#/settings/device", "#/scenarios"],
       [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
       [W.settingsData, "#/settings/models", "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
@@ -302,7 +303,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const sRo = makeSrc("readonly");
     const vRo = await openSet("#/settings", { source: sRo });
     expect([vRo.view.queryByTestId("read-only"), vRo.view.queryByRole("switch")]).toEqual([null, null]);
-    expect([...vRo.view.getByTestId("screen-settings").querySelectorAll("button")].every((c) => c.disabled)).toBe(true);
+    expect([...vRo.view.getByTestId("screen-settings").querySelectorAll<HTMLButtonElement>(".settings-groups button")].every((c) => c.disabled)).toBe(true);
     vRo.view.unmount();
     for (const wide of [false, true]) {
       for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "models", "history"]) {
