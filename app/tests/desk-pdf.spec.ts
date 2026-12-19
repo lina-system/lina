@@ -13,7 +13,10 @@ test("PDF preview keeps a single file title and frames the page on a large displ
     expect((await canvas.boundingBox())!.width).toBeLessThan(preview!.width - 32);
     const row = page.locator(".desk-file-row:has([aria-current])");
     const pin = await row.locator(".desk-pin").boundingBox();
-    expect((await row.locator(".desk-author").boundingBox())!.x).toBeGreaterThanOrEqual(pin!.x + pin!.width);
+    const author = await row.locator(".desk-author").boundingBox();
+    const name = await row.locator(".desk-name").boundingBox();
+    expect(author!.x).toBe(name!.x);
+    expect(pin!.x).toBeGreaterThanOrEqual(author!.x + author!.width);
   }
 });
 

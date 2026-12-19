@@ -91,7 +91,10 @@ test("Home opens personal tasks in the body or pushes a page with Back, includin
   await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
   await row.click();
   await expect(tasks).toBeVisible();
-  await expect(tasks.getByRole("radiogroup")).toHaveCount(0);
+  const grouping = tasks.getByRole("radiogroup");
+  await expect(grouping).toHaveCount(1);
+  await expect(grouping).toHaveAccessibleName("묶기");
+  await expect(grouping.getByRole("radio")).toHaveText(["날짜", "목표"]);
   await expect(tasks.getByText("전체", { exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(/#\/todos$/);
   expect(await page.evaluate(() => history.state.i)).toBe(1);
@@ -153,6 +156,7 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(filters).toHaveCount(4);
   expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
   await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
+  expect((await filters.first().boundingBox())!.x).toBe((await list(page).boundingBox())!.x + 16);
   const tasks = (await list(page).getByTestId("home-todos").boundingBox())!;
   for (const button of await filters.all()) {
     const box = (await button.boundingBox())!;
@@ -493,7 +497,7 @@ test("synthetic last messages and todo goal tags fit in full at phone and deskto
       const box = el.getBoundingClientRect(), row = el.closest("a")!.getBoundingClientRect();
       const name = el.closest("a")!.querySelector(".goal-agent-title")!.getBoundingClientRect();
       return { text: el.textContent, lines: box.height / parseFloat(getComputedStyle(el).lineHeight),
-        fits: el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && box.top >= name.bottom && box.bottom <= row.bottom };
+        fits: Math.abs(box.left - name.left) <= 1 && el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 && box.top >= name.bottom && box.bottom <= row.bottom };
     }));
     expect.soft(previews.filter(p => !p.fits || p.lines > 2), `previews at ${width}`).toEqual([]);
     await page.goto(`${APP}&chats=demo&todos=many&chat=long#/todos`);

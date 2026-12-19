@@ -46,21 +46,41 @@ test("the four tabs and pushed screens share the page surface", async ({ page })
   }
 });
 
+test("the phone bar and Search keep the glass opacity floor in either theme", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/desk");
+    for (const control of ["tab-bar", "chat-search"]) {
+      const { alpha, blur } = await page.getByTestId(control).evaluate(el => {
+        const style = getComputedStyle(el), ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.fillStyle = style.backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return { alpha: ctx.getImageData(0, 0, 1, 1).data[3], blur: [style.backdropFilter, style.getPropertyValue("-webkit-backdrop-filter")].some(value => value?.includes("blur")) };
+      });
+      expect(alpha).toBeGreaterThanOrEqual(Math.round(255 * (!blur ? 0.94 : colorScheme === "light" ? 0.82 : 0.72)));
+    }
+  }
+});
+
 test("the last row clears the full phone bar at scroll end, including the safe area", async ({ page }) => {
   test.skip(page.viewportSize()?.width !== 390);
   await page.setViewportSize({ width: 390, height: 420 });
-  for (const [route, rows] of [["", ".goal-group"], ["desk", ".desk-tree .desk-row"], ["settings", ".settings-index .row"], ["todos", ".todos .list-section"]]) {
+  for (const [route, rows] of [["", ".goal-group"], ["desk", ".desk-tree .desk-row"], ["desk/inbox/quote.pdf", ".desk-pdf canvas"], ["settings", ".settings-index .row"], ["todos", ".todos .list-section"]]) {
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=many&finished=many");
     await page.addStyleTag({ content: ":root { --safe-bottom: 34px }" });
     const last = page.locator(rows).last();
     await expect(last).toBeVisible();
+    // Same-tab navigation can retain the compact bar. Measure the full bar at the top.
+    await page.locator(".phone-main").evaluate(el => { el.scrollTop = 0; });
+    await expect(page.getByTestId("sidebar")).not.toHaveAttribute("data-shrunk", "");
     const bar = (await page.getByTestId("tab-bar").boundingBox())!;
     const padding = await page.locator(".phone-main").evaluate(el => {
       el.scrollTop = el.scrollHeight;
       return parseFloat(getComputedStyle(el).paddingBottom);
     });
-    expect.soft(await last.evaluate(el => el.getBoundingClientRect().bottom), route).toBeLessThanOrEqual(bar.y);
-    expect.soft(padding, route).toBe(bar.height + 34 + 16);
+    expect.soft(await last.evaluate(el => el.getBoundingClientRect().bottom), route).toBeLessThanOrEqual(bar.y - 11);
+    expect.soft(padding, route).toBe(bar.height + 34 + 12 + 12);
   }
 });
 
@@ -150,8 +170,8 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.desk-recent h2", ".desk-cards > *", "heading-after");
     await gap(".desk-cards > *", "@.desk .list-section h2 span", "heading-before");
     await gap("@.desk .list-section h2 span", ".view-list", "heading-after");
-    await gap(".view-list", "@.desk-filter h2", "heading-before");
-    await gap("@.desk-filter h2", ".desk-columns", "list-start");
+    await gap(".view-list", "@.desk-filter [role=radio]", "heading-before");
+    await gap(".desk-filter [role=radio]", ".desk-columns", "list-start");
     await gap("@.desk-columns button", "@.desk-table h2 span", "heading-before");
     await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
     await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");

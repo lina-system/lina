@@ -1,5 +1,7 @@
 ### Changed
 
+- Desk filters and task grouping use the same underlined choices as Feed. The rail opens the Home list from every tab, and the phone bar leaves a clear gap after the last row (lina#2156)
+
 - Phone screens share a page background, consistent spacing and a Back button beside the title. Lists leave room for the bottom bar and Desk stars are easier to tap (lina#2156)
 - Desktop and phone screens use the same visible gaps between controls, section headings and lists (lina#2156)
 - Desk, Feed, Me and Settings align their rows with the page edge. Desktop personal tasks show agent work in a separate section (lina#2156)

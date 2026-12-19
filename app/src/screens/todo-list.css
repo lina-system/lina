@@ -13,18 +13,16 @@
 .quick-add-due input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; cursor: pointer; }
 .quick-add-due:focus-within span { outline: var(--ring-width) solid var(--ring); }
 .todos .quick-add-submit { width: var(--touch-min); color: var(--accent); }
-.todos > h2, .todo-head h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.todos > h2, .todo-head h2 { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .todos > h2 { margin-top: var(--section-top); }
 .todo-head {
   --title-inset: calc((var(--touch-min) - var(--ink-height)) / 2);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: var(--t-title);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: var(--t-label);
   margin-block: calc(var(--heading-before) - var(--title-inset)) calc(-1 * var(--title-inset));
 }
 .todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-evidence-check:disabled { color: var(--label-2); }
-.todo-filters { display: flex; margin-left: auto; gap: 4px; }
-.todo-filters button { display: flex; align-items: center; gap: var(--compact-gap); min-height: var(--touch-min); padding-inline: var(--gap); border-radius: var(--r-block); color: var(--accent); }
-.todo-filters .icon { width: 16px; height: 16px; transform: rotate(90deg); }
+.todo-head .underline-tabs { margin-left: auto; }
 .todo-section > h3 { margin: var(--section-top) 0 var(--section-bottom); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
 .todo-section > .rows { border-top: var(--field-line-width) solid var(--separator); border-radius: 0; }
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }

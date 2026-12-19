@@ -17,7 +17,7 @@ import { story } from "./model/story";
 import { dayLabel } from "./time";
 import { openApp, setWide, typeText } from "./test/helpers";
 import { Actions } from "./ui/actions";
-import { DETAIL_WORD, READING_WORD, SEP, STATE_WORD, VIEW_WORD, W, WORK_GROUP } from "./words";
+import { DETAIL_WORD, READING_WORD, SEP, STATE_WORD, VIEW_WORD, W } from "./words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -92,8 +92,11 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     const list = within(view.getByTestId("screen-todos"));
     const ids = () => list.getAllByTestId("todo-row").map((row) => row.dataset.id).sort();
     const before = ids();
-    expect(list.getByRole("heading", { name: WORK_GROUP.todo, level: 2 })).toBeTruthy();
-    fireEvent.click(list.getByRole("button", { name: W.groupBy }));
+    expect(list.getByRole("heading", { name: W.groupBy, level: 2 })).toBeTruthy();
+    const grouping = within(list.getByRole("radiogroup", { name: W.groupBy }));
+    expect(grouping.getByRole("radio", { name: W.todoDate, checked: true })).toBeTruthy();
+    fireEvent.click(grouping.getByRole("radio", { name: W.goal }));
+    expect(grouping.getByRole("radio", { name: W.goal, checked: true })).toBeTruthy();
     expect(ids()).toEqual(before);
     const goal = source.scene.rows.find((item) => item.id === "G1")!;
     const group = within(list.getByRole("list", { name: goal.title }));

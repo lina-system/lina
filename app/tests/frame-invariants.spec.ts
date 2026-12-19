@@ -11,7 +11,8 @@ for (const width of [390, 768, 1440]) {
       ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
       ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
       ["scenarios", [".scenario-catalog .empty"]],
-      ["desk", [".desk .section-head", ".desk-filter h2", ".desk-columns button:first-child", ".desk .view-list .desk-name", ".desk-tree > li > .desk-row .desk-name"]],
+      ["desk", [".desk .section-head", ".desk-filter [role=radio]:first-child", ".desk-columns button:first-child", ".desk .view-list .desk-name", ".desk-tree > li > .desk-row .desk-name"]],
+      ["feed", [".feed-tools button:first-child", ".feed-scroll .empty"]],
     ] as const) {
       await gotoSynthetic(page, `#/${route}`);
       const edge = (await page.locator(".phone-main, .list-pane").boundingBox())!.x + 16;
@@ -55,10 +56,38 @@ test("Settings and Nodes retain Me’s visible rail indicator and Desk has the s
   const rail = page.getByTestId("rail");
   for (const [route, tab] of [["me", "settings"], ["settings", "settings"], ["nodes", "settings"], ["settings/device", "settings"], ["desk", "desk"]]) {
     await gotoSynthetic(page, `#/${route}`);
+    await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "false");
     await expect(rail.getByRole("button")).toHaveCount(4);
     const selected = rail.locator("[aria-current=page]");
     await expect(selected).toHaveAttribute("data-testid", `nav-${tab}`);
     // The pale tint alone blends into the rail behind the avatar.
     expect.soft(await selected.evaluate(el => getComputedStyle(el, "::before").backgroundColor), route).not.toBe("rgba(0, 0, 0, 0)");
   }
+  await page.getByTestId("toggle-goals").click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
+});
+
+test("Desk filter and task grouping use the Feed switch and keep keyboard selection", async ({ page }) => {
+  for (const [route, selector] of [["desk", ".desk-filter"], ["todos", ".todo-head"]]) {
+    await gotoSynthetic(page, `#/${route}`, "&todos=prepared");
+    const tabs = page.locator(selector).locator(".underline-tabs").getByRole("radio");
+    await expect(tabs).toHaveCount(2);
+    await expect(tabs.first()).toHaveAttribute("aria-checked", "true");
+    await tabs.first().press("ArrowRight");
+    await expect(tabs.last()).toBeFocused();
+    await expect(tabs.last()).toHaveAttribute("aria-checked", "true");
+    if (route === "desk") await expect(page.locator(".desk-filter select")).toHaveCount(2);
+    else await expect(page.getByTestId("todo-group-today")).toHaveCount(0);
+    await tabs.first().click();
+    if (route === "desk") await expect(page.locator(".desk-filter select")).toHaveCount(0);
+    else await expect(page.getByTestId("todo-group-today")).toBeVisible();
+  }
+});
+
+test("Scenarios returns to Me from a desktop direct link", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/scenarios");
+  await page.getByTestId("back").click();
+  await expect(page.getByTestId("screen-me")).toBeVisible();
 });

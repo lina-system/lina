@@ -475,14 +475,16 @@ test.describe("conversation surfaces", () => {
   test("the file list distinguishes the filter and active sort from inactive columns", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
-    const filter = page.locator(".desk-filter button");
+    const filter = page.locator(".desk-filter").getByRole("radio", { name: "필터" });
     await expect(filter).toBeVisible();
     const ink = (pressed: boolean) => page.locator(`.desk-columns [aria-pressed="${pressed}"]`).first().evaluate(el => getComputedStyle(el).color);
     expect.soft(await ink(true)).not.toBe(await ink(false));
-    const closed = await filter.evaluate(el => getComputedStyle(el).backgroundColor);
+    const underline = () => filter.evaluate(el => getComputedStyle(el, "::after").height);
+    await expect(filter).not.toBeChecked();
+    expect(await underline()).not.toBe("2px");
     await filter.click();
-    await expect(filter).toHaveAttribute("aria-expanded", "true");
-    expect(await filter.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(closed);
+    await expect(filter).toBeChecked();
+    expect(await underline()).toBe("2px");
   });
 
   test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {

@@ -1,7 +1,7 @@
 .underline-tabs { --tab-pad: 6px; display: flex; align-items: stretch; gap: var(--compact-gap); }
 .stack .underline-tabs { --tab-pad: 8px; }
 .underline-tabs button { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: var(--touch-min); min-width: var(--touch-min); padding-inline: var(--tab-pad); border-radius: 0; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); white-space: nowrap; }
-.underline-tabs button:first-child { margin-left: calc(-1 * var(--tab-pad)); }
+.underline-tabs button:first-child { margin-left: calc(-1 * var(--tab-pad)); justify-content: flex-start; }
 .underline-tabs button:last-child { margin-right: calc(-1 * var(--tab-pad)); }
 .underline-tabs button:is([aria-checked=true], [aria-pressed=true]) { color: var(--accent); }
 .underline-tabs button:is([aria-checked=true], [aria-pressed=true])::after { content: ""; position: absolute; inset-inline: var(--tab-pad); bottom: 0; height: 2px; background: var(--accent); }

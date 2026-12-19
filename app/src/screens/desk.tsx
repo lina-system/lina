@@ -7,6 +7,7 @@ import { href, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../time";
 import { ReferenceCard } from "../ui/canon/item-actions";
 import { FolderIcon } from "../ui/icons";
+import { ListFilters } from "../ui/list-filters";
 import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_WORDS, SEP, THREAD_WORD, WORK_GROUP, VIEW_WORD, W } from "../words";
@@ -68,8 +69,8 @@ export function DeskScreen() {
       <RecentFiles tree={tree} pinned />
       <RecentFiles tree={tree} />
       {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
-      <div class="desk-filter"><h2>{WORK_GROUP.file}</h2>
-        <button type="button" class="text-button" aria-expanded={filters} onClick={() => setFilters(!filters)}>{W.filterFiles}</button>
+      <div class="desk-filter">
+        <ListFilters name={W.desk} labels={[WORK_GROUP.file, W.filterFiles]} active={filters ? 1 : 0} onPick={index => setFilters(index === 1)} />
         {filters && <>{select(FILE_WORDS.columns.type, files.map(entry => kindLabel(entry.path)), type, setType)}
         {select(FILE_WORDS.columns.author, files.map(entry => entry.changed_by?.name), author, setAuthor)}</>}
       </div>

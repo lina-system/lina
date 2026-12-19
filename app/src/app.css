@@ -692,6 +692,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .side-agent { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .navbar > .side-agent { flex: 1; }
 .navbar > .side-agent .mark { width: 36px; height: 36px; }
+.navbar :is(.side-title, .thread-head h1, .toolbar-name) { font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .side-body .side-agent { margin: 0 var(--inset); padding: var(--control-gap) 0; border-bottom: var(--line) solid var(--separator); }
 .side-body .side-agent > .mark { width: 49px; height: 49px; font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .side-sheet .side-body .side-agent > .mark { width: var(--face-list); height: var(--face-list); }

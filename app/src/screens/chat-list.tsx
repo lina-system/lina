@@ -145,9 +145,14 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
   const active = activeTab(), goals = useGoals();
   const { model, store, wide: split } = useApp();
   const path = currentPath();
-  const listOpen = split ? goals.open : homeList(parse(path[path.length - 1]));
+  const address = path[path.length - 1];
+  const listOpen = active === "home" && (split ? goals.open : homeList(parse(address)));
   const toggleName = listOpen ? THREAD_WORD.hideList : THREAD_WORD.showList;
   const toggleList = () => {
+    if (active !== "home") {
+      goals.setOpen(true);
+      return selectTab("home", split ? undefined : href({ name: "talks" }));
+    }
     if (split) return goals.setOpen(!goals.open);
     // A tablet shows one screen. Reuse normal Home list picks and rewinds.
     if (!listOpen) return homeList(parse(path[0])) ? navigate(path[0]) : selectTab("home");
@@ -176,7 +181,7 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
     };
     main.addEventListener("scroll", onScroll, true);
     return () => main.removeEventListener("scroll", onScroll, true);
-  }, [wide, active]);
+  }, [wide, active, address]);
   const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0);
   const cancel = () => window.clearTimeout(hold.current);
   useEffect(() => cancel, []);
@@ -189,7 +194,7 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
   };
   return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
     {wide && <>
-      <div class="rail-head">{active === "home" && <button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon open={listOpen} /></button>}</div>
+      <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon open={listOpen} /></button></div>
       <SearchButton />
     </>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>

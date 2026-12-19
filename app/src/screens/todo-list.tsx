@@ -11,6 +11,7 @@ import { CHECK_TOGETHER, useActions } from "../ui/actions";
 import { ItemActions } from "../ui/canon/item-actions";
 import { CardMark, ItemCard, useCards } from "../ui/card";
 import { ChevronIcon, LockIcon } from "../ui/icons";
+import { ListFilters } from "../ui/list-filters";
 import { AgentMark, agentName, CloseButton, Empty, ErrorLine, useApp } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
@@ -71,11 +72,9 @@ export function TodoListScreen() {
       <section data-testid="screen-todos" aria-label={WORK_GROUP.todo}>
       <ul class="rows" aria-label={W.quickAdd}><li class="row quick-add-row" data-testid="todo-quick-add"><QuickAddForm /></li></ul>
       <div class="todo-head">
-        <h2>{WORK_GROUP.todo}</h2>
+        <h2>{W.groupBy}</h2>
         {withEvidence.length ? <button type="button" class="todo-evidence-check" disabled={!picked.length || actions.busy(CHECK_TOGETHER)} onClick={() => void actions.checkTogether(picked)} data-testid="todo-evidence-check">{W.checkEvidence(picked.length)}</button> : null}
-        <div class="todo-filters">
-          <button type="button" aria-label={W.groupBy} onClick={() => setByGoal(!byGoal)}>{byGoal ? W.goal : W.todoDate}<ChevronIcon /></button>
-        </div>
+        <ListFilters name={W.groupBy} labels={[W.todoDate, W.goal]} active={byGoal ? 1 : 0} onPick={index => setByGoal(index === 1)} />
       </div>
       {withEvidence.length && checkError !== undefined ? <ErrorLine line={checkError} /> : null}
       {sections.map((group) => (

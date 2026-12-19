@@ -390,6 +390,9 @@ test("a window too narrow for the chat and the sidebar covers the chat with a pa
   await page.goto(CHAT);
   await page.getByTestId("talk-panel").click();
   await expect(side(page)).toHaveAttribute("data-form", "aside");
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await expect(side(page)).toHaveAttribute("data-form", "aside");
+  await expect(chat(page)).toBeVisible();
   await page.setViewportSize({ width: 901, height: 800 });
   await expect(side(page)).toHaveAttribute("data-form", "page");
   await expect(chat(page)).toBeHidden();

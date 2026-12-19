@@ -264,7 +264,7 @@ function TalkShell({ route, drawn }: { route: Route; drawn: boolean }) {
   const previous = useRef(route), target = route.name === "talk" ? route.message : undefined;
   const held = target && !drawn && previous.current.name === "talk" && previous.current.id !== agent ? previous.current : null;
   useLayoutEffect(() => { if (!target || drawn) previous.current = route; }, [route, target, drawn]);
-  const beside = useMedia("(min-width: 1280px)", innerWidth >= 1280) && inspector.fits;
+  const beside = inspector.fits;
   const open = agent !== null && side.stackOf(agent).length > 0, title = titleOf(route, model, store);
   return (
     <WideFrame route={route} tab="talk" titleNode={agent ? <TalkHead agent={agent} /> : <ToolbarName title={title} />} tools={agent ? <TalkPanelButton agent={agent} /> : null} panesRef={panes} panesClass="talk-panes" panesStyle={open && beside ? { "--inspector": `${inspector.width}px` } : undefined}>
@@ -292,7 +292,10 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   const listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLElement>(null);
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
-    <WideFrame route={listRoute} title={titleOf(listRoute.name === "setting" && listRoute.page !== "me" ? { name: "settings" } : listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null} tools={WORK_ONLY ? <Bell /> : null} panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
+    <WideFrame route={listRoute} title={titleOf(listRoute.name === "setting" && listRoute.page !== "me" ? { name: "settings" } : listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
+      tools={WORK_ONLY ? <Bell /> : listRoute.name === "scenarios" || listRoute.name === "scenario"
+        ? <button type="button" class="tool" aria-label={W.back} data-testid="back" onClick={() => stack.length > 1 ? back() : navigate(parentOf(listRoute, stack, { name: "setting", page: "me" }), { replace: true })}><BackIcon /></button> : null}
+      panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
       <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">

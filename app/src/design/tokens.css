@@ -192,6 +192,7 @@
     --on-accent: #0b1512;
     --ring: #78a698;
     /* END dark tokens.json */
+    --paper-brightness: 82%;
     --choice-bg: var(--soft); --choice-ink: var(--accent);
     --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
     /* The track is darker than either dark surface, so the selected tab keeps 3:1 against it and 4.5:1 under its words. */
@@ -216,6 +217,7 @@
   --on-accent: #0b1512;
   --ring: #78a698;
   /* END dark tokens.json */
+  --paper-brightness: 82%;
   --choice-bg: var(--soft); --choice-ink: var(--accent);
   --red: #ff453a; --red-text: #ffb4a8; --orange: #ff9f0a;
   /* The track is darker than either dark surface, so the selected tab keeps 3:1 against it and 4.5:1 under its words. */
