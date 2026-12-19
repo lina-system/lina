@@ -1,6 +1,7 @@
 # Changelog fragments
 
-For a user-visible change, add `changelog.d/<issue>.md`. Use the issue number as the file name.
+For a user-visible change, add `changelog.d/<issue>.md`. Use the issue number as the file name; an issue with several
+fragments names them `<issue>-<part>.md`.
 Start the file with `### Added`, `### Changed`, `### Fixed` or `### Removed`.
 Leave a blank line after the heading. Write one bullet per change and end each bullet with `(lina#<issue>)`.
 

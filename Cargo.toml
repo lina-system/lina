@@ -4,4 +4,4 @@ resolver = "3"
 
 # The one version of everything this repository ships (docs/development/versioning.md).
 [workspace.package]
-version = "0.1.0-alpha.0"
+version = "0.1.0-alpha.1"
