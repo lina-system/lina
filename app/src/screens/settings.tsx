@@ -96,7 +96,9 @@ export function SettingsScreen() {
       <StaleNote />
       {warnings.length > 0 && (
         <ul class="settings-warnings" data-testid="settings-warnings">
-          {warnings.slice(0, WARNINGS_SHOWN).map((line) => <li key={line} class="settings-warning" data-testid="settings-warning">{line}</li>)}
+          {warnings.slice(0, WARNINGS_SHOWN).map((line) => <li key={line} class="settings-warning" data-testid="settings-warning">
+            {line.split(SEP).map((part, index) => <span key={index}>{index ? SEP + part : part}</span>)}
+          </li>)}
           {warnings.length > WARNINGS_SHOWN && <li class="settings-warning" data-testid="settings-warning-more">{W.more(warnings.length - WARNINGS_SHOWN)}</li>}
         </ul>
       )}

@@ -133,7 +133,8 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await gap(".goal-agent", ".goal-branch", 4);
   await gotoSynthetic(page, "#/me");
   await gap(".navbar", ".person-face", 12);
-  await gap(".person-face", ".me-controls > .person-face + *", 12);
+  await gap(".person-face", ".me-controls > .person-face + *", 0);
+  await gap(".me-controls > .person-face + *", ".me-controls .underline-tabs", 12);
   await gap(".me-controls", ".settings-group", 12);
   await gotoSynthetic(page, "#/me?page=profile");
   await gap(".phone-page .navbar", ".profile-top", 12);
@@ -279,9 +280,15 @@ for (const width of [390, 768, 1024, 1440]) {
     }
     await open("nodes");
     await gap(head, ".node-bar button", "control-gap");
-    await gap(".node-bar button", "@.node-head span", "list-start");
-    await gap("@.node-head span", ".nodes .rows", "heading-after");
-    if (width === 390) await gap(".nodes .row:first-child", "@.nodes .row:nth-child(2) .node-cells .sub", "heading-after");
+    await gap(".node-bar button", ".nodes .rows", "list-start");
+    const inset = await page.locator(".node-head").evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el.firstElementChild!);
+      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    });
+    expect(Math.abs(inset - roles["control-gap"])).toBeLessThanOrEqual(1);
+    await gap("@.node-head span", ".nodes .row", "heading-after");
+    if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
     await open("scenarios");
     await gap(head, ".scenario-catalog .empty", "list-start");
     await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", "44px");

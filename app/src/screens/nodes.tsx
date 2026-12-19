@@ -98,8 +98,8 @@ export function NodesScreen() {
       {rows.length || waiting.length ? (
         <>
           <div class="node-bar">{join("text-button")}</div>
-          <div class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></div>
           <ul class="rows group-card" aria-label={W.nodes}>
+            <li class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></li>
             {rows.map((row) => {
               const live = devices.nodes.find((node) => node.name === row.name)?.live;
               const cap = live ? live.cap : capOf(row);

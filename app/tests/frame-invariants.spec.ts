@@ -14,7 +14,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       await expect(group).toHaveCSS("box-shadow", "none");
     }
     for (const [route, selector] of [
-      ["todos", ".todo-section > .rows"], ["me", ".me-controls, .me-screen .rows"],
+      ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-controls, .me-screen .rows"],
       ["settings", ".settings-index .rows"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes > .rows"], ["scenarios", ".scenario-catalog .empty"],
       ["talk/ag-1/me", ".agent-work .rows"],
@@ -23,6 +23,12 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
+        if (route === "scenarios") {
+          await expect(section).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+          await expect(section).toHaveCSS("border-radius", "0px");
+          await expect(section).toHaveCSS("box-shadow", "none");
+          continue;
+        }
         await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);

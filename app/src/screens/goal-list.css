@@ -50,13 +50,13 @@
 .app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width var(--motion), height var(--motion); }
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
 
-.goal-list { --fold-width: 28px; --tree-face: 24px; --tree-gap: var(--compact-gap); --tree-pad: var(--group-inset); display: flex; flex-direction: column; min-width: 0; background: var(--bg-2); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.goal-list { --fold-width: 28px; --tree-face: 24px; --tree-gap: var(--compact-gap); --tree-pad: var(--group-inset); --preview-height: calc(2 * var(--lh-sub)); display: flex; flex-direction: column; min-width: 0; background: var(--bg); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
 .goals-head, .goal-filters, .goal-agent, .goal-row, .thread-head, .thread-head a { display: flex; align-items: center; }
 .goals-head { flex: none; gap: 8px; min-height: var(--toolbar); padding-inline: var(--inset); border-bottom: var(--line) solid var(--separator); background: var(--bar); }
-.home-todos { --row-height: 35px; --icon-size: 19px; display: flex; align-items: center; flex: none; gap: 9px; min-height: var(--row-height); padding: 0 var(--gap); margin: var(--list-start) calc(var(--inset) - var(--gap)) 0; transition: background-color var(--motion); }
+.home-todos { --row-height: 35px; --icon-size: 19px; display: flex; align-items: center; flex: none; gap: 9px; min-height: var(--row-height); padding: 0 var(--tree-pad); margin: var(--list-start) calc(var(--inset) - var(--tree-pad)) 0; transition: background-color var(--motion); }
 .home-todos .icon { width: var(--icon-size); height: var(--icon-size); }
 .split .home-todos:not([aria-current]) { margin-top: calc(var(--list-start) - (var(--row-height) - var(--icon-size)) / 2); }
 .home-todos small { margin-left: auto; font-size: var(--t-meta); font-variant-numeric: tabular-nums; }
@@ -65,8 +65,9 @@
 .goal-list .home-todos[aria-current], .goal-agent:has([aria-current]), .goal-agent [aria-current] { color: var(--flat-ink); background: var(--flat-select); }
 .goal-filters { flex: none; gap: 2px; padding: var(--control-gap) var(--inset) 0; overflow-x: auto; scrollbar-width: none; }
 .goal-filters button { width: 36px; border-radius: var(--r-block); color: var(--label); }
-.goal-filters .mark { width: 25px; height: 25px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.goal-filters .goal-everyone[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.goal-filters :is(.mark, .goal-everyone > .icon) { width: 25px; height: 25px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.goal-everyone > .icon { padding: var(--compact-gap); border-radius: var(--r-round); }
+.goal-filters .goal-everyone[aria-pressed=true] > .icon { color: var(--accent); background: var(--flat-select); }
 .goal-filters [aria-pressed=true] > .mark { outline: 2px solid var(--accent); outline-offset: 2px; }
 .goals-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: var(--compact-gap) calc(var(--inset) - var(--tree-pad)) 22px; overscroll-behavior: contain; }
 .goal-list .empty { padding: 22px 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-align: center; }
@@ -74,14 +75,16 @@
 .goal-list .goal-fold { width: var(--fold-width); min-width: var(--fold-width); border-radius: var(--r-ctl); }
 .goal-fold > .icon { width: 18px; height: 18px; transition: transform var(--motion); }
 .goal-fold[aria-expanded=true] > .icon { transform: rotate(90deg); }
-.goal-list .goal-agent a { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; flex: 1; min-width: 0; gap: 2px var(--tree-gap); min-height: 35px; padding: 6px var(--tree-pad) 6px 0; }
+.goal-list .goal-agent a { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; flex: 1; min-width: 0; gap: 2px var(--tree-gap); min-height: 35px; padding: var(--group-inset) var(--tree-pad) var(--group-inset) 0; }
 .goal-agent { border-radius: var(--r-row); }
-.goal-agent:has(.talk-preview-line) { align-items: flex-start; }
-.goal-agent .talk-preview-line { grid-column: 2; position: relative; }
-.goal-agent .talk-unseen { position: absolute; right: calc(100% + var(--inset)); }
-.split .goal-agent .talk-preview { word-break: normal; }
+.goals-body:has(.talk-preview-line) .goal-agent { align-items: flex-start; }
+.goals-body:has(.talk-preview-line) .goal-agent a {
+  grid-template-rows: auto minmax(var(--preview-height), auto);
+  row-gap: var(--compact-gap);
+}
+.goal-agent .talk-preview-line { grid-column: 2; position: relative; align-self: start; }
+.goal-agent .talk-unseen { position: absolute; top: calc(var(--lh-sub) / 2); left: calc(-1 * (var(--tree-gap) + var(--tree-face) / 2)); transform: translate(-50%, -50%); }
 .goal-agent .mark { width: var(--tree-face); height: var(--tree-face); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.goal-list .goal-agent :has(> .talk-preview-line) { row-gap: var(--compact-gap); }
 .goal-agent-title { display: flex; align-self: stretch; align-items: center; gap: 6px; }
 .goal-agent-name { font-weight: var(--w-regular); }
 .goal-agent-state, .goal-agent small { flex: none; color: var(--label-2); }
@@ -90,6 +93,7 @@
 .goal-agent [aria-current] :is(.goal-agent-state, small, .talk-preview) { color: inherit; }
 /* The guide follows the face centre and child text follows the agent name. */
 .goal-branch { margin: var(--compact-gap) 0 0 calc(var(--fold-width) + var(--tree-face) / 2); padding-left: calc(var(--tree-face) / 2 + var(--tree-gap) - var(--tree-pad) - var(--line)); border-left: var(--line) solid var(--flat-rule); }
+.split .goal-branch { margin-top: var(--group-inset); }
 .goal-row { position: relative; margin-block: var(--compact-gap); border-radius: var(--r-row); transition: background-color var(--motion); }
 .goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; align-content: center; flex: 1; min-width: 0; gap: var(--gap); min-height: 35px; padding: var(--compact-gap) var(--tree-pad); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .split .goal-row:is(:hover, :focus-within, :has(> button[aria-pressed=true])) a { padding-right: 37px; }
@@ -141,11 +145,12 @@
 .thread-context { display: grid; gap: 16px; max-width: var(--chat-col); margin: 16px auto 0; }
 
 .stack .goal-list { --fold-width: var(--touch-min); --tree-gap: var(--group-inset); --tree-pad: 0px; width: 100%; min-height: 100%; }
+@media (min-width: 600px) { .stack .goal-list { --preview-height: var(--lh-sub); } }
 .stack .goals-body { overflow: visible; padding: 0 var(--inset); }
 .stack .goal-list button, .stack .goal-agent a { min-height: var(--touch-min); min-width: var(--touch-min); }
 .stack .goal-filters { gap: 6px; margin-bottom: var(--list-start); padding-top: 0; }
 .stack .goal-filters button { width: var(--touch-min); min-height: 48px; }
-.stack .goal-filters .mark { width: 30px; height: 30px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.stack .goal-filters :is(.mark, .goal-everyone > .icon) { width: 30px; height: 30px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .stack .goal-group { margin-block: 8px 0; }
 .stack .goal-list .goal-fold { justify-content: flex-start; }
 .stack .goal-list .goal-agent a { min-height: var(--touch-min); padding-block: calc((var(--touch-min) - var(--tree-face)) / 2); }
@@ -174,8 +179,6 @@
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }
 
-.stack .phone-main > .goal-list { background: var(--bg); }
-
 .recent-tabs { position: fixed; left: var(--inset); bottom: calc(var(--phone-end) + 80px); background: var(--bg); border-radius: var(--r-menu); box-shadow: var(--shadow-float); z-index: 10; }
 .recent-tabs > * { display: flex; align-items: center; min-height: var(--touch-min); padding-inline: var(--inset); }
 @media (min-width: 600px) { .recent-tabs { left: 72px; bottom: auto; top: 72px; } }
@@ -189,5 +192,3 @@ html[data-nav=tab]::view-transition-group(*), html[data-nav=tab]::view-transitio
 .tab-face .mark { width: 24px; height: 24px; }
 .tab-face .person-quiet { position: absolute; left: auto; right: -4px; top: auto; bottom: 0; }
 .tab-face .person-quiet .icon { width: 12px; height: 12px; }
-.me-controls > * + * { margin-top: var(--control-gap); }
-.me-screen .me-controls + .settings-group { margin-top: var(--list-start); }

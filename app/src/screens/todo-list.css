@@ -2,7 +2,8 @@
 .list.todos .rows:has(> .quick-add-row) { margin-inline: 0; overflow: visible; background: transparent; }
 /* The quick add is one soft bar: its fields carry no line of their own, and a plus at the end adds the to-do. */
 .todos .quick-add-form { margin: 0; padding: 4px 8px 4px var(--group-inset); background: var(--card-raised); box-shadow: var(--card-shadow); border-radius: var(--r-box); }
-.todos .quick-add-form > .note.is-inline:first-child { flex: 1 1 180px; }
+.todos .quick-add-form > .note.is-inline:first-child { position: relative; flex: 1 1 180px; }
+.todos .quick-add-form .note::before { position: absolute; top: 50%; transform: translateY(-50%); left: 0; pointer-events: none; }
 .todos .quick-add-form .note input { min-height: var(--touch-min); border: 0; padding-left: var(--mark-column); background: transparent; }
 .todos .quick-add-form button, .todos .fold-toggle { min-height: var(--touch-min); }
 .quick-add-form select, .quick-add-due { min-height: var(--touch-min); min-width: var(--touch-min); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
@@ -16,17 +17,22 @@
 .quick-add-due:focus-within span { outline: var(--ring-width) solid var(--ring); }
 .todos .quick-add-submit { width: var(--touch-min); color: var(--accent); }
 .todos > h2, .todo-head h2 { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
-.todos > h2 { margin-top: var(--section-top); }
+.todos > h2 { margin-block: var(--section-top) var(--section-bottom); }
 .todo-head {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: var(--t-label);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); font-size: var(--t-label);
   margin-top: var(--control-gap);
 }
 .todo-evidence-check { min-height: var(--touch-min); padding: 0 5px; border-radius: var(--r-block); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .todo-evidence-check:disabled { color: var(--label-2); }
 .todo-head .underline-tabs { margin-left: auto; }
 .todo-section > h3 { margin: var(--section-top) 0 var(--section-bottom); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); overflow-wrap: anywhere; }
+/* Start the list after one control gap. The rest of the heading inset belongs to its section. */
+.todo-head + .todo-section { margin-top: var(--list-start); }
+.todo-head + .todo-section > h3 { margin-top: 0; padding-top: calc(var(--section-top) - var(--list-start)); }
 .todo-section > h3:not(.is-orange) { color: var(--label-2); }
-.todo-section .todo-agent-head { padding-block: 0; }
+.todo-agent + .todo-agent { margin-top: var(--list-start); }
+.todo-agent > .todo-agent-head { margin: 0; border-bottom: var(--line) solid var(--separator); }
+.todo-agent > .rows { margin-inline: 0; background: transparent; border-radius: 0; overflow: visible; }
 .todo-agent-head > button { width: 100%; min-height: var(--touch-min); }
 .todo-agent-head .icon { flex: none; width: 20px; height: 20px; margin-left: auto; color: var(--accent); }
 .todos .todo-row { border-radius: var(--r-ctl); }
@@ -37,7 +43,7 @@
 /* The touch target extends into the card inset. All titles and quick add share the remaining width. */
 .todos .todo-line > .item-card-ring, .todos .todo-line > .item-card-mark { width: 20px; margin-inline: 0 calc(var(--mark-column) - 20px); }
 .todos .todo-line > .is-checkbox { display: grid; place-items: center; width: var(--touch-min); height: var(--touch-min); margin: 0 0 0 calc(-1 * var(--gap)); border: 0; background: none; }
-.todos .todo-line > .is-checkbox::before { content: ""; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
+.todos .quick-add-form .note::before, .todos .todo-line > .is-checkbox::before { content: ""; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }
 .todos .todo-line > .is-checkbox.is-done::before { border-color: var(--accent-fill); background: var(--accent-fill) var(--check) center / 11px no-repeat; }
 /* A decision's mark opens it in place: a dashed circle with a question mark, or a bare lock for an approval. Its kind is a word at the row's end. */
 .todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); margin-left: calc(-1 * var(--gap)); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }

@@ -6,7 +6,7 @@ test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 test("raised lists share a tinted pane and a centered column with room inside each card", async ({ page }) => {
   for (const route of ["me", "settings", "settings/agents", "nodes", "scenarios", "todos"]) {
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
-    const card = page.locator(".group-card").last();
+    const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
     const layout = await card.evaluate(el => {
       const pane = el.closest(".phone-main, .list-pane, .detail-pane")!;
@@ -26,7 +26,7 @@ test("the profile disclosure remains visible and the theme underline clears the 
   await expect.soft(page.locator(".person-face .icon").last()).toBeVisible();
   const card = (await page.locator(".me-controls").boundingBox())!;
   const tab = (await page.locator(".profile-mode [aria-pressed=true]").boundingBox())!;
-  expect(card.y + card.height - tab.y - tab.height).toBeGreaterThanOrEqual(8);
+  expect(card.y + card.height - tab.y - tab.height).toBe(12);
 });
 
 test("profile controls have equal heights and a shared trailing inset", async ({ page }) => {
@@ -35,7 +35,7 @@ test("profile controls have equal heights and a shared trailing inset", async ({
     height: row.getBoundingClientRect().height,
     inset: row.getBoundingClientRect().right - row.lastElementChild!.getBoundingClientRect().right,
   })));
-  expect(bounds).toEqual(Array(3).fill({ height: 56, inset: 0 }));
+  expect(bounds).toEqual(Array(3).fill({ height: 68, inset: 0 }));
 });
 
 test("quick add placeholder and task titles share a text start", async ({ page }) => {
@@ -50,7 +50,11 @@ test("quick add placeholder and task titles share a text start", async ({ page }
 test("node labels align with values and the add action has its own surface", async ({ page }) => {
   await gotoSynthetic(page, "#/nodes");
   const positions = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
-  expect(await positions(".node-head > span")).toEqual(await positions(".nodes .row:first-child .node-cells > span"));
+  const headings = await positions(".node-head > span");
+  expect(headings).toHaveLength(4);
+  for (const row of await page.getByTestId("node-row").all()) {
+    expect(await row.locator(".node-cells > span").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x))).toEqual(headings);
+  }
   await expect(page.getByTestId("node-join")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
 

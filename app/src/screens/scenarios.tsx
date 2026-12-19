@@ -23,7 +23,7 @@ export function ScenarioCatalog() {
   return <div class="scenario-catalog" data-testid="screen-scenarios">
     {result?.kind === "data" && <input type="search" aria-label={S.search} placeholder={S.search}
       value={query} onInput={event => setQuery(event.currentTarget.value)} />}
-    {!entries.length && <p class="empty empty-row group-card">{query ? W.searchNone : W.empty}</p>}
+    {!entries.length && <p class="empty empty-row">{query ? W.searchNone : W.empty}</p>}
     {[false, true].map(mine => {
       const group = entries.filter(item => item.mine === mine);
       return group.length ? <section key={String(mine)}>

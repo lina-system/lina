@@ -90,9 +90,9 @@ export function TodoListScreen() {
       </section>
       {(wide || WORK_ONLY) && agents.length ? <h2>{W.agentWork}</h2> : null}
       {(wide || WORK_ONLY) && agents.map(({ agent, goals }) => (
-        <section key={agent.id} class="todo-section" data-testid="todo-agent" data-agent={agent.id}>
+        <section key={agent.id} class="todo-section todo-agent group-card" data-testid="todo-agent" data-agent={agent.id}>
           <h3 class="todo-agent-head"><button type="button" onClick={() => openChat(agent.id)} data-testid="todo-agent-open"><AgentMark id={agent.id} /><span class="one-line">{agent.name}</span><ChevronIcon /></button></h3>
-          <ul class="rows group-card" aria-label={agent.name}>
+          <ul class="rows" aria-label={agent.name}>
             {goals.map((g: GoalLine) => { const c = cardFor(g.item); return <TodoItemRow key={g.id} testid="goal-row" id={g.id} mark={<CardMark card={c} />} title={g.title} onClick={() => openItem({ kind: "item", id: g.item.id })} trail={<span class="sub one-line goal-status">{c.status}</span>} />; })}
           </ul>
         </section>
