@@ -49,9 +49,10 @@ The local checks recognize common English and Korean command and date forms. The
 
 The rules below are a design proposal for the person refiner and `remember`. They are not implemented: the current extraction request in `crates/lina-core/src/memory/refine/person.rs` counts the details of an accepted proposal as said by the person.
 
-- **An acceptance covers what was accepted.** An explicit yes to a proposal records the part the person accepted. Details the agent added and the person did not take up stay the agent's.
+- **An acceptance covers what was accepted.** Match each accepted claim to the proposal it refers to. Keep the person's own corrections and new constraints. Acknowledgement alone supplies no independent support for the agent's claims. Ask when the reference is unclear and the distinction matters.
 - **Stopping a topic is not a dislike.** "Stop talking about that" asks the agent to drop the topic now. It is no evidence that the person dislikes the subject. A direct statement such as "I've never liked that" is a different case and is tested separately.
-- **Recalling is not new evidence.** The agent recalling or raising the same proposal several times counts as one piece of evidence.
+- **Recalling is not new evidence.** Count an original once across summaries, retellings and concurrent sessions of the same agent. Only use in a decision or reflection could strengthen recall. Retrieval or inclusion in a prompt alone does not qualify. Repetition by the agent adds no credibility to a hypothesis.
+- **Interpretations can change.** Link the experience to who interpreted it, what they thought then, what they think now and what changed their mind, including contrary evidence. Keep an agent's misunderstanding attributed to that agent and separate from facts about the person. Apply corrections on subsequent use. After [withdrawal or erasure](ontology.md#withdrawal-and-rollout), discard dependent interpretations and reassess what independent evidence still supports.
 
 How strongly and for how long a pushback or a request to stop should shape later behaviour is undecided ([#179](https://github.com/lina-system/lina/issues/179), [#180](https://github.com/lina-system/lina/issues/180)).
 

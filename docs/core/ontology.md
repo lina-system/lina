@@ -58,6 +58,8 @@ For example, a studio uses “delivery” for a signed master. A producer uses t
 
 For the example, identify each milestone by project, deliverable, kind, and occurrence. Use the existing milestone ID when one is available. A recurring demo can have several occurrences. A due date has at most one accepted value per milestone at a given time. Changes to the date leave that milestone's ID intact. Resolve relative dates in the relevant calendar and time zone. Keep a date as a date unless a time was supplied.
 
+During proposed background refinement, distinguish a [personal interpretation](pages.md#reading-reactions-proposal) from a hypothesis shared within an authorized scope and from verified knowledge. Review new concepts against the common vocabulary and its scoped extensions. Sharing a hypothesis neither verifies it nor widens access to its sources.
+
 ## Write and resolve a claim
 
 The proposed internal calls take a core-issued access context. A model cannot supply its own scope, trust grade, or approval.

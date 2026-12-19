@@ -18,7 +18,7 @@ The deadline and the consent requirement matter whoever answers. The creative pa
 
 LINA is the general-purpose agent recommended first during onboarding. LINA takes on unassigned work, helps reconcile commitments across goals, and acts as the lead who sums up the state of several goals in its reports. Each goal’s agent remains responsible for its result. Neither the lead role nor coordination gives LINA extra access to private memories, the power to direct or assign another agent’s work, or the power to override another agent’s decision, verification, or the person’s approval.
 
-The design for [preparing an opportunity](WORKFLOWS.md#when-an-interest-meets-an-opportunity) keeps one agent responsible. Reuse a sufficient result. If work is under way, give its owner only new evidence they may see. LINA owns the preparation it starts through to completion. The user decides whether to take up the opportunity. Noticing delays at the same handoff across projects gives LINA no authority to change team procedures or assignments.
+One agent remains accountable for work it accepts, including registered checks. When [preparing an opportunity](WORKFLOWS.md#when-an-interest-meets-an-opportunity), reuse a sufficient result. If work is under way, give its owner only new evidence they may see. For an [unpromised favor](core/goals.md#preparing-an-opportunity), the agent may decide whether to continue or give advance notice. The user decides whether to take up the opportunity. Noticing delays at the same handoff across projects gives LINA no authority to change team procedures or assignments.
 
 ## The same agent can take different assignments
 
@@ -85,6 +85,8 @@ When the agent and the user disagree, tell three situations apart. When the user
 Give the same task to a different agent. Check that shared facts and approval requirements survive. Recheck current access. When a colleague joins, check which missing condition they found and whether the team as a whole spent less time waiting or repeating work. If one person achieves the same quality and no separate review is required, let one person handle the next case.
 
 Evaluate the relationship separately. Users may have a reason to return to a particular conversation partner even when task scores are identical.
+
+[Experience](core/voice.md#output-and-scoring) may change how an agent treats one person or shape its character across relationships over time. Compare the same work across moods. Check that the agent delivers the promised result on time, verifies it and includes required warnings and requested recommendations. Tone and unsolicited remarks may vary.
 
 ## Existing checks and proposed behavior
 

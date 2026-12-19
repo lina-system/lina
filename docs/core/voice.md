@@ -106,6 +106,8 @@ The record has one entry for each group and state. `below` lists the counts that
 - `<output folder>/<agent id>.json` records only numeric scores, booleans, IDs, and check failure indexes (never prompt or reply text).
 - `asked` marks a situation whose answer was a question card. Count these per agent and per model (`agent.model` in its `set.json`), and compare their `score` with that of the answers without a card. The count moves between runs of the same text, and one agent or model can hold most of it, so a total over all agents is not a pass mark for a change of the base text.
 
+**Proposed long-term evaluation.** Start with the written persona and the engine's initial temperament. Compare voices across situations without prescribing lines or reactions. Hold the model fixed when varying experience and the history fixed when comparing models. Include stable histories, changes within one relationship and substantial changes across relationships over years. Look for evidence in later behavior. A stated intention alone cannot prove growth, and distance from the starting persona alone cannot establish failure. Require neither change nor a reset. Check [work quality and permissions](../AGENT-ROLES.md#check-whether-the-arrangement-helps) separately.
+
 ## Where the code lives
 
 The check is an offline tool, not part of a core domain, so it sits outside the five domain modules in `crates/lina-core/src/voice.rs`. To set up a situation it writes rows into `world`, `memory`, `talk` and `goals` and drives a `talk` turn, which no domain may do across another's boundary. `crates/lina-core/src/voice/checks.rs` holds the language, script and one-sentence helpers that `talk`, `goals`, `memory` and the core tools also use.
