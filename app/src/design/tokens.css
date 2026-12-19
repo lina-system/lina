@@ -264,6 +264,152 @@
 }
 /* END chosen dark */
 
+/* Saturation trial (lina#2156): ?tone=1 or ?tone=2 raises the chroma of the accent, selection, agent marks, state
+   green and the grounds' tint, keeping each colour's lightness close so contrast stays at 4.5:1. ?tone=0 or none is
+   the colours above. */
+:root[data-tone="1"] {
+  --agent-0: #7e35da;
+  --agent-1: #1255c7;
+  --agent-2: #b2187d;
+  --agent-3: #626916;
+  --agent-4: #027699;
+  --agent-5: #70317a;
+  --green: #07c94e;
+}
+:root[data-tone="1"]:not([data-theme="dark"]) {
+  --accent: #01715d;
+  --accent-fill: #027160;
+  --ring: #087b69;
+  --flat-ink: #036450;
+  --soft: #d1ece1;
+  --flat-select: #d1ece1;
+  --hover: #e0f0e9;
+  --bg: #fdfefb;
+  --bg-2: #ecf5f0;
+  --talk-ground: #f1f7f3;
+  --talk-bubble: #ddede4;
+  --separator: #cfe1d8;
+  --sidebar: #d9ebe4;
+  --bar: #fdfefb;
+  --bubble-mine: #e9f2ed;
+  --focus-inner: #fdfefb;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-tone="1"]:not([data-theme="light"]) {
+    --accent: #7cbdaa;
+    --accent-fill: #5b9786;
+    --ring: #69aa97;
+    --flat-ink: #9ddac6;
+    --soft: #1c463c;
+    --flat-select: #273939;
+    --hover: #23323d;
+    --bg: #141b23;
+    --bg-2: #1c252e;
+    --raised: #1f2831;
+    --sidebar: #071116;
+    --bar: #141b23;
+    --talk-ground: #162027;
+    --talk-bubble: #26333c;
+    --talk-raised: #202b34;
+    --card-raised: #202b34;
+    --separator: #303f48;
+    --bubble-mine: #202d36;
+    --focus-inner: #141b23;
+  }
+}
+:root[data-tone="1"][data-theme="dark"] {
+  --accent: #7cbdaa;
+  --accent-fill: #5b9786;
+  --ring: #69aa97;
+  --flat-ink: #9ddac6;
+  --soft: #1c463c;
+  --flat-select: #273939;
+  --hover: #23323d;
+  --bg: #141b23;
+  --bg-2: #1c252e;
+  --raised: #1f2831;
+  --sidebar: #071116;
+  --bar: #141b23;
+  --talk-ground: #162027;
+  --talk-bubble: #26333c;
+  --talk-raised: #202b34;
+  --card-raised: #202b34;
+  --separator: #303f48;
+  --bubble-mine: #202d36;
+  --focus-inner: #141b23;
+}
+:root[data-tone="2"] {
+  --agent-0: #8316ec;
+  --agent-1: #0252d0;
+  --agent-2: #b6037f;
+  --agent-3: #626902;
+  --agent-4: #067699;
+  --agent-5: #752880;
+  --green: #02ca4e;
+}
+:root[data-tone="2"]:not([data-theme="dark"]) {
+  --accent: #00745f;
+  --accent-fill: #017463;
+  --ring: #087e6c;
+  --flat-ink: #036853;
+  --soft: #caeee0;
+  --flat-select: #caeee0;
+  --hover: #d9f3e8;
+  --bg: #fcfff9;
+  --bg-2: #e9f7ee;
+  --talk-ground: #eff8f2;
+  --talk-bubble: #d6f0e2;
+  --separator: #c8e4d6;
+  --sidebar: #d1eee3;
+  --bar: #fcfff9;
+  --bubble-mine: #e6f4eb;
+  --focus-inner: #fcfff9;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-tone="2"]:not([data-theme="light"]) {
+    --accent: #66c1a9;
+    --accent-fill: #439c85;
+    --ring: #51ae96;
+    --flat-ink: #8adec4;
+    --soft: #00493b;
+    --flat-select: #213a3a;
+    --hover: #1a3344;
+    --bg: #101c27;
+    --bg-2: #172634;
+    --raised: #1a2937;
+    --sidebar: #03111a;
+    --bar: #101c27;
+    --talk-ground: #11202b;
+    --talk-bubble: #1f3442;
+    --talk-raised: #192b39;
+    --card-raised: #192b39;
+    --separator: #28404e;
+    --bubble-mine: #182e3c;
+    --focus-inner: #101c27;
+  }
+}
+:root[data-tone="2"][data-theme="dark"] {
+  --accent: #66c1a9;
+  --accent-fill: #439c85;
+  --ring: #51ae96;
+  --flat-ink: #8adec4;
+  --soft: #00493b;
+  --flat-select: #213a3a;
+  --hover: #1a3344;
+  --bg: #101c27;
+  --bg-2: #172634;
+  --raised: #1a2937;
+  --sidebar: #03111a;
+  --bar: #101c27;
+  --talk-ground: #11202b;
+  --talk-bubble: #1f3442;
+  --talk-raised: #192b39;
+  --card-raised: #192b39;
+  --separator: #28404e;
+  --bubble-mine: #182e3c;
+  --focus-inner: #101c27;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-duration: var(--motion-reduced); --motion-enter-duration: var(--motion-reduced); }
   /* The bell sheet opens at once; the phone's push and pop already swap at once (stack-motion.ts). */

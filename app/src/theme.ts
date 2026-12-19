@@ -35,6 +35,9 @@ export function chooseTheme(theme: Theme): void {
 }
 
 export function bindTheme(): void {
+  // The saturation trial (lina#2156): tokens.css reads data-tone; only ?tone=1 and ?tone=2 change a colour.
+  const tone = new URLSearchParams(window.location.search).get("tone");
+  if (tone === "1" || tone === "2") document.documentElement.dataset.tone = tone;
   apply();
   // A storage event comes only from another window: this one follows the choice made there.
   window.addEventListener("storage", (event) => { if (event.key === KEY) apply(); });
