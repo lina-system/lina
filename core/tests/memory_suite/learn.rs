@@ -1574,6 +1574,51 @@ async fn truncation_retains_both_sides_of_independent_pair_or_defers_with_zero_c
     assert!(tight_input.chars().count() <= MAX_INPUT_CHARS);
     assert!(tight_shown.is_empty());
 
+    // Subcase C: shared sources appearing on a *different* row of the peer session must not be
+    // treated as exclusive when packing metadata; the truly session-exclusive source stays visible.
+    let shared_sources: Vec<String> = (0..180)
+        .map(|i| format!("source:shared:{i:064x}"))
+        .collect();
+    let mut a_with_shared_first = shared_sources.clone();
+    a_with_shared_first.push("src:only-a".to_owned());
+    let multi_row_peer = vec![
+        learn::EvidenceRow {
+            evidence_id: 1,
+            kind: "goal_end".to_owned(),
+            session_id: "s1".to_owned(),
+            sources: a_with_shared_first,
+            subjects: vec!["sub:a".to_owned()],
+            summary: "Session 1 summary".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+        learn::EvidenceRow {
+            evidence_id: 2,
+            kind: "goal_end".to_owned(),
+            session_id: "s2".to_owned(),
+            sources: vec!["src:only-b".to_owned()],
+            subjects: vec!["sub:b".to_owned()],
+            summary: "Session 2 summary".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+        learn::EvidenceRow {
+            evidence_id: 3,
+            kind: "goal_end".to_owned(),
+            session_id: "s2".to_owned(),
+            sources: shared_sources,
+            subjects: vec!["sub:b2".to_owned()],
+            summary: "Session 2 shared row".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+    ];
+    let (peer_input, peer_shown) = learn::build_input("", &multi_row_peer);
+    assert!(peer_input.chars().count() <= MAX_INPUT_CHARS);
+    eq!(peer_shown.len(), 2);
+    assert!(peer_input.contains("src:only-a"));
+    assert!(peer_input.contains("src:only-b"));
+
     // End-to-end via step_at: metadata-heavy qualifying pair calls the model once with both rows.
     let db = db_init("learn_pair_truncation", &["alpha", "beta"]);
     let o = owner(&db).await;

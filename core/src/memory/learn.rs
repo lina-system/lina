@@ -453,6 +453,22 @@ pub fn build_input(fixed_rules: &str, candidates: &[EvidenceRow]) -> (String, Ve
 
     let first = &candidates[0];
     let second = &candidates[1];
+    if first.session_id == second.session_id {
+        return (out, Vec::new());
+    }
+    let mut first_sources: HashSet<&str> = HashSet::new();
+    let mut first_subjects: HashSet<&str> = HashSet::new();
+    let mut second_sources: HashSet<&str> = HashSet::new();
+    let mut second_subjects: HashSet<&str> = HashSet::new();
+    for row in candidates {
+        if row.session_id == first.session_id {
+            first_sources.extend(row.sources.iter().map(String::as_str));
+            first_subjects.extend(row.subjects.iter().map(String::as_str));
+        } else if row.session_id == second.session_id {
+            second_sources.extend(row.sources.iter().map(String::as_str));
+            second_subjects.extend(row.subjects.iter().map(String::as_str));
+        }
+    }
     let full0 = format_evidence_line(first, &first.summary);
     let full1 = format_evidence_line(second, &second.summary);
     let len0 = full0.chars().count();
@@ -470,8 +486,8 @@ pub fn build_input(fixed_rules: &str, candidates: &[EvidenceRow]) -> (String, Ve
     };
 
     let (Some(line0), Some(line1)) = (
-        format_required_line(first, second, room0, full0),
-        format_required_line(second, first, room1, full1),
+        format_required_line(first, &second_sources, &second_subjects, room0, full0),
+        format_required_line(second, &first_sources, &first_subjects, room1, full1),
     ) else {
         return (out, Vec::new());
     };
@@ -499,18 +515,23 @@ pub fn build_input(fixed_rules: &str, candidates: &[EvidenceRow]) -> (String, Ve
 
 fn format_required_line(
     row: &EvidenceRow,
-    peer: &EvidenceRow,
+    peer_sources: &HashSet<&str>,
+    peer_subjects: &HashSet<&str>,
     room: usize,
     full: String,
 ) -> Option<String> {
-    if row.session_id == peer.session_id || row.subjects.iter().any(|s| peer.subjects.contains(s)) {
+    if row
+        .subjects
+        .iter()
+        .any(|s| peer_subjects.contains(s.as_str()))
+    {
         return None;
     }
     let first_subject = row.subjects.first()?.as_str();
     let unique_source = row
         .sources
         .iter()
-        .find(|s| !peer.sources.contains(s))?
+        .find(|s| !peer_sources.contains(s.as_str()))?
         .as_str();
     if full.chars().count() <= room {
         return Some(full);
@@ -677,15 +698,17 @@ async fn claim_review(
     if let Some(attempt_id) = attempt_review_id {
         let Some(record) = finish_review_row(
             tx,
-            queue_id,
-            existing_claim,
-            attempt_id,
-            ReviewStatus::Failed,
-            "interrupted",
-            None,
-            "learning review was interrupted before completing",
-            None,
-            now,
+            &FinishAttempt {
+                queue_id,
+                claim: existing_claim,
+                review_id: attempt_id,
+                status: ReviewStatus::Failed,
+                reason_code: "interrupted",
+                evidence: None,
+                rationale: "learning review was interrupted before completing",
+                finding: None,
+                finished_at: now,
+            },
         )
         .await?
         else {
@@ -909,15 +932,17 @@ async fn settle_review(
     let evidence_json = serde_json::to_value(&shown).unwrap_or_else(|_| Value::Array(Vec::new()));
     let Some(record) = finish_review_row(
         tx,
-        prepared.queue_id,
-        Some(prepared.claim),
-        prepared.review_id,
-        status,
-        &reason_code,
-        Some(&evidence_json),
-        &rationale,
-        finding.as_ref(),
-        now,
+        &FinishAttempt {
+            queue_id: prepared.queue_id,
+            claim: Some(prepared.claim),
+            review_id: prepared.review_id,
+            status,
+            reason_code: &reason_code,
+            evidence: Some(&evidence_json),
+            rationale: &rationale,
+            finding: finding.as_ref(),
+            finished_at: now,
+        },
     )
     .await?
     else {
@@ -928,32 +953,35 @@ async fn settle_review(
     Ok(Some(record))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn finish_review_row(
-    tx: &Transaction<'_>,
+struct FinishAttempt<'a> {
     queue_id: i64,
     claim: Option<Uuid>,
     review_id: Uuid,
     status: ReviewStatus,
-    reason_code: &str,
-    evidence: Option<&Value>,
-    rationale: &str,
-    finding: Option<&Value>,
+    reason_code: &'a str,
+    evidence: Option<&'a Value>,
+    rationale: &'a str,
+    finding: Option<&'a Value>,
     finished_at: SystemTime,
+}
+
+async fn finish_review_row(
+    tx: &Transaction<'_>,
+    attempt: &FinishAttempt<'_>,
 ) -> Result<Option<ReviewRecord>, StoreError> {
     let Some(row) = tx
         .query_opt(
             FINISH_REVIEW,
             &[
-                &queue_id,
-                &claim,
-                &review_id,
-                &status.as_str(),
-                &reason_code,
-                &evidence,
-                &rationale,
-                &finding,
-                &finished_at,
+                &attempt.queue_id,
+                &attempt.claim,
+                &attempt.review_id,
+                &attempt.status.as_str(),
+                &attempt.reason_code,
+                &attempt.evidence,
+                &attempt.rationale,
+                &attempt.finding,
+                &attempt.finished_at,
             ],
         )
         .await?
@@ -976,7 +1004,7 @@ async fn finish_review_row(
         })
         .unwrap_or_default();
     Ok(Some(ReviewRecord {
-        review_id,
+        review_id: attempt.review_id,
         status: ReviewStatus::from_db(&persisted_status),
         reason_code: persisted_reason,
         rationale: persisted_rationale,
