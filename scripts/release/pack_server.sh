@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pack_server.sh VERSION TARGET BINARIES ENGINE APP CRATE_NOTICES NPM_NOTICES OUT
 #
-# Writes OUT/lina-server-VERSION-TARGET.tar.gz: the one archive `services/server/install.sh` unpacks into
+# Writes OUT/lina-server-VERSION-TARGET.tar.gz: the one archive `deploy/server/install.sh` unpacks into
 # ~/lina-server. This script is the only definition of its layout; release.yml calls it and a build host can run it
 # by hand. The archive holds one folder of the same name:
 #
@@ -37,8 +37,8 @@ for bin in lina-core lina-node lina-telegram; do
     [[ -f "$binaries/$bin" ]] || missing+=("$binaries/$bin")
 done
 for file in "$engine" "$app/index.html" "$crate_notices" "$npm_notices" \
-    "$source/services/server/install.sh" "$source/services/server/lina-server.service" \
-    "$source/services/server/install-node.sh" "$source/services/server/lina-node.apparmor" \
+    "$source/deploy/server/install.sh" "$source/deploy/server/lina-server.service" \
+    "$source/deploy/server/install-node.sh" "$source/deploy/server/lina-node.apparmor" \
     "$source/services/store/compose.yaml"; do
     [[ -f "$file" ]] || missing+=("$file")
 done
@@ -58,9 +58,9 @@ out="$(cd "$out" && pwd)"
 
 cp "$binaries/lina-core" "$binaries/lina-node" "$binaries/lina-telegram" "$root/"
 cp "$engine" "$root/lina-agent-runtime"
-cp "$source/services/server/install.sh" "$source/services/server/lina-server.service" "$root/"
-install -m 755 "$source/services/server/install-node.sh" "$root/"
-install -m 644 "$source/services/server/lina-node.apparmor" "$root/"
+cp "$source/deploy/server/install.sh" "$source/deploy/server/lina-server.service" "$root/"
+install -m 755 "$source/deploy/server/install-node.sh" "$root/"
+install -m 644 "$source/deploy/server/lina-node.apparmor" "$root/"
 cp -R "$app" "$root/app"
 cp -R "$source/library/skills" "$root/skills"
 cp "$source/services/store/compose.yaml" "$root/store/"

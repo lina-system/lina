@@ -1,6 +1,6 @@
 # Mock gateway (`lina-mock-magpie`)
 
-LINA requires a Magpie model gateway to run. `lina-mock-magpie` (`crates/lina-mock-magpie`) stands in for the Magpie gateway during local development and automated tests by serving scripted OpenAI, Anthropic, and Responses SSE streams at `MAGPIE_BASE_URL` (`--play` reads per-request scripts on loopback).
+LINA requires a Magpie model gateway to run. `lina-mock-magpie` (`tests/mock-gateway`) stands in for the Magpie gateway during local development and automated tests by serving scripted OpenAI, Anthropic, and Responses SSE streams at `MAGPIE_BASE_URL` (`--play` reads per-request scripts on loopback).
 
 ## Script steps (`script.json`)
 

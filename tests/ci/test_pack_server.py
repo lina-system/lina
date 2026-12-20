@@ -25,10 +25,10 @@ def _write(path: Path, text: str = "x\n", mode: int = 0o644) -> Path:
 def _parts(root: Path) -> dict[str, Path]:
     """The parts a release build hands over, and a stand-in for the tree holding the installer and the store files."""
     source = root / "source"
-    _write(source / "services/server/install.sh", "#!/usr/bin/env bash\n", 0o644)
-    _write(source / "services/server/lina-server.service", "[Unit]\n")
-    _write(source / "services/server/install-node.sh", "#!/usr/bin/env bash\n")
-    _write(source / "services/server/lina-node.apparmor", "profile lina-node {}\n")
+    _write(source / "deploy/server/install.sh", "#!/usr/bin/env bash\n", 0o644)
+    _write(source / "deploy/server/lina-server.service", "[Unit]\n")
+    _write(source / "deploy/server/install-node.sh", "#!/usr/bin/env bash\n")
+    _write(source / "deploy/server/lina-node.apparmor", "profile lina-node {}\n")
     _write(source / "services/store/compose.yaml", "services: {}\n")
     _write(source / "services/store/initdb/01-roles.sh", "echo roles\n")
     _write(source / "library/skills/recall/SKILL.md", "# recall\n")
@@ -99,9 +99,9 @@ def test_a_missing_part_stops_the_pack_and_leaves_no_archive(tmp_path, part):
         "app/index.html": parts["app"] / "index.html",
         "CRATE-NOTICES.txt": parts["crate"],
         "NPM-NOTICES.txt": parts["npm"],
-        "install.sh": parts["source"] / "services/server/install.sh",
-        "install-node.sh": parts["source"] / "services/server/install-node.sh",
-        "lina-node.apparmor": parts["source"] / "services/server/lina-node.apparmor",
+        "install.sh": parts["source"] / "deploy/server/install.sh",
+        "install-node.sh": parts["source"] / "deploy/server/install-node.sh",
+        "lina-node.apparmor": parts["source"] / "deploy/server/lina-node.apparmor",
         "initdb": parts["source"] / "services/store/initdb",
         "skills": parts["source"] / "library/skills",
     }[part]

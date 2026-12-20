@@ -22,13 +22,13 @@ _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "crates/lina-core/tests/", "crates/lina-core/Cargo.toml")
 # The talk routes of the core and what the real-core browser test starts them with (app/tests/core-talk.spec.ts).
-_TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "crates/lina-mock-magpie/", "scripts/mock-core.sh")
-_ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
+_TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
+_ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _PLATFORM_PREFIXES = (
-    *_WIDE_PATHS, "helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
+    *_WIDE_PATHS, "services/helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
     "crates/lina-core/Cargo.toml", "crates/lina-core/build.rs", "scripts/release/pack_server.sh",
     # Native add-on inputs and the worker package are shared by the platform builds.
     "engine/Cargo.toml", "engine/Cargo.lock", "engine/rust-toolchain.toml", "engine/.cargo/",
@@ -92,7 +92,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
     app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) for f in files)
     return {
-        "helper": wide or any(f.startswith("helper/") for f in files),
+        "helper": wide or any(f.startswith("services/helper/") for f in files),
         "macos": wide,
         "arm64": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),

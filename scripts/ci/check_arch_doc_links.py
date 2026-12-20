@@ -28,8 +28,9 @@ COMPONENT_DOCS = frozenset({
     "app/native/README.md",
     "contracts/README.md",
     "engine/README.md",
-    "helper/macos/README.md",
     "library/README.md",
+    "services/README.md",
+    "services/helper/README.md",
 })
 
 NON_ARCH_DOCS = frozenset({

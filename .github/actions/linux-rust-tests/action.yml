@@ -27,7 +27,7 @@ runs:
         node=$(jq -er 'select(.profile.test == false) | .executable' "$RUNNER_TEMP/node.jsonl")
         test -x "$harness"
         test -x "$node"
-        sed "s|/usr/local/bin/lina-node|/{${harness#/},${node#/}}|" services/server/lina-node.apparmor |
+        sed "s|/usr/local/bin/lina-node|/{${harness#/},${node#/}}|" deploy/server/lina-node.apparmor |
           sudo apparmor_parser -K -r
     - name: Verify user namespace restrictions and the loaded profile
       shell: bash

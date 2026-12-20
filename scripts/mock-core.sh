@@ -4,7 +4,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-script=$root/crates/lina-mock-magpie/script.example.json
+script=$root/tests/mock-gateway/script.example.json
 [ $# -gt 0 ] && [ "$1" != "--" ] && { script=$1; shift; }
 if [ $# -gt 0 ]; then
     [ "$1" = "--" ] || { echo "usage: scripts/mock-core.sh [script.json] [-- command [args...]]" >&2; exit 2; }

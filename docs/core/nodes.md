@@ -384,7 +384,7 @@ A Linux run starts in a base image, and a task that needs more adds a thin layer
 
 ### Two layers
 
-- **Base layer** (`lina.image.role=base`). One image for each kind of machine: a build image for CPU work, and a GPU image for each GPU vendor. A repository recipe builds it (`services/slot/Dockerfile` for the build image), and every node of an installation holds it at the same digest, so a run gets the same bytes on any node. It keeps POSIX `/bin/sh`, the common command-line tools (`git` among them) and a writable `/etc/passwd`, so a run under any user ID works.
+- **Base layer** (`lina.image.role=base`). One image for each kind of machine: a build image for CPU work, and a GPU image for each GPU vendor. A repository recipe builds it (`deploy/slot/Dockerfile` for the build image), and every node of an installation holds it at the same digest, so a run gets the same bytes on any node. It keeps POSIX `/bin/sh`, the common command-line tools (`git` among them) and a writable `/etc/passwd`, so a run under any user ID works.
 - **Task layer** (`lina.image.role=task`). Built only when a task needs packages the base lacks. Its Dockerfile starts `FROM <base>@sha256:<digest>` and adds only those packages. A task layer never starts from a distribution image.
 
 ### Names and labels

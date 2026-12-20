@@ -5,7 +5,7 @@
 One command installs a LINA server on one Linux machine (x86_64 or arm64) from the newest release, first run included:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
 ```
 
 `main` holds releases, so the script there matches the newest release. You need Docker with its Compose plugin, `git`,
@@ -46,7 +46,7 @@ as flags, and the gateway key in the environment (never as a flag, because flags
 
 ```sh
 export MAGPIE_API_KEY=<key>
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh \
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh \
   | bash -s -- --gateway <gateway url>/v1 --model <provider>/<id> --name <your name>
 ```
 

@@ -114,7 +114,7 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
         ),
     ),
     "helper": (
-        CheckSpec(id="helper-test", lane="helper", command=("make", "test"), cwd="helper/macos", safe=True),
+        CheckSpec(id="helper-test", lane="helper", command=("make", "test"), cwd="services/helper", safe=True),
     ),
     "library": (
         CheckSpec(

@@ -39,7 +39,7 @@ def test_an_engine_doc_entry_runs_core_and_contract():
 
 
 def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
-    lanes = _lanes(_output(["helper/macos/Makefile"]))
+    lanes = _lanes(_output(["services/helper/Makefile"]))
     assert lanes["helper"] and lanes["macos"]
     assert not lanes["ci_scripts"] and not lanes["app"]
 

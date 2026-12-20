@@ -72,7 +72,7 @@ jobs:
       glasses: ${{ steps.classify.outputs.glasses }}
       # The Engine contract jobs: any change outside app/ and plain docs.
       contract: ${{ steps.classify.outputs.contract }}
-      # The Engine build, check and test jobs: engine/ and crates/lina-mock-magpie/.
+      # The Engine build, check and test jobs: engine/ and tests/mock-gateway/.
       engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
@@ -716,7 +716,7 @@ jobs:
             cargo test --locked --package lina-core
 
   helper-macos:
-    # Required check. LINA Helper (helper/macos): Swift tests, the unlock package's native checks
+    # Required check. LINA Helper (services/helper): Swift tests, the unlock package's native checks
     # and an ad-hoc app build, on the `helper` lane (helper/ changes); skipped (which passes)
     # otherwise.
     name: LINA Helper (macOS)
@@ -728,13 +728,13 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
       - name: Swift tests
-        run: make -C helper/macos swift-test
+        run: make -C services/helper swift-test
 
       - name: Unlock package native checks
-        run: make -C helper/macos/unlock native-check
+        run: make -C services/helper/unlock native-check
 
       - name: Build the app (ad-hoc signature)
-        run: make -C helper/macos app
+        run: make -C services/helper app
 
   app:
     # The web client in app/: its personal-data check, its API types against contracts/openapi, its tests,
@@ -1050,7 +1050,7 @@ jobs:
 
   engine-check:
     # Engine type-check and provider-login boundary check (docs/core/engine.md). Runs on the
-    # `engine` lane (engine/ or crates/lina-mock-magpie/ changes); skipped (passes) otherwise.
+    # `engine` lane (engine/ or tests/mock-gateway/ changes); skipped (passes) otherwise.
     name: Engine checks
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') }}

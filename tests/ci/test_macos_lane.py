@@ -19,7 +19,7 @@ _spec.loader.exec_module(_mod)
 
 
 @pytest.mark.parametrize("changed", [
-    "helper/unlock/Makefile",
+    "services/helper/unlock/Makefile",
     "crates/lina-core/src/macos.rs",
     ".github/workflows/ci.yml",
     ".github/actions/pinned-ripgrep/action.yml",

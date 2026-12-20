@@ -48,7 +48,8 @@ The [documentation map](docs/README.md) connects the product design to implement
 | `crates/` | Two crates: `lina-core` builds three binaries (the core, `lina-node`, `lina-telegram`); `lina-mock-magpie` is the mock gateway |
 | `engine/` | Agent execution engine (`lina-agent-runtime`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `app/` | Web app and glasses client |
-| `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
+| `services/helper/` | macOS helper (`lina-helper`) and screen/accessibility driver |
+| `deploy/` | Server and node install scripts, systemd unit, AppArmor profile, and slot container image |
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
 | `agents/` | [Shared behavior rules and worker prompts](agents/README.md) in [`prompts/base/`](agents/prompts/base/) and [`prompts/workers/`](agents/prompts/workers/) |
 | `library/` | [Built-in library](library/README.md) with playbooks, kit skills, and code in [`skills/`](library/skills/), and kit manifests and sample configs in [`kits/`](library/kits/) |
@@ -60,7 +61,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
 ```
 
 To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/operations/install.md](docs/operations/install.md)).
@@ -68,8 +69,8 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 ## Repository
 
 `main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the install command (`services/server/`), the web
-and glasses client (`app/`), macOS helper (`helper/macos/`), the built-in library (`library/`), and docs (`docs/`).
+repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`services/store/`), the install command (`deploy/server/`), the web
+and glasses client (`app/`), macOS helper (`services/helper/`), the built-in library (`library/`), and docs (`docs/`).
 
 ## License and contributions
 

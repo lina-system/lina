@@ -25,10 +25,10 @@ on:
       - .github/workflows/release.yml
       - scripts/release/**
       - LICENSES/release-notices.txt
-      - services/server/install.sh
-      - services/server/install-node.sh
-      - services/server/lina-server.service
-      - services/server/lina-node.apparmor
+      - deploy/server/install.sh
+      - deploy/server/install-node.sh
+      - deploy/server/lina-server.service
+      - deploy/server/lina-node.apparmor
   workflow_dispatch:
     inputs:
       candidate:

@@ -22,7 +22,7 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 
 ## LINA Helper readers on macOS
 
-LINA Helper (`helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.db`) directly on the owner's Mac on a 10-minute cadence when policy grants `channels.read`:
+LINA Helper (`services/helper`) reads KakaoTalk and then the Mac's Messages (`chat.db`) directly on the owner's Mac on a 10-minute cadence when policy grants `channels.read`:
 
 - **Read-only copy:** Each pass copies the store and its `-wal` and `-shm` siblings into a private `0700` temporary directory, opens only the copy read-only, writes nothing to an app's files, and deletes the temporary copy when the pass ends. No store file leaves the Mac, and Helper never signs in to any account.
 - **KakaoTalk:** The encrypted SQLCipher store is decrypted in memory only. The 32-byte key is derived on that Mac from the Mac's hardware UUID (`IOPlatformUUID`) and the account's user ID (PBKDF2-HMAC-SHA256, 100,000 rounds), wiped from memory after decryption, and never stored, logged, or sent to the core.
