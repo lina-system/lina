@@ -685,6 +685,9 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
@@ -723,7 +726,7 @@ jobs:
         run: |
           cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            cargo test --locked --workspace --features lina-node/test-tools
+            python3 scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools
 
   helper-macos:
     # Required check. LINA Helper (services/helper/macos): Swift tests, the unlock package's native checks

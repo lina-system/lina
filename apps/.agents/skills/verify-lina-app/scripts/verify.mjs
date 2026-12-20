@@ -334,9 +334,9 @@ export async function rowLines(page) {
   );
 }
 
-// The core's client API answering with the synthetic scene and the first agent's long conversation (tests/long-talk.ts),
+// The core's client API answering with the synthetic scene and the first agent's long conversation (web/tests/long-talk.ts),
 // for a page that loads /app/ without ?source=synthetic. The routes are read in Node through Vite, from the same modules
-// the specs import, so the drive and tests/layout-qa15.spec.ts serve one shape (lina-app#206).
+// the specs import, so the drive and web/tests/layout-qa15.spec.ts serve one shape (lina-app#206).
 // `sourceOptions` picks the scene and `edit` changes the source before it is read; the finished rows and every item's detail
 // are served too, so a page keeps its copy and opens details.
 async function serveScene(page, sourceOptions = {}, edit = () => {}) {
@@ -347,9 +347,9 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
   let api;
   let scene;
   try {
-    api = await server.ssrLoadModule("/src/api/client.ts");
-    const { SyntheticSource } = await server.ssrLoadModule("/src/data/synthetic-source.ts");
-    const { longTalk, LONG_TALK_TURNS } = await server.ssrLoadModule("/tests/long-talk.ts");
+    api = await server.ssrLoadModule("/client/src/api/client.ts");
+    const { SyntheticSource } = await server.ssrLoadModule("/web/src/data/synthetic-source.ts");
+    const { longTalk, LONG_TALK_TURNS } = await server.ssrLoadModule("/web/tests/long-talk.ts");
     const source = new SyntheticSource(sourceOptions);
     edit(source);
     for (const [name, id] of [["items"], ["items", api.finalItems()], ["agents"], ["settingsModels"]]) {
