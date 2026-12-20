@@ -1,0 +1,591 @@
+import { expect, test } from "@playwright/test";
+import { gotoSynthetic, serveCore, settledAnimations } from "./helpers";
+import { SYNTHETIC_OWNER } from "../src/fixtures/synthetic";
+
+test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
+
+test("page headers follow the content column and share a surface", async ({ page }) => {
+  for (const width of page.viewportSize()!.width === 390 ? [390] : [768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    let surface: string | undefined;
+    for (const [route, content] of [
+      ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
+      ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
+      ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"],
+      ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
+      ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
+    ]) {
+      await gotoSynthetic(page, `#/${route}`, `&chats=demo&todos=prepared&width=${width}`);
+      const body = page.locator(content).first(), header = page.locator(".toolbar, .navbar").first();
+      await expect(body).toBeVisible();
+      await settledAnimations(page);
+      const color = await header.evaluate(el => getComputedStyle(el).backgroundColor);
+      surface ??= color;
+      expect.soft(color, `${width} ${route}`).toBe(surface);
+      const conversation = route.startsWith("talk/") || route.startsWith("threads/");
+      const title = (await header.locator(conversation ? ".talk-head, .thread-head" : "[data-testid=screen-title]").boundingBox())!;
+      const edge = (await body.boundingBox())!.x;
+      const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
+      if (conversation) {
+        expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
+        continue;
+      }
+      expect.soft(title.x, `${width} ${route}`).toBeCloseTo(Math.max(edge, back ? back.x + back.width + 8 : 0), 0);
+    }
+  }
+});
+
+test("phone badge clears the Home glyph and the rail has one toggle icon", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/feed", "&todos=prepared");
+  const icon = (await page.getByTestId("nav-home").locator("svg").boundingBox())!;
+  expect.soft((await page.getByTestId("home-count").boundingBox())!.x - icon.x - icon.width).toBeGreaterThanOrEqual(3);
+  await page.setViewportSize({ width: 1024, height: 844 });
+  await gotoSynthetic(page, "#/talk", "&chats=demo");
+  const toggle = page.getByTestId("toggle-goals");
+  const shape = await toggle.locator("svg").innerHTML();
+  await page.getByTestId("nav-desk").click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect.soft(await toggle.locator("svg").innerHTML()).toBe(shape);
+});
+
+test("search groups and long titles clear the header and use the full row", async ({ page }) => {
+  for (const width of page.viewportSize()!.width === 390 ? [390] : [768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await gotoSynthetic(page, "#/?page=search", `&chats=demo&todos=many&finished=many&chat=long&width=${width}`);
+    const bar = page.locator(".search-bar"), palette = page.getByTestId("search-palette");
+    await expect(palette.getByRole("textbox")).toBeFocused();
+    const field = (await palette.getByRole("textbox").boundingBox())!, head = (await bar.boundingBox())!;
+    expect.soft(head.width).toBe((await palette.boundingBox())!.width);
+    expect.soft(head.y + head.height - field.y - field.height).toBeGreaterThanOrEqual(12);
+    const goals = palette.locator('[data-kind="goal"]');
+    await expect(goals.first()).toBeVisible();
+    expect.soft(await palette.getByRole("heading").allTextContents()).toEqual(["에이전트", "목표"]);
+    expect.soft(await goals.evaluateAll(rows => rows.every(row => {
+      const title = row.querySelector(".title")!;
+      return title.getBoundingClientRect().left === row.getBoundingClientRect().left && title.scrollWidth <= title.clientWidth;
+    }))).toBe(true);
+  }
+});
+
+test("secondary headers start with Back before the title across widths", async ({ page }) => {
+  for (const width of page.viewportSize()!.width === 390 ? [390] : [768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const route of ["nodes", "settings/device", "scenarios", "settings", "settings/agents", "todos", "desk/inbox/quote.pdf"]) {
+      await gotoSynthetic(page, `#/${route}`, `&width=${width}`);
+      const head = page.locator(".navbar, .toolbar").first();
+      await expect(head.getByTestId("screen-title")).toBeVisible();
+      await settledAnimations(head);
+      expect.soft(await head.evaluate(el => {
+        const back = el.querySelector("[data-testid=back]");
+        const title = el.querySelector("h1")!;
+        if (!back || el.querySelector("button, a") !== back) return false;
+        const b = back.getBoundingClientRect(), t = title.getBoundingClientRect();
+        return !!(back.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING)
+          && b.width === 44 && b.height === 44 && b.right <= t.left && b.top < t.bottom && t.top < b.bottom;
+      }), `${width} ${route}`).toBe(true);
+    }
+  }
+});
+
+test("secondary Back walks the settings path one level at a time", async ({ page }) => {
+  for (const width of page.viewportSize()!.width === 390 ? [390] : [768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await gotoSynthetic(page, "#/me", `&width=${width}`);
+    await page.getByTestId("me-settings").click();
+    await page.locator('a[href="#/settings/agents"]').click();
+    await expect(page.getByTestId("setting-page")).toBeVisible();
+    await expect(page.getByTestId("back")).toBeVisible();
+    await page.getByTestId("back").click();
+    await expect(page.getByTestId("screen-settings")).toBeVisible();
+    await page.getByTestId("back").click();
+    await expect(page.getByTestId("screen-me")).toBeVisible();
+  }
+});
+
+test("phone secondary pages keep tabs usable and the last row above the bar", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 360 });
+  for (const [route, selector] of [
+    ["settings/agents", ".settings-page .row"], ["me?page=profile", "[data-testid=profile-settings]"],
+    ["nodes?page=join", "[data-testid=node-invite]"], ["talk/ag-1/me", ".agent-work .row"],
+  ]) {
+    await gotoSynthetic(page, `#/${route}`);
+    await page.addStyleTag({ content: ":root { --safe-bottom: 34px }" });
+    const last = page.locator(selector).last(), bar = page.getByTestId("tab-bar");
+    await expect(last).toBeVisible();
+    await expect(bar).toBeVisible();
+    await settledAnimations(page);
+    const top = (await bar.boundingBox())!.y;
+    const bottom = await last.evaluate(el => {
+      const owner = el.closest(".phone-page-body, .phone-main, .side-body")!;
+      owner.scrollTop = owner.scrollHeight;
+      return el.getBoundingClientRect().bottom;
+    });
+    expect(bottom, route).toBeLessThanOrEqual(top - 11);
+    await bar.getByTestId("nav-desk").click();
+    await expect(page.getByTestId("screen-desk")).toBeVisible();
+  }
+});
+
+test("phone Desk keeps sort labels and arrows on one line at 390", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/desk");
+  const buttons = page.locator(".desk-columns button");
+  await expect(buttons).toHaveCount(5);
+  await page.evaluate(() => document.fonts.ready);
+  for (const button of await buttons.all()) {
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    expect(await buttons.evaluateAll(elements => {
+      const top = elements[0].getBoundingClientRect().top;
+      return elements.every(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const box = el.getBoundingClientRect();
+        return box.top === top && box.right <= innerWidth && el.scrollWidth <= el.clientWidth
+          && range.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight);
+      });
+    })).toBe(true);
+  }
+});
+
+test("Feed editor uses one field border and a filled publish button in its header", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed");
+  await page.getByRole("button", { name: "글쓰기" }).click();
+  const field = page.getByRole("textbox", { name: "글쓰기" });
+  await expect(field).toBeVisible();
+  const border = () => field.evaluate(el => {
+    const style = getComputedStyle(el);
+    const sample = document.createElement("span");
+    sample.style.color = el.matches(":focus") ? "var(--accent)" : "var(--field-line)";
+    el.parentElement!.append(sample);
+    const color = getComputedStyle(sample).color;
+    sample.remove();
+    return [style.borderColor === color, style.borderWidth, style.outlineStyle, style.boxShadow];
+  });
+  expect.soft(await border()).toEqual([true, "1px", "none", "none"]);
+  await field.focus();
+  await settledAnimations(page);
+  expect.soft(await border()).toEqual([true, "1px", "none", "none"]);
+  const header = page.locator("header").filter({ has: page.getByRole("heading", { name: "글쓰기" }) });
+  const send = header.getByRole("button", { name: "게시" });
+  await expect(send).toBeDisabled();
+  await field.fill("기타 연습");
+  await expect(send).toBeEnabled();
+  await expect(send).toHaveClass(/\bsettings-save\b/);
+  const back = (await header.getByRole("button", { name: "뒤로" }).boundingBox())!;
+  const action = (await send.boundingBox())!;
+  const title = (await header.getByRole("heading", { name: "글쓰기" }).boundingBox())!;
+  expect(title.x).toBeCloseTo(Math.max((await field.boundingBox())!.x, back.x + back.width + 8), 0);
+  await expect(header.locator(".toolbar-tools")).toContainText("게시");
+  expect([action.y, action.height]).toEqual([back.y, back.height]);
+  expect(action.x).toBeGreaterThan(back.x + back.width);
+  await field.fill("");
+  await page.locator('input[type=file]').setInputFiles("../docs/design/prototype/studio.jpg");
+  await expect(send).toBeEnabled();
+  const remove = page.getByRole("button", { name: "사진 빼기" });
+  const image = page.getByRole("img", { name: "사진" });
+  await expect(image).toBeVisible();
+  const photo = (await image.boundingBox())!, corner = (await remove.boundingBox())!;
+  expect(Math.abs(corner.x + corner.width - photo.x - photo.width)).toBeLessThanOrEqual(12);
+  expect(Math.abs(corner.y - photo.y)).toBeLessThanOrEqual(12);
+  await remove.click();
+  await expect(image).toHaveCount(0);
+  await expect(send).toBeDisabled();
+});
+
+test("Feed publishes only in the synthetic timeline, above earlier posts", async ({ page }) => {
+  const compose = page.getByRole("button", { name: "글쓰기" });
+  await serveCore(page);
+  await page.goto("/app/#/feed");
+  await expect(page.getByTestId("screen-feed")).toBeVisible();
+  await expect(compose).toHaveCount(0);
+  await gotoSynthetic(page, "#/feed");
+  await expect(compose).toBeVisible();
+  await page.locator(".feed-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await compose.click();
+  const send = page.getByRole("button", { name: "게시" });
+  await expect(send).toBeDisabled();
+  const body = page.getByRole("textbox", { name: "글쓰기" });
+  await body.fill("  ");
+  await expect(send).toBeDisabled();
+  await body.fill("창가의 기타");
+  await send.click();
+  const first = page.locator(".feed-post").first();
+  await expect(first).toContainText("창가의 기타");
+  await expect(first).toBeInViewport();
+  await expect(first.locator("strong")).toHaveText(SYNTHETIC_OWNER.name);
+  await expect(first.locator(".mark-person")).toBeVisible();
+  await page.getByRole("radio", { name: "아티클" }).click();
+  await compose.click();
+  const photo = page.locator('input[type=file][accept="image/*"]');
+  await photo.setInputFiles("web/src/fixtures/person.png");
+  await expect(page.getByRole("img", { name: "사진" })).toHaveAttribute("src", /^blob:/);
+  await send.click();
+  await expect(first.getByRole("img", { name: "사진" })).toBeVisible();
+  await expect(page.locator(".feed-post").nth(1)).toContainText("창가의 기타");
+  await page.reload();
+  await expect(first).toBeVisible();
+  await expect(page.getByText("창가의 기타")).toHaveCount(0);
+});
+
+test("Feed compose stays in the header above phone tabs and pushes a full page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/feed");
+  const compose = page.locator(".navbar").getByRole("button", { name: "글쓰기" });
+  await expect(compose).toBeVisible();
+  const button = (await compose.boundingBox())!;
+  expect(button.y + button.height).toBeLessThan((await page.getByTestId("tab-bar").boundingBox())!.y);
+  await compose.click();
+  const editor = page.locator('[data-frame=page]').filter({ has: page.getByRole("textbox", { name: "글쓰기" }) });
+  await expect(editor).toBeVisible();
+  await settledAnimations(page);
+  expect(await editor.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await expect(page.getByTestId("tab-bar")).toHaveCount(0);
+  await editor.getByRole("button", { name: "뒤로" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(compose).toBeVisible();
+  await compose.click();
+  await expect(editor).toBeVisible();
+  await page.goBack();
+  await expect(editor).toHaveCount(0);
+  await expect(compose).toBeVisible();
+});
+
+test("Feed annotations follow one selected paragraph and dismiss outside or on Escape", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed/a/studio");
+  const reader = page.locator(".feed-reader"), sections = reader.locator("section");
+  await expect(sections.first()).toBeVisible();
+  const actions = reader.locator("button:visible, summary:visible");
+  await expect(actions).toHaveCount(0);
+  await sections.first().locator("p").click();
+  await expect(actions).toHaveText(["밑줄 해제", "메모"]);
+  await sections.nth(1).locator("p").click();
+  await expect(actions).toHaveText(["밑줄", "메모"]);
+  await page.keyboard.press("Escape");
+  await expect(actions).toHaveCount(0);
+  await sections.first().locator("p").focus();
+  await expect(actions).toHaveText(["밑줄 해제", "메모"]);
+  await page.keyboard.press("Tab");
+  await expect(sections.first().locator("button")).toBeFocused();
+  await reader.locator("h2").click();
+  await expect(actions).toHaveCount(0);
+});
+
+test("Feed aligns the new-post control with the list and the reply line with its face", async ({ page }) => {
+  async function checkColumn() {
+    const pane = (await page.locator(".feed-list").boundingBox())!;
+    for (const element of await page.locator(".feed-tools, .feed-new, .feed-scroll").all()) {
+      const box = (await element.boundingBox())!;
+      expect.soft(box.width).toBe(Math.min(pane.width, 690));
+      expect.soft(box.x + box.width / 2).toBeCloseTo(pane.x + pane.width / 2, 0);
+    }
+  }
+  await gotoSynthetic(page, "#/feed?view=timeline", "&feed=new");
+  const fresh = page.getByRole("button", { name: "새 글", exact: true });
+  await expect(fresh).toBeVisible();
+  await checkColumn();
+  expect.soft((await fresh.boundingBox())!.width).toBe((await page.locator(".feed-scroll").boundingBox())!.width);
+  const divider = (await fresh.locator("span").boundingBox())!;
+  const post = (await page.locator(".feed-post").first().boundingBox())!;
+  expect([divider.x, divider.width]).toEqual([post.x, post.width]);
+  const strand = page.locator(".feed-strand:has(+ .feed-strand)").first();
+  expect.soft(await strand.evaluate(el => {
+    const face = el.querySelector(".mark")!.getBoundingClientRect();
+    return Math.abs(face.left + face.width / 2 - el.getBoundingClientRect().left - parseFloat(getComputedStyle(el, "::after").left));
+  })).toBeLessThanOrEqual(1);
+  await fresh.click();
+  await expect(fresh).toHaveCount(0);
+  await page.getByRole("radio", { name: "아티클" }).click();
+  await expect(page.getByText("지난번 이후")).toBeVisible();
+  await checkColumn();
+  await expect(page.locator(".feed-list button")).toHaveText(["타임라인", "아티클"]);
+  await page.locator(".feed-story").first().click();
+  await expect(page.locator(".feed-copy u")).toBeVisible();
+  await expect(page.locator(".feed-reader details[open] textarea")).not.toHaveValue("");
+});
+
+test("pushed screens put one title beside Back and keep frame targets tappable", async ({ page }) => {
+  test.skip(page.viewportSize()?.width !== 390);
+  await gotoSynthetic(page, "#/desk");
+  const pin = page.locator(".desk-pin").first();
+  await expect(pin).toBeVisible();
+  expect.soft(await pin.evaluate(el => Math.min(el.clientHeight, el.clientWidth))).toBeGreaterThanOrEqual(44);
+  for (const route of ["desk/inbox/quote.pdf", "settings", "settings/alerts", "nodes", "scenarios", "todos", "talk/ag-1/me"]) {
+    await gotoSynthetic(page, `#/${route}`);
+    const head = page.locator(".navbar:visible").first();
+    await expect(head.getByRole("heading"), route).toHaveCount(1);
+    expect.soft(await head.evaluate(el => {
+      const title = el.querySelector("h1,h2"), button = el.querySelector("button");
+      return title && button && title.getBoundingClientRect().left >= button.getBoundingClientRect().right
+        && title.clientHeight <= parseFloat(getComputedStyle(title).lineHeight)
+        && Math.min(button.clientHeight, button.clientWidth) >= 44;
+    }), route).toBe(true);
+  }
+});
+
+test("the four tabs and pushed screens share a header surface and keep their body surfaces", async ({ page }) => {
+  test.skip(page.viewportSize()?.width !== 390);
+  for (const [route, content] of [
+    ["", ".goal-list"], ["feed", ".feed-list"], ["feed?view=articles", ".feed-list"],
+    ["desk", ".desk"], ["me", ".me-screen"], ["todos", ".todos"], ["settings", ".settings-index"],
+    ["settings/alerts", ".settings-page"], ["nodes", ".nodes"], ["scenarios", ".scenario-catalog"],
+    ["me?page=profile", ".phone-page-body"], ["me?page=notices", ".phone-page-body"], ["nodes?page=join", ".node-form"],
+    ["talk/ag-1/automations", ".side-body"], ["talk/ag-1/settings", ".side-body"], ["talk/ag-1/notebook", ".side-body"],
+    ["desk/inbox/quote.pdf", ".desk-file"], ["talk/ag-1", ".agent-talk"], ["talk/ag-1/me", ".side-body"],
+    ["threads/ag-1/G1", ".agent-talk"], ["items/T2", ".detail"],
+  ]) {
+    await gotoSynthetic(page, `#/${route}`, "&chats=demo");
+    const screen = page.locator(content).first();
+    await expect(screen).toBeVisible();
+    const colors = await screen.evaluate(el => {
+      const frame = el.closest(".phone-page, .stack")!;
+      const surface = (element: Element) => getComputedStyle(element).backgroundColor;
+      return { header: surface(frame.querySelector("header")!), body: [surface(frame), surface(el.parentElement!), surface(el)]
+        .filter(color => color !== "rgba(0, 0, 0, 0)") };
+    });
+    const layered = ["me", "todos", "settings", "settings/alerts", "nodes", "scenarios"].includes(route);
+    const ground = await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor);
+    expect.soft(colors.header, route).toBe(ground);
+    expect.soft([...new Set(colors.body)], route).toEqual([layered ? "rgb(243, 246, 244)" : ground]);
+  }
+});
+
+test("the phone bar and Search keep the glass opacity floor in either theme", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await gotoSynthetic(page, "#/desk");
+    for (const control of ["tab-bar", "chat-search"]) {
+      const { alpha, blur } = await page.getByTestId(control).evaluate(el => {
+        const style = getComputedStyle(el), ctx = document.createElement("canvas").getContext("2d")!;
+        ctx.fillStyle = style.backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return { alpha: ctx.getImageData(0, 0, 1, 1).data[3], blur: [style.backdropFilter, style.getPropertyValue("-webkit-backdrop-filter")].some(value => value?.includes("blur")) };
+      });
+      expect(alpha).toBeGreaterThanOrEqual(Math.round(255 * (!blur ? 0.94 : colorScheme === "light" ? 0.82 : 0.72)));
+    }
+  }
+});
+
+test("the last row clears the full phone bar at scroll end, including the safe area", async ({ page }) => {
+  test.skip(page.viewportSize()?.width !== 390);
+  await page.setViewportSize({ width: 390, height: 420 });
+  for (const [route, rows] of [["", ".goal-group"], ["desk", ".desk-tree .desk-row"], ["desk/inbox/quote.pdf", ".desk-pdf canvas"], ["settings", ".settings-index .row"], ["todos", ".todos .list-section"]]) {
+    await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=many&finished=many");
+    await page.addStyleTag({ content: ":root { --safe-bottom: 34px }" });
+    const last = page.locator(rows).last();
+    await expect(last).toBeVisible();
+    // Same-tab navigation can retain the compact bar. Measure the full bar at the top.
+    await page.locator(".phone-main").evaluate(el => { el.scrollTop = 0; });
+    await expect(page.getByTestId("sidebar")).not.toHaveAttribute("data-shrunk", "");
+    const bar = (await page.getByTestId("tab-bar").boundingBox())!;
+    const padding = await page.locator(".phone-main").evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      return parseFloat(getComputedStyle(el).paddingBottom);
+    });
+    expect.soft(await last.evaluate(el => el.getBoundingClientRect().bottom), route).toBeLessThanOrEqual(bar.y - 11);
+    expect.soft(padding, route).toBe(bar.height + 34 + 12 + 12);
+  }
+});
+
+test("phone controls and compact rows keep their gaps and empty labels align", async ({ page }) => {
+  test.skip(page.viewportSize()?.width !== 390);
+  async function gap(before: string, after: string, px: number) {
+    const top = await page.locator(before).first().evaluate(el => el.getBoundingClientRect().bottom);
+    const bottom = await page.locator(after).first().evaluate(el => el.getBoundingClientRect().top);
+    expect.soft(bottom - top, `${before} to ${after}`).toBe(px);
+  }
+  await gotoSynthetic(page, "#/", "&chats=demo");
+  await gap(".navbar", ".goal-filters button", 12);
+  await gap(".goal-filters button", ".home-todos", 12);
+  await gap(".goal-agent-title", ".talk-preview-line", 4);
+  await gap(".goal-agent", ".goal-branch", 4);
+  await gotoSynthetic(page, "#/me");
+  await gap(".navbar", ".person-face", 12);
+  await gap(".person-face", ".me-controls > .person-face + *", 0);
+  await gap(".me-controls > .person-face + *", ".me-controls .underline-tabs", 12);
+  await gap(".me-controls", ".settings-group", 12);
+  await gotoSynthetic(page, "#/me?page=profile");
+  await gap(".phone-page .navbar", ".profile-top", 12);
+  await gotoSynthetic(page, "#/talk/ag-1/automations");
+  await gap(".phone-page .navbar", ".agent-work .rows", 12);
+  await gotoSynthetic(page, "#/desk");
+  await gap(".navbar", ".desk-search input", 12);
+  await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+  await expect(page.locator(".file-actions a")).toBeVisible();
+  await gap(".file-actions", ".desk-preview", 12);
+  const starts: number[] = [];
+  await serveCore(page);
+  for (const view of ["timeline", "articles"]) {
+    await page.goto(`/app/#/feed?view=${view}`);
+    starts.push(await page.locator(".feed-scroll .empty").evaluate(el => el.getBoundingClientRect().left));
+  }
+  await gotoSynthetic(page, "#/scenarios");
+  const emptyCard = page.locator(".scenario-catalog .empty");
+  starts.push(await emptyCard.evaluate(el => el.getBoundingClientRect().left));
+  expect(starts).toEqual([16, 16, 16]);
+  expect(await emptyCard.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().left - el.getBoundingClientRect().left;
+  })).toBe(16);
+});
+
+test("list tabs paint the accent over the bottom rule", async ({ page }) => {
+  for (const route of ["feed", "feed?view=articles", "todos"]) {
+    await gotoSynthetic(page, `#/${route}`);
+    const tabs = page.locator(".underline-tabs[role=radiogroup]");
+    await expect(tabs).toBeVisible();
+    const rule = await tabs.evaluate(el => {
+      const active = el.querySelector("[aria-checked=true]")!;
+      const line = getComputedStyle(active, "::after");
+      return {
+        divider: getComputedStyle(el).boxShadow.includes("inset"),
+        bottom: el.getBoundingClientRect().bottom - active.getBoundingClientRect().bottom + parseFloat(line.bottom),
+        height: line.height, color: line.backgroundColor === getComputedStyle(active).color,
+      };
+    });
+    expect(rule, route).toEqual({ divider: true, bottom: 0, height: "2px", color: true });
+  }
+});
+
+test("shared icons keep their painted width when resized and motion follows the device preference", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk", "&chats=demo");
+  const icon = page.locator(".goal-everyone svg");
+  for (const size of [16, 20, 24]) {
+    const stroke = await icon.evaluate((svg, px) => {
+      svg.style.width = svg.style.height = `${px}px`;
+      const style = getComputedStyle(svg.firstElementChild!);
+      const scale = style.vectorEffect === "non-scaling-stroke" ? 1 : svg.getBoundingClientRect().width / 24;
+      return parseFloat(style.strokeWidth) * scale;
+    }, size);
+    expect(stroke, `${size}px`).toBeCloseTo(1.4, 2);
+  }
+  for (const reducedMotion of ["no-preference", "reduce"] as const) {
+    await page.emulateMedia({ reducedMotion });
+    const times = await page.locator(".goal-fold").first().evaluate(el => {
+      const toast = document.body.appendChild(document.createElement("div"));
+      toast.className = "toast";
+      const times = [getComputedStyle(el.querySelector("svg")!).transitionDuration, getComputedStyle(toast).animationDuration];
+      toast.remove();
+      return times;
+    });
+    expect(times).toEqual(reducedMotion === "reduce" ? ["0s", "0s"] : ["0.16s", "0.24s"]);
+  }
+});
+
+// Text ranges omit leading. A border, filled control or icon paints to the element edge.
+const roles = { "control-gap": 12, "list-start": 12, "heading-before": 20, "heading-after": 8 };
+for (const width of [390, 768, 1024, 1440]) {
+  test(`painted row gaps follow their role at ${width}`, async ({ page }, info) => {
+    const phone = width < 900;
+    test.skip(width === 390 ? !info.project.name.startsWith("phone") : info.project.name !== "wide");
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const head = phone ? ".navbar" : ".toolbar";
+    async function open(path: string) {
+      await gotoSynthetic(page, `#/${path}`, "&chats=demo&todos=prepared");
+      await page.evaluate(() => document.fonts.ready);
+    }
+    async function gap(from: string, to: string, role: keyof typeof roles) {
+      const { distance, token } = await page.evaluate(({ from, to, role }) => {
+        function edge(selector: string) {
+          const text = selector.startsWith("@");
+          const el = document.querySelector(text ? selector.slice(1) : selector);
+          if (!el) throw new Error(`Missing ${selector} on ${location.hash}`);
+          if (!text) return el.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return range.getBoundingClientRect();
+        }
+        return {
+          distance: edge(to).top - edge(from).bottom,
+          token: parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--${role}`)),
+        };
+      }, { from, to, role });
+      expect(token).toBe(roles[role]);
+      expect.soft(Math.abs(distance - token), `${width} ${from} → ${to}: ${distance}px, --${role}`).toBeLessThanOrEqual(1);
+    }
+    await open("");
+    await gap(phone ? head : ".goals-head", ".goal-everyone", "control-gap");
+    await gap(".goal-everyone", phone ? ".home-todos" : ".home-todos .icon", "list-start");
+    await open("todos");
+    if (!phone) await gap(".goal-everyone", ".home-todos", "list-start");
+    await gap(head, ".quick-add-form", "control-gap");
+    await gap(".quick-add-form", ".todo-head", "control-gap");
+    await gap(".todo-head", "@.todo-section h3", "heading-before");
+    await gap("@.todo-section h3", ".todo-section .rows", "heading-after");
+    await gap(".todo-section .rows", "@.todo-section + .todo-section h3", "heading-before");
+    await open("desk");
+    await expect(page.getByTestId("desk-views")).toBeVisible();
+    await gap(head, ".desk-search input", "control-gap");
+    await gap(".desk-search input", "@.desk-recent h2", "heading-before");
+    await gap("@.desk-recent h2", ".desk-cards > *", "heading-after");
+    await gap(".desk-cards > *", ".desk-columns", "heading-before");
+    await gap(".desk-scroll", "@[data-testid=desk-views] h2 span", "heading-before");
+    await gap("@[data-testid=desk-views] h2 span", ".view-list", "heading-after");
+    await gap(".desk-columns", "@.desk-table h2 span", "heading-before");
+    await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
+    await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");
+    await open("desk/inbox/quote.pdf");
+    await gap(head, phone ? "@.file-path" : ".desk-search input", "control-gap");
+    await serveCore(page);
+    for (const view of ["articles", "timeline"]) {
+      await page.goto(`/app/#/feed?view=${view}`);
+      await expect(page.locator(".feed-scroll .empty")).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await gap(head, "@.feed-tools button", "control-gap");
+      await gap(".feed-tools", ".feed-scroll .empty", "list-start");
+      await expect(page.locator(".feed-scroll .empty")).toHaveCSS("height", "44px");
+    }
+    await open("settings");
+    await gap(head, ".settings-warnings", "control-gap");
+    await gap(".settings-warning", ".settings-warning + .settings-warning", "control-gap");
+    await expect(page.locator(".settings-warnings")).toHaveCSS("padding-block", "12px");
+    await gap(".settings-warnings", "@.settings-head span", "heading-before");
+    for (const index of [1, 2, 3]) {
+      const group = `.settings-group:nth-child(${index})`;
+      await gap(`@${group} .settings-head span`, `${group} .rows`, "heading-after");
+      if (index > 1) await gap(`.settings-group:nth-child(${index - 1}) .rows`, `@${group} .settings-head span`, "heading-before");
+    }
+    await open("nodes");
+    await gap(head, ".node-bar button", "control-gap");
+    await gap(".node-bar button", ".nodes .rows", "list-start");
+    const inset = await page.locator(".node-head").evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el.firstElementChild!);
+      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    });
+    expect(Math.abs(inset - roles["control-gap"])).toBeLessThanOrEqual(1);
+    await gap("@.node-head span", ".nodes .row", "heading-after");
+    if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
+    await open("scenarios");
+    await gap(head, ".scenario-catalog .empty", "list-start");
+    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", "44px");
+    await open("talk/ag-1/me");
+    if (!phone) {
+      const face = (await page.locator(".side-head .side-agent .mark").boundingBox())!;
+      const close = (await page.getByTestId("side-close").boundingBox())!;
+      expect(face.y + face.height / 2).toBeCloseTo(close.y + close.height / 2);
+    }
+    await gap(phone ? ".phone-page .navbar" : ".side-head", "@.agent-work h3", "heading-before");
+    await gap("@.agent-work h3", ".agent-work .rows", "heading-after");
+    await gap(".agent-work section:first-child .rows", "@.agent-work section + section h3", "heading-before");
+    await gap("@.agent-work section + section h3", ".agent-work section + section .rows", "heading-after");
+    await open("talk/ag-1");
+    await gap(head, ".talk-waiting", "control-gap");
+    if (!phone) {
+      await open("threads/ag-1/G1");
+      await gap(".goals-head", ".goal-everyone", "control-gap");
+      await gap(".goal-everyone", ".home-todos .icon", "list-start");
+    }
+    await open("?page=search");
+    await gap(".search-bar", "@.search-heading h2", "heading-before");
+    await gap("@.search-heading h2", ".search-heading + li .search-row", "heading-after");
+    await page.locator(".search-bar input").fill("Pesk");
+    await expect(page.locator(".search-chips")).toBeVisible();
+    await gap(".search-bar", ".search-chips [aria-checked=true]", "control-gap");
+    await gap(".search-chips [aria-checked=true]", "@.search-heading h2", "heading-before");
+    await gap("@.search-heading h2", ".search-heading + li .search-row", "heading-after");
+  });
+}

@@ -302,7 +302,7 @@ def test_talk_regressions_fail_the_full_check_even_after_a_green_smoke(event: st
             ["bash", "-e", "-c", 'function scripts/mock-core.sh { [[ "$1" != "$FAIL" ]]; }\njq() { return 0; }\n' + step["run"]],
             cwd=tmp_path, check=False, timeout=10,
             env={**os.environ, "GITHUB_JOB": key, "GITHUB_EVENT_NAME": event,
-                 "RUNNER_TEMP": str(tmp_path), "FAIL": f"apps/tests/{script}.mock.json"},
+                 "RUNNER_TEMP": str(tmp_path), "FAIL": f"apps/web/tests/{script}.mock.json"},
         )
         assert result.returncode == int(full or script in {"reload-steer", "attach-reply"}), script
 

@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn the_app_fixtures_say_what_the_core_says() {
         let fixtures: serde_json::Value =
-            serde_json::from_str(include_str!("../../../apps/src/fixtures/approvals.json"))
+            serde_json::from_str(include_str!("../../../apps/web/src/fixtures/approvals.json"))
                 .unwrap();
         for (name, fixture) in fixtures.as_object().unwrap() {
             let words = serde_json::to_value(of_approval(fixture).unwrap()).unwrap();

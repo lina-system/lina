@@ -3,7 +3,7 @@
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
 Layout and rendering rules for an agent's chat in `lina-app`, at every window size. Card contents and controls are in
-[cards.md](cards.md). The styles are in `apps/src/chat.css`; `apps/tests/chat-layout.spec.ts` checks the rules on the
+[cards.md](cards.md). The styles are in `apps/web/src/chat.css`; `apps/web/tests/chat-layout.spec.ts` checks the rules on the
 drawn page.
 
 ## Column
@@ -171,7 +171,7 @@ Code and tables keep their own spacing.
 
 ## Parts
 
-The code of these parts is in `apps/src/kit/`; where it comes from is recorded in [../licenses.md](../licenses.md).
+The code of these parts is in `apps/web/src/kit/`; where it comes from is recorded in [../licenses.md](../licenses.md).
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live

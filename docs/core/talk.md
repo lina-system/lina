@@ -53,7 +53,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 
 ## Message destinations
 
-The [agent chat picker](../../apps/src/screens/talk.tsx) targets one message. Successful delivery or explicit cancellation clears that selection. [Checking the effect on the next run](https://github.com/lina-system/lina/issues/793) is a separate step.
+The [agent chat picker](../../apps/web/src/screens/talk.tsx) targets one message. Successful delivery or explicit cancellation clears that selection. [Checking the effect on the next run](https://github.com/lina-system/lina/issues/793) is a separate step.
 
 **Goal thread design.** Opening a goal thread keeps subsequent messages with that goal. Keep one draft for ordinary chat and one per goal. Changing an agent filter, inspecting related work, or opening a Desk file preserves the draft and its destination. A feed quotation starts as a draft. None of these actions transfers responsibility, sends a message, or grants approval.
 

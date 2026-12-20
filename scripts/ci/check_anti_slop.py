@@ -155,8 +155,9 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
         "rust_prod": [],
     }
 
-    app_src = root / "apps" / "src"
-    if app_src.is_dir():
+    for app_src in (root / "apps" / "web" / "src", root / "apps" / "client" / "src", root / "apps" / "glasses" / "src"):
+        if not app_src.is_dir():
+            continue
         for path in app_src.rglob("*"):
             if path.is_symlink() or not path.is_file():
                 continue
@@ -166,11 +167,11 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             if _is_ts_test(path.name):
                 scoped["ts_test"].append(path)
             elif path.suffix in _TS_EXTS and ".test." not in path.name:
-                if rel.parts[:3] in (("apps", "src", "api"), ("apps", "src", "kit")):
+                if rel.parts[:4] in (("apps", "client", "src", "api"), ("apps", "web", "src", "kit")):
                     continue
                 scoped["ts_prod"].append(path)
 
-    app_tests = root / "apps" / "tests"
+    app_tests = root / "apps" / "web" / "tests"
     if app_tests.is_dir():
         for path in app_tests.rglob("*"):
             if path.is_symlink() or not path.is_file():

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/public/icons/icon-512.png" alt="LINA" width="84">
+  <img src="apps/web/public/icons/icon-512.png" alt="LINA" width="84">
 </p>
 
 <h1 align="center">LINA</h1>

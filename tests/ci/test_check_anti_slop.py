@@ -22,7 +22,7 @@ class RuleFixture(NamedTuple):
 
 RULE_FIXTURES: dict[str, RuleFixture] = {
     "focused-test": RuleFixture(
-        "apps/src/sample.test.ts",
+        "apps/web/src/sample.test.ts",
         [
             'test.only("runs alone", () => {});\n',
             'it.only("runs alone", () => {});\n',
@@ -45,7 +45,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         ],
     ),
     "snapshot-test": RuleFixture(
-        "apps/src/sample.test.tsx",
+        "apps/web/src/sample.test.tsx",
         [
             "expect(tree).toMatchSnapshot();\n",
             "expect(html).toMatchInlineSnapshot(`<div/>`);\n",
@@ -113,7 +113,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         ],
     ),
     "unannotated-skip": RuleFixture(
-        "apps/tests/sample.test.ts",
+        "apps/web/tests/sample.test.ts",
         [
             'test.skip("later", () => {});\n',
             'it.skip("x", () => {}); // skipped\n',
@@ -129,7 +129,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         ],
     ),
     "broad-module-mock": RuleFixture(
-        "apps/src/sample.test.ts",
+        "apps/web/src/sample.test.ts",
         [
             'vi.mock("./api", () => ({}));\n',
             'jest.mock("fs");\n',
@@ -143,7 +143,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         ],
     ),
     "empty-catch": RuleFixture(
-        "apps/src/sample.ts",
+        "apps/web/src/sample.ts",
         [
             "try { work(); } catch {}\n",
             "try { work(); } catch (err) { }\n",
@@ -241,9 +241,9 @@ def test_generated_and_vendored_paths_are_excluded(tmp_path: Path):
     _write_files(
         tmp_path,
         {
-            "apps/src/api/schema.generated.ts": "export const x = (1 as any); try {} catch {}\n",
-            "apps/src/kit/vendor.ts": "export const y = (2 as any); try {} catch {}\n",
-            "apps/tests/e2e.spec.ts": 'test.skip(true, "playwright conditional skip");\n',
+            "apps/client/src/api/schema.generated.ts": "export const x = (1 as any); try {} catch {}\n",
+            "apps/web/src/kit/vendor.ts": "export const y = (2 as any); try {} catch {}\n",
+            "apps/web/tests/e2e.spec.ts": 'test.skip(true, "playwright conditional skip");\n',
         },
     )
     scanned, findings = cas.check(tmp_path)
@@ -252,32 +252,32 @@ def test_generated_and_vendored_paths_are_excluded(tmp_path: Path):
 
 
 def test_cli_exits_one_on_error_and_emits_gha_annotation(tmp_path: Path):
-    _write_files(tmp_path, {"apps/src/bad.test.ts": 'const ok = 1;\ntest.only("bad", () => {});\n'})
+    _write_files(tmp_path, {"apps/web/src/bad.test.ts": 'const ok = 1;\ntest.only("bad", () => {});\n'})
     proc = _run_cli(tmp_path)
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "::error file=apps/src/bad.test.ts,line=2::[focused-test]" in proc.stdout
+    assert "::error file=apps/web/src/bad.test.ts,line=2::[focused-test]" in proc.stdout
     assert "1 error(s), 0 warning(s)" in proc.stdout
 
 
 def test_cli_warns_without_failing_unless_strict(tmp_path: Path):
-    _write_files(tmp_path, {"apps/src/prod.ts": "export const x = (1 as any);\n"})
+    _write_files(tmp_path, {"apps/web/src/prod.ts": "export const x = (1 as any);\n"})
 
     normal = _run_cli(tmp_path)
     assert normal.returncode == 0, normal.stdout + normal.stderr
-    assert "::warning file=apps/src/prod.ts,line=1::[unsafe-any-cast]" in normal.stdout
+    assert "::warning file=apps/web/src/prod.ts,line=1::[unsafe-any-cast]" in normal.stdout
     assert "0 error(s), 1 warning(s)" in normal.stdout
 
     strict = _run_cli(tmp_path, "--strict")
     assert strict.returncode == 1, strict.stdout + strict.stderr
-    assert "::warning file=apps/src/prod.ts,line=1::[unsafe-any-cast]" in strict.stdout
+    assert "::warning file=apps/web/src/prod.ts,line=1::[unsafe-any-cast]" in strict.stdout
 
 
 def test_regex_with_backtick_in_real_product_file_does_not_hide_later_code(tmp_path: Path):
-    source = REPO / "apps" / "src" / "markdown.tsx"
+    source = REPO / "apps" / "web" / "src" / "markdown.tsx"
     text = source.read_text(encoding="utf-8")
     assert "`" in text
     probe = "export const probe = (1 as any);\n"
-    _write_files(tmp_path, {"apps/src/markdown.tsx": text.rstrip("\n") + "\n" + probe})
+    _write_files(tmp_path, {"apps/web/src/markdown.tsx": text.rstrip("\n") + "\n" + probe})
     _, findings = cas.check(tmp_path)
     probe_line = text.rstrip("\n").count("\n") + 2
     assert ("unsafe-any-cast", probe_line) in {(f.rule_id, f.line) for f in findings}
@@ -301,7 +301,7 @@ test("renders the hint", () => {
 
 
 def test_jsx_text_in_a_tsx_test_is_not_scanned_as_code(tmp_path: Path):
-    _write_files(tmp_path, {"apps/src/hint.test.tsx": _JSX_TEXT_TEST})
+    _write_files(tmp_path, {"apps/web/src/hint.test.tsx": _JSX_TEXT_TEST})
     _, findings = cas.check(tmp_path)
     assert findings == []
 
@@ -318,7 +318,7 @@ describe.only("after a generic arrow", () => {});
 const label = <b>{`${name}`} test.only() text</b>;
 test.only("after a template in markup", () => {});
 """
-    _write_files(tmp_path, {"apps/src/focus.test.tsx": source})
+    _write_files(tmp_path, {"apps/web/src/focus.test.tsx": source})
     _, findings = cas.check(tmp_path)
     assert [(f.rule_id, f.line) for f in findings] == [("focused-test", n) for n in (1, 3, 4, 7, 9)]
 

@@ -1,0 +1,134 @@
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+vi.mock("./mode", () => ({
+  WORK_ONLY: true,
+  APP_NAME: "LINA 작업",
+  stampManifest: (json: string, name: string) => {
+    const manifest = JSON.parse(json) as { name: string; short_name: string; description: string };
+    manifest.name = name;
+    manifest.short_name = name;
+    manifest.description = `${name} on the phone Home Screen.`;
+    return `${JSON.stringify(manifest, null, 2)}\n`;
+  },
+}));
+
+import type { RouteName } from "../../client/src/api/client";
+import { App, pushHref } from "./app";
+import { nowSeconds } from "../../client/src/data/source";
+import { AGENT_OPS_ROUTES, LIST_ROUTES, SLOW_ROUTES, Store } from "../../client/src/data/store";
+import { SyntheticSource } from "./data/synthetic-source";
+import { WORK_ONLY } from "./mode";
+import { buildModel } from "../../client/src/model";
+import { href, parse } from "./router";
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
+  window.history.replaceState(null, "", "/app/#/");
+});
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function spySource(source: SyntheticSource) {
+  const reads: string[] = [];
+  const talks: string[] = [];
+  const r = source.read.bind(source);
+  source.read = ((n: RouteName, id?: string) => (reads.push(id === undefined ? n : `${n}:${id}`), r(n, id))) as SyntheticSource["read"];
+  const t = source.talk.bind(source);
+  source.talk = (async (...a: Parameters<SyntheticSource["talk"]>) => (talks.push(a[0]), t(...a))) as SyntheticSource["talk"];
+  const at = source.agentTalk.bind(source);
+  source.agentTalk = (async (...a: Parameters<SyntheticSource["agentTalk"]>) => (talks.push(`agent:${a[0]}`), at(...a))) as SyntheticSource["agentTalk"];
+  const h = source.agentTalkHistory.bind(source);
+  source.agentTalkHistory = (async (...a: Parameters<SyntheticSource["agentTalkHistory"]>) => (talks.push(`history:${a[0]}`), h(...a))) as SyntheticSource["agentTalkHistory"];
+  return { reads, talks };
+}
+
+async function openWork(hash: string, source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
+  window.history.replaceState(null, "", `/app/${hash}`);
+  const view = render(<App store={new Store(source)} />);
+  await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
+  return { view, source };
+}
+
+describe("work-only mode", () => {
+  test("startup, routing, routes, snapshot filtering and push notifications exclude talk/settings/ops", async () => {
+    expect([WORK_ONLY, LIST_ROUTES, SLOW_ROUTES, AGENT_OPS_ROUTES.has("report"), AGENT_OPS_ROUTES.has("reports")]).toEqual([true, [["items"], ["items", "final:50"], ["agents"]], [], true, true]);
+    expect([parse("#/talk"), parse("#/status"), parse("#/cards/k-101"), parse("#/reports/rep_1"), href({ name: "home" })]).toEqual([{ name: "todos" }, { name: "todos" }, { name: "item", id: "k-101" }, { name: "todos" }, "#/"]);
+
+    const srcStart = new SyntheticSource();
+    const sStart = spySource(srcStart);
+    const { view: vStart } = await openWork("", srcStart);
+    expect([vStart.getByTestId("screen-todos") !== null, vStart.queryByTestId("screen-running"), window.location.hash]).toEqual([true, null, ""]);
+    expect(sStart.reads).toEqual(["items", "items:final:50", "agents", "notices", "items", "items:final:50", "agents", "notices"]);
+    expect(sStart.talks).toEqual([]);
+    vStart.unmount();
+
+    const srcRef = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const sRef = spySource(srcRef);
+    const storeRef = new Store(srcRef, { afterPaint: async () => {} });
+    await storeRef.refresh();
+    storeRef.want([["report", "rep_1"], ["reports", "k-101"], ["item", "T2"]]);
+    await waitFor(() => expect(storeRef.get("item", "T2")).toBeTruthy());
+    expect([sRef.reads.some((n) => n.startsWith("report")), sRef.reads.includes("item:T2"), sRef.talks]).toEqual([false, true, []]);
+
+    const srcHome = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const sHome = spySource(srcHome);
+    const { view: vHome } = await openWork("#/", srcHome);
+    expect(vHome.container.querySelector("[data-lina-mode=work]")).toBeTruthy();
+    for (const sel of ["tabs", "tab-talk", "tab-status", "nav-running", "nav-status", "nav-settings", "retry", "screen-status", "nav-inbox", "nav-today", "nav-due", "nav-goals", "nav-done"]) expect(vHome.queryByTestId(sel), sel).toBeNull();
+    expect([vHome.container.querySelector("[data-testid^=nav-agent-]"), vHome.container.querySelector("[data-testid^=nav-talk-]"), vHome.getByTestId("nav-todos") !== null, sHome.talks]).toEqual([null, null, true, []]);
+    vHome.unmount();
+
+    const snapStore = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), {
+      stored: { load: () => ({ app: "test", cursor: "s.1", owner: "o", routes: { items: { data: { items: [] } }, agents: { data: { agents: [] } }, settings: { data: {} } } }), save() {}, clear() {} },
+      afterPaint: async () => {},
+    });
+    expect([Boolean(snapStore.get("items")), Boolean(snapStore.get("agents")), snapStore.get("settings")]).toEqual([true, true, undefined]);
+
+    const modelStore = new Store(new SyntheticSource(), { afterPaint: async () => {} });
+    await modelStore.refresh();
+    const model = buildModel(modelStore.input(), nowSeconds());
+    expect(pushHref(model, { kind: "ask", target: "T2", hash: "#/inbox", tag: "ask:T2:1" })).toBe("#/todos");
+    expect(pushHref(model, { kind: "reply", target: "gone", hash: "#/items/gone", tag: "reply:gone:1" })).toBe("#/todos");
+  });
+
+  test("deep links resolve onto work home, cards open items, and panel reads item record without reports", async () => {
+    for (const h of ["#/talk", "#/talk/ag-1", "#/status", "#/settings", "#/agents/ag-1", "#/reports/rep_1", "#/inbox", "#/today", "#/due", "#/goals", "#/done", "#/done?agent=ag-1", "#/running", "#/home"]) {
+      const { view } = await openWork(h);
+      expect([view.queryByTestId("tabs"), view.queryByTestId("screen-status"), view.queryByTestId("pick-agent"), view.getByTestId("screen-todos") !== null, parse(window.location.hash).name]).toEqual([null, null, null, true, "todos"]);
+      view.unmount();
+    }
+    for (const h of ["#/cards/k-101", "#/group/k-101?agent=ag-1"]) {
+      const { view } = await openWork(h);
+      await waitFor(() => expect(view.container.querySelector("article.detail"), h).not.toBeNull());
+      view.unmount();
+    }
+
+    const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    expect((await src.answer("T3", { text: "" })).ok).toBe(true);
+    const spy = spySource(src);
+    const { view } = await openWork("#/", src);
+    const openRow = async (row: Element) => {
+      const id = row.getAttribute("data-id");
+      fireEvent.click(row.querySelector(".row-button")!);
+      await waitFor(() => expect(spy.reads).toContain(`item:${id}`));
+      expect(spy.reads.some((n) => n.startsWith("reports:"))).toBe(false);
+      await waitFor(() => expect(view.getByTestId("todo-panel").querySelector("[data-testid=detail-loading]")).toBeNull());
+      expect(view.getByTestId("todo-panel").querySelector("[data-testid=screen-goal], [data-testid=screen-item], [data-testid=screen-card]")).toBeTruthy();
+      fireEvent.click(view.getByTestId("panel-close"));
+      await waitFor(() => expect(view.queryByTestId("todo-panel")).toBeNull());
+    };
+    await openRow(view.getAllByTestId("goal-row")[0]);
+    fireEvent.click(view.getByTestId("todo-finished-toggle"));
+    await openRow(await waitFor(() => view.getAllByTestId("finished-row")[0]));
+  });
+});
+
+describe("the work-only bell", () => {
+  test("its notice rows stay text: the build has no chats to open them in", async () => {
+    const { view } = await openWork("#/todos");
+    fireEvent.click(view.getByTestId("bell"));
+    await waitFor(() => expect(view.getAllByTestId("notice").length).toBeGreaterThan(0));
+    expect(view.container.querySelector("[data-testid=notices] a")).toBeNull();
+  });
+});

@@ -43,14 +43,14 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
 
 @pytest.mark.parametrize(("event", "rust_jobs"), [("pull_request", set()), ("merge_group", {"rust"})])
 def test_an_app_change_adds_only_linux_rust_in_the_queue(event, rust_jobs):
-    assert _started(["apps/src/app.tsx", "apps/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"} | rust_jobs
-    assert _started(["apps/src/glasses/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
+    assert _started(["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"} | rust_jobs
+    assert _started(["apps/glasses/src/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("path", [
-    "apps/src/words.ts", "apps/src/data/synthetic-source.ts", "apps/src/fixtures/synthetic.ts",
-    "apps/src/model/todos.ts", "apps/src/screens/talk.tsx", "apps/scripts/version.ts",
+    "apps/client/src/words.ts", "apps/web/src/data/synthetic-source.ts", "apps/web/src/fixtures/synthetic.ts",
+    "apps/client/src/model/todos.ts", "apps/web/src/screens/talk.tsx", "apps/scripts/version.ts",
 ])
 def test_shared_lens_inputs_run_the_simulator(path: str, event: str) -> None:
     rust_jobs = {"rust"} if event == "merge_group" else set()
@@ -70,7 +70,7 @@ def test_a_schema_change_starts_both_sides(event):
 
 
 def test_a_failed_detect_skips_neither_required_side():
-    assert {"rust", "app"} <= _started(["apps/src/app.tsx"], "pull_request", detect="failure")
+    assert {"rust", "app"} <= _started(["apps/web/src/app.tsx"], "pull_request", detect="failure")
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])

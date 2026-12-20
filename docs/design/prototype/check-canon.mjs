@@ -4,7 +4,7 @@ import { createContext, runInContext } from 'node:vm'
 import assert from 'node:assert/strict'
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 const css = readFileSync(new URL('tokens.css', import.meta.url))
-const appCss = readFileSync(new URL('../../../apps/src/design/tokens.css', import.meta.url))
+const appCss = readFileSync(new URL('../../../apps/web/src/design/tokens.css', import.meta.url))
 assert(css.equals(appCss), 'Prototype tokens differ from the app')
 assert.match(read('index.html'), /<link [^>]*rel="stylesheet" href="tokens\.css"/)
 const shared = new Set([...css.toString().matchAll(/--([\w-]+):/g)].map((m) => m[1]))

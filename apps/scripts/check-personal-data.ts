@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
  * (comma separated) from a repository secret; a variable would print the list in
  * the logs. A pull request from a fork gets no secrets, so the variable is empty
  * there and only the name rule is skipped, which the run reports. Fixture names
- * come from src/fixtures/synthetic.ts, never from a real home.
+ * come from web/src/fixtures/synthetic.ts, never from a real home.
  */
 
 export interface Rule {
@@ -197,7 +197,7 @@ export function main(argv: string[] = process.argv.slice(2), cwd = process.cwd()
     if (report.findings.length > 0) {
       console.error(
         `check-personal-data: ${report.findings.length} finding(s) in ${report.files} tracked files; ` +
-          "remove the personal data and generate fixtures with src/fixtures/synthetic.ts",
+          "remove the personal data and generate fixtures with web/src/fixtures/synthetic.ts",
       );
       return 1;
     }

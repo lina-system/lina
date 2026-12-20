@@ -3,13 +3,13 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import ts from "typescript";
 
-// Colours and type families belong in src/design/tokens.css (lina#888). This check lists every colour or font-family
-// literal written elsewhere that src/design/value-exceptions.json does not name, every exception the code no longer has,
+// Colours and type families belong in web/src/design/tokens.css (lina#888). This check lists every colour or font-family
+// literal written elsewhere that web/src/design/value-exceptions.json does not name, every exception the code no longer has,
 // and every var(--name) that no stylesheet or script defines.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const TOKENS = "src/design/tokens.css";
-export const EXCEPTIONS = "src/design/value-exceptions.json";
-const SKIP = /(^|\/)(api|fixtures)\/|\.test\.tsx?$|\.d\.ts$|^src\/test-setup\.ts$/;
+export const TOKENS = "web/src/design/tokens.css";
+export const EXCEPTIONS = "web/src/design/value-exceptions.json";
+const SKIP = /(^|\/)(api|fixtures)\/|\.test\.tsx?$|\.d\.ts$|^web\/src\/test-setup\.ts$/;
 
 const COLOUR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|(?<![-\w])(?:white|black|gray|grey)\b/gi;
 
@@ -97,7 +97,8 @@ export function findings(sources, exceptions) {
 }
 
 export function readApp() {
-  return new Map(walk("src").sort().map((file) => [file, readFileSync(path.join(root, file), "utf8")]));
+  const files = ["web/src", "client/src", "glasses/src"].flatMap((dir) => walk(dir)).sort();
+  return new Map(files.map((file) => [file, readFileSync(path.join(root, file), "utf8")]));
 }
 
 export function readExceptions() {

@@ -58,8 +58,8 @@ CASES = {
     "core targets → check engine coverage": (["core/Cargo.toml"], _lanes("ci_scripts")),
     "workspace lock and toolchain": (["Cargo.lock", "rust-toolchain.toml"], _lanes()),
     "lens build version": (["Cargo.toml"], _lanes("glasses")),
-    "lens source": (["apps/src/glasses/lens.ts"], _only("app", "talk", "glasses")),
-    "lens config": (["apps/vitest.glasses.config.ts"], _only("app", "talk", "glasses")),
+    "lens source": (["apps/glasses/src/lens.ts"], _only("app", "talk", "glasses")),
+    "lens config": (["apps/glasses/vitest.glasses.config.ts"], _only("app", "talk", "glasses")),
     "browser setup": (["scripts/ci/browser-apt.sh"], _lanes("ci_scripts", "browser", "glasses")),
     "mock model → engine + talk": (["tests/mock-gateway/src/lib.rs"], _lanes("engine", "talk")),
     # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
@@ -78,7 +78,7 @@ CASES = {
     "other workflow → ci_scripts alone": ([".github/workflows/codex-review-gate.yml"], _only("ci_scripts")),
     "other .github data → ci_scripts alone": ([".github/blob-size-allowlist.txt"], _only("ci_scripts")),
     # The app is its own: no core lane, whatever a path under it is called.
-    "app → app alone": (["apps/src/app.tsx", "apps/native/app/src/macos.rs"],
+    "app → app alone": (["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"],
                         _lanes("app", "talk") | {"core": False, "contract": False}),
     "API schema → app too": (["contracts/openapi/goals.yaml"], _lanes("app", "talk", "glasses")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
@@ -124,13 +124,13 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("paths,core,app", [
-    (["apps/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "false", "true"),
+    (["apps/web/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "false", "true"),
     (["core/src/lib.rs"], "true", "false"),
     (["README.md"], "false", "false"),
     (["docs/core/engine.md"], "true", "false"),
     (["contracts/openapi/goals.yaml"], "true", "true"),
     (["contracts/openapi/other.json"], "true", "false"),
-    (["core/src/lib.rs", "apps/src/api/goals.generated.ts"], "true", "true"),
+    (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
 ], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
@@ -143,7 +143,7 @@ def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app
     (["agent-runtime/lina/entry.ts"], "false", "true"),
     (["core/src/wire/session.rs"], "true", "true"),
     (["core/src/store.rs"], "true", "true"),
-    (["apps/src/app.tsx"], "false", "false"),
+    (["apps/web/src/app.tsx"], "false", "false"),
     ([], "true", "true"),
 ], ids=["engine-only", "wire", "other-core-file", "app-only", "empty-diff"])
 def test_main_runs_the_engine_contract_for_the_engine_and_for_every_core_change(

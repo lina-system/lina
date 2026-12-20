@@ -126,7 +126,7 @@ macro_rules! run_lines {
         #[test]
         fn every_fixed_run_line_has_app_words_and_keeps_its_numbers() {
             let words: Value = serde_json::from_str(include_str!(
-                "../../../apps/src/model/run-lines.json"
+                "../../../apps/client/src/model/run-lines.json"
             )).unwrap();
             for text in [$($text),+] {
                 let translated = words[text].as_str().unwrap_or_else(|| panic!("missing {text}"));

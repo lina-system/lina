@@ -50,7 +50,7 @@ def test_undeclared_cross_module_cargo_and_import_edges_fail(tmp_path: Path) -> 
     )
     (tmp_path / "agent-runtime" / "lina").mkdir(parents=True, exist_ok=True)
     (tmp_path / "agent-runtime" / "lina" / "bad.ts").write_text(
-        'import { x } from "../../apps/src/words";\n',
+        'import { x } from "../../apps/client/src/words";\n',
         encoding="utf-8",
     )
     errors = mod.check_repo(tmp_path)

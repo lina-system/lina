@@ -4,14 +4,14 @@
 
 ## Current notes
 
-Start UI changes in the [canonical prototype](prototype/README.md). Run its [checker](prototype/README.md#check-a-change) before porting the change to `apps/src/`.
+Start UI changes in the [canonical prototype](prototype/README.md). Run its [checker](prototype/README.md#check-a-change) before porting the change to `apps/web/src/`.
 
 | Task | Reference |
 | --- | --- |
 | Find a screen's purpose or review evidence | [Web app design and M4 review](web-app.md) |
 | Change shared visual values | [Design tokens](web-app.md#shared-design-tokens) and [tokens.json](tokens.json) |
 | Lay out a card or show an approval request | [Cards in the app](cards.md) and [questions and approvals](cards.md#questions-and-approvals) |
-| Adjust messages or the composer | [The chat window](chat.md) and [layout tests](../../apps/tests/chat-layout.spec.ts) |
+| Adjust messages or the composer | [The chat window](chat.md) and [layout tests](../../apps/web/tests/chat-layout.spec.ts) |
 
 ## Assignment examples
 

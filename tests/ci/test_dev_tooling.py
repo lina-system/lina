@@ -59,7 +59,7 @@ def _find_free_port() -> int:
     ("files", "expected_surfaces", "expected_ids", "forbidden_ids"),
     [
         (
-            ["apps/src/app.tsx"],
+            ["apps/web/src/app.tsx"],
             ["app", "talk"],
             {"lint-ruff", "lint-agent-text", "lint-skill-homes", "app-test"},
             {"core-fmt", "core-clippy", "ci-scripts-pytest"},
@@ -111,8 +111,8 @@ def test_verify_plan_classifies_surfaces_and_checks(
 
 
 def test_verify_plan_json_output_is_order_independent():
-    first = _run_verify_cli("--files", "core/src/lib.rs", "apps/src/app.tsx")
-    second = _run_verify_cli("--files", "apps/src/app.tsx", "core/src/lib.rs")
+    first = _run_verify_cli("--files", "core/src/lib.rs", "apps/web/src/app.tsx")
+    second = _run_verify_cli("--files", "apps/web/src/app.tsx", "core/src/lib.rs")
     assert first.returncode == 0
     assert second.returncode == 0
     assert first.stdout == second.stdout
@@ -145,13 +145,13 @@ def test_default_comparison_follows_checkout_then_event(tmp_path, monkeypatch, b
 @pytest.mark.parametrize("committed", [False, True], ids=["staged", "committed"])
 def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Path, committed: bool):
     repo = tmp_path / "repo"
-    (repo / "apps" / "src").mkdir(parents=True)
+    (repo / "apps" / "web" / "src").mkdir(parents=True)
     (repo / "core" / "src").mkdir(parents=True)
-    (repo / "apps" / "src" / "moved.tsx").write_text("export const moved = 1;\n" * 20)
+    (repo / "apps" / "web" / "src" / "moved.tsx").write_text("export const moved = 1;\n" * 20)
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "mv", "apps/src/moved.tsx", "core/src/moved.rs")
+    _git(repo, "mv", "apps/web/src/moved.tsx", "core/src/moved.rs")
     if committed:
         _git(repo, "commit", "-q", "-m", "move across surfaces")
         base = "HEAD~1"
@@ -161,7 +161,7 @@ def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Pat
     changed = verify_plan.collect_git_changed_files(base, repo_root=repo)
     plan = verify_plan.build_plan(list(changed), base=base)
 
-    assert set(plan.changed_files) == {"apps/src/moved.tsx", "core/src/moved.rs"}
+    assert set(plan.changed_files) == {"apps/web/src/moved.tsx", "core/src/moved.rs"}
     assert {"app", "core"} <= set(plan.affected_surfaces)
     command_ids = {item["id"] for item in plan.runnable_commands}
     assert {"app-test", "core-clippy"} <= command_ids

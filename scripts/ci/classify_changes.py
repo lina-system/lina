@@ -10,18 +10,18 @@ import sys
 _APP, _ENGINE, _BROWSER = "apps/", "agent-runtime/", "tests/browser/"
 _BROWSER_SETUP = "scripts/ci/browser-apt.sh"
 # The lens reads shared talk text and models. Its simulator uses SyntheticSource and the app fixtures.
-_GLASSES_PATHS = ("apps/src/glasses/", "apps/src/api/", "apps/src/data/", "apps/src/model/", "apps/src/fixtures/")
+_GLASSES_PATHS = ("apps/glasses/", "apps/client/src/api/", "apps/client/src/data/", "apps/client/src/model/", "apps/web/src/fixtures/", "apps/web/src/data/")
 _GLASSES_FILES = {
-    "apps/src/words.ts", "apps/src/screens/talk.tsx", "apps/src/push.ts", "apps/src/activity/lines.ts",
-    "apps/src/views/access-model.ts", "apps/src/views/view-model.ts",
-    "apps/vite.glasses.config.ts", "apps/vitest.glasses.config.ts", "apps/tsconfig.json",
+    "apps/client/src/words.ts", "apps/web/src/screens/talk.tsx", "apps/web/src/push.ts", "apps/client/src/activity/lines.ts",
+    "apps/client/src/views/access-model.ts", "apps/client/src/views/view-model.ts",
+    "apps/glasses/vite.glasses.config.ts", "apps/glasses/vitest.glasses.config.ts", "apps/tsconfig.json",
     "apps/scripts/generate-client.mjs", "apps/scripts/version.ts", "Cargo.toml",
     "apps/package.json", "apps/package-lock.json", _BROWSER_SETUP,
 }
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml")
-# The talk routes of the core and what the real-core browser test starts them with (apps/tests/core-talk.spec.ts).
+# The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
 _TALK_PATHS = ("core/src/talk", "core/src/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)

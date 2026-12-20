@@ -7,7 +7,7 @@ import path from "node:path";
 // fail the app build, so a schema change in the core cannot slip past the screens.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const schemaPath = path.join(root, "..", "contracts", "openapi", "goals.yaml");
-const generatedPath = path.join(root, "src", "api", "goals.generated.ts");
+const generatedPath = path.join(root, "client", "src", "api", "goals.generated.ts");
 
 const originalSchema = readFileSync(schemaPath, "utf8");
 const originalGenerated = readFileSync(generatedPath, "utf8");

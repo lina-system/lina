@@ -80,7 +80,7 @@ export const CHOSEN_END = "/* END chosen dark */";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const JSON_PATH = path.join(root, "..", "docs", "design", "tokens.json");
-export const CSS_PATH = path.join(root, "src", "design", "tokens.css");
+export const CSS_PATH = path.join(root, "web", "src", "design", "tokens.css");
 
 const prototype = path.join(path.dirname(JSON_PATH), "prototype", "tokens.css");
 

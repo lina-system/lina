@@ -782,11 +782,11 @@ jobs:
         run: npm run check:personal
 
       - name: The committed API types match contracts/openapi
-        # apps/src/api/*.generated.ts are generated from the core's schema files in this checkout.
+        # apps/client/src/api/*.generated.ts are generated from the core's schema files in this checkout.
         run: |
           npm run generate
-          git diff --exit-code -- src/api || {
-            echo "::error::apps/src/api differs from contracts/openapi: run 'npm run generate' in apps/ and commit the result"
+          git diff --exit-code -- client/src/api || {
+            echo "::error::apps/client/src/api differs from contracts/openapi: run 'npm run generate' in apps/ and commit the result"
             exit 1
           }
 
@@ -813,7 +813,7 @@ jobs:
         uses: ./.github/actions/test-image
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
-        run: npx playwright test
+        run: npx playwright test -c web/playwright.config.ts
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -831,7 +831,7 @@ jobs:
           if-no-files-found: ignore
 
   core-talk:
-    # The app's browser test against a real core and the real engine, with a scripted model (apps/tests/core-talk.spec.ts,
+    # The app's browser test against a real core and the real engine, with a scripted model (apps/web/tests/core-talk.spec.ts,
     # scripts/mock-core.sh, docs/core/mock.md). Each script starts its own core.
     name: Core talk (browser)
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -918,8 +918,8 @@ jobs:
           talk() {
             local script=$1 title=$2 json
             json="$RUNNER_TEMP/talk-${script##*/}-$title.json"
-            PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "apps/tests/$script" -- \
-              sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
+            PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "apps/web/tests/$script" -- \
+              sh -c 'cd apps && npx playwright test -c web/playwright.config.ts core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
           }
           if [[ "$GITHUB_JOB" == core-talk-smoke ]]; then

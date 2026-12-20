@@ -33,7 +33,7 @@ describe("colour and font literals stay in tokens.css", () => {
 
   test("screen styles take nonzero corner radii from the shared radius tokens", () => {
     for (const [file, text] of readApp()) {
-      if (!file.startsWith("src/screens/") || !file.endsWith(".css")) continue;
+      if (!file.startsWith("web/src/screens/") || !file.endsWith(".css")) continue;
       for (const [, value] of text.matchAll(/\bborder(?:-[a-z]+-[a-z]+)?-radius\s*:\s*([^;}]+)/gi)) {
         expect(value.trim(), file).toMatch(/^(?:0|var\(--r-[a-z-]+\))$/);
       }
@@ -42,36 +42,36 @@ describe("colour and font literals stay in tokens.css", () => {
 
   test("a new literal, an undefined var(), a stale exception and one without a reason each fail", () => {
     const sources = new Map([
-      ["src/design/tokens.css", ":root { --bg: #ffffff; }"],
-      ["src/a.css", ".a { background: var(--bg); color: #123456; border-color: var(--bgg); }"],
-      ["src/b.tsx", 'const style = { "--dot": "red" }; export const B = () => <p style={{ color: "rgb(1, 2, 3)" }} />;'],
+      ["web/src/design/tokens.css", ":root { --bg: #ffffff; }"],
+      ["web/src/a.css", ".a { background: var(--bg); color: #123456; border-color: var(--bgg); }"],
+      ["web/src/b.tsx", 'const style = { "--dot": "red" }; export const B = () => <p style={{ color: "rgb(1, 2, 3)" }} />;'],
     ]);
     const exceptions = [
-      { file: "src/b.tsx", value: "rgb(1, 2, 3)", count: 1, reason: "" },
-      { file: "src/a.css", value: "white", count: 1, reason: "gone" },
+      { file: "web/src/b.tsx", value: "rgb(1, 2, 3)", count: 1, reason: "" },
+      { file: "web/src/a.css", value: "white", count: 1, reason: "gone" },
     ];
     expect(findings(sources, exceptions)).toEqual([
-      "src/a.css #123456: a literal outside src/design/tokens.css; use a token or name it in src/design/value-exceptions.json with its reason",
-      "src/b.tsx rgb(1, 2, 3): the exception gives no reason",
-      "src/a.css white: src/design/value-exceptions.json allows 1, the code has 0; lower or remove it",
-      "src/a.css: var(--bgg) is defined nowhere",
+      "web/src/a.css #123456: a literal outside web/src/design/tokens.css; use a token or name it in web/src/design/value-exceptions.json with its reason",
+      "web/src/b.tsx rgb(1, 2, 3): the exception gives no reason",
+      "web/src/a.css white: web/src/design/value-exceptions.json allows 1, the code has 0; lower or remove it",
+      "web/src/a.css: var(--bgg) is defined nowhere",
     ]);
   });
 
   test("a colour or font hidden in a custom property outside tokens.css fails", () => {
     const sources = new Map([
-      ["src/design/tokens.css", ":root { --bg: #ffffff; --font-mono: ui-monospace, monospace; }"],
-      ["src/a.css", ".a { --local-color: #123456; --local-font: Menlo, monospace; --gap-local: 8px; color: var(--local-color); font-family: var(--local-font); background: var(--bg); }"],
+      ["web/src/design/tokens.css", ":root { --bg: #ffffff; --font-mono: ui-monospace, monospace; }"],
+      ["web/src/a.css", ".a { --local-color: #123456; --local-font: Menlo, monospace; --gap-local: 8px; color: var(--local-color); font-family: var(--local-font); background: var(--bg); }"],
     ]);
     expect(findings(sources, [])).toEqual([
-      "src/a.css #123456: a literal outside src/design/tokens.css; use a token or name it in src/design/value-exceptions.json with its reason",
-      "src/a.css Menlo, monospace: a literal outside src/design/tokens.css; use a token or name it in src/design/value-exceptions.json with its reason",
+      "web/src/a.css #123456: a literal outside web/src/design/tokens.css; use a token or name it in web/src/design/value-exceptions.json with its reason",
+      "web/src/a.css Menlo, monospace: a literal outside web/src/design/tokens.css; use a token or name it in web/src/design/value-exceptions.json with its reason",
     ]);
   });
 });
 
 // The pairs the app draws, read from tokens.css as the browser resolves them: dark overrides light, and a translucent
-// surface sits on the page (white in light, black in dark), as the existing check in src/words-ui.test.ts reads them.
+// surface sits on the page (white in light, black in dark), as the existing check in web/src/words-ui.test.ts reads them.
 type Rgba = [number, number, number, number];
 type Scheme = (name: string) => Rgba;
 
