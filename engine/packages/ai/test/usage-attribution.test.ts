@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { applyAnthropicUsageExtras } from "@lina-engine/ai/providers/anthropic";
-import { parseChunkUsage, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { applyAnthropicUsageExtras } from "@lina-agent-runtime/ai/providers/anthropic";
+import { parseChunkUsage, streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
 import {
 	calculateOpenAIUsageAccounting,
 	populateResponsesUsageFromResponse,
-} from "@lina-engine/ai/providers/openai-shared";
-import type { Model } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { Model } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { assistant, emptyUsage, sseResponse } from "./helpers/uai5";
 
 const OPENAI_MODEL: Model<"openai-completions"> = buildModel({

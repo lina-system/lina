@@ -1,23 +1,23 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { TempDir } from "@lina-engine/utils";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { YAML } from "bun";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import {
 	type CfgAppliedChange,
 	type CfgChangeRequest,
 	CfgProtocolHandler,
 	setCfgApprovalHost,
-} from "@lina-engine/coding-agent/internal-urls/cfg-protocol";
-import { parseInternalUrl } from "@lina-engine/coding-agent/internal-urls/parse";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
+} from "@lina-agent-runtime/coding-agent/internal-urls/cfg-protocol";
+import { parseInternalUrl } from "@lina-agent-runtime/coding-agent/internal-urls/parse";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 
-import { cfgReadRenderMarkdown, cfgTodoEager } from "@lina-engine/coding-agent/tools/settings";
-import { cfgEditFuzzyMatch } from "@lina-engine/coding-agent/edit/settings";
-import { cfgBashPatterns } from "@lina-engine/coding-agent/exec/settings";
-import { cfgModelRoles } from "@lina-engine/coding-agent/config/model-settings";
-import { cfgSearxngEndpoint } from "@lina-engine/coding-agent/web/settings";
-import type { InternalWriteResult } from "@lina-engine/coding-agent/internal-urls/types";
+import { cfgReadRenderMarkdown, cfgTodoEager } from "@lina-agent-runtime/coding-agent/tools/settings";
+import { cfgEditFuzzyMatch } from "@lina-agent-runtime/coding-agent/edit/settings";
+import { cfgBashPatterns } from "@lina-agent-runtime/coding-agent/exec/settings";
+import { cfgModelRoles } from "@lina-agent-runtime/coding-agent/config/model-settings";
+import { cfgSearxngEndpoint } from "@lina-agent-runtime/coding-agent/web/settings";
+import type { InternalWriteResult } from "@lina-agent-runtime/coding-agent/internal-urls/types";
 
 function sessionWith(settings: Settings, caller: Partial<ToolSession> = {}): ToolSession {
 	return { settings, hasUI: true, settingsApproval: true, taskDepth: 0, ...caller } as unknown as ToolSession;

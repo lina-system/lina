@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
-import { loadExtensions } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { TempDir } from "@lina-engine/utils";
+import { loadExtensions } from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const KEY = "__ompExtensionLoaderConcurrency";
 const globals = globalThis as {

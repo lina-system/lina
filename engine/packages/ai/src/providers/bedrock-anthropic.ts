@@ -1,4 +1,4 @@
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { extractClaudeMetadataSessionId } from "./anthropic-identity";
 import { isBedrockRequestMetadataValue } from "./bedrock-request-metadata";
 

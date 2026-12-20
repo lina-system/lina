@@ -9,7 +9,7 @@
  * revival) and are only removed on explicit release/teardown.
  */
 
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import type { MCPToolGrant } from "../mcp/manager";
 import type { AgentSessionHandle } from "../session/agent-session-handle";
 import type { AiuTotals } from "../session/aiu-billing";

@@ -7,9 +7,9 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
-import { prompt, Snowflake } from "@lina-engine/utils";
+import { prompt, Snowflake } from "@lina-agent-runtime/utils";
 import { shortenPath } from "../utils/render-utils";
-import { modelKind } from "@lina-engine/catalog/types";
+import { modelKind } from "@lina-agent-runtime/catalog/types";
 import {
 	resolveAgentModelSelection,
 	resolveConfiguredModelPatterns,

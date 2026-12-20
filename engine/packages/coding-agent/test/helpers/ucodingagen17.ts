@@ -1,15 +1,15 @@
 /** Shared fakes for the print-mode tests. */
 import { vi } from "bun:test";
 import * as path from "node:path";
-import { Agent, type AgentMessage, type AgentTool } from "@lina-engine/agent-core";
-import type { AssistantMessage } from "@lina-engine/ai";
-import type { MockModel } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import { Agent, type AgentMessage, type AgentTool } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import type { MockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { ZERO_USAGE } from "./agent-session-9";
 
 export interface CapturedStdio {

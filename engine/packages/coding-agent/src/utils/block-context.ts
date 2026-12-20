@@ -1,5 +1,5 @@
-import { enclosingBlockBoundaries, warmBlockParse } from "@lina-engine/natives";
-import { logger } from "@lina-engine/utils";
+import { enclosingBlockBoundaries, warmBlockParse } from "@lina-agent-runtime/natives";
+import { logger } from "@lina-agent-runtime/utils";
 import { ensureGrammar } from "./grammars";
 
 const OPEN_TO_CLOSE: Record<string, string> = {

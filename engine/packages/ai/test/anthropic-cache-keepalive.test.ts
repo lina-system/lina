@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
 import {
 	armClaudeCacheKeepalive,
 	isClaudeCacheKeepaliveAvailable,
 	noteClaudeCacheActivity,
 	resetClaudeCacheKeepaliveForTesting,
 	settleClaudeCacheKeepalive,
-} from "@lina-engine/ai/providers/anthropic-cache-keepalive";
-import type { Context, FetchImpl } from "@lina-engine/ai/types";
-import { requestBodyText } from "@lina-engine/ai/utils/request-body";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/providers/anthropic-cache-keepalive";
+import type { Context, FetchImpl } from "@lina-agent-runtime/ai/types";
+import { requestBodyText } from "@lina-agent-runtime/ai/utils/request-body";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { withOfficialAnthropicEndpoint } from "./helpers";
 
 withOfficialAnthropicEndpoint();

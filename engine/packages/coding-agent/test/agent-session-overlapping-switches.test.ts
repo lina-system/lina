@@ -5,11 +5,11 @@
  */
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import * as imageLoading from "@lina-engine/coding-agent/utils/image-loading";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import * as imageLoading from "@lina-agent-runtime/coding-agent/utils/image-loading";
 import { createTestSession, disposeTestSessions, harnessDir, onDispose } from "./helpers/t-agent-session-7";
 
 const BODY = "which files do you own?";

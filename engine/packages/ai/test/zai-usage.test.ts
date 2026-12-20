@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import type { UsageFetchContext, UsageFetchParams, UsageReport } from "@lina-engine/ai/usage";
-import { zaiRankingStrategy, zaiUsageProvider } from "@lina-engine/ai/usage/zai";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import type { UsageFetchContext, UsageFetchParams, UsageReport } from "@lina-agent-runtime/ai/usage";
+import { zaiRankingStrategy, zaiUsageProvider } from "@lina-agent-runtime/ai/usage/zai";
 
 const API_KEY: UsageFetchParams["credential"] = { type: "api_key", apiKey: "zai-test-key" };
 const OAUTH: UsageFetchParams["credential"] = {

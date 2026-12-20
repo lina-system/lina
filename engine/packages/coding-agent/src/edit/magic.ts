@@ -8,7 +8,7 @@
  * file parsed, and committed atomically through the edit tool's `replace`
  * engine with a snapshot guard so concurrent external writes are refused.
  */
-import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
 import {
 	type Api,
 	type AssistantMessage,
@@ -19,13 +19,13 @@ import {
 	type Tool,
 	type ToolCall,
 	type ToolResultMessage,
-} from "@lina-engine/ai";
-import { parseCodeStatus } from "@lina-engine/natives";
+} from "@lina-agent-runtime/ai";
+import { parseCodeStatus } from "@lina-agent-runtime/natives";
 import { concreteThinkingLevel, toReasoningEffort } from "../thinking/levels";
 import type { EditToolDetails, EditToolPerFileResult } from "../tools/details/edit";
 import { splitMagicSections } from "./magic-sections";
 import { ToolError } from "../tools/tool-errors";
-import { isEnoent, prompt, stableStringifyJson } from "@lina-engine/utils";
+import { isEnoent, prompt, stableStringifyJson } from "@lina-agent-runtime/utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { getModelMatchPreferences, resolveModelRoleValue, resolveRoleSelection } from "../config/model-resolver";
 import { journalCompletion } from "../session/model-usage-journal";

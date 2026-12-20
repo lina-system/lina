@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
 import {
 	createHarmonyAuditEvent,
 	detectHarmonyLeak,
@@ -8,7 +8,7 @@ import {
 	isHarmonyLeakMitigationTarget,
 	recoverHarmonyToolCall,
 	signalListLabel,
-} from "@lina-engine/ai/utils/harmony-leak";
+} from "@lina-agent-runtime/ai/utils/harmony-leak";
 import corpus from "./fixtures/harmony-leak-corpus.json" with { type: "json" };
 import { assistantMessage, testModel } from "./helpers/uai2";
 

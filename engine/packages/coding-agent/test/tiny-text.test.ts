@@ -5,12 +5,12 @@ import {
 	MAX_TINY_MESSAGE_CHARS,
 	preprocessTinyMessage,
 	stripCodeBlocks,
-} from "@lina-engine/coding-agent/tiny/message-preproc";
+} from "@lina-agent-runtime/coding-agent/tiny/message-preproc";
 import {
 	isAttachmentOnlyTitleInput,
 	isLowSignalTitleInput,
 	normalizeGeneratedTitle,
-} from "@lina-engine/coding-agent/tiny/text";
+} from "@lina-agent-runtime/coding-agent/tiny/text";
 
 describe("stripCodeBlocks", () => {
 	it("removes literal noise inside a pasted mockup (the reported regression)", () => {

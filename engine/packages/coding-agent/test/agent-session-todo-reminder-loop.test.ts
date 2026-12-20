@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { TextContent } from "@lina-engine/ai";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { cfgTodoEnabled, cfgTodoReminders } from "@lina-engine/coding-agent/tools/settings";
+import type { TextContent } from "@lina-agent-runtime/ai";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { cfgTodoEnabled, cfgTodoReminders } from "@lina-agent-runtime/coding-agent/tools/settings";
 import {
 	createTodoSession,
 	disposeTestSessions,

@@ -46,7 +46,7 @@ pub struct Roots<'a> {
     pub own: &'a [String],
 }
 
-/// The engine's folder under the LINA home (`LINA_ENGINE_HOME`), which holds its database and write-ahead log while a
+/// The engine's folder under the LINA home (`LINA_AGENT_RUNTIME_HOME`), which holds its database and write-ahead log while a
 /// command runs: no command or file tool of an agent writes there (lina#692).
 pub const ENGINE: &str = "engine";
 
@@ -216,12 +216,15 @@ static KEPT_WORD: LazyLock<Regex> = LazyLock::new(|| {
 
 const ENGINE_STATE: &str = "Refused: this command or tool changes the engine's own state (LINA_HOME/engine), which no agent writes. Work in the folder the terminal starts in, or name another folder.";
 
-/// The command text with `$LINA_HOME` and `$LINA_ENGINE_HOME` put in.
+/// The command text with `$LINA_HOME` and the runtime's home put in, under its name and the name from before the rename
+/// (`$LINA_ENGINE_HOME`), which its shells also hold ([`crate::wire::pump::runtime_env`]).
 fn with_homes(text: &str, roots: &Roots) -> String {
     let core = roots.home.to_string_lossy();
     let engine = roots.home.join(ENGINE);
     let engine = engine.to_string_lossy();
-    text.replace("${LINA_ENGINE_HOME}", &engine)
+    text.replace("${LINA_AGENT_RUNTIME_HOME}", &engine)
+        .replace("$LINA_AGENT_RUNTIME_HOME", &engine)
+        .replace("${LINA_ENGINE_HOME}", &engine)
         .replace("$LINA_ENGINE_HOME", &engine)
         .replace("${LINA_HOME}", &core)
         .replace("$LINA_HOME", &core)
@@ -572,13 +575,14 @@ mod tests {
         };
         let refused = |r: Rule, t: &str| assert!(matches!(&r, Rule::Refused(w) if w.contains("LINA_HOME/engine")), "{t}");
         for t in [
-            format!("rm {}/agent.db", engine.display()), "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
+            format!("rm {}/agent.db", engine.display()), "rm -f $LINA_AGENT_RUNTIME_HOME/agent.db".into(), "echo x > ${LINA_AGENT_RUNTIME_HOME}/x".into(),
+            "rm -f $LINA_ENGINE_HOME/agent.db".into(), "echo x > ${LINA_ENGINE_HOME}/x".into(),
             "cp notes.txt $LINA_HOME/engine/".into(), "rm -rf ../../engine".into(), "sqlite3 ../../engine/agent.db 'DELETE FROM t'".into(),
         ] {
             refused(bash(&t, &work), &t);
         }
         refused(bash("rm agent.db", &engine), "a write from the engine's folder");
-        for t in ["rm notes.txt", "cat ../../engine/agent.db", "ls $LINA_ENGINE_HOME"] {
+        for t in ["rm notes.txt", "cat ../../engine/agent.db", "ls $LINA_AGENT_RUNTIME_HOME"] {
             assert!(!matches!(bash(t, &work), Rule::Refused(_) | Rule::Block(_)), "{t}");
         }
         refused(p.wr("write", &[engine.join("agent.db").display().to_string()]), "write tool");

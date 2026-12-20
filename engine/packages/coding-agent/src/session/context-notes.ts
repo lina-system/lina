@@ -1,4 +1,4 @@
-import { prompt } from "@lina-engine/utils";
+import { prompt } from "@lina-agent-runtime/utils";
 import type { CustomEntry, SessionEntry } from "./session-entries";
 import contextNotesPrompt from "../prompts/system/context-notes.md" with { type: "text" };
 

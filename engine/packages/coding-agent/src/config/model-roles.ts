@@ -2,8 +2,8 @@
  * Built-in model roles and role metadata helpers.
  */
 
-import { type Model, modelKind } from "@lina-engine/catalog/types";
-import { isForegroundKey } from "@lina-engine/utils";
+import { type Model, modelKind } from "@lina-agent-runtime/catalog/types";
+import { isForegroundKey } from "@lina-agent-runtime/utils";
 import type { ModelRegistry } from "./model-registry";
 import type { Settings } from "./settings";
 import { cfgCycleOrder, cfgModelTags } from "./model-settings";

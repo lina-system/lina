@@ -15,21 +15,21 @@
  *   with `{ summary, shortSummary? }`.
  */
 
-import { attach, create, Flag, ProviderHttpError } from "@lina-engine/ai/error";
-import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "@lina-engine/ai/utils/blob-ref";
+import { attach, create, Flag, ProviderHttpError } from "@lina-agent-runtime/ai/error";
+import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "@lina-agent-runtime/ai/utils/blob-ref";
 import {
 	applyInferenceHeaders,
 	applySessionHeader,
 	resolveOpenCodeGoCacheAffinity,
-} from "@lina-engine/ai/providers/inference-headers";
+} from "@lina-agent-runtime/ai/providers/inference-headers";
 import {
 	encodeResponsesToolResultOutput,
 	getOpenAIPromptCacheKey,
 	hoistInterleavedResponsesToolBatchMessages,
 	parseAzureDeploymentNameMap,
 	parseTextSignature,
-} from "@lina-engine/ai/providers/openai-shared";
-import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
+import { transformMessages } from "@lina-agent-runtime/ai/providers/transform-messages";
 import type {
 	AssistantMessage,
 	FetchImpl,
@@ -37,7 +37,7 @@ import type {
 	Model,
 	ProviderSessionState,
 	SimpleStreamOptions,
-} from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/types";
 import {
 	dropMalformedOpenAIResponsesToolCalls,
 	getOpenAIResponsesHistoryItems,
@@ -46,10 +46,10 @@ import {
 	stripOpenAIResponsesInternalMetadataForReplay,
 	stripOpenAIResponsesOutputOnlyStatusesForReplay,
 	truncateResponseItemId,
-} from "@lina-engine/ai/utils";
-import { captureOpenAIHttpError } from "@lina-engine/ai/utils/openai-http";
-import { withResolvedHeaders } from "@lina-engine/ai/utils/model-headers";
-import { isBedrockOpenAIUrl } from "@lina-engine/catalog/hosts";
+} from "@lina-agent-runtime/ai/utils";
+import { captureOpenAIHttpError } from "@lina-agent-runtime/ai/utils/openai-http";
+import { withResolvedHeaders } from "@lina-agent-runtime/ai/utils/model-headers";
+import { isBedrockOpenAIUrl } from "@lina-agent-runtime/catalog/hosts";
 import {
 	applyCodexResidencyHeader,
 	CODEX_BASE_URL,
@@ -57,8 +57,8 @@ import {
 	getCodexAccountId,
 	OPENAI_HEADER_VALUES,
 	OPENAI_HEADERS,
-} from "@lina-engine/catalog/wire/codex";
-import { $env, isRecord, logger, prompt, ptree, stringifyJson, structuredCloneJSON } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/wire/codex";
+import { $env, isRecord, logger, prompt, ptree, stringifyJson, structuredCloneJSON } from "@lina-agent-runtime/utils";
 import { dataUrlImageSize } from "../image-tokens";
 import { Tokenizer } from "../tokenizer";
 import { appendAzureApiVersion, resolveAzureOpenAiBaseUrl } from "./azure-openai-endpoint";

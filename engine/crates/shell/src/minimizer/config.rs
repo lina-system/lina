@@ -149,8 +149,8 @@ impl MinimizerConfig {
 					let actual_hex = format!("{actual:016x}");
 					if !actual_hex.eq_ignore_ascii_case(expected) {
 						eprintln!(
-							"[omp-natives minimizer] settings_hash mismatch for {} (expected {}, got \
-							 {}); ignoring file",
+							"[lina-agent-runtime-natives minimizer] settings_hash mismatch for {} \
+							 (expected {}, got {}); ignoring file",
 							expanded.display(),
 							expected,
 							actual_hex
@@ -177,7 +177,7 @@ impl MinimizerConfig {
 						}
 					},
 					Err(err) => {
-						eprintln!("[omp-natives minimizer] user filters: {err}");
+						eprintln!("[lina-agent-runtime-natives minimizer] user filters: {err}");
 					},
 				}
 			}
@@ -234,8 +234,8 @@ impl SettingsFile {
 			&& v != SUPPORTED_SCHEMA_VERSION
 		{
 			eprintln!(
-				"[omp-natives minimizer] unsupported schema_version {v} in settings file (expected \
-				 {SUPPORTED_SCHEMA_VERSION})"
+				"[lina-agent-runtime-natives minimizer] unsupported schema_version {v} in settings \
+				 file (expected {SUPPORTED_SCHEMA_VERSION})"
 			);
 			return;
 		}

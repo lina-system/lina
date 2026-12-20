@@ -1,13 +1,13 @@
 import { describe, expect, test, vi } from "bun:test";
 import * as path from "node:path";
-import { loadCapability } from "@lina-engine/coding-agent/capability";
-import type { MCPServer } from "@lina-engine/coding-agent/capability/mcp";
-import type { Skill } from "@lina-engine/coding-agent/capability/skill";
-import { listClaudePluginRoots, parseClaudePluginsRegistry } from "@lina-engine/coding-agent/discovery/helpers";
-import { loadSkillPromptBody, loadSkills } from "@lina-engine/coding-agent/extensibility/skills";
-import { loadSlashCommands } from "@lina-engine/coding-agent/extensibility/slash-commands";
-import { logger } from "@lina-engine/utils";
-import "@lina-engine/coding-agent/discovery/claude-plugins";
+import { loadCapability } from "@lina-agent-runtime/coding-agent/capability";
+import type { MCPServer } from "@lina-agent-runtime/coding-agent/capability/mcp";
+import type { Skill } from "@lina-agent-runtime/coding-agent/capability/skill";
+import { listClaudePluginRoots, parseClaudePluginsRegistry } from "@lina-agent-runtime/coding-agent/discovery/helpers";
+import { loadSkillPromptBody, loadSkills } from "@lina-agent-runtime/coding-agent/extensibility/skills";
+import { loadSlashCommands } from "@lina-agent-runtime/coding-agent/extensibility/slash-commands";
+import { logger } from "@lina-agent-runtime/utils";
+import "@lina-agent-runtime/coding-agent/discovery/claude-plugins";
 import {
 	clearDiscoveryCaches,
 	skillMd,

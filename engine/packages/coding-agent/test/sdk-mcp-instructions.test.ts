@@ -2,27 +2,27 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock,
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AuthStorage, type Context } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { closeModelCache } from "@lina-engine/catalog/model-cache";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { reset as resetCapabilityCache } from "@lina-engine/coding-agent/capability";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { HostLink } from "@lina-engine/coding-agent/mcp/link";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import { AuthStorage, type Context } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { closeModelCache } from "@lina-agent-runtime/catalog/model-cache";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { reset as resetCapabilityCache } from "@lina-agent-runtime/coding-agent/capability";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { HostLink } from "@lina-agent-runtime/coding-agent/mcp/link";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
 import {
 	isMcpConnectionStatusEvent,
 	MCP_CONNECTION_STATUS_EVENT_CHANNEL,
 	type McpConnectionStatusEvent,
-} from "@lina-engine/coding-agent/mcp/startup-events";
-import type { MCPStdioServerConfig } from "@lina-engine/coding-agent/mcp/types";
-import { type CreateAgentSessionOptions, createAgentSession } from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
-import { getAgentDir, setAgentDir } from "@lina-engine/utils/dirs";
+} from "@lina-agent-runtime/coding-agent/mcp/startup-events";
+import type { MCPStdioServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { type CreateAgentSessionOptions, createAgentSession } from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { removeSyncWithRetries, Snowflake } from "@lina-agent-runtime/utils";
+import { getAgentDir, setAgentDir } from "@lina-agent-runtime/utils/dirs";
 import {
 	BOUNDED_GUIDANCE_MODE,
 	BOUNDED_GUIDANCE_TOOL_COUNT,

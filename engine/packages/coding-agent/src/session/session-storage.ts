@@ -1,23 +1,23 @@
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { FileLock as NativeFileLock } from "@lina-engine/natives";
-import { getSessionOwnersDir, getSessionsDir, getTestTempDir } from "@lina-engine/utils/dirs";
-import { isBunTestRuntime } from "@lina-engine/utils/env";
+import { FileLock as NativeFileLock } from "@lina-agent-runtime/natives";
+import { getSessionOwnersDir, getSessionsDir, getTestTempDir } from "@lina-agent-runtime/utils/dirs";
+import { isBunTestRuntime } from "@lina-agent-runtime/utils/env";
 import {
 	acquireFileLockSync,
 	type FileLockHandle,
 	isFileLockHeld,
 	tryAcquireFileLock,
 	withFileLockSync,
-} from "@lina-engine/utils/file-lock";
-import { type FsError, hasFsCode, isEnoent } from "@lina-engine/utils/fs-error";
-import * as logger from "@lina-engine/utils/logger";
-import { popLoopPhase, pushLoopPhase, withLoopPhase } from "@lina-engine/utils/loop-phase";
-import { peekFileEnds } from "@lina-engine/utils/peek-file";
-import { isPidAlive } from "@lina-engine/utils/pid";
-import { Snowflake } from "@lina-engine/utils/snowflake";
-import { toError } from "@lina-engine/utils/type-guards";
+} from "@lina-agent-runtime/utils/file-lock";
+import { type FsError, hasFsCode, isEnoent } from "@lina-agent-runtime/utils/fs-error";
+import * as logger from "@lina-agent-runtime/utils/logger";
+import { popLoopPhase, pushLoopPhase, withLoopPhase } from "@lina-agent-runtime/utils/loop-phase";
+import { peekFileEnds } from "@lina-agent-runtime/utils/peek-file";
+import { isPidAlive } from "@lina-agent-runtime/utils/pid";
+import { Snowflake } from "@lina-agent-runtime/utils/snowflake";
+import { toError } from "@lina-agent-runtime/utils/type-guards";
 import { readSessionHeaderIdSync } from "./session-header-id";
 import { overlayTitleSlotContent, type SessionTitleUpdate, serializeTitleSlot } from "./session-title-slot";
 import { purgeDeletedSessionRows } from "./session-db-purge";

@@ -39,7 +39,7 @@ dependency here through `[patch.crates-io]`. MIT licensed; see `LICENSE`.
 - `src/bindgen_runtime/mod.rs`, `src/bindgen_runtime/js_values/arraybuffer.rs`:
   `set_external_release_hook` registers a callback that the external
   `Buffer`/typed-array GC finalizers run after freeing the Rust allocation.
-  The exact diff is `patches/0002-external-release-hook.patch`. `omp-natives`
+  The exact diff is `patches/0002-external-release-hook.patch`. `lina-agent-runtime-natives`
   uses it to trim freed heap pages after the JS GC releases a native result
   (`crates/natives/src/memory.rs`); without a registered hook the
   finalizers behave as upstream.
@@ -71,5 +71,5 @@ over this directory, then from here run
 upstream covers it) and regenerate them against the new release.
 Restore the `Cargo.toml` and `CHANGELOG.md` edits above, bump `version` in
 `BUILD.bazel` and sync its `crate_features` with
-`cargo tree -p omp-natives -i napi -e normal -f '{p} [{f}]'`, then run
+`cargo tree -p lina-agent-runtime-natives -i napi -e normal -f '{p} [{f}]'`, then run
 `cargo update -p napi -p napi-derive` and `bun scripts/gen-bazel-lock.ts`.

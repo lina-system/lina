@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { stream } from "@lina-engine/ai/stream";
-import type { Context, Model } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { stream } from "@lina-agent-runtime/ai/stream";
+import type { Context, Model } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { e2eApiKey } from "./oauth";
 
 function makeContext(): Context {

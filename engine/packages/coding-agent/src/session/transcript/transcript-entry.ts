@@ -1,6 +1,6 @@
-import type { AgentMessage } from "@lina-engine/agent-core";
-import { createCustomMessage } from "@lina-engine/agent-core/compaction/messages";
-import type { ImageContent, MessageAttribution, TextContent } from "@lina-engine/ai";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import { createCustomMessage } from "@lina-agent-runtime/agent-core/compaction/messages";
+import type { ImageContent, MessageAttribution, TextContent } from "@lina-agent-runtime/ai";
 import {
 	type CustomMessage,
 	type CustomMessageContent,

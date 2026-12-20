@@ -1,13 +1,13 @@
 import { expect, it } from "bun:test";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgInterruptMode, cfgSteeringMode } from "@lina-engine/coding-agent/session/settings";
-import { createAgentSession, discoverAuthStorage } from "@lina-engine/coding-agent/sdk";
-import { cfgToolsFormat } from "@lina-engine/coding-agent/session/context-settings";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import * as cfg from "@lina-engine/coding-agent/session/settings";
-import { TempDir } from "@lina-engine/utils";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgInterruptMode, cfgSteeringMode } from "@lina-agent-runtime/coding-agent/session/settings";
+import { createAgentSession, discoverAuthStorage } from "@lina-agent-runtime/coding-agent/sdk";
+import { cfgToolsFormat } from "@lina-agent-runtime/coding-agent/session/context-settings";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import * as cfg from "@lina-agent-runtime/coding-agent/session/settings";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const TREE_MARKER = "live-settings-tree-marker/";
 

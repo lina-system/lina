@@ -10,7 +10,7 @@ The grader is optional. Keep the runs and output folders outside every Git check
 
 ## Collect a live run
 
-Run [the worker scenario](../../scripts/dev/worker_goal.sh) by hand before releasing a core and engine pair and after changing routing, playbooks or bundled skills. Use a disposable machine with the three binaries from one build, PostgreSQL client tools, Git, jq, OpenSSL, curl and Node. Start with an empty, initialized store per run. Set the owner and app DSNs, `PG*` for the same owner database, the gateway variables above, `MODEL` and an absolute `LINA_ENGINE`. Put `lina-core` and `lina-node` on `PATH`. Use a private directory outside the checkout for the brief, Forge and output. The run folder includes credentials and must never be published.
+Run [the worker scenario](../../scripts/dev/worker_goal.sh) by hand before releasing a core and engine pair and after changing routing, playbooks or bundled skills. Use a disposable machine with the three binaries from one build, PostgreSQL client tools, Git, jq, OpenSSL, curl and Node. Start with an empty, initialized store per run. Set the owner and app DSNs, `PG*` for the same owner database, the gateway variables above, `MODEL` and an absolute `LINA_AGENT_RUNTIME`. Put `lina-core` and `lina-node` on `PATH`. Use a private directory outside the checkout for the brief, Forge and output. The run folder includes credentials and must never be published.
 
 ```sh
 bash scripts/dev/worker_goal.sh "$brief" "$out" "$forge"

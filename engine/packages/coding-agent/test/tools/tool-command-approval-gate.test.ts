@@ -1,23 +1,23 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import { type AgentTool, type AgentToolContext, type ToolApproval } from "@lina-engine/agent-core";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { ExtensionRuntime } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import type { ExtensionUIContext } from "@lina-engine/coding-agent/extensibility/extensions/types";
-import { ExtensionToolWrapper } from "@lina-engine/coding-agent/extensibility/extensions/wrapper";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import type { Tool, ToolSession } from "@lina-engine/coding-agent/tools";
-import { BashTool } from "@lina-engine/coding-agent/tools/bash";
+import { type } from "@lina-agent-runtime/schema";
+import { type AgentTool, type AgentToolContext, type ToolApproval } from "@lina-agent-runtime/agent-core";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { ExtensionRuntime } from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import type { ExtensionUIContext } from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
+import { ExtensionToolWrapper } from "@lina-agent-runtime/coding-agent/extensibility/extensions/wrapper";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import type { Tool, ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { BashTool } from "@lina-agent-runtime/coding-agent/tools/bash";
 import {
 	dispatchToolCommand,
 	resolveToolCommand,
 	type ToolCommandState,
-} from "@lina-engine/coding-agent/tools/tool-commands";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/tools/tool-commands";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { noopContextActions, noopExtensionActions } from "../helpers/sdk-bare-session";
 import { toolSession, resultText } from "../helpers/Ucodingagen5";
 

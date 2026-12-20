@@ -1995,7 +1995,7 @@ fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it(
             "--listen",
             "127.0.0.1:0",
             "--engine",
-            "lina-engine",
+            "lina-agent-runtime",
         ])
         .args([
             "--forge",

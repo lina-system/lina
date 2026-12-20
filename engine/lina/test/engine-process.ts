@@ -1,9 +1,9 @@
-/** Spawns and drives `lina-engine lina` child processes over JSON-line wire frames. */
+/** Spawns and drives `lina-agent-runtime lina` child processes over JSON-line wire frames. */
 import { afterAll, afterEach, beforeAll, expect, onTestFinished } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readLines } from "@lina-engine/utils/stream";
+import { readLines } from "@lina-agent-runtime/utils/stream";
 import { unlockSessionTree } from "../session-guard";
 import { type ChatBody, outboundAtRecorder, type Recorder, startRecorder } from "./recorder";
 
@@ -110,7 +110,7 @@ export class EngineProcess {
 			PATH: process.env.PATH, HOME: layout.home, TMPDIR: layout.tmp,
 			BUN_INSTALL_CACHE_DIR: path.join(layout.tmp, "bun-install"),
 			BUN_RUNTIME_TRANSPILER_CACHE_PATH: path.join(layout.tmp, "bun-transpiler"),
-			LINA_ENGINE_HOME: layout.engineHome, ...outboundAtRecorder(recorder), ...env,
+			LINA_AGENT_RUNTIME_HOME: layout.engineHome, ...outboundAtRecorder(recorder), ...env,
 		};
 		this.#child = Bun.spawn(["bun", ...(options.preload ? ["--preload", options.preload] : []), CLI, "lina"], {
 			cwd: layout.project,

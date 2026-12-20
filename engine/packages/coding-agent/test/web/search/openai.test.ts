@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { ThinkingLevel } from "@lina-engine/agent-core";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { getGroundedSearchProvider } from "@lina-engine/coding-agent/web/search/provider";
-import type { SearchParams } from "@lina-engine/coding-agent/web/search/providers/base";
-import { searchOpenAIResponses } from "@lina-engine/coding-agent/web/search/providers/openai";
+import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { getGroundedSearchProvider } from "@lina-agent-runtime/coding-agent/web/search/provider";
+import type { SearchParams } from "@lina-agent-runtime/coding-agent/web/search/providers/base";
+import { searchOpenAIResponses } from "@lina-agent-runtime/coding-agent/web/search/providers/openai";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const API_KEY = "selected-openai-api-key";

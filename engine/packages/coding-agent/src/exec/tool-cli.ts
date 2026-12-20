@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 
 /** One invocation of a tool command in the embedded shell. */
 export interface ToolCliRequest {

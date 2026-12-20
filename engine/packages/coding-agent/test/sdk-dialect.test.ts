@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { resolveDialect } from "@lina-engine/coding-agent/sdk";
+import { resolveDialect } from "@lina-agent-runtime/coding-agent/sdk";
 
 describe("resolveDialect", () => {
 	it("uses preferred owned dialects in auto mode for models without native tools", () => {

@@ -8,9 +8,9 @@ import {
 	type JsonSchemaValidationIssue,
 	type JsonSchemaValidationResult,
 	validateJsonSchemaValue,
-} from "@lina-engine/ai/utils/schema";
-import { isRecord } from "@lina-engine/utils";
-import { LRUCache } from "@lina-engine/utils/lru";
+} from "@lina-agent-runtime/ai/utils/schema";
+import { isRecord } from "@lina-agent-runtime/utils";
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
 import { jtdToJsonSchema, normalizeSchema } from "./jtd-to-json-schema";
 
 type SchemaRecord = Record<string, unknown>;

@@ -7,9 +7,9 @@ import {
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
 	type ToolLoadMode,
-} from "@lina-engine/agent-core";
-import type { ComputerSafetyCheck, ImageContent, Static, TextContent, TSchema } from "@lina-engine/ai";
-import { prompt, sanitizeText, untilAborted, toError } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core";
+import type { ComputerSafetyCheck, ImageContent, Static, TextContent, TSchema } from "@lina-agent-runtime/ai";
+import { prompt, sanitizeText, untilAborted, toError } from "@lina-agent-runtime/utils";
 import { noOpExtensionTheme, type ExtensionTheme, type Theme } from "./render-types";
 import nativeDelegationTemplate from "../../prompts/tools/native-delegation.md" with { type: "text" };
 import {

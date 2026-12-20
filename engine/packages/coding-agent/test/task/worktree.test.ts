@@ -16,11 +16,11 @@ import {
 	mergeTaskBranches,
 	parseIsolationBackend,
 	type WorktreeBaseline,
-} from "@lina-engine/coding-agent/task/worktree";
-import { readRetainedMountBackend } from "@lina-engine/coding-agent/task/isolation-ownership";
-import * as natives from "@lina-engine/natives";
-import * as vcs from "@lina-engine/natives/vcs";
-import { removeWithRetries, setWorktreesDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/task/worktree";
+import { readRetainedMountBackend } from "@lina-agent-runtime/coding-agent/task/isolation-ownership";
+import * as natives from "@lina-agent-runtime/natives";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { removeWithRetries, setWorktreesDir } from "@lina-agent-runtime/utils";
 
 const tempDirs: string[] = [];
 const isWindows = process.platform === "win32";

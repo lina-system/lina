@@ -7,9 +7,9 @@
  * normal tool pipeline — validation, approval tiering, execution, rendering,
  * journaling, provider replay — runs it unchanged.
  */
-import type { AssistantMessage } from "@lina-engine/ai";
-import { mintToolCallId } from "@lina-engine/ai/dialect";
-import { extractInlineSloppyRegions } from "@lina-engine/natives";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { mintToolCallId } from "@lina-agent-runtime/ai/dialect";
+import { extractInlineSloppyRegions } from "@lina-agent-runtime/natives";
 
 /**
  * Convert stray sloppy payloads in `message`'s text blocks into one synthetic

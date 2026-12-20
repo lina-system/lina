@@ -1,12 +1,12 @@
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import {
 	type AgentTool,
 	type AgentToolContext,
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
 	TOOL_INTERRUPT_ABORT_REASON,
-} from "@lina-engine/agent-core";
-import { formatDuration, prompt } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core";
+import { formatDuration, prompt } from "@lina-agent-runtime/utils";
 import { IrcBus } from "../irc/bus";
 import { agentMesh } from "../irc/mesh";
 import { parsePeerAddress } from "../irc/mesh-protocol";

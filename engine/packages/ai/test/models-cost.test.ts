@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { Usage } from "@lina-engine/ai/types";
-import { calculateCost, getBundledModel, getBundledModels } from "@lina-engine/catalog/models";
+import type { Usage } from "@lina-agent-runtime/ai/types";
+import { calculateCost, getBundledModel, getBundledModels } from "@lina-agent-runtime/catalog/models";
 
 const rates = { input: 1000, output: 2000, cacheRead: 500, cacheWrite: 800 };
 

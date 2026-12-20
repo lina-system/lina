@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { calculateContextTokens, calculatePromptTokens } from "@lina-engine/agent-core/compaction";
-import type { Usage } from "@lina-engine/ai";
+import { calculateContextTokens, calculatePromptTokens } from "@lina-agent-runtime/agent-core/compaction";
+import type { Usage } from "@lina-agent-runtime/ai";
 
 const usage = (overrides: Partial<Usage>): Usage => ({
 	input: 0,

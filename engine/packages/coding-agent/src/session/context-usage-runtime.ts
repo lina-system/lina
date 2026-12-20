@@ -1,5 +1,5 @@
-import { type CompactionSettings, resolveThresholdTokens } from "@lina-engine/agent-core/compaction";
-import type { Model } from "@lina-engine/ai";
+import { type CompactionSettings, resolveThresholdTokens } from "@lina-agent-runtime/agent-core/compaction";
+import type { Model } from "@lina-agent-runtime/ai";
 import {
 	computeCompactionBoundaries,
 	computeContextBreakdown,

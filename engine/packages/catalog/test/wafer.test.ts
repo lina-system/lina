@@ -3,11 +3,11 @@
  * `openai-completions`; the catalog id matches the wire id (no rewrite).
  */
 import { describe, expect, it } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { createModelManager } from "@lina-engine/catalog/model-manager";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { waferServerlessModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { Model } from "@lina-engine/catalog/types";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { createModelManager } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { waferServerlessModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { Model } from "@lina-agent-runtime/catalog/types";
 import { jsonFetch, listFetch } from "./helpers/ucatalog2";
 
 const wafer = (id: string) => getBundledModel<"openai-completions">("wafer-serverless", id);

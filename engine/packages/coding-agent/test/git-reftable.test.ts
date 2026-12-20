@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
-import { removeWithRetries } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { $ } from "bun";
 
 const gitInitHelp = await $`git init -h`.quiet().nothrow().text();

@@ -1,5 +1,5 @@
-import { type } from "@lina-engine/schema";
-import { sanitizeText } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import { sanitizeText } from "@lina-agent-runtime/utils";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { shortenEmbeddedPaths, shortenPath, TRUNCATE_LENGTHS } from "../utils/render-utils";
 

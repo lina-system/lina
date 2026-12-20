@@ -1,14 +1,14 @@
-# @lina-engine/wire
+# @lina-agent-runtime/wire
 
 Shared TypeScript wire contracts for omp collab live sessions.
 
-The package contains only JSON-safe protocol shapes and constants. It has no runtime dependencies and is consumed by both the host CLI (`@lina-engine/coding-agent`) and browser guest (`@oh-my-pi/collab-web`).
+The package contains only JSON-safe protocol shapes and constants. It has no runtime dependencies and is consumed by both the host CLI (`@lina-agent-runtime/coding-agent`) and browser guest (`@oh-my-pi/collab-web`).
 
 ## Exports
 
 ```ts
-import type { GuestFrame, HostFrame, SessionEntry } from "@lina-engine/wire";
-import { COLLAB_PROTO, DEFAULT_RELAY_URL, ENVELOPE_HEADER_LENGTH } from "@lina-engine/wire";
+import type { GuestFrame, HostFrame, SessionEntry } from "@lina-agent-runtime/wire";
+import { COLLAB_PROTO, DEFAULT_RELAY_URL, ENVELOPE_HEADER_LENGTH } from "@lina-agent-runtime/wire";
 ```
 
 Key groups:

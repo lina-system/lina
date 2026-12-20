@@ -5,7 +5,7 @@ import { expect, it } from "bun:test";
 import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
-} from "@lina-engine/coding-agent/session/indexed-session-storage";
+} from "@lina-agent-runtime/coding-agent/session/indexed-session-storage";
 
 const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
 

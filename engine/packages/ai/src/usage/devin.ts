@@ -19,10 +19,10 @@ import {
 	type PlanStatus,
 	TeamsTier,
 	type Timestamp,
-} from "@lina-engine/catalog/discovery/devin-proto";
-import { create, toBinary } from "@lina-engine/catalog/discovery/protobuf";
-import { DEVIN_DEFAULT_BASE_URL, devinCliMetadata } from "@lina-engine/catalog/wire/devin";
-import { decodeDevinUnaryMessage } from "@lina-engine/catalog/wire/devin-proto";
+} from "@lina-agent-runtime/catalog/discovery/devin-proto";
+import { create, toBinary } from "@lina-agent-runtime/catalog/discovery/protobuf";
+import { DEVIN_DEFAULT_BASE_URL, devinCliMetadata } from "@lina-agent-runtime/catalog/wire/devin";
+import { decodeDevinUnaryMessage } from "@lina-agent-runtime/catalog/wire/devin-proto";
 import type {
 	CredentialRankingStrategy,
 	UsageAmount,

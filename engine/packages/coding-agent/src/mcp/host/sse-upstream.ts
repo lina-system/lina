@@ -4,7 +4,7 @@
  * the endpoint that stream announces. Handshake-era only; nothing modern
  * speaks it.
  */
-import { isRecord, logger, postmortem, readSseEvents } from "@lina-engine/utils";
+import { isRecord, logger, postmortem, readSseEvents } from "@lina-agent-runtime/utils";
 import { MCPTransportError, nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
 import { RequestIdAllocator } from "../request-id";

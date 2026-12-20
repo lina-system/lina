@@ -12,7 +12,7 @@
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isRecord, logger, stableStringifyJson } from "@lina-engine/utils";
+import { isRecord, logger, stableStringifyJson } from "@lina-agent-runtime/utils";
 import { MCP_CLIENT_CAPABILITIES, MCPMeta } from "../protocol";
 import type { McpEra } from "./contract";
 

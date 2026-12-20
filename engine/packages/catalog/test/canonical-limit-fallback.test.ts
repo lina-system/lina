@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { Api, ModelSpec, Provider } from "@lina-engine/catalog/types";
+import type { Api, ModelSpec, Provider } from "@lina-agent-runtime/catalog/types";
 import { applyCanonicalLimitFallback } from "../scripts/generated-policies";
 import { spec } from "./helpers/ucatalog2";
 

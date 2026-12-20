@@ -2,10 +2,10 @@ import { describe, expect, it } from "bun:test";
 import {
 	isOpenAICompletionsProgressChunk,
 	streamOpenAICompletions,
-} from "@lina-engine/ai/providers/openai-completions";
-import type { FetchImpl, Model, ModelSpec } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { FetchImpl, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { deltaChunk, fromGpt4oMini, gpt4oMini, userContext } from "./helpers/tai8";
 
 const responsesBase = getBundledModel("openai", "gpt-5-mini") as Model<"openai-responses">;

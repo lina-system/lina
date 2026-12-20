@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { HttpSession } from "@lina-engine/coding-agent/web/http-session";
-import * as scraperUtils from "@lina-engine/coding-agent/web/scrapers/utils";
-import { removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
-import { encodeArchive } from "@lina-engine/utils/ar";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { HttpSession } from "@lina-agent-runtime/coding-agent/web/http-session";
+import * as scraperUtils from "@lina-agent-runtime/coding-agent/web/scrapers/utils";
+import { removeSyncWithRetries, Snowflake } from "@lina-agent-runtime/utils";
+import { encodeArchive } from "@lina-agent-runtime/utils/ar";
 import { artifactSession, resultText as textOutput } from "../helpers/Ucodingagen5";
 import { mockFetch } from "../helpers/fetch-mock";
 

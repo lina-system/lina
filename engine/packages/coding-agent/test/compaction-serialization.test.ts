@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { serializeConversation } from "@lina-engine/agent-core/compaction/utils";
-import type { Message } from "@lina-engine/ai";
+import { serializeConversation } from "@lina-agent-runtime/agent-core/compaction/utils";
+import type { Message } from "@lina-agent-runtime/ai";
 import { assistantMsg } from "./utilities";
 
 const toolResult = (text: string): Message => ({

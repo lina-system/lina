@@ -1,15 +1,15 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { AgentMessage, AgentTool } from "@lina-engine/agent-core";
-import { DEFAULT_SHAKE_CONFIG } from "@lina-engine/agent-core/compaction";
-import { streamSimple } from "@lina-engine/ai/stream";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { createOpenAIResponsesHistoryPayload } from "@lina-engine/ai/utils";
-import type { Context, Model, ModelSpec } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { AgentMessage, AgentTool } from "@lina-agent-runtime/agent-core";
+import { DEFAULT_SHAKE_CONFIG } from "@lina-agent-runtime/agent-core/compaction";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { createOpenAIResponsesHistoryPayload } from "@lina-agent-runtime/ai/utils";
+import type { Context, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { assistantMessage, stubTool, useSessionHarness } from "./helpers/agent-session-9";
 
 const NATIVE_REPLAY_BULK = "NATIVE_REPLAY_BULK_SENTINEL ".repeat(1000);

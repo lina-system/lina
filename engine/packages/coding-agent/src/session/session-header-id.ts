@@ -1,4 +1,4 @@
-import { jsonContainerEnd, peekFile, peekFileSync, tryParseJson } from "@lina-engine/utils";
+import { jsonContainerEnd, peekFile, peekFileSync, tryParseJson } from "@lina-agent-runtime/utils";
 import type { FileEntry, SessionHeader } from "./session-entries";
 import { parseTitleSlotLine } from "./session-title-slot";
 

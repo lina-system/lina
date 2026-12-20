@@ -1,5 +1,5 @@
-import { schemaDefinesProperty } from "@lina-engine/ai/utils/schema";
-import { INTENT_FIELD } from "@lina-engine/wire";
+import { schemaDefinesProperty } from "@lina-agent-runtime/ai/utils/schema";
+import { INTENT_FIELD } from "@lina-agent-runtime/wire";
 
 /** Whether a wire schema owns `i` as a tool parameter rather than harness intent. */
 export function schemaDeclaresIntentField(schema: unknown): boolean {

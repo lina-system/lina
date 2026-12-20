@@ -1,4 +1,4 @@
-import type { FetchImpl } from "@lina-engine/utils";
+import type { FetchImpl } from "@lina-agent-runtime/utils";
 
 /** What a scripted fetch saw of one request. */
 export interface FetchSeen {

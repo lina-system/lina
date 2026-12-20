@@ -3,10 +3,10 @@ import {
 	type OpenAIResponsesOptions,
 	pollOpenAIResponsesResultForCompletion,
 	streamOpenAIResponses,
-} from "@lina-engine/ai/providers/openai-responses";
-import { configureProviderStoreResponses } from "@lina-engine/ai/providers/openai-responses-state";
-import type { AssistantMessageEvent, Context, FetchImpl, Model } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai/providers/openai-responses";
+import { configureProviderStoreResponses } from "@lina-agent-runtime/ai/providers/openai-responses-state";
+import type { AssistantMessageEvent, Context, FetchImpl, Model } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { type ResponsesWireEvent, sse, textEvents } from "./fixtures/openai-responses-server";
 import { withEnv } from "./helpers";
 import { scriptedFetch, type WireItem } from "./helpers/tai4";

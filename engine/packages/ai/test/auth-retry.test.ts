@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { ApiKeyResolveContext, OAuthAccess, OAuthAccessSource, WithAuthOptions } from "@lina-engine/ai";
+import type { ApiKeyResolveContext, OAuthAccess, OAuthAccessSource, WithAuthOptions } from "@lina-agent-runtime/ai";
 import {
 	AUTH_RETRY_MAX_ATTEMPTS,
 	isAuthRetryableError,
@@ -7,8 +7,8 @@ import {
 	resolveApiKeyOnce,
 	withAuth,
 	withOAuthAccess,
-} from "@lina-engine/ai";
-import { MissingApiKeyError, OAuthError, ProviderHttpError } from "@lina-engine/ai/error";
+} from "@lina-agent-runtime/ai";
+import { MissingApiKeyError, OAuthError, ProviderHttpError } from "@lina-agent-runtime/ai/error";
 
 function authError(status = 401): Error & { status: number } {
 	return Object.assign(new Error(`${status} authentication_error`), { status });

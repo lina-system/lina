@@ -2,18 +2,18 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import { createTools, type ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool, SNAPSHOT_MAX_BYTES } from "@lina-engine/coding-agent/tools/read";
-import { wrapToolWithMetaNotice } from "@lina-engine/coding-agent/tools/output-meta";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import { createTools, type ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool, SNAPSHOT_MAX_BYTES } from "@lina-agent-runtime/coding-agent/tools/read";
+import { wrapToolWithMetaNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta";
 import {
 	cfgReadDefaultLimit,
 	cfgToolsArtifactSpillThreshold,
 	cfgToolsOutputMaxColumns,
-} from "@lina-engine/coding-agent/tools/settings";
-import { hashlineFileHash } from "@lina-engine/natives";
-import { removeWithRetries } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/tools/settings";
+import { hashlineFileHash } from "@lina-agent-runtime/natives";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 
 import { fileToolSession, textOutput } from "./helpers/Ucodingagen26";
 

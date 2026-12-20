@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { jsonSchemaToTypeScript, toolWireSchema } from "@lina-engine/ai/utils/schema";
+import { type } from "@lina-agent-runtime/schema";
+import { jsonSchemaToTypeScript, toolWireSchema } from "@lina-agent-runtime/ai/utils/schema";
 
 describe("jsonSchemaToTypeScript", () => {
 	it("renders field descriptions, optionality, literals, collections and nullable values", () => {

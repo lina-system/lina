@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import * as AIError from "@lina-engine/ai/error";
+import * as AIError from "@lina-agent-runtime/ai/error";
 
 const { AuthFailed, ContextOverflow, EmptyResponse, PayloadRejected, ThinkingLoop, Timeout, Transient, UsageLimit } =
 	AIError.Flag;

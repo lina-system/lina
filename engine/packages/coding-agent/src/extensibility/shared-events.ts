@@ -12,9 +12,9 @@
  * carry subsystem-specific message types — lives in the per-subsystem
  * `types.ts` files and is documented there.
  */
-import { type AgentMessage, isNonBlankContext, joinAdditionalContext } from "@lina-engine/agent-core";
-import type { CompactionPreparation, CompactionResult } from "@lina-engine/agent-core/compaction";
-import type { AssistantRetryRecovery, ImageContent, TextContent, ToolResultMessage } from "@lina-engine/ai";
+import { type AgentMessage, isNonBlankContext, joinAdditionalContext } from "@lina-agent-runtime/agent-core";
+import type { CompactionPreparation, CompactionResult } from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantRetryRecovery, ImageContent, TextContent, ToolResultMessage } from "@lina-agent-runtime/ai";
 import type { Rule } from "../capability/rule";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry } from "../session/session-entries";
 import type { CacheWarmingAction, CacheWarmingRentMethod } from "../session/cache-warmer";

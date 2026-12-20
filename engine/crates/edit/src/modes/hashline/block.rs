@@ -8,7 +8,7 @@ use std::{
 	sync::{LazyLock, Mutex},
 };
 
-use omp_ast::{
+use lina_agent_runtime_ast::{
 	SupportLang,
 	block::{BlockRangeOptions, block_range_at},
 };

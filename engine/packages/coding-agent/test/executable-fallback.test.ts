@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as utils from "@lina-engine/utils";
+import * as utils from "@lina-agent-runtime/utils";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import {
 	resolveCliEntryCmd,

@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import type { ClientBridge } from "@lina-engine/coding-agent/session/client-bridge";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { removeWithRetries } from "@lina-engine/utils";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import type { ClientBridge } from "@lina-agent-runtime/coding-agent/session/client-bridge";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 
 import { fileToolSession, textOutput } from "./helpers/Ucodingagen26";
 

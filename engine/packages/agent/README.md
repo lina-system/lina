@@ -1,18 +1,18 @@
-# @lina-engine/agent-core
+# @lina-agent-runtime/agent-core
 
-Stateful agent with tool execution and event streaming. Built on `@lina-engine/ai`.
+Stateful agent with tool execution and event streaming. Built on `@lina-agent-runtime/ai`.
 
 ## Installation
 
 ```bash
-npm install @lina-engine/agent-core
+npm install @lina-agent-runtime/agent-core
 ```
 
 ## Quick Start
 
 ```typescript
-import { Agent } from "@lina-engine/agent-core";
-import { getModel } from "@lina-engine/ai";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { getModel } from "@lina-agent-runtime/ai";
 
 const agent = new Agent({
 	initialState: {
@@ -260,7 +260,7 @@ remain separate. `replaceQueue("steering" | "followUp", messages)` replaces only
 Extend `AgentMessage` via declaration merging:
 
 ```typescript
-declare module "@lina-engine/agent-core" {
+declare module "@lina-agent-runtime/agent-core" {
 	interface CustomAgentMessages {
 		notification: { role: "notification"; text: string; timestamp: number };
 	}
@@ -287,7 +287,7 @@ const agent = new Agent({
 Define tools using `AgentTool` with an omptype parameter schema.
 
 ```typescript
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 
 const readFileTool: AgentTool = {
 	name: "read_file",
@@ -333,7 +333,7 @@ Thrown errors are caught by the agent and reported to the LLM as tool errors wit
 For browser apps that proxy through a backend:
 
 ```typescript
-import { Agent, streamProxy } from "@lina-engine/agent-core";
+import { Agent, streamProxy } from "@lina-agent-runtime/agent-core";
 
 const agent = new Agent({
 	streamFn: (model, context, options) =>
@@ -350,7 +350,7 @@ const agent = new Agent({
 For direct control without the Agent class:
 
 ```typescript
-import { agentLoop, agentLoopContinue } from "@lina-engine/agent-core";
+import { agentLoop, agentLoopContinue } from "@lina-agent-runtime/agent-core";
 
 const context: AgentContext = {
 	systemPrompt: ["You are helpful."],
@@ -448,7 +448,7 @@ Callers that drive the loop multiple times (verify pass, benchmark harness)
 fold N summaries with `aggregateAgentRunSummaries` / `aggregateAgentRunCoverage`:
 
 ```typescript
-import { aggregateAgentRunSummaries, aggregateAgentRunCoverage } from "@lina-engine/agent-core";
+import { aggregateAgentRunSummaries, aggregateAgentRunCoverage } from "@lina-agent-runtime/agent-core";
 
 const summaries: AgentRunSummary[] = [];
 const coverages: AgentRunCoverage[] = [];

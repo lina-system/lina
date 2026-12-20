@@ -1,4 +1,4 @@
-import type { Tool } from "@lina-engine/ai";
+import type { Tool } from "@lina-agent-runtime/ai";
 
 /**
  * Exact registry names shadow wire aliases; an alias must have exactly one claimant.

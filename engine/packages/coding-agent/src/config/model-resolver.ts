@@ -24,29 +24,29 @@ import type { ModelSpeed } from "./service-tier";
  *   CLI flags, scope globs — onto that pipeline.
  */
 
-import { ThinkingLevel } from "@lina-engine/agent-core";
+import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
 import type { ModelRoleLookup } from "./model-roles";
-import type { Api, Model, ModelSpec } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { roleDefaultModels } from "@lina-engine/catalog/compat/behavior";
-import { resolveBareVariantSelector, resolveVariantSelector } from "@lina-engine/catalog/compat/collapse";
-import { cascadeRulesRevision, catalogAxisProviders } from "@lina-engine/catalog/compat/cascade";
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
-import { providerEntry } from "@lina-engine/catalog/compat/providers";
-import { collapseVariantId, stripThinkingVariantSuffix } from "@lina-engine/catalog/compat/taxonomy";
-import { modelMatchesHost } from "@lina-engine/catalog/hosts";
-import { buildModelProviderPriorityRank } from "@lina-engine/catalog/identity";
+import type { Api, Model, ModelSpec } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { roleDefaultModels } from "@lina-agent-runtime/catalog/compat/behavior";
+import { resolveBareVariantSelector, resolveVariantSelector } from "@lina-agent-runtime/catalog/compat/collapse";
+import { cascadeRulesRevision, catalogAxisProviders } from "@lina-agent-runtime/catalog/compat/cascade";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
+import { providerEntry } from "@lina-agent-runtime/catalog/compat/providers";
+import { collapseVariantId, stripThinkingVariantSuffix } from "@lina-agent-runtime/catalog/compat/taxonomy";
+import { modelMatchesHost } from "@lina-agent-runtime/catalog/hosts";
+import { buildModelProviderPriorityRank } from "@lina-agent-runtime/catalog/identity";
 import {
 	type GeneratedProvider,
 	getBundledModels,
 	getUpstreamPin,
 	modelsAreEqual,
 	routedModelsAreEqual,
-} from "@lina-engine/catalog/models";
-import { modelKind } from "@lina-engine/catalog/types";
-import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-engine/catalog/provider-models";
+} from "@lina-agent-runtime/catalog/models";
+import { modelKind } from "@lina-agent-runtime/catalog/types";
+import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-agent-runtime/catalog/provider-models";
 import { fuzzyMatch } from "../utils/fuzzy";
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import {
 	AUTO_THINKING,
 	concreteThinkingLevel,

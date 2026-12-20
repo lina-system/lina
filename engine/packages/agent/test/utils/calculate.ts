@@ -1,5 +1,5 @@
-import { type } from "@lina-engine/schema";
-import type { AgentTool, AgentToolResult } from "@lina-engine/agent-core/types";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentTool, AgentToolResult } from "@lina-agent-runtime/agent-core/types";
 
 export interface CalculateResult extends AgentToolResult<undefined> {
 	content: Array<{ type: "text"; text: string }>;

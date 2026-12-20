@@ -5,7 +5,7 @@ use std::{
 	process::Command,
 };
 
-use omp_vcs::{
+use lina_agent_runtime_vcs::{
 	git::GitRepo,
 	types::{WorktreeAddOptions, WorktreeClone},
 };
@@ -89,12 +89,14 @@ fn clone_works_on(root: &Path) -> bool {
 	let source = root.join("clone-probe-source");
 	let target = root.join("clone-probe-target");
 	write(&source, "file", "probe\n");
-	let works = omp_iso::clone_candidates(None).into_iter().any(|kind| {
-		let _ = fs::remove_dir_all(&target);
-		omp_iso::backend(kind)
-			.clone_tree(&source, &target, &[])
-			.is_ok()
-	});
+	let works = lina_agent_runtime_iso::clone_candidates(None)
+		.into_iter()
+		.any(|kind| {
+			let _ = fs::remove_dir_all(&target);
+			lina_agent_runtime_iso::backend(kind)
+				.clone_tree(&source, &target, &[])
+				.is_ok()
+		});
 	fs::remove_dir_all(source).unwrap();
 	let _ = fs::remove_dir_all(target);
 	works

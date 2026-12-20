@@ -9,7 +9,7 @@
  *
  * Run: bun packages/agent/bench/proxy-partial-json.bench.ts
  */
-import { parseStreamingJson, parseStreamingJsonThrottled } from "@lina-engine/utils";
+import { parseStreamingJson, parseStreamingJsonThrottled } from "@lina-agent-runtime/utils";
 
 const TOTAL = 100 * 1024;
 const DELTA = 1024;

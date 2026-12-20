@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
-import type { Api } from "@lina-engine/catalog/types";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
+import type { Api } from "@lina-agent-runtime/catalog/types";
 import { spec } from "./helpers/ucatalog2";
 
 it.each<[string, Api, string, true | undefined]>([

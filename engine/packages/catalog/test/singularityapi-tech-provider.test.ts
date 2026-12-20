@@ -1,13 +1,13 @@
 import { afterEach, expect, test, vi } from "bun:test";
 import { fixtureModel } from "./helpers/ucatalog1";
-import { getProviderDefinition } from "@lina-engine/ai/registry";
-import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
-import { buildModel } from "@lina-engine/catalog/build";
-import { isCatalogDescriptor, resolveModelCacheProviderId } from "@lina-engine/catalog/provider-models";
-import { PROVIDER_DESCRIPTORS } from "@lina-engine/catalog/provider-models/descriptors";
-import { singularityApiTechModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
-import { SINGULARITYAPI_TECH_API_BASE_URL } from "@lina-engine/catalog/wire/singularityapi";
+import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
+import { getEnvApiKey } from "@lina-agent-runtime/ai/env-api-key";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { isCatalogDescriptor, resolveModelCacheProviderId } from "@lina-agent-runtime/catalog/provider-models";
+import { PROVIDER_DESCRIPTORS } from "@lina-agent-runtime/catalog/provider-models/descriptors";
+import { singularityApiTechModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
+import { SINGULARITYAPI_TECH_API_BASE_URL } from "@lina-agent-runtime/catalog/wire/singularityapi";
 
 const key = "sk-test";
 const provider = "singularityapi-tech";

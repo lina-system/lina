@@ -5,15 +5,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import type { ReadToolDetails } from "@lina-engine/coding-agent/tools/details/read";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { formatBytes, TempDir } from "@lina-engine/utils";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import type { ReadToolDetails } from "@lina-agent-runtime/coding-agent/tools/details/read";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { formatBytes, TempDir } from "@lina-agent-runtime/utils";
 
-import { cfgReadSummarizeEnabled, cfgToolsOutputMaxColumns } from "@lina-engine/coding-agent/tools/settings";
+import { cfgReadSummarizeEnabled, cfgToolsOutputMaxColumns } from "@lina-agent-runtime/coding-agent/tools/settings";
 
 function textOutput(result: AgentToolResult<ReadToolDetails>): string {
 	return result.content.flatMap(c => (c.type === "text" ? [c.text] : [])).join("\n");

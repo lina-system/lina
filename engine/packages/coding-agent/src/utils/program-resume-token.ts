@@ -1,4 +1,4 @@
-import { unsetEnv } from "@lina-engine/utils/unset-env";
+import { unsetEnv } from "@lina-agent-runtime/utils/unset-env";
 
 /** Environment variable carrying the per-terminal OSC 7577 token. */
 export const OSC_7577_TOKEN_ENV = "OSC7577_TOKEN";

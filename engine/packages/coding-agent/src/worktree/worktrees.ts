@@ -1,6 +1,6 @@
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
-import { $which, logger, pathIsWithin, resolveEquivalentPath } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { $which, logger, pathIsWithin, resolveEquivalentPath } from "@lina-agent-runtime/utils";
 import { Settings } from "../config/settings";
 import { cfgIsolationBackend, ovnfsCommand } from "../task/settings";
 import type { ManagedWorktree, SessionWorktree, WorktreeBackend, WorktreeLocation } from "./backend";

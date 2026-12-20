@@ -6,10 +6,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { TempDir } from "@lina-engine/utils";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { liveAfterGc } from "./helpers/gc";
 
 /** Tools per case: the collector may pin the most recently dropped one (see `liveAfterGc`). */

@@ -9,20 +9,20 @@ import type {
 	ToolResultMessage,
 	ToolResultProviderMetadata,
 	UserMessage,
-} from "@lina-engine/ai";
-import { reachesBudgetedHost } from "@lina-engine/ai";
-import { decodeDataUri } from "@lina-engine/ai/providers/openai-data-uri";
-import { resolveFactoryDroidPolicy } from "@lina-engine/catalog/compat/factory-droid";
-import { modelMatchesHost } from "@lina-engine/catalog/hosts";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
+} from "@lina-agent-runtime/ai";
+import { reachesBudgetedHost } from "@lina-agent-runtime/ai";
+import { decodeDataUri } from "@lina-agent-runtime/ai/providers/openai-data-uri";
+import { resolveFactoryDroidPolicy } from "@lina-agent-runtime/catalog/compat/factory-droid";
+import { modelMatchesHost } from "@lina-agent-runtime/catalog/hosts";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
 import {
 	resolveInlineImageByteBudget,
 	resolveImageCountBudget,
 	resolveRequestBodyByteLimit,
-} from "@lina-engine/catalog/compat/request-size";
-import { isRecord } from "@lina-engine/utils";
-import { LRUCache } from "@lina-engine/utils/lru";
-import { isUnresolvedBlobRef } from "@lina-engine/ai/utils/blob-ref";
+} from "@lina-agent-runtime/catalog/compat/request-size";
+import { isRecord } from "@lina-agent-runtime/utils";
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
+import { isUnresolvedBlobRef } from "@lina-agent-runtime/ai/utils/blob-ref";
 import { declaredTools } from "../utils/tool-declarations";
 import { imageDecodeFailureReason } from "../utils/image-input";
 

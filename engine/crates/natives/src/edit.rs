@@ -1,4 +1,4 @@
-//! N-API surface for the Rust edit engine (`omp_edit`).
+//! N-API surface for the Rust edit engine (`lina_agent_runtime_edit`).
 //!
 //! # Overview
 //! One [`EditSession`] per edit tool call: the agent loop feeds raw streamed
@@ -34,13 +34,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use napi::{
-	Status,
-	bindgen_prelude::{Promise, Result},
-	threadsafe_function::{ThreadsafeFunction, UnknownReturnValue},
-};
-use napi_derive::napi;
-use omp_edit::{
+use lina_agent_runtime_edit::{
 	EditError, EditMode, EditResult, Location, PathPolicy, Resolved, Session, UrlAnswer,
 	diff_string::{BlockContextSource, LineDiff, generate_diff_string},
 	modes::{hashline, sloppy},
@@ -50,10 +44,16 @@ use omp_edit::{
 	stream_json::snapshot_from_text,
 	text::normalize_to_lf,
 };
-use omp_xfs::{
+use lina_agent_runtime_xfs::{
 	Fs,
 	walk::{self, Action, Options},
 };
+use napi::{
+	Status,
+	bindgen_prelude::{Promise, Result},
+	threadsafe_function::{ThreadsafeFunction, UnknownReturnValue},
+};
+use napi_derive::napi;
 
 use crate::memory::{self, Settled, native_work};
 
@@ -258,7 +258,7 @@ fn store_key(path: &str) -> Location {
 #[napi]
 #[derive(Default)]
 pub struct EditStore {
-	inner: omp_edit::EditStore,
+	inner: lina_agent_runtime_edit::EditStore,
 }
 
 #[napi]
@@ -278,7 +278,7 @@ impl EditStore {
 		seen_lines: Option<Vec<u32>>,
 	) -> String {
 		let key = store_key(&absolute_path);
-		let (_, body) = omp_edit::text::strip_bom(&text);
+		let (_, body) = lina_agent_runtime_edit::text::strip_bom(&text);
 		self
 			.inner
 			.record(&key, &normalize_to_lf(body), seen_lines.as_deref())
@@ -939,7 +939,7 @@ pub struct EditInspection {
 pub fn edit_inspect(mode: String, args_json: String) -> Result<EditInspection> {
 	let mode = parse_mode(&mode)?;
 	let snapshot = snapshot_from_text(&args_json, false, true);
-	let engine = omp_edit::modes::engine_for(mode, true, 0.95, false, 0);
+	let engine = lina_agent_runtime_edit::modes::engine_for(mode, true, 0.95, false, 0);
 	let inspection = engine.inspect(&snapshot);
 	Ok(EditInspection {
 		paths:    inspection.paths,
@@ -952,10 +952,10 @@ pub fn edit_inspect(mode: String, args_json: String) -> Result<EditInspection> {
 			.file_ops
 			.into_iter()
 			.map(|op| match op {
-				omp_edit::FileOpIntent::Delete { path } => {
+				lina_agent_runtime_edit::FileOpIntent::Delete { path } => {
 					EditFileOpIntent { kind: "delete".into(), path, to: None }
 				},
-				omp_edit::FileOpIntent::Move { from, to } => {
+				lina_agent_runtime_edit::FileOpIntent::Move { from, to } => {
 					EditFileOpIntent { kind: "move".into(), path: from, to: Some(to) }
 				},
 			})
@@ -1011,13 +1011,13 @@ pub async fn edit_diff_preview(
 /// Tool description markdown for `mode`.
 #[napi]
 pub fn edit_description(mode: String) -> Result<String> {
-	Ok(omp_edit::description(parse_mode(&mode)?).to_owned())
+	Ok(lina_agent_runtime_edit::description(parse_mode(&mode)?).to_owned())
 }
 
 /// Lark grammar for `mode`, when it has a custom wire format.
 #[napi]
 pub fn edit_grammar(mode: String) -> Result<Option<String>> {
-	Ok(omp_edit::grammar(parse_mode(&mode)?).map(str::to_owned))
+	Ok(lina_agent_runtime_edit::grammar(parse_mode(&mode)?).map(str::to_owned))
 }
 
 /// Every `errorKind` a failed apply outcome can carry.
@@ -1088,7 +1088,7 @@ pub fn extract_inline_sloppy_regions(text: String) -> Vec<InlineSloppyRegion> {
 /// 4-hex hashline content tag for `text`.
 #[napi]
 pub fn hashline_file_hash(text: String) -> String {
-	let (_, body) = omp_edit::text::strip_bom(&text);
+	let (_, body) = lina_agent_runtime_edit::text::strip_bom(&text);
 	store::file_hash(&normalize_to_lf(body))
 }
 
@@ -1140,7 +1140,8 @@ pub fn hashline_count_ops(input: String) -> Vec<HashlineOpCount> {
 /// Decode notebook JSON into the editable cell-marker text.
 #[napi]
 pub fn notebook_to_editable_text(json: String, display_path: String) -> Result<String> {
-	omp_edit::notebook::notebook_to_editable_text(&json, &display_path).map_err(reason)
+	lina_agent_runtime_edit::notebook::notebook_to_editable_text(&json, &display_path)
+		.map_err(reason)
 }
 
 #[cfg(test)]

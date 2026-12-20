@@ -7,13 +7,13 @@
  * On Linux, if XDG_DATA_HOME / XDG_STATE_HOME / XDG_CACHE_HOME environment
  * variables are set, paths are redirected to XDG-compliant locations under
  * the initialized app directory under each root. State lives under
- * $XDG_STATE_HOME/lina-engine/. Data and cache roots keep their existing names.
+ * $XDG_STATE_HOME/lina-agent-runtime/. Data and cache roots keep their existing names.
  */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expandWindowsLongPath } from "@lina-engine/natives/path";
+import { expandWindowsLongPath } from "@lina-agent-runtime/natives/path";
 import { engines, version } from "../package.json" with { type: "json" };
 import { isEnoent, isEnotdir } from "./fs-error";
 import { isBunTestRuntime } from "./test-runtime";
@@ -66,7 +66,7 @@ export function isWindowsReservedBasename(name: string): boolean {
  * default (empty string, whitespace, or the explicit "default" sentinel) and
  * throws for syntactically invalid or platform-reserved names.
  *
- * Exported so consumers of `@lina-engine/utils/dirs` (CLI bootstrap, tests,
+ * Exported so consumers of `@lina-agent-runtime/utils/dirs` (CLI bootstrap, tests,
  * downstream tools) can validate user input without re-deriving the rules.
  */
 export function normalizeProfileName(profile: string | undefined): string | undefined {
@@ -408,7 +408,7 @@ class DirResolver {
 		let xdgCache: string | undefined;
 		const xdgPlatform = process.platform === "linux" || process.platform === "darwin";
 		const xdgRoot = (envVar: string, value: string) =>
-			path.join(value, envVar === "XDG_STATE_HOME" ? "lina-engine" : APP_NAME);
+			path.join(value, envVar === "XDG_STATE_HOME" ? "lina-agent-runtime" : APP_NAME);
 		if (xdgPlatform && isDefault) {
 			const existingProfileRoot = (envVar: string) => {
 				const value = process.env[envVar];
@@ -902,7 +902,7 @@ export function getGhidraDir(): string {
 	return dirs.rootSubdir("ghidra", "data");
 }
 
-/** Get the shared Python gateway state directory (~/.omp/agent/python-gateway; XDG default: $XDG_STATE_HOME/lina-engine/python-gateway). */
+/** Get the shared Python gateway state directory (~/.omp/agent/python-gateway; XDG default: $XDG_STATE_HOME/lina-agent-runtime/python-gateway). */
 export function getPythonGatewayDir(): string {
 	return dirs.agentSubdir(undefined, "python-gateway", "state");
 }
@@ -1052,9 +1052,16 @@ export function getNativeGrammarsDir(): string {
 	return path.join(getNativesDir(), "grammars");
 }
 
-/** Get the natives directory. LINA_ENGINE_NATIVES_DIR overrides the usual cache root; relative values are ignored. */
+/**
+ * Get the natives directory. LINA_AGENT_RUNTIME_NATIVES_DIR, else LINA_ENGINE_NATIVES_DIR (its name before the rename to
+ * lina-agent-runtime), overrides the usual cache root; relative values are ignored.
+ */
 export function getNativesDir(): string {
-	return resolveAbsoluteDir(process.env.LINA_ENGINE_NATIVES_DIR) ?? dirs.rootSubdir("natives", "cache");
+	return (
+		resolveAbsoluteDir(process.env.LINA_AGENT_RUNTIME_NATIVES_DIR) ??
+		resolveAbsoluteDir(process.env.LINA_ENGINE_NATIVES_DIR) ??
+		dirs.rootSubdir("natives", "cache")
+	);
 }
 
 /** Get the stats database path (~/.omp/stats.db). */
@@ -1108,7 +1115,7 @@ export function getLastChangelogVersionPath(agentDir?: string): string {
 
 /**
  * Get the foreign config review marker (~/.omp/agent/foreign-config-reviewed; XDG default:
- * $XDG_STATE_HOME/lina-engine/foreign-config-reviewed). Copies a legacy agent-dir marker to the XDG
+ * $XDG_STATE_HOME/lina-agent-runtime/foreign-config-reviewed). Copies a legacy agent-dir marker to the XDG
  * path on first resolve, so a review answered before enabling XDG is not asked again.
  */
 export function getForeignConfigReviewedPath(agentDir?: string): string {
@@ -1171,7 +1178,7 @@ export function getSessionsDir(agentDir?: string): string {
 /** Get the content-addressed blob store directory (~/.omp/agent/blobs). */
 export function getBlobsDir(agentDir?: string): string {
 	// LINA: one folder for one engine process (`lina/blobs.ts`), so no process removes a file another needs.
-	if (process.env.LINA_ENGINE_BLOBS_DIR) return process.env.LINA_ENGINE_BLOBS_DIR;
+	if (process.env.LINA_AGENT_RUNTIME_BLOBS_DIR) return process.env.LINA_AGENT_RUNTIME_BLOBS_DIR;
 	return dirs.agentSubdir(agentDir, "blobs", "data");
 }
 
@@ -1267,19 +1274,19 @@ function adoptLegacyDir(legacyPath: string, targetPath: string): void {
 	}
 }
 
-/** Get the secret placeholder key path (~/.omp/agent/secret-placeholder.key; XDG default: $XDG_STATE_HOME/lina-engine/secret-placeholder.key). Adopts a legacy key on first XDG resolution. */
+/** Get the secret placeholder key path (~/.omp/agent/secret-placeholder.key; XDG default: $XDG_STATE_HOME/lina-agent-runtime/secret-placeholder.key). Adopts a legacy key on first XDG resolution. */
 export function getSecretPlaceholderKeyPath(): string {
 	const keyPath = dirs.agentSubdir(undefined, "secret-placeholder.key", "state");
 	adoptLegacyFile(path.join(dirs.agentDir, "secret-placeholder.key"), keyPath);
 	return keyPath;
 }
 
-/** Runtime directory of the single per-user omp daemon (~/.omp/run/daemon; XDG default: $XDG_STATE_HOME/lina-engine/run/daemon). Shared across profiles; holds its socket, token, sqlite store and unit logs. */
+/** Runtime directory of the single per-user omp daemon (~/.omp/run/daemon; XDG default: $XDG_STATE_HOME/lina-agent-runtime/run/daemon). Shared across profiles; holds its socket, token, sqlite store and unit logs. */
 export function getDaemonDir(): string {
 	return dirs.baseRootSubdir(path.join("run", "daemon"), "state");
 }
 
-/** Get the per-project runtime directory (~/.omp/run/daemons/<hash>; XDG default: $XDG_STATE_HOME/lina-engine/run/daemons/<hash>). */
+/** Get the per-project runtime directory (~/.omp/run/daemons/<hash>; XDG default: $XDG_STATE_HOME/lina-agent-runtime/run/daemons/<hash>). */
 export function getDaemonRuntimeDir(projectDir: string): string {
 	const key = Bun.hash.wyhash(path.resolve(projectDir)).toString(16).padStart(16, "0");
 	return path.join(dirs.rootSubdir(path.join("run", "daemons"), "state"), key);
@@ -1287,7 +1294,7 @@ export function getDaemonRuntimeDir(projectDir: string): string {
 
 /**
  * Directory naming session ownership leases (~/.omp/run/session-owners; XDG
- * default: $XDG_STATE_HOME/lina-engine/run/session-owners). Shared across profiles:
+ * default: $XDG_STATE_HOME/lina-agent-runtime/run/session-owners). Shared across profiles:
  * every omp process that opens a session must meet the same lease.
  */
 export function getSessionOwnersDir(): string {

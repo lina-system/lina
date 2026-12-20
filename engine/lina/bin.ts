@@ -5,8 +5,8 @@ try {
 	delete process.env.MallocStackLoggingNoCompact;
 } catch {}
 
-import { VERSION } from "@lina-engine/utils/dirs";
-import * as postmortem from "@lina-engine/utils/postmortem";
+import { VERSION } from "@lina-agent-runtime/utils/dirs";
+import * as postmortem from "@lina-agent-runtime/utils/postmortem";
 import { name } from "../package.json" with { type: "json" };
 
 async function runBin(argv: string[]): Promise<void> {
@@ -16,8 +16,8 @@ async function runBin(argv: string[]): Promise<void> {
 		return;
 	}
 	if (command === "lina") {
-		const { runLinaEngine } = await import("./entry");
-		await runLinaEngine();
+		const { runLinaAgentRuntime } = await import("./entry");
+		await runLinaAgentRuntime();
 		return;
 	}
 	process.stderr.write(`Error: unknown command: ${command ?? "(none)"}. Expected "lina" or "--version".\n`);

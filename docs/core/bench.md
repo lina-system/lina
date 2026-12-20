@@ -1,13 +1,13 @@
 # Turn-path benchmark
 
-`crates/lina-core/benches/turn_path.rs` times what a turn costs apart from the model. It runs `lina-core serve` on the real `lina-engine` against a throwaway test store and the mock gateway ([mock.md](mock.md)), so it reaches no live service and no paid model. Use it to measure a change before and after.
+`crates/lina-core/benches/turn_path.rs` times what a turn costs apart from the model. It runs `lina-core serve` on the real `lina-agent-runtime` against a throwaway test store and the mock gateway ([mock.md](mock.md)), so it reaches no live service and no paid model. Use it to measure a change before and after.
 
 ## Run it
 
-Build `lina-engine` under `engine/` first, and name it by its absolute path in `LINA_ENGINE`. The store is a temporary cluster of the machine's own Postgres when `pg_config` finds one with `pgvector`, otherwise a container of the store's image, as in the core's tests. The cluster and every folder the run makes are removed when it ends. The engine's native add-on stays unpacked in the target directory's `tmp/engine-natives`, which the core's tests share, so the first run after a build unpacks it during warmup.
+Build `lina-agent-runtime` under `engine/` first, and name it by its absolute path in `LINA_AGENT_RUNTIME`. The store is a temporary cluster of the machine's own Postgres when `pg_config` finds one with `pgvector`, otherwise a container of the store's image, as in the core's tests. The cluster and every folder the run makes are removed when it ends. The engine's native add-on stays unpacked in the target directory's `tmp/engine-natives`, which the core's tests share, so the first run after a build unpacks it during warmup.
 
 ```sh
-LINA_ENGINE="$PWD/engine/packages/coding-agent/dist/lina-engine" \
+LINA_AGENT_RUNTIME="$PWD/engine/packages/coding-agent/dist/lina-agent-runtime" \
   cargo bench --locked -p lina-core --features engine --bench turn_path -- --json before.json
 ```
 
@@ -35,7 +35,7 @@ Every metric reports `n` (timed samples), `work` (operations those samples compl
 | `ttft` | The client sends the message. | The first `assistant.delta` frame arrives, in a turn with no tool call. | Turns |
 | `tool_overhead` | The gateway receives the request it answers with a `search` call. | The gateway receives the next request, which carries the result. The agent's memory is empty. | Tool results checked |
 | `memory_search` | Same as `tool_overhead`. | Same as `tool_overhead`, on the agent whose memory holds the corpus. | Hits returned |
-| `engine_start_cold` | `lina-engine lina` is spawned as the core spawns the engine of a turn, on an empty engine home. | Its `hello` frame arrives. | Engines that said hello and then ended cleanly |
+| `engine_start_cold` | `lina-agent-runtime lina` is spawned as the core spawns the engine of a turn, on an empty engine home. | Its `hello` frame arrives. | Engines that said hello and then ended cleanly |
 | `engine_start_warm` | Same as `engine_start_cold`, on a home that an engine has already used. | Same as `engine_start_cold`. | Same as `engine_start_cold` |
 
 The mock gateway answers each request immediately and adds no model time. A difference in `turn_full` and `ttft` is therefore a difference in the core, the engine, or the store. `tool_overhead` and `memory_search` hold the mock writing its short reply and no model time. Their difference is what a search of the corpus that returns 6 hits adds to the round, end to end: the search, keeping its result, and the larger result in the next request.

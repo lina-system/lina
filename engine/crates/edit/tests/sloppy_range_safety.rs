@@ -1,7 +1,7 @@
 mod common;
 
 use common::{DiskWriter, Workspace};
-use omp_edit::EditMode;
+use lina_agent_runtime_edit::EditMode;
 
 async fn apply(before: &str, body: &str, expected: Result<&str, &str>) {
 	let workspace = Workspace::new(EditMode::Sloppy);

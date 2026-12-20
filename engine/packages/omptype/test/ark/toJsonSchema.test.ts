@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema/ark";
+import { type } from "@lina-agent-runtime/schema/ark";
 
 const draft2020 = "https://json-schema.org/draft/2020-12/schema";
 const draft07 = "http://json-schema.org/draft-07/schema#";

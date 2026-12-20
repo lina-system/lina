@@ -1,6 +1,6 @@
 import { expect, it, vi } from "bun:test";
-import { INTENT_FIELD } from "@lina-engine/wire";
-import { TempDir } from "@lina-engine/utils";
+import { INTENT_FIELD } from "@lina-agent-runtime/wire";
+import { TempDir } from "@lina-agent-runtime/utils";
 import type { CustomToolContext } from "../src/extensibility/custom-tools/types";
 import type { ExtensionRunner } from "../src/extensibility/extensions/runner";
 import type { RegisteredTool } from "../src/extensibility/extensions/types";

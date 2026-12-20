@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { basetenModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { basetenModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { fixtureModel, withTempDir } from "./helpers/ucatalog1";
 
 const baseUrl = "https://inference.baseten.co/v1";

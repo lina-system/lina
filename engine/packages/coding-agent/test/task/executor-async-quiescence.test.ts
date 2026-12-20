@@ -7,10 +7,10 @@
  * the run rather than surface the stale payload as a clean success.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async/job-manager";
-import type { AgentSession, AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { type ExecutorOptions, runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async/job-manager";
+import type { AgentSession, AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { type ExecutorOptions, runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import {
 	assistantStop,
 	childSessionDefaults,

@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, vi } from "bun:test";
-import type { AgentMessage } from "@lina-engine/agent-core";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
 import type { Subprocess } from "bun";
 import { createAssistantMessage } from "./agent-session-setup";
 

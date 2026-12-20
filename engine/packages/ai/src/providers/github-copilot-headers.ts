@@ -4,9 +4,9 @@ import {
 	getGitHubCopilotBaseUrl,
 	normalizeCopilotIntegrationId,
 	parseGitHubCopilotApiKey,
-} from "@lina-engine/catalog/wire/github-copilot";
-import { LRUCache } from "@lina-engine/utils/lru";
-import { $env, logger } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/wire/github-copilot";
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
+import { $env, logger } from "@lina-agent-runtime/utils";
 import type { FetchImpl, Message } from "../types";
 /**
  * Infer whether the current request to Copilot is user-initiated or agent-initiated.

@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgEditMode } from "@lina-engine/coding-agent/edit/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { cfgReadLineNumbers } from "@lina-engine/coding-agent/tools/settings";
-import { removeWithRetries } from "@lina-engine/utils";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgEditMode } from "@lina-agent-runtime/coding-agent/edit/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { cfgReadLineNumbers } from "@lina-agent-runtime/coding-agent/tools/settings";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { resultText as textOutput, toolSession } from "../helpers/ucodingagen7";
 
 function rawSuffixHelp(description: string): string {

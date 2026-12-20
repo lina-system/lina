@@ -14,8 +14,8 @@
  * defines the functions and aliases of the session it was started from.
  */
 import * as fs from "node:fs";
-import { Shell } from "@lina-engine/natives";
-import { isPidAlive } from "@lina-engine/utils";
+import { Shell } from "@lina-agent-runtime/natives";
+import { isPidAlive } from "@lina-agent-runtime/utils";
 import { parseShellProcessArgs } from "./shell-process-protocol";
 
 /**

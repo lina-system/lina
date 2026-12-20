@@ -1,5 +1,5 @@
-import { createSyntheticToolResultMessage, type AgentMessage } from "@lina-engine/agent-core";
-import type { AssistantMessage, ToolResultMessage } from "@lina-engine/ai";
+import { createSyntheticToolResultMessage, type AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, ToolResultMessage } from "@lina-agent-runtime/ai";
 import { type AsyncJobManagerApi, formatAsyncJobLabel } from "../async/job-manager";
 import type { SessionEntry } from "./session-entries";
 

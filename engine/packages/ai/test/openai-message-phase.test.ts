@@ -3,7 +3,7 @@ import {
 	encodeTextSignatureV1,
 	parseAssistantMessagePhase,
 	parseTextSignature,
-} from "@lina-engine/ai/providers/openai-shared";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
 
 describe("assistant message phase", () => {
 	it("round-trips every Responses phase through the text signature", () => {

@@ -1,13 +1,13 @@
 //! On-demand tree-sitter grammars: where the addon reads them and what the
-//! host downloads (see `omp_ast::language::grammar`).
+//! host downloads (see `lina_agent_runtime_ast::language::grammar`).
 
 use std::path::{Path, PathBuf};
 
-use napi_derive::napi;
-use omp_ast::{
+use lina_agent_runtime_ast::{
 	SupportLang,
 	language::{grammar, wasm_grammars},
 };
+use napi_derive::napi;
 
 /// Language to look up: an alias, or a path to infer it from.
 #[napi(object)]

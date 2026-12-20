@@ -1,7 +1,7 @@
 /**
  * Defines lazy proxy properties on a wrapper so it forwards to the underlying tool.
  */
-import { isArkSchema } from "@lina-engine/ai/utils/schema";
+import { isArkSchema } from "@lina-agent-runtime/ai/utils/schema";
 
 export function applyToolProxy<TTool extends object>(tool: TTool, wrapper: object): void {
 	const visited = new Set<PropertyKey>();

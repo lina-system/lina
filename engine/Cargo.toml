@@ -59,7 +59,7 @@ codegen-units = 1
 strip = true
 # Unwind (not abort) so panics inside vendored code and native tasks stay
 # recoverable at the appropriate boundary: the uutils boundary
-# (omp-shell coreutils) turns a panic into a failed command, and the
+# (lina-agent-runtime-shell coreutils) turns a panic into a failed command, and the
 # `task::blocking` wrapper in `crates/natives/src/task.rs` catches unwinds
 # inside `Blocking::compute` before they cross napi-rs's async-work
 # `extern "C"` callback (napi `src/async_work.rs:109`) so they surface as
@@ -138,7 +138,7 @@ debug = false
 # omp's shell engine recurses per nesting level (arithmetic, parser);
 # unoptimized frames overflow the 2 MiB test-thread stack before its recursion
 # limits hit.
-[profile.dev.package.omp-shell]
+[profile.dev.package.lina-agent-runtime-shell]
 opt-level = 1
 
 [workspace.lints.rust]
@@ -260,16 +260,16 @@ too_many_lines = "allow"     # Arbitrary limits don't account for necessary comp
 # ──────────────────────────────────────────────────────────────────────────────
 # Internal Libraries
 # ──────────────────────────────────────────────────────────────────────────────
-omp-ast = { path = "crates/ast", default-features = false }
-omp-diff = { path = "crates/diff" }
-omp-edit = { path = "crates/edit" }
-omp-iso = { path = "crates/iso" }
-omp-shell = { path = "crates/shell" }
-omp-xfs = { path = "crates/xfs" }
-omp-vcs = { path = "crates/vcs" }
-omp-vfs = { path = "crates/vfs" }
-omp-builtins = { path = "crates/builtins" }
-omp-web = { path = "crates/web" }
+lina-agent-runtime-ast = { path = "crates/ast", default-features = false }
+lina-agent-runtime-diff = { path = "crates/diff" }
+lina-agent-runtime-edit = { path = "crates/edit" }
+lina-agent-runtime-iso = { path = "crates/iso" }
+lina-agent-runtime-shell = { path = "crates/shell" }
+lina-agent-runtime-xfs = { path = "crates/xfs" }
+lina-agent-runtime-vcs = { path = "crates/vcs" }
+lina-agent-runtime-vfs = { path = "crates/vfs" }
+lina-agent-runtime-builtins = { path = "crates/builtins" }
+lina-agent-runtime-web = { path = "crates/web" }
 # Third-party crates of omp's shell engine (`crates/shell/src/bash`),
 # at the versions of the workspace it came from.
 # =1.8.7: 1.8.8 moves to constant_time_eq 0.6, while uucore's blake2b_simd
@@ -449,7 +449,7 @@ tree-sitter-cpp = "0.23"
 tree-sitter-css = "0.25"
 tree-sitter-diff = "0.1"
 # elisp, fortran, lua, ruby, swift: test-only stand-ins for wasm grammars (see
-# the omp-ast and omp-edit dev-dependencies); every other grammar here is linked in.
+# the lina-agent-runtime-ast and lina-agent-runtime-edit dev-dependencies); every other grammar here is linked in.
 tree-sitter-elisp = "1.7.2"
 tree-sitter-fortran = "0.6.0"
 tree-sitter-go = "0.25"

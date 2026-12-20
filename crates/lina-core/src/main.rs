@@ -46,7 +46,7 @@ const USAGE: &str = "usage: lina-core --version
                                [--workdir <absolute path>] [--role <role>] [--color <#rrggbb>]
                                [--mcp-servers <name,name>]
        lina-core data lines
-       lina-core data read-back --engine <lina-engine>
+       lina-core data read-back --engine <lina-agent-runtime>
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
@@ -77,7 +77,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core turn failure <turn-id>
        lina-core reembed
-       lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
+       lina-core serve --listen <addr> --engine <lina-agent-runtime> [--cors-origin <origin>]
                        [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
@@ -89,7 +89,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
-       lina-core voice check --engine <lina-engine> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
+       lina-core voice check --engine <lina-agent-runtime> [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]";
 
 const DEFAULT_LARGE_FILES_REGION: &str = "us-east-1";
 const DEFAULT_TOOL_LIMIT: Duration = Duration::from_secs(60);

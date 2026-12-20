@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { encodeArchive, readArchiveEntries } from "@lina-engine/utils/ar";
+import { encodeArchive, readArchiveEntries } from "@lina-agent-runtime/utils/ar";
 import { call, coreLines, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 

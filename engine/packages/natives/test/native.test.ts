@@ -165,7 +165,7 @@ describe("MessageCounter", () => {
 	});
 });
 
-describe("omp-natives", () => {
+describe("lina-agent-runtime-natives", () => {
 	let testDir: string;
 	beforeAll(async () => {
 		testDir = await fs.mkdtemp(path.join(os.tmpdir(), "natives-test-"));

@@ -4,7 +4,7 @@
  * running-agents roster for activity with no job entry.
  */
 
-import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
 
 import {
 	type AsyncJob,
@@ -22,7 +22,7 @@ import { parseConfiguredThinkingLevel } from "../thinking/levels";
 
 import type { ToolSession } from "../tools";
 
-import { formatDuration, formatNumber } from "@lina-engine/utils";
+import { formatDuration, formatNumber } from "@lina-agent-runtime/utils";
 import type { AgentActivitySnapshot, CancelOutcome, CoordinationDetails, JobSnapshot } from "../tools/details/wait";
 
 import { isWaitingPollDetails } from "../tools/details/wait";

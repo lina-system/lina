@@ -1,4 +1,4 @@
-import type { AssistantMessage, Message, ToolResultMessage } from "@lina-engine/ai";
+import type { AssistantMessage, Message, ToolResultMessage } from "@lina-agent-runtime/ai";
 
 /**
  * Model-facing text of a tool call the provider stream ended before it could run.

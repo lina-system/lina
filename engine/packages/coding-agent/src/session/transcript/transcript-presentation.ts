@@ -1,4 +1,4 @@
-import type { TspText } from "@lina-engine/wire";
+import type { TspText } from "@lina-agent-runtime/wire";
 import type { TranscriptBlock, TranscriptPresentation } from "../../extensibility/extensions/render-types";
 import {
 	type BashExecutionMessage,

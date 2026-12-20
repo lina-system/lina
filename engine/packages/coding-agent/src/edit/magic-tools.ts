@@ -1,5 +1,5 @@
-import { type } from "@lina-engine/schema";
-import type { Tool } from "@lina-engine/ai";
+import { type } from "@lina-agent-runtime/schema";
+import type { Tool } from "@lina-agent-runtime/ai";
 import { fileLines, numberedLines } from "./magic-view";
 import { normalizeToLF } from "./normalize";
 

@@ -5,13 +5,18 @@
  * providers with provider-specific parameters exposed conditionally.
  */
 
-import { type } from "@lina-engine/schema";
-import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@lina-engine/agent-core";
-import { type Api, type AssistantMessage, type AuthStorage, type Model, tokenUsage } from "@lina-engine/ai";
+import { type } from "@lina-agent-runtime/schema";
+import type {
+	AgentTool,
+	AgentToolContext,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+} from "@lina-agent-runtime/agent-core";
+import { type Api, type AssistantMessage, type AuthStorage, type Model, tokenUsage } from "@lina-agent-runtime/ai";
 import type { FileTouchingTool } from "../../tools/earlier-calls";
-import { calculateCost } from "@lina-engine/catalog/models";
-import { modelKind } from "@lina-engine/catalog/types";
-import { formatAge, formatCount, prompt, truncate } from "@lina-engine/utils";
+import { calculateCost } from "@lina-agent-runtime/catalog/models";
+import { modelKind } from "@lina-agent-runtime/catalog/types";
+import { formatAge, formatCount, prompt, truncate } from "@lina-agent-runtime/utils";
 import { cfgOffline } from "../../config/auxiliary-model-policy";
 import { ModelRegistry } from "../../config/model-registry";
 import { type RoleChainCandidate, resolveModelRoleValue, resolveRoleChain } from "../../config/model-resolver";

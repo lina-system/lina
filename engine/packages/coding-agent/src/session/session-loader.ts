@@ -1,4 +1,4 @@
-import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -10,7 +10,7 @@ import {
 	isEnotdir,
 	isRecord,
 	parseJsonlLenient,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import { Semaphore } from "../task/parallel";
 import {
 	BlobStore,

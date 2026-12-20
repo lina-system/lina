@@ -3,10 +3,10 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { readTerminalBreadcrumbEntry } from "@lina-engine/coding-agent/session/session-paths";
-import { getTerminalId } from "@lina-engine/coding-agent/utils/ttyid";
-import { getConfigRootDir, getTerminalSessionsDir, setAgentDir } from "@lina-engine/utils";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { readTerminalBreadcrumbEntry } from "@lina-agent-runtime/coding-agent/session/session-paths";
+import { getTerminalId } from "@lina-agent-runtime/coding-agent/utils/ttyid";
+import { getConfigRootDir, getTerminalSessionsDir, setAgentDir } from "@lina-agent-runtime/utils";
 
 import { makeAssistantMessage } from "./helpers";
 

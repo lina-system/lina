@@ -11,12 +11,15 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { expandPromptTemplate, type PromptTemplate } from "@lina-engine/coding-agent/config/prompt-templates";
-import { expandSlashCommand, type FileSlashCommand } from "@lina-engine/coding-agent/extensibility/slash-commands";
-import { AgentRegistry, MAIN_AGENT_ID } from "@lina-engine/coding-agent/registry/agent-registry";
-import { collectIrcPeerRoster } from "@lina-engine/coding-agent/task/executor";
-import { parseCommandArgs, substituteArgs } from "@lina-engine/coding-agent/utils/command-args";
-import { prompt } from "@lina-engine/utils";
+import { expandPromptTemplate, type PromptTemplate } from "@lina-agent-runtime/coding-agent/config/prompt-templates";
+import {
+	expandSlashCommand,
+	type FileSlashCommand,
+} from "@lina-agent-runtime/coding-agent/extensibility/slash-commands";
+import { AgentRegistry, MAIN_AGENT_ID } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { collectIrcPeerRoster } from "@lina-agent-runtime/coding-agent/task/executor";
+import { parseCommandArgs, substituteArgs } from "@lina-agent-runtime/coding-agent/utils/command-args";
+import { prompt } from "@lina-agent-runtime/utils";
 
 // ============================================================================
 // substituteArgs

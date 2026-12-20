@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { OAuthError } from "@lina-engine/ai/error";
-import type { OAuthController } from "@lina-engine/ai/registry/oauth/types";
+import { OAuthError } from "@lina-agent-runtime/ai/error";
+import type { OAuthController } from "@lina-agent-runtime/ai/registry/oauth/types";
 import { ProbeCallbackFlow } from "./helpers/uai2";
 
 class FixedStateFlow extends ProbeCallbackFlow {

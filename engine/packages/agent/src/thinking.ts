@@ -1,4 +1,4 @@
-import { Effort } from "@lina-engine/catalog/effort";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
 
 /**
  * Agent-local thinking selector.

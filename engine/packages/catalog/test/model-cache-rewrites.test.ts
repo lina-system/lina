@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildModel } from "@lina-engine/catalog/build";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import {
 	areModelCacheRowsAbsent,
 	getModelCacheWriteStats,
@@ -13,12 +13,12 @@ import {
 	retainModelCacheConnection,
 	staticCatalogSources,
 	writeModelCache,
-} from "@lina-engine/catalog/model-cache";
-import { fingerprintStaticModels, resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { type GeneratedProvider, getBundledModels, getBundledProviders } from "@lina-engine/catalog/models";
-import { modelsDevCatalogFallback } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl, Model, ModelSpec } from "@lina-engine/catalog/types";
-import { VERSION } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/model-cache";
+import { fingerprintStaticModels, resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { type GeneratedProvider, getBundledModels, getBundledProviders } from "@lina-agent-runtime/catalog/models";
+import { modelsDevCatalogFallback } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl, Model, ModelSpec } from "@lina-agent-runtime/catalog/types";
+import { VERSION } from "@lina-agent-runtime/utils";
 import { removeWithRetries } from "../../utils/src/temp";
 import rules from "../src/compat/rules.json" with { type: "json" };
 

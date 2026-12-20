@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
 import {
 	buildExaRequestBody,
 	ExaProvider,
 	resetExaSearchThrottleForTest,
 	searchExa,
 	synthesizeAnswer,
-} from "@lina-engine/coding-agent/web/search/providers/exa";
+} from "@lina-agent-runtime/coding-agent/web/search/providers/exa";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
 async function withAuth<T>(run: (auth: AuthStorage) => Promise<T>): Promise<T> {

@@ -6,8 +6,8 @@ import {
 	type MockModel,
 	type MockResponse,
 	streamMock,
-} from "@lina-engine/ai/providers/mock";
-import type { AssistantMessage, Context, StreamOptions } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/providers/mock";
+import type { AssistantMessage, Context, StreamOptions } from "@lina-agent-runtime/ai/types";
 
 const context = (...texts: string[]): Context => ({
 	systemPrompt: [],

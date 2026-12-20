@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { writeJsonl } from "../helpers/session-dirs-3";
 
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

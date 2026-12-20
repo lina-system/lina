@@ -16,7 +16,7 @@
  * the turn's text, reasoning and arguments and is cleaned the same way.
  */
 
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import {
 	DEEPSEEK_TOOL_CALL_END,
 	DEEPSEEK_TOOL_CALL_TOKENS,

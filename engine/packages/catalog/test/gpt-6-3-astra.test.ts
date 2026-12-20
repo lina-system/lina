@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import type { Model } from "@lina-engine/catalog/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import type { Model } from "@lina-agent-runtime/catalog/types";
 
 describe("GPT-6.3 Astra catalog entry", () => {
 	it("bundles openai/gpt-6.3-astra with freeform patch support and uncached instructions", () => {

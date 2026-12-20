@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { shouldInlineToolDescriptors } from "@lina-engine/coding-agent/config/inline-tool-descriptors-mode";
+import { shouldInlineToolDescriptors } from "@lina-agent-runtime/coding-agent/config/inline-tool-descriptors-mode";
 
 test.each([
 	["on", "claude-opus-4-8", true],

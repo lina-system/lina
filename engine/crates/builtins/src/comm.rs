@@ -12,7 +12,7 @@ use std::{
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use icu_collator::CollatorBorrowed;
-use omp_vfs::BlockingFs;
+use lina_agent_runtime_vfs::BlockingFs;
 use uucore::{display::Quotable, line_ending::LineEnding};
 
 use crate::{

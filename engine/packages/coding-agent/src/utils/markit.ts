@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { untilAborted } from "@lina-engine/utils";
+import { untilAborted } from "@lina-agent-runtime/utils";
 import type { ConversionResult, Markit, StreamInfo } from "../markit";
 import { ToolAbortError } from "../tools/tool-errors";
 import {

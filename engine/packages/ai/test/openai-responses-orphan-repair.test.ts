@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import type { ResponseInput } from "@lina-engine/ai/providers/openai-responses-wire";
+import type { ResponseInput } from "@lina-agent-runtime/ai/providers/openai-responses-wire";
 import {
 	buildResponsesInput,
 	hoistInterleavedResponsesToolBatchMessages,
 	repairOrphanResponsesToolCalls,
 	repairOrphanResponsesToolOutputs,
-} from "@lina-engine/ai/providers/openai-shared";
-import type { AssistantMessage } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { AssistantMessage } from "@lina-agent-runtime/ai/types";
 import { assistantMessage, responsesModel, toolResult } from "./helpers/tai4";
 
 const call = (callId: string) => ({ type: "function_call", call_id: callId, name: "read", arguments: "{}" });

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { fetchReadUrl } from "@lina-engine/coding-agent/tools/fetch";
-import { TempDir } from "@lina-engine/utils";
+import { SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { fetchReadUrl } from "@lina-agent-runtime/coding-agent/tools/fetch";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { mockFetch } from "../helpers/fetch-mock";
 import { isolateEnv } from "../helpers/Ucodingagen6";
 

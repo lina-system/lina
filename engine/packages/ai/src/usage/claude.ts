@@ -1,6 +1,6 @@
-import { classifyModel } from "@lina-engine/catalog/compat/taxonomy";
-import { isAnthropicOAuthToken, toNumber } from "@lina-engine/catalog/utils";
-import { slugify } from "@lina-engine/utils";
+import { classifyModel } from "@lina-agent-runtime/catalog/compat/taxonomy";
+import { isAnthropicOAuthToken, toNumber } from "@lina-agent-runtime/catalog/utils";
+import { slugify } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import {
 	type CredentialRankingContext,

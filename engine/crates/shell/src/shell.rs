@@ -20,8 +20,8 @@ use anyhow::{Error, Result};
 use bstr::{BStr, BString, ByteSlice};
 use bytes::Bytes;
 use flume::Sender;
-use omp_builtins::extras::SpeechHost;
-use omp_vfs::Fs;
+use lina_agent_runtime_builtins::extras::SpeechHost;
+use lina_agent_runtime_vfs::Fs;
 #[cfg(not(unix))]
 use tokio::io::AsyncReadExt as _;
 use tokio::{sync::Mutex as TokioMutex, time};
@@ -119,7 +119,7 @@ fn path_bytes(path: &Path) -> BString {
 /// Whether the shell, now in `current`, is already in `requested`.
 fn working_dir_matches(current: &[u8], requested: &str) -> bool {
 	let path = Path::new(requested);
-	if omp_vfs::is_virtual_path(path) {
+	if lina_agent_runtime_vfs::is_virtual_path(path) {
 		return current == requested.as_bytes();
 	}
 	if !path.is_absolute() {
@@ -150,7 +150,7 @@ async fn requested_cwd(core: &ShellSessionCore, cwd: Option<&str>) -> Result<Opt
 		return Ok(None);
 	}
 	let path = Path::new(cwd);
-	let target = if omp_vfs::is_virtual_path(path) {
+	let target = if lina_agent_runtime_vfs::is_virtual_path(path) {
 		path.to_path_buf()
 	} else if path.is_absolute() {
 		#[cfg(windows)]
@@ -1471,7 +1471,7 @@ fn report_close_failure(
 	result: &mut std::result::Result<RunOutcome, SessionError>,
 ) {
 	use std::io::Write as _;
-	let _ = writeln!(stderr, "omp-shell: closing a file failed: {err}");
+	let _ = writeln!(stderr, "lina-agent-runtime-shell: closing a file failed: {err}");
 	if let Ok(outcome) = result
 		&& outcome.status == 0
 	{
@@ -1577,9 +1577,9 @@ async fn run_shell_command_single(
 			};
 			// Surface telemetry only when the filter actually rewrote the output
 			// and kept the original buffer — same contract as
-			// `apply_shell_minimizer` in `omp-natives`. A supported filter that
-			// runs but leaves the output unchanged reports `changed: false` with
-			// no `original_text` and must NOT set `minimized`.
+			// `apply_shell_minimizer` in `lina-agent-runtime-natives`. A supported
+			// filter that runs but leaves the output unchanged reports `changed:
+			// false` with no `original_text` and must NOT set `minimized`.
 			if minimized.changed
 				&& let Some(original_text) = minimized.original_text
 			{
@@ -2399,12 +2399,12 @@ fn queued_bytes<T: std::os::fd::AsRawFd>(file: &T) -> usize {
 }
 
 /// Forward one decoded chunk to the streaming callback, honouring channel
-/// backpressure: on a bounded channel (the omp-natives JS bridge) the send
-/// parks until the consumer frees a slot — which parks the pipe reader and,
-/// transitively, the child on its stdout/stderr pipe — so a fast producer
-/// can never buffer unbounded output in memory (#4078). A disconnected
-/// receiver (consumer gone) fails immediately, so the pipe keeps draining
-/// and the child never wedges on a full pipe.
+/// backpressure: on a bounded channel (the lina-agent-runtime-natives JS
+/// bridge) the send parks until the consumer frees a slot — which parks the
+/// pipe reader and, transitively, the child on its stdout/stderr pipe — so a
+/// fast producer can never buffer unbounded output in memory (#4078). A
+/// disconnected receiver (consumer gone) fails immediately, so the pipe keeps
+/// draining and the child never wedges on a full pipe.
 async fn emit_chunk(text: String, callback: Option<&Sender<String>>) {
 	if let Some(callback) = callback {
 		let _ = callback.send_async(text).await;

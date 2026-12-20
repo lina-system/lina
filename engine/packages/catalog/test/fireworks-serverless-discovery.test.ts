@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { fireworksModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { fireworksModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 
 const route = "/v1/accounts/fireworks/models";
 const namespace = "accounts/fireworks/models/";

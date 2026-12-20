@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "bun:test";
-import { searchTavily } from "@lina-engine/coding-agent/web/search/providers/tavily";
-import type { SearchProviderError } from "@lina-engine/coding-agent/web/search/types";
+import { searchTavily } from "@lina-agent-runtime/coding-agent/web/search/providers/tavily";
+import type { SearchProviderError } from "@lina-agent-runtime/coding-agent/web/search/types";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { captureJson, searchFixture, type SearchRequest } from "../helpers/ucodingagen7";
 

@@ -1,7 +1,7 @@
-export * from "@lina-engine/catalog/effort";
-export * from "@lina-engine/catalog/types";
+export * from "@lina-agent-runtime/catalog/effort";
+export * from "@lina-agent-runtime/catalog/types";
 
-import type { Type } from "@lina-engine/schema";
+import type { Type } from "@lina-agent-runtime/schema";
 import type { ToolEffect } from "./tool-effects";
 import type { AnthropicSlowModeHooks } from "./providers/anthropic-slow-mode";
 import type {
@@ -34,10 +34,18 @@ import type {
 	ShellResult,
 	WriteArgs,
 	WriteResult,
-} from "@lina-engine/catalog/discovery/cursor-proto";
-import type { Effort } from "@lina-engine/catalog/effort";
-import type { Api, FetchImpl, KnownApi, Model, Provider, ThinkingBudgets, Usage } from "@lina-engine/catalog/types";
-import type { RichTextPart } from "@lina-engine/wire";
+} from "@lina-agent-runtime/catalog/discovery/cursor-proto";
+import type { Effort } from "@lina-agent-runtime/catalog/effort";
+import type {
+	Api,
+	FetchImpl,
+	KnownApi,
+	Model,
+	Provider,
+	ThinkingBudgets,
+	Usage,
+} from "@lina-agent-runtime/catalog/types";
+import type { RichTextPart } from "@lina-agent-runtime/wire";
 import type { ApiKey } from "./auth-retry";
 import type { OAuthRequestIdentity } from "./auth/types";
 import type { AnthropicOptions } from "./providers/anthropic";

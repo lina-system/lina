@@ -16,9 +16,9 @@
 //! # Example
 //!
 //! ```ignore
-//! match omp_iso::cow::clone_file(src, dst) {
+//! match lina_agent_runtime_iso::cow::clone_file(src, dst) {
 //!     Ok(()) => {},
-//!     Err(err) if omp_iso::cow::is_unsupported(&err) => drop(std::fs::copy(src, dst)?),
+//!     Err(err) if lina_agent_runtime_iso::cow::is_unsupported(&err) => drop(std::fs::copy(src, dst)?),
 //!     Err(err) => return Err(err),
 //! }
 //! ```

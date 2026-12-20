@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { seedModels } from "@lina-engine/catalog/compat/providers";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { seedModels } from "@lina-agent-runtime/catalog/compat/providers";
 import { expectBearerProbe, inspectPayload, loginAttempt, userContext } from "./helpers/uai9";
 
 const model = buildModel(seedModels<"openai-responses">("meta")[0]!);

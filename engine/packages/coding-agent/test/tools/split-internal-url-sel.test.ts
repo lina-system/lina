@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { InternalUrlRouter } from "@lina-engine/coding-agent/internal-urls/router";
+import { InternalUrlRouter } from "@lina-agent-runtime/coding-agent/internal-urls/router";
 
 const router = InternalUrlRouter.instance();
 const local = "local://3.log";

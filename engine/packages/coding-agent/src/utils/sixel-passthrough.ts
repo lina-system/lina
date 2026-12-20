@@ -1,4 +1,4 @@
-import { $env, $flag } from "@lina-engine/utils";
+import { $env, $flag } from "@lina-agent-runtime/utils";
 
 const SIXEL_START_REGEX = /\x1bP(?:[0-9;]*)q/u;
 

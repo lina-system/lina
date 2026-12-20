@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { retryTransientCompletion } from "@lina-engine/ai/oneshot-retry";
-import type { AssistantMessage } from "@lina-engine/ai/types";
+import { retryTransientCompletion } from "@lina-agent-runtime/ai/oneshot-retry";
+import type { AssistantMessage } from "@lina-agent-runtime/ai/types";
 
 import { assistant } from "./helpers/tai7";
 

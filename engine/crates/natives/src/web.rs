@@ -5,9 +5,9 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
+use lina_agent_runtime_web::{Hidden, reader, remote, render};
 use napi::{JsString, bindgen_prelude::*};
 use napi_derive::napi;
-use omp_web::{Hidden, reader, remote, render};
 use parking_lot::Mutex;
 
 use crate::{js::into_string, task};

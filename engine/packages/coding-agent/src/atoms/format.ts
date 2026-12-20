@@ -7,7 +7,7 @@ import {
 	type TspPropNode,
 	type TspSpan,
 	type TspTrayStatus,
-} from "@lina-engine/wire";
+} from "@lina-agent-runtime/wire";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { PLACEHOLDER_RE } from "../secrets/placeholder";
 import { formatWireXmlTag, modelAgentRefNumber, type WireReferenceKind } from "./wire-reference";

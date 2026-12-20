@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
-import { hashPath, isEnoent, logger, resolveEquivalentPath } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { hashPath, isEnoent, logger, resolveEquivalentPath } from "@lina-agent-runtime/utils";
 import { checkoutStem, type NewReply, newCheckout, removeCheckout } from "../ovnfs/checkouts";
 import { callSocket, OvnfsError, socketFeatures } from "../ovnfs/client";
 import { runningDaemon, startDaemon } from "../ovnfs/daemon";

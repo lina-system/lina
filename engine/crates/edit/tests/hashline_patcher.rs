@@ -1,6 +1,6 @@
 mod common;
 
-use omp_edit::{
+use lina_agent_runtime_edit::{
 	EditMode, ModeEngine,
 	modes::hashline::{
 		HashlineEngine,
@@ -370,7 +370,7 @@ async fn rejection_names_the_path_a_foreign_tag_was_issued_for() {
 		.await
 		.expect_err("foreign tag must be rejected")
 		.to_string();
-	let origin = omp_edit::path_policy::canonical_key(&worktree);
+	let origin = lina_agent_runtime_edit::path_policy::canonical_key(&worktree);
 	assert!(
 		error.contains(&format!("Hash #{tag} was issued in this session for {}.", origin.display())),
 		"{error}"
@@ -431,7 +431,7 @@ const UNTAGGED_TEXT: &str = "alpha\nbeta\ngamma\n";
 
 #[tokio::test]
 async fn untagged_sections_get_the_current_tag_like_an_unknown_one() {
-	let current = omp_edit::store::file_hash(UNTAGGED_TEXT);
+	let current = lina_agent_runtime_edit::store::file_hash(UNTAGGED_TEXT);
 	for header in ["a.txt#AUTO", "a.txt#????", "a.txt#", "a.txt#PLACEHOLDER", "a.txt"] {
 		let workspace = common::Workspace::new(EditMode::Hashline);
 		workspace.write("a.txt", UNTAGGED_TEXT);
@@ -484,7 +484,7 @@ async fn untagged_head_and_tail_inserts_do_not_apply() {
 
 #[tokio::test]
 async fn header_only_input_gets_the_current_tag() {
-	let current = omp_edit::store::file_hash(UNTAGGED_TEXT);
+	let current = lina_agent_runtime_edit::store::file_hash(UNTAGGED_TEXT);
 	for header in [
 		"[a.txt#AUTO]",
 		"[a.txt#0000]",
@@ -522,7 +522,7 @@ async fn header_only_reply_records_nothing_so_the_resend_meets_the_unread_guard(
 	let wide = "x".repeat(600);
 	let text = format!("alpha\n{wide}\ngamma\n");
 	workspace.write("a.txt", &text);
-	let current = omp_edit::store::file_hash(&text);
+	let current = lina_agent_runtime_edit::store::file_hash(&text);
 	let writer = common::DiskWriter::default();
 	workspace
 		.apply_json(&json!({ "input": "[a.txt#AUTO]\n" }), &writer)
@@ -544,7 +544,7 @@ async fn header_only_reply_records_nothing_so_the_resend_meets_the_unread_guard(
 
 #[tokio::test]
 async fn placeholder_section_does_not_borrow_a_same_path_tag() {
-	let current = omp_edit::store::file_hash(UNTAGGED_TEXT);
+	let current = lina_agent_runtime_edit::store::file_hash(UNTAGGED_TEXT);
 	for placeholder in ["AUTO", "????", ""] {
 		for input in [
 			format!("[a.txt#{placeholder}]\nPUT 1.=1:\n+A\n[a.txt#{current}]\nPUT 2.=2:\n+B\n"),
@@ -594,7 +594,7 @@ fn completed_preview_surfaces_the_current_tag_for_an_untagged_section() {
 	session.set_args_json(&json!({ "input": "[a.txt#AUTO]\nPUT 1.=1:\n+A\n" }).to_string());
 	session.finish();
 	let batch = session.preview();
-	let current = omp_edit::store::file_hash(UNTAGGED_TEXT);
+	let current = lina_agent_runtime_edit::store::file_hash(UNTAGGED_TEXT);
 	let error = batch.files[0].error.as_deref().unwrap_or_default();
 	assert!(error.contains(&format!("The current file hashes to #{current}.")), "{error}");
 }
@@ -611,7 +611,7 @@ async fn missing_path_with_a_known_name_and_tag_is_rejected_not_rebound() {
 		.expect_err("a missing header path must not rebind onto another file");
 
 	assert!(target.exists());
-	let issued_for = omp_edit::path_policy::canonical_key(&target);
+	let issued_for = lina_agent_runtime_edit::path_policy::canonical_key(&target);
 	assert!(
 		error.to_string().contains(&format!(
 			"File not found: wrong/target.ts. Hash #{tag} was issued in this session for {}",
@@ -638,7 +638,7 @@ async fn identical_file_that_never_held_the_tag_is_rejected() {
 		.expect_err("a tag issued only for wt/x.ts must not edit x.ts");
 
 	assert_eq!(workspace.read("x.ts").as_deref(), Some(text));
-	let origin = omp_edit::path_policy::canonical_key(&read);
+	let origin = lina_agent_runtime_edit::path_policy::canonical_key(&read);
 	assert!(
 		error
 			.to_string()
@@ -675,7 +675,7 @@ async fn file_ops_reject_a_tag_that_does_not_match_the_file() {
 			} else {
 				"0000".to_owned()
 			};
-			assert_ne!(tag, omp_edit::store::file_hash("current\n"));
+			assert_ne!(tag, lina_agent_runtime_edit::store::file_hash("current\n"));
 			let writer = common::DiskWriter::default();
 			let error = workspace
 				.apply_json(&json!({ "input": format!("[a.txt#{tag}]\n{op}\n") }), &writer)

@@ -24,7 +24,7 @@
  * await auth.credentials.reload();
  * const apiKey = await auth.keys.get("anthropic", sessionId, { modelId });
  */
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import type { AuthAccountPolicies } from "./auth/types";
 
 export interface AuthAccountPolicyConfig {

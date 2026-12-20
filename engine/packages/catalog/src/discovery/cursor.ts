@@ -1,6 +1,6 @@
 import * as http2 from "node:http2";
-import { type } from "@lina-engine/schema";
-import { slugify } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import { slugify } from "@lina-agent-runtime/utils";
 import { collapseVariants, type EffortVariantFamily, reviewedVariantFamilyId } from "../compat/collapse";
 import { compareRevision, parseRevision } from "../compat/revision";
 import { resolveCatalogAxes, resolveModelPolicy } from "../compat/resolve";

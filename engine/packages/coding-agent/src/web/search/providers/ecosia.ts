@@ -1,5 +1,5 @@
-import type { AuthStorage } from "@lina-engine/ai";
-import { parseHTML } from "@lina-engine/utils/dom";
+import type { AuthStorage } from "@lina-agent-runtime/ai";
+import { parseHTML } from "@lina-agent-runtime/utils/dom";
 import type { SearchResponse } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import { formatScraperQuery } from "../query";

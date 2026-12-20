@@ -6,7 +6,7 @@ import type {
 	StreamFn,
 	ThinkingLevel,
 	ToolCallContext,
-} from "@lina-engine/agent-core";
+} from "@lina-agent-runtime/agent-core";
 import type {
 	AssistantMessage,
 	Context,
@@ -18,8 +18,8 @@ import type {
 	ServiceTierByFamily,
 	SimpleStreamOptions,
 	ToolChoice,
-} from "@lina-engine/ai";
-import type { postmortem } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import type { postmortem } from "@lina-agent-runtime/utils";
 import type { AsyncJob, AsyncJobDeliveryState, AsyncJobManager, AsyncJobManagerApi } from "../async";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { AgentDefinition } from "../task/types";
@@ -46,7 +46,7 @@ import type { ShellStream } from "../tools/shell-steps";
 import type { EvalPreludeDefinition } from "../system-prompt";
 import type { JobWidgetView } from "./async-job-views";
 export type { JobWidgetEntry, JobWidgetView } from "./async-job-views";
-import type { RichText, RichTextPart, ShellTrace } from "@lina-engine/wire";
+import type { RichText, RichTextPart, ShellTrace } from "@lina-agent-runtime/wire";
 import type { SystemPromptSources } from "./context-usage";
 import type { ToolSession } from "../tools";
 import type { ToolCommandState } from "../tools/tool-commands";

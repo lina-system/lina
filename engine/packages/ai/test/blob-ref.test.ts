@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { BLOB_PREFIX, isBlobRef, isUnresolvedBlobRef, parseBlobRef } from "@lina-engine/ai/utils/blob-ref";
+import { BLOB_PREFIX, isBlobRef, isUnresolvedBlobRef, parseBlobRef } from "@lina-agent-runtime/ai/utils/blob-ref";
 
 const hash = "a".repeat(64);
 const ref = `${BLOB_PREFIX}${hash}`;

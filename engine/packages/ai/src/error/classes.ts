@@ -1,4 +1,4 @@
-import { formatBytes, formatDuration } from "@lina-engine/utils";
+import { formatBytes, formatDuration } from "@lina-agent-runtime/utils";
 import type { CapturedHttpErrorResponse } from "../utils/http-inspector";
 import { AbortError } from "./abort";
 import { networkFailureMessage } from "./network-cause";

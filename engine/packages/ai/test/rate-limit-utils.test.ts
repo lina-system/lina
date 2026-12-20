@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { ProviderHttpError } from "@lina-engine/ai/error";
-import { classify, Flag, is, isUsageLimit, retriable } from "@lina-engine/ai/error/flags";
+import { ProviderHttpError } from "@lina-agent-runtime/ai/error";
+import { classify, Flag, is, isUsageLimit, retriable } from "@lina-agent-runtime/ai/error/flags";
 import {
 	calculateRateLimitBackoffMs,
 	is402BillingCapBody,
@@ -12,8 +12,8 @@ import {
 	isUsageLimitStatus,
 	matchesUsageLimitText,
 	parseRateLimitReason,
-} from "@lina-engine/ai/error/rate-limit";
-import { buildModel } from "@lina-engine/catalog/build";
+} from "@lina-agent-runtime/ai/error/rate-limit";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
 // MiniMax CN Token Plan exhaustion (2067): phrased 用量上限, not 使用上限 like Zhipu.
 const MINIMAX_CN =

@@ -1,13 +1,24 @@
 import { afterAll, afterEach, beforeAll, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import { Agent, type AgentMessage, type AgentOptions, type AgentState, type AgentTool } from "@lina-engine/agent-core";
-import * as ai from "@lina-engine/ai";
-import type { AssistantMessage, Message, Model, ToolCall, UserMessage } from "@lina-engine/ai";
-import { createMockModel, MockModel, type MockModelOptions, type MockResponse } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { TempDir } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import {
+	Agent,
+	type AgentMessage,
+	type AgentOptions,
+	type AgentState,
+	type AgentTool,
+} from "@lina-agent-runtime/agent-core";
+import * as ai from "@lina-agent-runtime/ai";
+import type { AssistantMessage, Message, Model, ToolCall, UserMessage } from "@lina-agent-runtime/ai";
+import {
+	createMockModel,
+	MockModel,
+	type MockModelOptions,
+	type MockResponse,
+} from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { ModelRegistry } from "../../src/config/model-registry";
 import { Settings } from "../../src/config/settings";
 import { resolveLocalUrlToPath } from "../../src/internal-urls";
@@ -16,7 +27,7 @@ import type { AgentSessionConfig } from "../../src/session/agent-session-types";
 import type { AuthStorage } from "../../src/session/auth-storage";
 import { SessionManager } from "../../src/session/session-manager";
 import { createInMemoryAuthStorage } from "./agent-session-setup";
-import type { CompactionPreparation, CompactionResult } from "@lina-engine/agent-core/compaction";
+import type { CompactionPreparation, CompactionResult } from "@lina-agent-runtime/agent-core/compaction";
 import { ExtensionRuntime, loadExtensionFromFactory } from "../../src/extensibility/extensions/loader";
 import { ExtensionRunner } from "../../src/extensibility/extensions/runner";
 import type { ExtensionFactory } from "../../src/extensibility/extensions/types";

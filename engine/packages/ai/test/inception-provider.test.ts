@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { Context } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { seedModels } from "@lina-engine/catalog/compat/providers";
-import { Effort } from "@lina-engine/catalog/effort";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { Context } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { seedModels } from "@lina-agent-runtime/catalog/compat/providers";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
 import { expectBearerProbe, inspectPayload, loginAttempt } from "./helpers/uai9";
 
 const mercury3 = buildModel(seedModels<"openai-completions">("inception").find(model => model.id === "mercury-3")!);

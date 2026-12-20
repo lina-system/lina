@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import type { Usage } from "@lina-engine/catalog/types";
-import { buildSessionContext } from "@lina-engine/coding-agent/session/session-context";
-import { resolveSessionLeafId } from "@lina-engine/coding-agent/session/session-entries";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import type { Usage } from "@lina-agent-runtime/catalog/types";
+import { buildSessionContext } from "@lina-agent-runtime/coding-agent/session/session-context";
+import { resolveSessionLeafId } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { assistantMsg, userMsg } from "../utilities";
 
 const usage = (fields: Partial<Usage> & { total?: number }): Usage => {

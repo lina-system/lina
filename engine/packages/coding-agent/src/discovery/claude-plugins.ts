@@ -8,7 +8,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isRecord, logger, pathIsWithinLexical } from "@lina-engine/utils";
+import { isRecord, logger, pathIsWithinLexical } from "@lina-agent-runtime/utils";
 import { registerProvider } from "../capability";
 import { readFile } from "../capability/fs";
 import { type Hook, hookCapability } from "../capability/hook";

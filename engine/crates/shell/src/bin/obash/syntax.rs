@@ -8,7 +8,7 @@ use std::{
 	time::Instant,
 };
 
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	bash::syntax::{
 		Features, JsonDialect, NO_ALIASES, Offsets, Parser, PrintStyle, Program, print_list, to_json,
 	},

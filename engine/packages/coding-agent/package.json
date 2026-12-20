@@ -1,5 +1,5 @@
 {
-	"name": "@lina-engine/coding-agent",
+	"name": "@lina-agent-runtime/coding-agent",
 	"version": "19.4.6",
 	"description": "Coding agent CLI with read, bash, edit, write tools and session management",
 	"keywords": [
@@ -225,13 +225,13 @@
 	},
 	"dependencies": {
 		"@babel/parser": "catalog:",
-		"@lina-engine/schema": "catalog:",
-		"@lina-engine/agent-core": "catalog:",
-		"@lina-engine/ai": "catalog:",
-		"@lina-engine/catalog": "catalog:",
-		"@lina-engine/natives": "catalog:",
-		"@lina-engine/utils": "catalog:",
-		"@lina-engine/wire": "catalog:",
+		"@lina-agent-runtime/schema": "catalog:",
+		"@lina-agent-runtime/agent-core": "catalog:",
+		"@lina-agent-runtime/ai": "catalog:",
+		"@lina-agent-runtime/catalog": "catalog:",
+		"@lina-agent-runtime/natives": "catalog:",
+		"@lina-agent-runtime/utils": "catalog:",
+		"@lina-agent-runtime/wire": "catalog:",
 		"yaml": "catalog:"
 	},
 	"devDependencies": {

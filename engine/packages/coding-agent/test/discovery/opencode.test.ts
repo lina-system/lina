@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type MCPServer, mcpCapability } from "@lina-engine/coding-agent/capability/mcp";
-import { loadCapability } from "@lina-engine/coding-agent/discovery";
-import { removeWithRetries } from "@lina-engine/utils";
+import { type MCPServer, mcpCapability } from "@lina-agent-runtime/coding-agent/capability/mcp";
+import { loadCapability } from "@lina-agent-runtime/coding-agent/discovery";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { writeFile } from "../helpers/tcodingagen30-discovery-builtin";
 
 const OAUTH = {

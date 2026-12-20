@@ -1,4 +1,4 @@
-import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
+import { authPolicyFor } from "@lina-agent-runtime/catalog/compat/auth";
 import type { Provider } from "../types";
 import { RETRY_AFTER_WINDOW_ID, resolveUsedFraction } from "../usage";
 import type {

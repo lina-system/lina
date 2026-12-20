@@ -6,7 +6,7 @@ import {
 	SqliteAuthCredentialStore,
 	type ServiceTier,
 	type StoredAuthCredential,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	AsyncDrain,
 	checkpointWal,
@@ -23,7 +23,7 @@ import {
 	registerSqliteQuarantineRelease,
 	type SqliteFileIdentity,
 	sqliteFileIdentity,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import type { RawSettings as Settings } from "../config/settings";
 
 /** Row shape for settings table queries */

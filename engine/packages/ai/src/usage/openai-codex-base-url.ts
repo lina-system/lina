@@ -1,4 +1,4 @@
-import { CODEX_BASE_URL } from "@lina-engine/catalog/wire/codex";
+import { CODEX_BASE_URL } from "@lina-agent-runtime/catalog/wire/codex";
 
 /**
  * Resolve the base URL for ChatGPT account-API requests (`wham/usage`,

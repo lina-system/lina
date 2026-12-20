@@ -7,9 +7,9 @@
  */
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import type { ImageContent } from "@lina-engine/ai";
-import type { EditStore } from "@lina-engine/natives";
-import { countNewlines, formatAge, formatBytes, isProbablyBinary, readImageMetadata } from "@lina-engine/utils";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import type { EditStore } from "@lina-agent-runtime/natives";
+import { countNewlines, formatAge, formatBytes, isProbablyBinary, readImageMetadata } from "@lina-agent-runtime/utils";
 import { normalizeToLF } from "../edit/normalize";
 
 function splitMentionNamespace(body: string): { namespace: string; rest: string } {

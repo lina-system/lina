@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction, type SessionEntry } from "@lina-engine/agent-core/compaction";
+import {
+	DEFAULT_COMPACTION_SETTINGS,
+	prepareCompaction,
+	type SessionEntry,
+} from "@lina-agent-runtime/agent-core/compaction";
 import { createAssistantMessage, createUserMessage } from "./helpers";
 
 let seq = 0;

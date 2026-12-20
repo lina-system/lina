@@ -1,18 +1,18 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
-import type { AgentMessage } from "@lina-engine/agent-core";
-import { Agent } from "@lina-engine/agent-core";
-import type { CompactionPreparation } from "@lina-engine/agent-core/compaction";
-import * as compactionModule from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { createMockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession, type AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionMaintenance } from "@lina-engine/coding-agent/session/session-maintenance";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import type { CompactionPreparation } from "@lina-agent-runtime/agent-core/compaction";
+import * as compactionModule from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { createMockModel, type MockResponse } from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession, type AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionMaintenance } from "@lina-agent-runtime/coding-agent/session/session-maintenance";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 
 /** Byte-limit 413s may be recoverable when older live history can be compacted. */
 

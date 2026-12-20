@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type AgentMessage, AppendOnlyContextManager } from "@lina-engine/agent-core";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { type AgentMessage, AppendOnlyContextManager } from "@lina-agent-runtime/agent-core";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { FileSessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 import {
 	createExtensionSession,

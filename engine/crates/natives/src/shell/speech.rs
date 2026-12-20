@@ -23,13 +23,15 @@ use std::{
 };
 
 use futures::future::BoxFuture;
+use lina_agent_runtime_shell::{
+	SpeechAudio, SpeechHost, SpeechOutcome, SpeechRequest, SpeechVoice,
+};
 use napi::{
 	Env, Status,
 	bindgen_prelude::{Float32Array, Promise},
 	threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
-use omp_shell::{SpeechAudio, SpeechHost, SpeechOutcome, SpeechRequest, SpeechVoice};
 
 /// What a [`ShellSpeechRequest`] asks of the handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

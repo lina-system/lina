@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import * as AIError from "@lina-engine/ai/error";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import { AnthropicMessagesClient } from "@lina-engine/ai/providers/anthropic-client";
-import type { FetchImpl, ModelSpec } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import { AnthropicMessagesClient } from "@lina-agent-runtime/ai/providers/anthropic-client";
+import type { FetchImpl, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import {
 	sayHiContext as context,
 	contentOf,

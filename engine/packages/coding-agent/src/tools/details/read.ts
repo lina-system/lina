@@ -1,4 +1,4 @@
-import type { SummaryResult } from "@lina-engine/natives";
+import type { SummaryResult } from "@lina-agent-runtime/natives";
 import { formatNumberedLine } from "../hashline-format";
 import { LINE_RANGE_CHUNK_SOURCE, parseLineRanges } from "../line-ranges";
 import type { OutputMeta } from "../output-meta-format";

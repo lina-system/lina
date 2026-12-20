@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
-import { HistoryStorage } from "@lina-engine/coding-agent/session/history-storage";
-import { TempDir } from "@lina-engine/utils";
+import { HistoryStorage } from "@lina-agent-runtime/coding-agent/session/history-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { readTableSql } from "./helpers/sqlite-inspect";
 
 const LEGACY_TIMESTAMP = 1_700_000_000;

@@ -4,10 +4,10 @@
  * `requestModelId`, never the local variant id, on every Copilot API path.
  */
 import { describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import type { Api, Context, Model, ModelSpec } from "@lina-engine/ai/types";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { Api, Context, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
 import { copilotModel, wireBody } from "./helpers/tai10-copilot";
 
 const apiKey = "ghu_test_copilot_token";

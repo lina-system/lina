@@ -25,7 +25,7 @@ One exception to local handling applies to reads on joined nodes. The core canno
 
 Reads outside the node store that match no risk rule still run. You can name a folder or file with an absolute path, `~/`, `$HOME/` or `${HOME}/`, including quoted filenames with spaces. Ordinary reads such as `cat ~/work/readme`, `head -n 3 ~/work/readme`, `git -C ~/work status`, `pwd` and `uname -s` still work. Other hosts keep their existing approval rules.
 
-Before these answers, a command is refused when it names a path in the store of kept copies ([The store](#snapshots)), and when it may write (it is not read-only, see below) and runs in or names a path in the engine's folder (`LINA_HOME/engine`, with `$LINA_ENGINE_HOME` and `$LINA_HOME` put in), whose database and write-ahead log change while the command runs. A write of the file tools there is refused too. Each refusal of the engine's folder is a `refused` decision row.
+Before these answers, a command is refused when it names a path in the store of kept copies ([The store](#snapshots)), and when it may write (it is not read-only, see below) and runs in or names a path in the engine's folder (`LINA_HOME/engine`, with `$LINA_AGENT_RUNTIME_HOME`, its earlier name `$LINA_ENGINE_HOME`, and `$LINA_HOME` put in), whose database and write-ahead log change while the command runs. A write of the file tools there is refused too. Each refusal of the engine's folder is a `refused` decision row.
 
 ## Writes of the file tools
 

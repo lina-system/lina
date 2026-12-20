@@ -1,14 +1,19 @@
-import { type AssistantMessage, type AssistantMessageEvent, type RawSseEvent, type ToolCall } from "@lina-engine/ai";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import * as AIError from "@lina-engine/ai/error";
+import {
+	type AssistantMessage,
+	type AssistantMessageEvent,
+	type RawSseEvent,
+	type ToolCall,
+} from "@lina-agent-runtime/ai";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import * as AIError from "@lina-agent-runtime/ai/error";
 import {
 	clearStreamingPartialJson,
 	copyCursorExecResolved,
 	getStreamingPartialJson,
 	setStreamingPartialJson,
-} from "@lina-engine/ai/utils/block-symbols";
-import { parseReasoningDetailsSignature } from "@lina-engine/ai/utils/reasoning-source";
-import { isRecord, parseStreamingJson, tryParseJson } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/utils/block-symbols";
+import { parseReasoningDetailsSignature } from "@lina-agent-runtime/ai/utils/reasoning-source";
+import { isRecord, parseStreamingJson, tryParseJson } from "@lina-agent-runtime/utils";
 import { CostCapError } from "../session/cost-gate";
 import { obfuscateMessages, transformAssistantReplayText, transformNativeReplayText } from "./message-transform";
 import type { JsonValue, SecretObfuscator } from "./obfuscator";

@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { getEnvApiKey } from "@lina-engine/ai/env-api-key";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { Context } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { calculateCost } from "@lina-engine/catalog/models";
-import { moonshotModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl, ModelSpec } from "@lina-engine/catalog/types";
+import { getEnvApiKey } from "@lina-agent-runtime/ai/env-api-key";
+import {
+	type OpenAICompletionsOptions,
+	streamOpenAICompletions,
+} from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { Context } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { calculateCost } from "@lina-agent-runtime/catalog/models";
+import { moonshotModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl, ModelSpec } from "@lina-agent-runtime/catalog/types";
 
 import { fixtureModel } from "./helpers/ucatalog1";
 

@@ -1,7 +1,7 @@
 /** E2E: manual compaction against the real Anthropic API, persisted and in-memory. */
 import { describe, expect, it } from "bun:test";
-import type { AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { useSessionHarness } from "./helpers/agent-session-9";
 import { e2eApiKey } from "./utilities";
 

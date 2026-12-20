@@ -7,14 +7,14 @@ import {
 	resolveTelemetry,
 	type StreamFn,
 	type ThinkingLevel,
-} from "@lina-engine/agent-core";
+} from "@lina-agent-runtime/agent-core";
 import {
 	CompactionCancelledError,
 	generateHandoffFromContext,
 	renderHandoffPrompt,
-} from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage, Message, Model, ServiceTier, SimpleStreamOptions } from "@lina-engine/ai";
-import { logger, ptree, Snowflake } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage, Message, Model, ServiceTier, SimpleStreamOptions } from "@lina-agent-runtime/ai";
+import { logger, ptree, Snowflake } from "@lina-agent-runtime/utils";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 import { obfuscateProviderContext } from "../secrets/message-transform";

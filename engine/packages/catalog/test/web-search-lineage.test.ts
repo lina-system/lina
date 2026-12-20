@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { Api, ModelSpec, WebSearchGrounding } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { Api, ModelSpec, WebSearchGrounding } from "@lina-agent-runtime/catalog/types";
 import { spec } from "./helpers/ucatalog2";
 
 const proxy = (id: string, api: Api, overrides: Partial<ModelSpec<Api>> = {}) =>

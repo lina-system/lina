@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { fixtureModel } from "./helpers/ucatalog1";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { ModelSpec } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { ModelSpec } from "@lina-agent-runtime/catalog/types";
 
 // Anthropic's /v1/models reports neither reasoning, vision, pricing nor limits
 // for Fable/Mythos. Until models.dev catalogs a new revision, discovery has no

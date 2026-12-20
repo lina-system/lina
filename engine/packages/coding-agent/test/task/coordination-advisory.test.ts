@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { buildCoordinationAdvisory, composeSpawnAdvisory } from "@lina-engine/coding-agent/task";
-import type { TaskItem } from "@lina-engine/coding-agent/task/task-details";
+import { buildCoordinationAdvisory, composeSpawnAdvisory } from "@lina-agent-runtime/coding-agent/task";
+import type { TaskItem } from "@lina-agent-runtime/coding-agent/task/task-details";
 
 const item: TaskItem = { task: "do the thing" };
 

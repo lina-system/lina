@@ -1,4 +1,4 @@
-import { LinearRegExp } from "@lina-engine/utils/regex";
+import { LinearRegExp } from "@lina-agent-runtime/utils/regex";
 
 /** Add global flag while preserving user-provided flags. */
 function enforceGlobalFlag(flags: string): string {

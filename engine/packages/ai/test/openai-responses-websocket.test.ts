@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { streamSimple } from "@lina-engine/ai";
-import { type as schemaType } from "@lina-engine/schema";
-import { streamOpenAIResponses, type OpenAIResponsesOptions } from "@lina-engine/ai/providers/openai-responses";
+import { streamSimple } from "@lina-agent-runtime/ai";
+import { type as schemaType } from "@lina-agent-runtime/schema";
+import { streamOpenAIResponses, type OpenAIResponsesOptions } from "@lina-agent-runtime/ai/providers/openai-responses";
 import type {
 	AssistantMessage,
 	AssistantMessageEventStream,
@@ -11,8 +11,8 @@ import type {
 	ProviderSessionState,
 	SimpleStreamOptions,
 	Tool,
-} from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import {
 	endpoint as createEndpoint,
 	type EndpointBehavior,

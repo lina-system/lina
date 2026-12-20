@@ -1,22 +1,30 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { clearCustomApis, registerCustomApi } from "@lina-engine/ai/api-registry";
-import { renderDemotedThinking } from "@lina-engine/ai/dialect";
+import { clearCustomApis, registerCustomApi } from "@lina-agent-runtime/ai/api-registry";
+import { renderDemotedThinking } from "@lina-agent-runtime/ai/dialect";
 import {
 	applyOpenRouterRoutingVariant,
 	convertMessages,
 	type OpenAICompletionsOptions,
 	parseChunkUsage,
 	streamOpenAICompletions,
-} from "@lina-engine/ai/providers/openai-completions";
-import { streamSimple } from "@lina-engine/ai/stream";
-import type { Api, AssistantMessage, Context, Model, ModelSpec, OpenAICompat, Tool } from "@lina-engine/ai/types";
-import { parseReasoningDetailsSignature } from "@lina-engine/ai/utils/reasoning-source";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { clampThinkingLevelForModel, getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import type { ResolvedOpenAICompat } from "@lina-engine/catalog/types";
-import { serializeAlibabaTokenPlanCredential } from "@lina-engine/catalog/wire/alibaba-token-plan";
+} from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import type {
+	Api,
+	AssistantMessage,
+	Context,
+	Model,
+	ModelSpec,
+	OpenAICompat,
+	Tool,
+} from "@lina-agent-runtime/ai/types";
+import { parseReasoningDetailsSignature } from "@lina-agent-runtime/ai/utils/reasoning-source";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { clampThinkingLevelForModel, getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import type { ResolvedOpenAICompat } from "@lina-agent-runtime/catalog/types";
+import { serializeAlibabaTokenPlanCredential } from "@lina-agent-runtime/catalog/wire/alibaba-token-plan";
 import { minimaxTokenPlanOpenAIModel } from "./helpers";
 import {
 	assistantMessage,

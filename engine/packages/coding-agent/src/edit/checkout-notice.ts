@@ -1,6 +1,6 @@
 import * as path from "node:path";
-import * as vcs from "@lina-engine/natives/vcs";
-import { logger, normalizePathForComparison, resolveEquivalentPath } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { logger, normalizePathForComparison, resolveEquivalentPath } from "@lina-agent-runtime/utils";
 
 interface CheckoutNoticeTarget {
 	/** Absolute source or edited file path. */

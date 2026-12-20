@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { AgentTool, AgentToolContext, AgentToolUpdateCallback } from "@lina-engine/agent-core";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import type { Tool } from "@lina-engine/coding-agent/tools";
-import { ToolAbortError } from "@lina-engine/coding-agent/tools/tool-errors";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentTool, AgentToolContext, AgentToolUpdateCallback } from "@lina-agent-runtime/agent-core";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import type { Tool } from "@lina-agent-runtime/coding-agent/tools";
+import { ToolAbortError } from "@lina-agent-runtime/coding-agent/tools/tool-errors";
 import {
 	dispatchToolCommand,
 	isMountableAsToolCommand,
@@ -24,7 +24,7 @@ import {
 	toolCommandDispatches,
 	toolCommandEntries,
 	toolCommandHelp,
-} from "@lina-engine/coding-agent/tools/tool-commands";
+} from "@lina-agent-runtime/coding-agent/tools/tool-commands";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
 const querySchema = type({ q: "string" });

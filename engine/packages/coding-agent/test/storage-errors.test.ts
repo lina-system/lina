@@ -2,10 +2,10 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { SqliteAuthCredentialStore } from "@lina-engine/ai";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { HistoryStorage } from "@lina-engine/coding-agent/session/history-storage";
-import { TempDir } from "@lina-engine/utils";
+import { SqliteAuthCredentialStore } from "@lina-agent-runtime/ai";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { HistoryStorage } from "@lina-agent-runtime/coding-agent/session/history-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 async function corruptDatabase(dbPath: string): Promise<Uint8Array<ArrayBuffer>> {
 	const db = new Database(dbPath);

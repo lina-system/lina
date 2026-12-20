@@ -1,16 +1,19 @@
 import { describe, expect, it, vi } from "bun:test";
-import type { AgentTool, AgentToolContext } from "@lina-engine/agent-core";
-import type { Judge, JudgmentRequest, JudgmentResult, Questions } from "@lina-engine/ai";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import { ExtensionToolWrapper } from "@lina-engine/coding-agent/extensibility/extensions/wrapper";
-import type { Tool, ToolSession } from "@lina-engine/coding-agent/tools";
+import type { AgentTool, AgentToolContext } from "@lina-agent-runtime/agent-core";
+import type { Judge, JudgmentRequest, JudgmentResult, Questions } from "@lina-agent-runtime/ai";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import { ExtensionToolWrapper } from "@lina-agent-runtime/coding-agent/extensibility/extensions/wrapper";
+import type { Tool, ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 import {
 	cfgToolInterceptorRules,
 	DEFAULT_TOOL_INTERCEPTOR_RULES,
 	type ToolInterceptorRule,
-} from "@lina-engine/coding-agent/tools/settings";
-import { checkToolInterception, formatInterceptionDenyReason } from "@lina-engine/coding-agent/tools/tool-interceptor";
+} from "@lina-agent-runtime/coding-agent/tools/settings";
+import {
+	checkToolInterception,
+	formatInterceptionDenyReason,
+} from "@lina-agent-runtime/coding-agent/tools/tool-interceptor";
 
 const ALL_DEDICATED_TOOLS = ["read", "write", "edit", "grep", "glob", "bash"];
 

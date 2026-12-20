@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as path from "node:path";
-import type { UserMessage } from "@lina-engine/ai";
-import { BlobStore } from "@lina-engine/coding-agent/session/blob-store";
-import type { FileEntry, SessionMessageEntry } from "@lina-engine/coding-agent/session/session-entries";
-import { formatSessionHistoryMarkdown } from "@lina-engine/coding-agent/session/session-history-format";
+import type { UserMessage } from "@lina-agent-runtime/ai";
+import { BlobStore } from "@lina-agent-runtime/coding-agent/session/blob-store";
+import type { FileEntry, SessionMessageEntry } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { formatSessionHistoryMarkdown } from "@lina-agent-runtime/coding-agent/session/session-history-format";
 import {
 	loadSessionMessagesReadOnly,
 	resolveBlobRefsInEntries,
-} from "@lina-engine/coding-agent/session/session-loader";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/session-loader";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const timestamp = new Date(0).toISOString();
 const header = { type: "session", version: 3, id: "session", timestamp, cwd: "/tmp" };

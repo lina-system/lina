@@ -8,10 +8,10 @@
 //! and, while every virtual process waits, suspends on the engine's waker, a
 //! wake bell (requests, cancellation, tool completion) and the next tool
 //! deadline. Nothing blocks a thread: a current-thread runtime drives the
-//! driver, the provider futures of a `omp_vfs`-backed [`Fs`], external
-//! spawning and output pumps together, and a step that exhausts its budget
-//! yields to the runtime. The async side ([`Session::run`]) only sends jobs
-//! over a channel and awaits the reply. Between commands the driver keeps
+//! driver, the provider futures of a `lina_agent_runtime_vfs`-backed [`Fs`],
+//! external spawning and output pumps together, and a step that exhausts its
+//! budget yields to the runtime. The async side ([`Session::run`]) only sends
+//! jobs over a channel and awaits the reply. Between commands the driver keeps
 //! stepping background work (`cmd &` in-engine jobs, reaping background
 //! externals).
 //! **State.** Variables, functions, aliases, options, traps and the working
@@ -72,7 +72,7 @@ use std::{
 };
 
 use bstr::{BString, ByteSlice};
-use omp_builtins::extras::SpeechHost;
+use lina_agent_runtime_builtins::extras::SpeechHost;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -111,10 +111,10 @@ pub struct SessionConfig {
 	pub cwd:             BString,
 	/// The filesystem: `crate::vfs::VfsFs`, or `crate::sys::StdFs`.
 	pub fs:              Box<dyn Fs + Send>,
-	/// The omp-vfs filesystem slot behind [`SessionConfig::fs`] (a clone of
-	/// the same [`VfsFs`]), when there is one: pi's utilities and in-process
-	/// `git worktree add` ([`crate::tools`]) work on the filesystem it holds
-	/// when they run, and externals get the host files its URLs alias
+	/// The lina-agent-runtime-vfs filesystem slot behind [`SessionConfig::fs`]
+	/// (a clone of the same [`VfsFs`]), when there is one: pi's utilities and
+	/// in-process `git worktree add` ([`crate::tools`]) work on the filesystem
+	/// it holds when they run, and externals get the host files its URLs alias
 	/// ([`PiHost::spawn`](crate::bash::Host::spawn)). `None`: every path is
 	/// native.
 	pub vfs:             Option<VfsFs>,
@@ -801,7 +801,9 @@ fn is_absolute(path: &[u8]) -> bool {
 		|| (cfg!(windows)
 			&& path.get(1) == Some(&b':')
 			&& path.first().is_some_and(u8::is_ascii_alphabetic))
-		|| path.to_path().is_ok_and(omp_vfs::is_virtual_path)
+		|| path
+			.to_path()
+			.is_ok_and(lina_agent_runtime_vfs::is_virtual_path)
 }
 
 /// Cancellation requested for one run: none, `TERM` or `KILL`.

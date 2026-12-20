@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { Api, ModelSpec } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { Api, ModelSpec } from "@lina-agent-runtime/catalog/types";
 import { AuthStorage, SqliteAuthCredentialStore } from "../../src/auth-storage";
 import type { OAuthAuthInfo, OAuthController, OAuthPrompt } from "../../src/registry/oauth/types";
 import { getProviderDefinition } from "../../src/registry/registry";

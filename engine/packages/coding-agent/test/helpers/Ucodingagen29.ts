@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, spyOn } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
-import { getAgentDir, getConfigRootDir, setAgentDir, TempDir } from "@lina-engine/utils";
+import { clearCache as clearFsCache } from "@lina-agent-runtime/coding-agent/capability/fs";
+import { getAgentDir, getConfigRootDir, setAgentDir, TempDir } from "@lina-agent-runtime/utils";
 
 export function useMcpConfigFixture() {
 	let root: TempDir;

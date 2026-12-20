@@ -1,4 +1,4 @@
-import type { Api, Model } from "@lina-engine/ai";
+import type { Api, Model } from "@lina-agent-runtime/ai";
 import { formatModelStringWithRouting, resolveModelOverride, resolveRoleSelection } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
 import {

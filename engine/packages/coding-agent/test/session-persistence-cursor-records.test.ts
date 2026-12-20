@@ -1,15 +1,15 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AssistantMessage, CursorHistoryPayload } from "@lina-engine/ai";
-import { BlobStore, isBlobRef, parseBlobRef } from "@lina-engine/coding-agent/session/blob-store";
-import type { FileEntry, SessionMessageEntry } from "@lina-engine/coding-agent/session/session-entries";
+import type { AssistantMessage, CursorHistoryPayload } from "@lina-agent-runtime/ai";
+import { BlobStore, isBlobRef, parseBlobRef } from "@lina-agent-runtime/coding-agent/session/blob-store";
+import type { FileEntry, SessionMessageEntry } from "@lina-agent-runtime/coding-agent/session/session-entries";
 import {
 	resolveBlobRefsInEntries,
 	resolveBlobRefsInEntriesSync,
-} from "@lina-engine/coding-agent/session/session-loader";
-import { prepareEntryForPersistence } from "@lina-engine/coding-agent/session/session-persistence";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/session-loader";
+import { prepareEntryForPersistence } from "@lina-agent-runtime/coding-agent/session/session-persistence";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { assistantMsg } from "./utilities";
 
 const root = TempDir.createSync("@session-cursor-records-");

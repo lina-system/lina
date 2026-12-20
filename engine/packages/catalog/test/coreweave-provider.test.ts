@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
 import {
 	coreWeaveModelManagerOptions,
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
 	mapModelsDevToModels,
-} from "@lina-engine/catalog/provider-models/openai-compat";
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, restoreEnvAfterEach } from "./helpers/ucatalog2";
 
 restoreEnvAfterEach("COREWEAVE_PROJECT", "WANDB_INFERENCE_PROJECT", "WANDB_ENTITY", "WANDB_PROJECT");

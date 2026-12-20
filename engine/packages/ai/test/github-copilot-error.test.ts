@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { isGitHubCopilotPolicyDenial } from "@lina-engine/ai/error";
-import { rewriteCopilotError } from "@lina-engine/ai/utils/http-inspector";
+import { isGitHubCopilotPolicyDenial } from "@lina-agent-runtime/ai/error";
+import { rewriteCopilotError } from "@lina-agent-runtime/ai/utils/http-inspector";
 
 function errorWithStatus(status: number, message = `${status} Unauthorized`, code?: string) {
 	return Object.assign(new Error(message), { status, ...(code === undefined ? {} : { code }) });

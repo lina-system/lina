@@ -126,5 +126,6 @@ test("the engine sees none of the host's environment and runs in a scratch folde
   assert.equal(env.PATH, "/usr/bin:/bin");
   assert.ok(!env.TMPDIR!.startsWith(start.runDir));
   await assert.rejects(fs.stat(env.TMPDIR!), { code: "ENOENT" });
+  assert.equal(env.LINA_AGENT_RUNTIME_HOME, config.engineHome);
   assert.equal(env.LINA_ENGINE_HOME, config.engineHome);
 });

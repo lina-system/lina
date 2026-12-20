@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { MCPTransportError } from "@lina-engine/coding-agent/mcp/errors";
-import type { McpPeer } from "@lina-engine/coding-agent/mcp/host/peer";
-import { mcpUpstreams } from "@lina-engine/coding-agent/mcp/host/peers";
-import { MCPMeta, requestMeta } from "@lina-engine/coding-agent/mcp/protocol";
+import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
+import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
+import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
+import { MCPMeta, requestMeta } from "@lina-agent-runtime/coding-agent/mcp/protocol";
 import { FIXTURES, isAlive, realDeps, stdioSpec, toolJson } from "./upstream-support";
 
 const MODERN = path.join(FIXTURES, "modern-mcp.ts");

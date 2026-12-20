@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import type { Api, Model } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { Api, Model } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import { createExtensionModelQuery } from "../../src/extensibility/extensions/model-api";
 
 const model = (id: string, provider: string): Model<Api> =>

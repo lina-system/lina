@@ -1,21 +1,27 @@
-import { type Agent, ThinkingLevel } from "@lina-engine/agent-core";
-import type { Model, ProviderSessionState, ServiceTier, ServiceTierByFamily, ServiceTierFamily } from "@lina-engine/ai";
+import { type Agent, ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import type {
+	Model,
+	ProviderSessionState,
+	ServiceTier,
+	ServiceTierByFamily,
+	ServiceTierFamily,
+} from "@lina-agent-runtime/ai";
 import {
 	Effort,
 	realizesPriorityServiceTier,
 	resolveModelServiceTier,
 	serviceTierFamily,
 	shouldSendServiceTier,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	clearAnthropicFastModeFallback,
 	isAnthropicFastModeFallbackDisabled,
-} from "@lina-engine/ai/providers/anthropic-state";
-import { isFireworksFastModelId } from "@lina-engine/catalog/fireworks-model-id";
-import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
-import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
-import { modelsAreEqual, routedModelsAreEqual } from "@lina-engine/catalog/models";
-import { logger } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/providers/anthropic-state";
+import { isFireworksFastModelId } from "@lina-agent-runtime/catalog/fireworks-model-id";
+import { THINKING_EFFORTS } from "@lina-agent-runtime/catalog/effort";
+import { getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
+import { modelsAreEqual, routedModelsAreEqual } from "@lina-agent-runtime/catalog/models";
+import { logger } from "@lina-agent-runtime/utils";
 import { classifyDifficulty } from "../auto-thinking/classifier";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";

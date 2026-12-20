@@ -1,5 +1,5 @@
 {
-	"name": "@lina-engine/catalog",
+	"name": "@lina-agent-runtime/catalog",
 	"version": "19.4.6",
 	"description": "Model catalog for omp: bundled model database, provider discovery descriptors, model identity, classification, and equivalence",
 	"keywords": [
@@ -83,12 +83,12 @@
 		"gen:proto": "bun scripts/generate-protocols.ts"
 	},
 	"dependencies": {
-		"@lina-engine/schema": "catalog:",
-		"@lina-engine/utils": "catalog:"
+		"@lina-agent-runtime/schema": "catalog:",
+		"@lina-agent-runtime/utils": "catalog:"
 	},
 	"devDependencies": {
 		"@bgotink/kdl": "0.4.2",
-		"@lina-engine/ai": "catalog:",
+		"@lina-agent-runtime/ai": "catalog:",
 		"@types/bun": "catalog:"
 	},
 	"engines": {

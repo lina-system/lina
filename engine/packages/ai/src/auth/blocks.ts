@@ -1,4 +1,4 @@
-import { getAgentDbPath, logger, sanitizeText } from "@lina-engine/utils";
+import { getAgentDbPath, logger, sanitizeText } from "@lina-agent-runtime/utils";
 import type { Provider, ServiceTier } from "../types";
 import type { CredentialRankingContext, CredentialRankingStrategy, UsageReport } from "../usage";
 import type { RankingStrategyResolver } from "../usage/registry";

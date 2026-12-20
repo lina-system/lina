@@ -27,7 +27,7 @@ pub struct ParseStatus {
 /// Check syntax through the shared parse cache without constructing a summary.
 #[napi]
 pub fn parse_code_status(options: ParseStatusOptions) -> Result<ParseStatus> {
-	let language = omp_ast::summary::parse_code_status(
+	let language = lina_agent_runtime_ast::summary::parse_code_status(
 		&options.code,
 		options.lang.as_deref(),
 		options.path.as_deref(),
@@ -85,8 +85,8 @@ pub struct SummaryResult {
 	pub segments:    Vec<SummarySegment>,
 }
 
-impl From<omp_ast::summary::SummarySegment> for SummarySegment {
-	fn from(value: omp_ast::summary::SummarySegment) -> Self {
+impl From<lina_agent_runtime_ast::summary::SummarySegment> for SummarySegment {
+	fn from(value: lina_agent_runtime_ast::summary::SummarySegment) -> Self {
 		Self {
 			kind:       value.kind,
 			start_line: value.start_line,
@@ -96,8 +96,8 @@ impl From<omp_ast::summary::SummarySegment> for SummarySegment {
 	}
 }
 
-impl From<omp_ast::summary::SummaryResult> for SummaryResult {
-	fn from(value: omp_ast::summary::SummaryResult) -> Self {
+impl From<lina_agent_runtime_ast::summary::SummaryResult> for SummaryResult {
+	fn from(value: lina_agent_runtime_ast::summary::SummaryResult) -> Self {
 		Self {
 			language:    value.language,
 			parsed:      value.parsed,
@@ -109,15 +109,17 @@ impl From<omp_ast::summary::SummaryResult> for SummaryResult {
 }
 
 fn summarize(options: SummaryOptions) -> Result<SummaryResult> {
-	omp_ast::summary::summarize_code(omp_ast::summary::SummaryOptions {
-		code:               options.code,
-		lang:               options.lang,
-		path:               options.path,
-		min_body_lines:     options.min_body_lines,
-		min_comment_lines:  options.min_comment_lines,
-		unfold_until_lines: options.unfold_until_lines,
-		unfold_limit_lines: options.unfold_limit_lines,
-	})
+	lina_agent_runtime_ast::summary::summarize_code(
+		lina_agent_runtime_ast::summary::SummaryOptions {
+			code:               options.code,
+			lang:               options.lang,
+			path:               options.path,
+			min_body_lines:     options.min_body_lines,
+			min_comment_lines:  options.min_comment_lines,
+			unfold_until_lines: options.unfold_until_lines,
+			unfold_limit_lines: options.unfold_limit_lines,
+		},
+	)
 	.map(Into::into)
 	.map_err(|error| Error::from_reason(error.to_string()))
 }

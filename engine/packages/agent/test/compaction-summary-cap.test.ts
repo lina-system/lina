@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
 import {
 	type CompactionSettings,
 	compact,
 	generateSummary,
 	MAX_SUMMARY_TOKENS,
-} from "@lina-engine/agent-core/compaction";
-import type { SimpleStreamOptions } from "@lina-engine/ai";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { SimpleStreamOptions } from "@lina-agent-runtime/ai";
 import { captureFetch, makePreparation, SPLIT_TURN, sonnet, spyComplete, textReply } from "./helpers/tagent2";
 
 const messages: AgentMessage[] = [{ role: "user", content: "start work", timestamp: 1 }, textReply("started")];

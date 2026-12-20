@@ -1,4 +1,4 @@
-import type { ImageContent, MessageAttribution, ServiceTierByFamily, TextContent } from "@lina-engine/ai";
+import type { ImageContent, MessageAttribution, ServiceTierByFamily, TextContent } from "@lina-agent-runtime/ai";
 import type { AgentMessage } from "../types";
 
 export interface SessionEntryBase {

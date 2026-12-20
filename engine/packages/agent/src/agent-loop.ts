@@ -26,7 +26,7 @@ import {
 	toolWireSchema,
 	withRequestServiceTier,
 	type UserMessage,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	type Dialect,
 	encodeInbandToolHistory,
@@ -34,17 +34,17 @@ import {
 	renderInbandToolPrompt,
 	renderToolExamples,
 	wrapInbandToolStream,
-} from "@lina-engine/ai/dialect";
-import * as AIError from "@lina-engine/ai/error";
-import { appendDuplicateSuffix, MAX_TOOL_CALL_ID_LENGTH } from "@lina-engine/ai/providers/transform-messages";
+} from "@lina-agent-runtime/ai/dialect";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { appendDuplicateSuffix, MAX_TOOL_CALL_ID_LENGTH } from "@lina-agent-runtime/ai/providers/transform-messages";
 import {
 	type CursorExecResolvedCarrier,
 	copyCursorExecResolved,
 	getStreamingPartialJson,
 	kCursorExecResolved,
-} from "@lina-engine/ai/utils/block-symbols";
-import { schemaDefinesProperty } from "@lina-engine/ai/utils/schema/json-schema-validator";
-import { stamp } from "@lina-engine/ai/utils/schema/stamps";
+} from "@lina-agent-runtime/ai/utils/block-symbols";
+import { schemaDefinesProperty } from "@lina-agent-runtime/ai/utils/schema/json-schema-validator";
+import { stamp } from "@lina-agent-runtime/ai/utils/schema/stamps";
 import {
 	createHarmonyAuditEvent,
 	detectHarmonyLeakInAssistantMessage,
@@ -54,10 +54,10 @@ import {
 	isHarmonyLeakMitigationTarget,
 	recoverHarmonyToolCall,
 	signalListLabel,
-} from "@lina-engine/ai/utils/harmony-leak";
-import { isDsmlLeakRecoveryTarget, removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
-import { cloneJsonTree, Laps, logger, sanitizeText, structuredCloneJSON, toError } from "@lina-engine/utils";
-import { INTENT_FIELD } from "@lina-engine/wire";
+} from "@lina-agent-runtime/ai/utils/harmony-leak";
+import { isDsmlLeakRecoveryTarget, removeDsmlToolMarkupLeak } from "@lina-agent-runtime/ai/utils/dsml-leak";
+import { cloneJsonTree, Laps, logger, sanitizeText, structuredCloneJSON, toError } from "@lina-agent-runtime/utils";
+import { INTENT_FIELD } from "@lina-agent-runtime/wire";
 import { LiveSteeringChannel } from "./live-steering";
 import { agentPauseGate } from "./pause";
 import { type AgentRunCoverage, type AgentRunSummary, ToolCallBlockedError } from "./run-collector";

@@ -3,7 +3,7 @@
 //
 // `--desktop-apps <dir>` lets a run whose start names desktop apps start its own desktop from the executables in <dir>.
 //
-// `POST /v1/tasks` needs the host's own agent: `--engine <lina-engine>` and `--model <id> --model-url <base URL>`,
+// `POST /v1/tasks` needs the host's own agent: `--engine <lina-agent-runtime>` and `--model <id> --model-url <base URL>`,
 // with the model's key, when it needs one, in BROWSER_HOST_MODEL_KEY. Without them that endpoint answers 501.
 import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
@@ -72,7 +72,7 @@ function taskAgent(): TaskAgent | undefined {
     url: "",
     config: {
       engine: [values.engine],
-      engineHome: values["engine-home"] ?? "/tmp/lina-engine-home",
+      engineHome: values["engine-home"] ?? "/tmp/lina-agent-runtime-home",
       model: {
         id: values.model,
         baseUrl: values["model-url"],

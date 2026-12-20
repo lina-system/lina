@@ -1,9 +1,9 @@
 import { afterEach, beforeEach } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { Api, FetchImpl, Model, ModelSpec } from "@lina-engine/catalog/types";
-import type { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { TempDir } from "@lina-engine/utils";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { Api, FetchImpl, Model, ModelSpec } from "@lina-agent-runtime/catalog/types";
+import type { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 /** Fresh temp dir and AuthStorage (in-memory by default) per test; read the fields inside tests and hooks. */
 export function useRegistryFixture(prefix: string, createAuth = () => AuthStorage.create(":memory:")) {

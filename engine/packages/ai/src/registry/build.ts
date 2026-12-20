@@ -1,10 +1,10 @@
 /**
  * Projects one compiled auth policy (`rules/auth/<id>.kdl`) plus the
  * provider's optional TypeScript transport hooks into the
- * {@link ProviderDefinition} the rest of `@lina-engine/ai` consumes.
+ * {@link ProviderDefinition} the rest of `@lina-agent-runtime/ai` consumes.
  */
-import type { CompiledAuthProvider } from "@lina-engine/catalog/compat/types";
-import { $pickenv } from "@lina-engine/utils";
+import type { CompiledAuthProvider } from "@lina-agent-runtime/catalog/compat/types";
+import { $pickenv } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import { loadSignOutHook } from "./engine/common";
 import { HOOKS } from "./hooks";

@@ -1,8 +1,8 @@
-import { type } from "@lina-engine/schema";
-import type { Usage } from "@lina-engine/ai";
-import type { AgentProgress as WireAgentProgress } from "@lina-engine/wire";
+import { type } from "@lina-agent-runtime/schema";
+import type { Usage } from "@lina-agent-runtime/ai";
+import type { AgentProgress as WireAgentProgress } from "@lina-agent-runtime/wire";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";
-import { sanitizeText } from "@lina-engine/utils";
+import { sanitizeText } from "@lina-agent-runtime/utils";
 
 /** Formats sanitized task identifiers as hierarchy breadcrumbs. */
 export function formatTaskId(id: string): string {

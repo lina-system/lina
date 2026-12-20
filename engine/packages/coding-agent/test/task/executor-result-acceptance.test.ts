@@ -7,34 +7,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { AgentBusyError, type AgentMessage } from "@lina-engine/agent-core";
-import type { AssistantMessage, ToolCall } from "@lina-engine/ai";
-import { type CursorExecResolvedCarrier, kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
-import { AsyncJobManager, type AsyncJobManagerOptions } from "@lina-engine/coding-agent/async/job-manager";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { InternalUrlRouter } from "@lina-engine/coding-agent/internal-urls";
-import { resetRegisteredArtifactDirsForTests } from "@lina-engine/coding-agent/internal-urls/registry-helpers";
-import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
-import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { type AgentRef, AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { IrcBridge, type IrcBridgeHost } from "@lina-engine/coding-agent/session/irc-bridge";
+import { AgentBusyError, type AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, ToolCall } from "@lina-agent-runtime/ai";
+import { type CursorExecResolvedCarrier, kCursorExecResolved } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { AsyncJobManager, type AsyncJobManagerOptions } from "@lina-agent-runtime/coding-agent/async/job-manager";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { InternalUrlRouter } from "@lina-agent-runtime/coding-agent/internal-urls";
+import { resetRegisteredArtifactDirsForTests } from "@lina-agent-runtime/coding-agent/internal-urls/registry-helpers";
+import { IrcBus } from "@lina-agent-runtime/coding-agent/irc/bus";
+import type { IrcMessage } from "@lina-agent-runtime/coding-agent/irc/irc-types";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { type AgentRef, AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { IrcBridge, type IrcBridgeHost } from "@lina-agent-runtime/coding-agent/session/irc-bridge";
 import {
 	attachIrcWakeTurnMonitor,
 	runSubagentFollowUpTurn,
 	runSubprocess,
-} from "@lina-engine/coding-agent/task/executor";
+} from "@lina-agent-runtime/coding-agent/task/executor";
 import {
 	SessionObserverRegistry,
 	type SubagentLifecyclePayload,
 	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
-} from "@lina-engine/coding-agent/task/session-observer-registry";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { WaitTool } from "@lina-engine/coding-agent/tools/wait";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/task/session-observer-registry";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { WaitTool } from "@lina-agent-runtime/coding-agent/tools/wait";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { fakeSession, mockCreateAgentSession, taskAgent } from "../helpers/ucodingagen9";
 
 const AGENT_ID = "accepted-result";

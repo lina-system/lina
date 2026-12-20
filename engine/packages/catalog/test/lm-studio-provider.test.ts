@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { lmStudioModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+import { lmStudioModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { discoverById, jsonFetch } from "./helpers/ucatalog2";
 
 const v1List = (...ids: string[]) => ({ data: ids.map(id => ({ id, object: "model" })) });

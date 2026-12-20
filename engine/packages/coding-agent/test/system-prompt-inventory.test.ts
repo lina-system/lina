@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { DelegationBias } from "@lina-engine/catalog/compat/delegation";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { DelegationBias } from "@lina-agent-runtime/catalog/compat/delegation";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import {
 	buildSystemPrompt as buildSdkSystemPrompt,
 	type BuildSystemPromptOptions as SdkPromptOptions,
-} from "@lina-engine/coding-agent/sdk";
+} from "@lina-agent-runtime/coding-agent/sdk";
 import {
 	type BuildSystemPromptOptions,
 	buildSystemPrompt,
@@ -15,8 +15,8 @@ import {
 	DEFAULT_SYSTEM_PROMPT_TOOL_NAMES,
 	projectSystemPromptToolMetadata,
 	type SystemPromptToolMetadata,
-} from "@lina-engine/coding-agent/system-prompt";
-import { createTools, type Tool, type ToolSession } from "@lina-engine/coding-agent/tools";
+} from "@lina-agent-runtime/coding-agent/system-prompt";
+import { createTools, type Tool, type ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 import { cleanupTempHome } from "./helpers/temp-home-cleanup";
 
 const TOOLS = new Map<string, SystemPromptToolMetadata>([

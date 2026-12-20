@@ -3,16 +3,21 @@
  *
  * Subagents can call this tool incrementally or terminally depending on `type`.
  */
-import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@lina-engine/agent-core";
-import type { TSchema } from "@lina-engine/ai/types";
+import type {
+	AgentTool,
+	AgentToolContext,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+} from "@lina-agent-runtime/agent-core";
+import type { TSchema } from "@lina-agent-runtime/ai/types";
 import {
 	dereferenceJsonSchema,
 	isValidJsonSchema,
 	type JsonSchemaValidationResult,
 	sanitizeSchemaForStrictMode,
 	tryEnforceStrictSchema,
-} from "@lina-engine/ai/utils/schema";
-import { isRecord, prompt } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/utils/schema";
+import { isRecord, prompt } from "@lina-agent-runtime/utils";
 import yieldDescription from "../prompts/tools/yield.md" with { type: "text" };
 import yieldDataErrorConflictMessage from "../prompts/tools/yield-data-error-conflict.md" with { type: "text" };
 import { subprocessToolRegistry } from "../task/subprocess-tool-registry";

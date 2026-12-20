@@ -1,4 +1,4 @@
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 
 /** nano-AIU per AI credit. */
 export const NANO_AIU_PER_CREDIT = 1e9;

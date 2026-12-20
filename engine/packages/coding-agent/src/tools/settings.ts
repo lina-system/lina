@@ -1,5 +1,5 @@
-import { judgeQuestions } from "@lina-engine/ai";
-import { isRecord } from "@lina-engine/utils";
+import { judgeQuestions } from "@lina-agent-runtime/ai";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { combine, register } from "../config/registry";
 import { cfgBashEnabled } from "../exec/settings";
 import { cfgEditMode } from "../edit/settings";

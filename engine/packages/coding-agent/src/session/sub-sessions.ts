@@ -8,7 +8,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isEnoent } from "@lina-engine/utils";
+import { isEnoent } from "@lina-agent-runtime/utils";
 const isAdvisorTranscriptName = (name: string) => name === "__advisor" || name.startsWith("__advisor.");
 import { getAgentTombstonePath } from "../registry/agent-tombstone";
 import { resolveSessionLeafId, type SessionEntry, type SessionHeader } from "./session-entries";

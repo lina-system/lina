@@ -18,6 +18,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | Design a screen or try the prototype | [Design notes](design/README.md) and the [client-core contract](#client-core-ux-contract) |
 | Trace work through the system | [Work and knowledge](#work-knowledge-and-client-contract), [core domains](#core-domains), and [domain rules](#core-domain-rules) |
 | Look up a request or response | [API schemas by task](api/README.md) and the [core server](core/README.md) |
+| Find a module, its packages and binaries | [Module names](development/modules.md) |
 | Locate a process or its data | [Runtime](#runtime-layout), [storage](#storage-layout), [device boundaries](#device-and-execution-boundaries), and [recovery](#concurrency-and-failure-recovery) |
 | Follow an agent run | [Sessions](#sessions-and-execution-flow) and [nodes and workers](#nodes-and-workers) |
 | Find a built-in skill or connect a service | [Built-in library](#built-in-library) and [extensions](#optional-extensions-connectors-plugins-and-custom-skills) |

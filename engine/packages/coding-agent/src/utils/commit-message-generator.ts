@@ -2,11 +2,11 @@
  * Generate commit messages from diffs using a smol, fast model.
  * Follows the same pattern as title-generator.ts.
  */
-import type { ThinkingLevel } from "@lina-engine/agent-core";
-import type { Api, Model } from "@lina-engine/ai";
-import { completeSimple, retryTransientCompletion } from "@lina-engine/ai";
-import { roleDefaultModels } from "@lina-engine/catalog/compat/behavior";
-import { logger, prompt } from "@lina-engine/utils";
+import type { ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import type { Api, Model } from "@lina-agent-runtime/ai";
+import { completeSimple, retryTransientCompletion } from "@lina-agent-runtime/ai";
+import { roleDefaultModels } from "@lina-agent-runtime/catalog/compat/behavior";
+import { logger, prompt } from "@lina-agent-runtime/utils";
 
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";

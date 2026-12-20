@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@lina-engine/schema/ark";
+import { scope, type } from "@lina-agent-runtime/schema/ark";
 
 it("Merge parsed", () => {
 	const types = scope({

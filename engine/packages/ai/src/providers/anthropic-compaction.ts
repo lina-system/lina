@@ -1,5 +1,5 @@
-import { isBedrockAnthropicRoute, isOfficialAnthropicApiUrl } from "@lina-engine/catalog/compat/anthropic";
-import { isBedrockRouteUrl } from "@lina-engine/catalog/hosts";
+import { isBedrockAnthropicRoute, isOfficialAnthropicApiUrl } from "@lina-agent-runtime/catalog/compat/anthropic";
+import { isBedrockRouteUrl } from "@lina-agent-runtime/catalog/hosts";
 import type { Model } from "../types";
 import type { AnthropicMessagesClientLike } from "./anthropic-client";
 import { normalizeAnthropicBaseUrl, resolveDirectAnthropicBaseUrl } from "./anthropic-state";

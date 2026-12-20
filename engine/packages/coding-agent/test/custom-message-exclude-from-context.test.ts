@@ -1,19 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { Agent } from "@lina-engine/agent-core";
-import { getMessageFromEntry } from "@lina-engine/agent-core/compaction/messages";
-import type { AssistantMessage, Context } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { buildSessionContext } from "@lina-engine/coding-agent/session/session-context";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { logger, TempDir } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { getMessageFromEntry } from "@lina-agent-runtime/agent-core/compaction/messages";
+import type { AssistantMessage, Context } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { buildSessionContext } from "@lina-agent-runtime/coding-agent/session/session-context";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { logger, TempDir } from "@lina-agent-runtime/utils";
 
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { agentLoop } from "@lina-engine/agent-core/agent-loop";
-import type { AgentLoopConfig, AgentTool } from "@lina-engine/agent-core/types";
-import type { AssistantMessage, Context, Message, TextContent, ToolResultMessage } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { type } from "@lina-agent-runtime/schema";
+import { agentLoop } from "@lina-agent-runtime/agent-core/agent-loop";
+import type { AgentLoopConfig, AgentTool } from "@lina-agent-runtime/agent-core/types";
+import type { AssistantMessage, Context, Message, TextContent, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
 import { createUserMessage } from "./helpers";
 import { toLlm, withEnv } from "./helpers/uagent2";
 

@@ -1,5 +1,5 @@
 import { type MCPProgress, parseMCPProgress } from "../tools/mcp-progress";
-import { isRecord, logger } from "@lina-engine/utils";
+import { isRecord, logger } from "@lina-agent-runtime/utils";
 import { MCPNotificationMethods } from "./types";
 
 /** Add request-scoped progress metadata without changing caller-owned objects. */

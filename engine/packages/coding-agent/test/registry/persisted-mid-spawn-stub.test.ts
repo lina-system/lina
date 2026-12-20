@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { CURRENT_SESSION_VERSION } from "@lina-engine/coding-agent/session/session-entries";
-import { TempDir } from "@lina-engine/utils";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-agent-runtime/coding-agent/registry/persisted-agents";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { CURRENT_SESSION_VERSION } from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const T = "2026-08-13T17:14:48.125Z";
 const header = (id: string) => ({ type: "session", version: CURRENT_SESSION_VERSION, id, timestamp: T, cwd: "/tmp" });

@@ -1,4 +1,4 @@
-import type { AgentToolResult } from "@lina-engine/agent-core";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
 import type {
 	AnthropicCompactionPayload,
 	AssistantMessage,
@@ -8,10 +8,10 @@ import type {
 	ProviderPayload,
 	TextContent,
 	ToolCall,
-} from "@lina-engine/ai";
-import { clearStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
-import { dropReasoningDetailsEnvelopes } from "@lina-engine/ai/utils/reasoning-source";
-import { isRecord } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import { clearStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { dropReasoningDetailsEnvelopes } from "@lina-agent-runtime/ai/utils/reasoning-source";
+import { isRecord } from "@lina-agent-runtime/utils";
 import type { JsonValue, SecretObfuscator } from "./obfuscator";
 import { collectJsonRegexSecretValues, mapJsonStrings } from "./placeholder-scan";
 import { SecretValueSet } from "./placeholder";

@@ -88,7 +88,7 @@ pub struct Vproc {
 	/// [`super::ShellApi::run_subshell_in`]) and passed to externals.
 	pub lineage:         crate::bash::host::Lineage,
 	/// Private input of a source loader in this command tree, if any.
-	pub source_snapshot: Option<Arc<omp_builtins::extras::SourceSnapshot>>,
+	pub source_snapshot: Option<Arc<lina_agent_runtime_builtins::extras::SourceSnapshot>>,
 	/// Resource usage of the externals this vproc waited for and of its
 	/// ended child vprocs ([`crate::bash::ProcUsage`]); boxed on the first
 	/// one, so an idle vproc pays a pointer. Not imaged.

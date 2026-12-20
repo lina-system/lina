@@ -1,8 +1,8 @@
 import { mock } from "bun:test";
-import type { AssistantMessage, Model } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { type FactoryDroidRegistryModel, factoryDroidRegistry } from "@lina-engine/catalog/compat/factory-droid";
-import { buildFactoryDroidModel } from "@lina-engine/catalog/discovery";
+import type { AssistantMessage, Model } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { type FactoryDroidRegistryModel, factoryDroidRegistry } from "@lina-agent-runtime/catalog/compat/factory-droid";
+import { buildFactoryDroidModel } from "@lina-agent-runtime/catalog/discovery";
 
 /** One captured request: URL, lowercased headers, and the parsed JSON body. */
 export interface CapturedRequest {

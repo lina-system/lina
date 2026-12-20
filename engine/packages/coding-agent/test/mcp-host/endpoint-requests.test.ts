@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { createMCPJsonRpcError } from "@lina-engine/coding-agent/mcp/errors";
+import { createMCPJsonRpcError } from "@lina-agent-runtime/coding-agent/mcp/errors";
 import {
 	MCP_LIVE_METHOD,
 	MCP_NO_STORE,
 	MCP_STALE_OK,
 	mcpIdentity,
 	OmpMeta,
-} from "@lina-engine/coding-agent/mcp/host/contract";
-import type { McpEndpoint } from "@lina-engine/coding-agent/mcp/host/endpoint";
-import { cacheParamsKey, McpStore } from "@lina-engine/coding-agent/mcp/host/store";
-import { MCPMeta } from "@lina-engine/coding-agent/mcp/protocol";
+} from "@lina-agent-runtime/coding-agent/mcp/host/contract";
+import type { McpEndpoint } from "@lina-agent-runtime/coding-agent/mcp/host/endpoint";
+import { cacheParamsKey, McpStore } from "@lina-agent-runtime/coding-agent/mcp/host/store";
+import { MCPMeta } from "@lina-agent-runtime/coding-agent/mcp/protocol";
 import { attachLink, ScriptedUpstreams, scriptedEndpoint, stdioSpec, type TestLink, until } from "./scripted";
 
 const STALE_OK = { [OmpMeta.cache]: MCP_STALE_OK };

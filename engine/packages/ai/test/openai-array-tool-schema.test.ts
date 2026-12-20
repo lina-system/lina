@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { convertTools } from "@lina-engine/ai/providers/openai-responses";
-import type { Tool } from "@lina-engine/ai/types";
-import { adaptSchemaForStrict, sanitizeSchemaForOpenAIResponses } from "@lina-engine/ai/utils/schema";
+import { convertTools } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { Tool } from "@lina-agent-runtime/ai/types";
+import { adaptSchemaForStrict, sanitizeSchemaForOpenAIResponses } from "@lina-agent-runtime/ai/utils/schema";
 import { testModel } from "./helpers/uai2";
 
 describe("Codex itemless array schemas", () => {

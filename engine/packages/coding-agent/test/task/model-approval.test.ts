@@ -1,31 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Model } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { buildModel } from "@lina-engine/catalog/build";
-import { factoryDroidRegistry } from "@lina-engine/catalog/compat/factory-droid";
-import { buildFactoryDroidModel } from "@lina-engine/catalog/discovery";
-import { getModelMatchPreferences, parseModelPattern } from "@lina-engine/coding-agent/config/model-resolver";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import type { Agent } from "@lina-engine/agent-core";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { SessionTools, type SessionToolsHost } from "@lina-engine/coding-agent/session/session-tools";
-import { TaskTool } from "@lina-engine/coding-agent/task";
-import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { getProjectAgentDir, TempDir } from "@lina-engine/utils";
-import { parseAgent } from "@lina-engine/coding-agent/task/agents";
+import type { Model } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { factoryDroidRegistry } from "@lina-agent-runtime/catalog/compat/factory-droid";
+import { buildFactoryDroidModel } from "@lina-agent-runtime/catalog/discovery";
+import { getModelMatchPreferences, parseModelPattern } from "@lina-agent-runtime/coding-agent/config/model-resolver";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import type { Agent } from "@lina-agent-runtime/agent-core";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { SessionTools, type SessionToolsHost } from "@lina-agent-runtime/coding-agent/session/session-tools";
+import { TaskTool } from "@lina-agent-runtime/coding-agent/task";
+import * as discoveryModule from "@lina-agent-runtime/coding-agent/task/discovery";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { getProjectAgentDir, TempDir } from "@lina-agent-runtime/utils";
+import { parseAgent } from "@lina-agent-runtime/coding-agent/task/agents";
 import {
 	assertPerCallModelApproved,
 	getPerCallModelAdvertisement,
 	parentModelGrantPattern,
 	PerCallModelError,
 	type PerCallModelGrants,
-} from "@lina-engine/coding-agent/task/model-approval";
-import { cfgTaskPerCallModelAllow, perCallModelEnabled } from "@lina-engine/coding-agent/task/settings";
-import type { AgentSource } from "@lina-engine/coding-agent/task/task-details";
+} from "@lina-agent-runtime/coding-agent/task/model-approval";
+import { cfgTaskPerCallModelAllow, perCallModelEnabled } from "@lina-agent-runtime/coding-agent/task/settings";
+import type { AgentSource } from "@lina-agent-runtime/coding-agent/task/task-details";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "../helpers/settings-test-state";
 

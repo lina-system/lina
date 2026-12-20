@@ -29,12 +29,12 @@
 //! `MessageCounter` ([`messages`]) prices whole agent messages, reading each
 //! string straight off the message object.
 
+use lina_agent_runtime_shell::rayon_global_pool_available;
 use napi::{
 	JsString,
 	bindgen_prelude::{Array, Either},
 };
 use napi_derive::napi;
-use omp_shell::rayon_global_pool_available;
 use rayon::prelude::*;
 
 use crate::{js, utok};

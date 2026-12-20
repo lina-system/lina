@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 import { fileToolSession } from "./helpers/Ucodingagen24";
-import { EditTool, getEditStore } from "@lina-engine/coding-agent/edit";
-import { type EditToolDetails } from "@lina-engine/coding-agent/tools/details/edit";
-import type { EditMode } from "@lina-engine/coding-agent/tools/details/edit";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import { removeWithRetries } from "@lina-engine/utils";
+import { EditTool, getEditStore } from "@lina-agent-runtime/coding-agent/edit";
+import { type EditToolDetails } from "@lina-agent-runtime/coding-agent/tools/details/edit";
+import type { EditMode } from "@lina-agent-runtime/coding-agent/tools/details/edit";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { $ } from "bun";
 
 function makeSession(cwd: string, settings: Record<string, unknown> = {}): ToolSession {

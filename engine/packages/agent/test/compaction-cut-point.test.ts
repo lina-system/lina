@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import {
 	type BranchSummaryEntry,
 	type CustomMessageEntry,
@@ -8,8 +8,8 @@ import {
 	findCutPoint,
 	prepareCompaction,
 	type SessionMessageEntry,
-} from "@lina-engine/agent-core/compaction";
-import { Tokenizer } from "@lina-engine/agent-core/tokenizer";
+} from "@lina-agent-runtime/agent-core/compaction";
+import { Tokenizer } from "@lina-agent-runtime/agent-core/tokenizer";
 import { createAssistantMessage, createUserMessage } from "./helpers";
 
 const tokenizer = new Tokenizer();

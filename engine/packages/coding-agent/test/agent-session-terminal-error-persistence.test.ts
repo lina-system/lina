@@ -1,9 +1,9 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { AgentTool } from "@lina-engine/agent-core";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { createMockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentTool } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockResponse } from "@lina-agent-runtime/ai/providers/mock";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness({ mock: "test-key" });

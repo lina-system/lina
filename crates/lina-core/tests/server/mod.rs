@@ -102,12 +102,12 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
     command
 }
 
-/// The `lina-engine` built from `engine/`, which `LINA_ENGINE` names. With the `engine` feature every test core is
+/// The `lina-agent-runtime` built from `engine/`, which `LINA_AGENT_RUNTIME` names. With the `engine` feature every test core is
 /// served on it ([`command`]).
 #[cfg(feature = "engine")]
 pub fn engine() -> PathBuf {
-    std::env::var_os("LINA_ENGINE")
-        .expect("LINA_ENGINE names the lina-engine binary built from engine/")
+    std::env::var_os("LINA_AGENT_RUNTIME")
+        .expect("LINA_AGENT_RUNTIME names the lina-agent-runtime binary built from engine/")
         .into()
 }
 

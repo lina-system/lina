@@ -36,7 +36,7 @@
 //! # Example
 //!
 //! ```
-//! use omp_shell::bash::{
+//! use lina_agent_runtime_shell::bash::{
 //! 	pattern::zsh::{Captures, CharEnv, Opts, PatFlags, Pattern, tokenize},
 //! 	syntax::zsh::tok::metafy,
 //! };

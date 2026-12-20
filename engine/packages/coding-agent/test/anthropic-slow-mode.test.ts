@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import type { AnthropicSlowModeFailure, AnthropicSlowModeHooks, AnthropicSlowModeSignal, Model } from "@lina-engine/ai";
+import type {
+	AnthropicSlowModeFailure,
+	AnthropicSlowModeHooks,
+	AnthropicSlowModeSignal,
+	Model,
+} from "@lina-agent-runtime/ai";
 import { Settings } from "../src/config/settings";
 import {
 	type AnthropicSlowModeLane,

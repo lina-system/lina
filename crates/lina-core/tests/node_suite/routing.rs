@@ -8,15 +8,17 @@ use serde_json::{Value, json};
 use super::{Harness, LEASE, TaskOpts, eventually, facts};
 
 const ENGINE: &str = "lina-engine";
+/// The engine tool's program, which the node looks up on its `PATH`.
+const ENGINE_BINARY: &str = "lina-agent-runtime";
 
 const STAND_IN_ENGINE: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 case "$1" in
---version) echo "$LINA_ENGINE_HOME|$HOME|$PATH|$#" > "$here/versioned"; echo 'lina-engine/test'; exit 0;;
+--version) echo "$LINA_AGENT_RUNTIME_HOME|$HOME|$PATH|$#" > "$here/versioned"; echo 'lina-agent-runtime/test'; exit 0;;
 lina) ;;
 *) echo "unknown command: $1" >&2; exit 1;;
 esac
-echo "$LINA_ENGINE_HOME|$HOME|$PATH|$#" > "$here/launched"
+echo "$LINA_AGENT_RUNTIME_HOME|$HOME|$PATH|$#" > "$here/launched"
 printf '{"type":"hello","version":%s}\n' "$(cat "$here/hello")"
 cat > /dev/null
 [ ! -e "$here/exit-badly" ]
@@ -45,7 +47,7 @@ async fn engine_node(
 ) -> (Harness, MachineId, super::lina_node::Runner) {
     let h = Harness::with_args(&format!("routing_{name}"), &["--lease", LEASE]).await;
     let (id, token) = h.join(name).await;
-    h.install(ENGINE, STAND_IN_ENGINE);
+    h.install(ENGINE_BINARY, STAND_IN_ENGINE);
     fs::write(h.bin.join("hello"), hello).unwrap();
     for file in extra {
         fs::write(h.bin.join(file), "").unwrap();
@@ -83,7 +85,7 @@ async fn restarting_during_an_engine_proof_gives_the_new_engine_a_private_home()
     let h = Harness::with_args("routing_restart", &["--lease", LEASE]).await;
     let (id, token) = h.join("restart").await;
     h.install(
-        ENGINE,
+        ENGINE_BINARY,
         r#"#!/bin/sh
 here=$(dirname "$0")
 if test "$1" = --version; then

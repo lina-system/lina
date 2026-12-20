@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { FetchImpl, Model } from "@lina-engine/ai/types";
+import type { FetchImpl, Model } from "@lina-agent-runtime/ai/types";
 import {
 	resetRequestCompressionForTesting,
 	wrapFetchForRequestCompression,
-} from "@lina-engine/ai/utils/request-compression";
-import type { Api } from "@lina-engine/catalog/types";
+} from "@lina-agent-runtime/ai/utils/request-compression";
+import type { Api } from "@lina-agent-runtime/catalog/types";
 import { testModel } from "./helpers/uai7";
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages?beta=true";

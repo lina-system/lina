@@ -35,7 +35,7 @@ License.
 BUNDLED NPM PACKAGES
 ====================
 
-Bundled into dist/cli.js and the lina-engine executable:
+Bundled into dist/cli.js and the lina-agent-runtime executable:
 
 - @babel/parser 8.1.3 — MIT
 

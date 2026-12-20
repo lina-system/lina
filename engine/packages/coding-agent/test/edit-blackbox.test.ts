@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool, getEditStore, type PatchParams } from "@lina-engine/coding-agent/edit";
-import { formatHashlineHeader } from "@lina-engine/coding-agent/tools/hashline-format";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import type { EditMode } from "@lina-engine/coding-agent/tools/details/edit";
-import { removeWithRetries } from "@lina-engine/utils";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool, getEditStore, type PatchParams } from "@lina-agent-runtime/coding-agent/edit";
+import { formatHashlineHeader } from "@lina-agent-runtime/coding-agent/tools/hashline-format";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import type { EditMode } from "@lina-agent-runtime/coding-agent/tools/details/edit";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { resultText, toolSession } from "./helpers/Ucodingagen27";
 
 const MODEL = "openai/gpt-5.6";

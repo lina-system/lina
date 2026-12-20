@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { loadAllMCPConfigs } from "@lina-engine/coding-agent/mcp/config";
-import { cfgMcpBuiltinTransforms } from "@lina-engine/coding-agent/mcp/settings";
-import { resolveMCPTransformContext } from "@lina-engine/coding-agent/mcp/transforms";
-import "@lina-engine/coding-agent/discovery";
+import { clearCache as clearFsCache } from "@lina-agent-runtime/coding-agent/capability/fs";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { loadAllMCPConfigs } from "@lina-agent-runtime/coding-agent/mcp/config";
+import { cfgMcpBuiltinTransforms } from "@lina-agent-runtime/coding-agent/mcp/settings";
+import { resolveMCPTransformContext } from "@lina-agent-runtime/coding-agent/mcp/transforms";
+import "@lina-agent-runtime/coding-agent/discovery";
 import { useMcpConfigFixture } from "./helpers/Ucodingagen29";
 
 /** Codex Desktop's entries as it writes them on macOS and Windows, plus a server that only shares the name. */

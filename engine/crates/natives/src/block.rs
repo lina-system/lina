@@ -25,8 +25,8 @@ pub struct BlockRange {
 	pub end_line:   u32,
 }
 
-impl From<omp_ast::block::BlockRange> for BlockRange {
-	fn from(value: omp_ast::block::BlockRange) -> Self {
+impl From<lina_agent_runtime_ast::block::BlockRange> for BlockRange {
+	fn from(value: lina_agent_runtime_ast::block::BlockRange) -> Self {
 		Self { start_line: value.start_line, end_line: value.end_line }
 	}
 }
@@ -38,7 +38,7 @@ impl From<omp_ast::block::BlockRange> for BlockRange {
 /// or the resolved subtree contains a syntax error.
 #[napi]
 pub fn block_range_at(options: BlockRangeOptions) -> Result<Option<BlockRange>> {
-	omp_ast::block::block_range_at(omp_ast::block::BlockRangeOptions {
+	lina_agent_runtime_ast::block::block_range_at(lina_agent_runtime_ast::block::BlockRangeOptions {
 		code: options.code,
 		lang: options.lang,
 		path: options.path,
@@ -58,8 +58,8 @@ pub struct NodeSpan {
 	pub kind:       String,
 }
 
-impl From<omp_ast::block::NodeSpan> for NodeSpan {
-	fn from(value: omp_ast::block::NodeSpan) -> Self {
+impl From<lina_agent_runtime_ast::block::NodeSpan> for NodeSpan {
+	fn from(value: lina_agent_runtime_ast::block::NodeSpan) -> Self {
 		Self { start_line: value.start_line, end_line: value.end_line, kind: value.kind }
 	}
 }
@@ -73,7 +73,7 @@ impl From<omp_ast::block::NodeSpan> for NodeSpan {
 /// out of range / blank, or the source fails to parse entirely.
 #[napi]
 pub fn node_chain_at(options: BlockRangeOptions) -> Result<Option<Vec<NodeSpan>>> {
-	omp_ast::block::node_chain_at(omp_ast::block::BlockRangeOptions {
+	lina_agent_runtime_ast::block::node_chain_at(lina_agent_runtime_ast::block::BlockRangeOptions {
 		code: options.code,
 		lang: options.lang,
 		path: options.path,
@@ -104,8 +104,12 @@ pub struct BlockParseOptions {
 #[napi]
 pub fn warm_block_parse(options: BlockParseOptions) -> task::Promise<()> {
 	task::blocking("block.warm_parse", (), move |_| {
-		omp_ast::block::warm_parse(&options.code, options.lang.as_deref(), options.path.as_deref())
-			.map_err(|error| Error::from_reason(error.to_string()))
+		lina_agent_runtime_ast::block::warm_parse(
+			&options.code,
+			options.lang.as_deref(),
+			options.path.as_deref(),
+		)
+		.map_err(|error| Error::from_reason(error.to_string()))
 	})
 }
 
@@ -141,18 +145,20 @@ pub struct EnclosingBoundaryOptions {
 /// a sorted, unique list of 1-indexed boundary lines otherwise.
 #[napi]
 pub fn enclosing_block_boundaries(options: EnclosingBoundaryOptions) -> Result<Option<Vec<u32>>> {
-	omp_ast::block::enclosing_block_boundaries(omp_ast::block::EnclosingBoundaryOptions {
-		code:   options.code,
-		lang:   options.lang,
-		path:   options.path,
-		ranges: options
-			.ranges
-			.into_iter()
-			.map(|range| omp_ast::block::LineRange {
-				start_line: range.start_line,
-				end_line:   range.end_line,
-			})
-			.collect(),
-	})
+	lina_agent_runtime_ast::block::enclosing_block_boundaries(
+		lina_agent_runtime_ast::block::EnclosingBoundaryOptions {
+			code:   options.code,
+			lang:   options.lang,
+			path:   options.path,
+			ranges: options
+				.ranges
+				.into_iter()
+				.map(|range| lina_agent_runtime_ast::block::LineRange {
+					start_line: range.start_line,
+					end_line:   range.end_line,
+				})
+				.collect(),
+		},
+	)
 	.map_err(|error| Error::from_reason(error.to_string()))
 }

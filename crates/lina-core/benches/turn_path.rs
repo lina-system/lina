@@ -253,12 +253,12 @@ impl Metrics {
 fn main() {
     let options = Options::parse(std::env::args().skip(1));
     // The core and this benchmark each start the engine from a folder of their own.
-    let engine = std::env::var_os("LINA_ENGINE")
+    let engine = std::env::var_os("LINA_AGENT_RUNTIME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| usage("LINA_ENGINE must name a built lina-engine"));
+        .unwrap_or_else(|| usage("LINA_AGENT_RUNTIME must name a built lina-agent-runtime"));
     if !engine.is_absolute() || !engine.is_file() {
         usage(&format!(
-            "LINA_ENGINE must be the absolute path of a built lina-engine, not {}",
+            "LINA_AGENT_RUNTIME must be the absolute path of a built lina-agent-runtime, not {}",
             engine.display()
         ));
     }
@@ -407,18 +407,18 @@ fn compare(before: &Value, after: &Value) -> String {
     out
 }
 
-/// Times `lina-engine lina` from its spawn to its `hello` frame, launched as the core launches the engine of a turn,
+/// Times `lina-agent-runtime lina` from its spawn to its `hello` frame, launched as the core launches the engine of a turn,
 /// then closes its input so it ends. Returns the time and whether it said hello and ended cleanly.
 fn engine_start(home: &Path) -> Result<Duration, String> {
     let scratch = home.join("tmp");
     fs::create_dir_all(&scratch).map_err(|e| format!("making {}: {e}", scratch.display()))?;
+    let natives = home.join("natives");
     let mut command = Command::new(server::engine());
     command
         .arg("lina")
         .current_dir(home)
         .env_clear()
-        .env("LINA_ENGINE_HOME", home)
-        .env("LINA_ENGINE_NATIVES_DIR", home.join("natives"))
+        .envs(lina_core::wire::pump::runtime_env(home, &natives))
         .envs(
             INHERITED
                 .iter()

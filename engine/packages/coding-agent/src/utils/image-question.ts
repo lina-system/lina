@@ -1,8 +1,8 @@
-import { instrumentedCompleteSimple, resolveTelemetry } from "@lina-engine/agent-core";
-import { resolvedApiKeyBearer, seedApiKeyResolver } from "@lina-engine/ai/auth-retry";
-import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
-import { type Api, type AssistantMessage, completeSimple, type Model, type Usage } from "@lina-engine/ai";
-import { prompt } from "@lina-engine/utils";
+import { instrumentedCompleteSimple, resolveTelemetry } from "@lina-agent-runtime/agent-core";
+import { resolvedApiKeyBearer, seedApiKeyResolver } from "@lina-agent-runtime/ai/auth-retry";
+import { sendsImageInputOnWire } from "@lina-agent-runtime/ai/providers/vision-guard";
+import { type Api, type AssistantMessage, completeSimple, type Model, type Usage } from "@lina-agent-runtime/ai";
+import { prompt } from "@lina-agent-runtime/utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 
 function extractTextContent(message: AssistantMessage): string {

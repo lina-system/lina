@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { compile, TemplateError } from "@lina-engine/utils/template";
+import { compile, TemplateError } from "@lina-agent-runtime/utils/template";
 
 const render = (source: string, params: Record<string, unknown> = {}): string => compile(source).render(params).text;
 

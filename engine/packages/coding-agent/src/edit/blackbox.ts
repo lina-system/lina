@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import type { ToolSession } from "../tools";
 import type { EditMode } from "../tools/details/edit";
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { encodeJsonLine } from "@lina-engine/coding-agent/mcp/host/contract";
+import { encodeJsonLine } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
 
 const UNICODE_LINE_BOUNDARIES = /\r\n|[\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029]/;
 const RAW_UNICODE_LINE_SEPARATORS = /[\u0085\u2028\u2029]/;

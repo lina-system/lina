@@ -1,17 +1,17 @@
 import { describe, expect, it } from "bun:test";
-import type { Api, completeSimple, Model } from "@lina-engine/ai";
-import type { ModelSpec } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { cfgOffline } from "@lina-engine/coding-agent/config/auxiliary-model-policy";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { CostCapError, CostGate } from "@lina-engine/coding-agent/session/cost-gate";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { Api, completeSimple, Model } from "@lina-agent-runtime/ai";
+import type { ModelSpec } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { cfgOffline } from "@lina-agent-runtime/coding-agent/config/auxiliary-model-policy";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { CostCapError, CostGate } from "@lina-agent-runtime/coding-agent/session/cost-gate";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	askImageQuestion,
 	type ResolvedImageQuestionModel,
 	resolveImageQuestionModel,
-} from "@lina-engine/coding-agent/utils/image-question";
+} from "@lina-agent-runtime/coding-agent/utils/image-question";
 import { rejectionOf } from "../helpers/rejection";
 import { assistantMessage } from "../helpers/ucodingagen14";
 

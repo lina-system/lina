@@ -1,4 +1,4 @@
-import { Snowflake } from "@lina-engine/utils";
+import { Snowflake } from "@lina-agent-runtime/utils";
 import type { MCPRequestIdFormat } from "./types";
 
 /**

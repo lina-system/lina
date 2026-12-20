@@ -2,7 +2,7 @@
  * Convert JSON Type Definition (JTD, RFC 8927) schemas to JSON Schema for model APIs.
  * @see https://datatracker.ietf.org/doc/html/rfc8927
  */
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import type { JTDPrimitive } from "./jtd-utils.js";
 import {
 	isJTDDiscriminator,

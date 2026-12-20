@@ -15,7 +15,7 @@
  * agent is still streaming: a long `write` is invisible in history until it
  * finishes, so without it the estimate stalls near 0% for minutes.
  */
-import { getStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { getStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
 import {
 	formatDuration,
 	isInteractiveHost,
@@ -24,7 +24,7 @@ import {
 	logger,
 	prompt,
 	sanitizeText,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import type { Settings } from "../config/settings";
 import completionProbePrompt from "../prompts/system/subagent-completion-probe.md" with { type: "text" };
 import type { AgentSession } from "../session/agent-session";

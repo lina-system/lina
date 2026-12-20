@@ -1,7 +1,7 @@
-//! The talk route of `lina-core serve` with each turn on the real engine (`lina-engine lina`, built from `engine/`),
+//! The talk route of `lina-core serve` with each turn on the real engine (`lina-agent-runtime lina`, built from `engine/`),
 //! against a test store and the scripted model (lina#117): what the person sees of a turn, held at the frame boundary.
 //! The ordinary Rust lane builds no engine and does not build these tests: the target needs the `engine` feature. The
-//! `Engine contract` job runs them, with `LINA_ENGINE` set to the binary.
+//! `Engine contract` job runs them, with `LINA_AGENT_RUNTIME` set to the binary.
 
 use lina_mock_magpie as magpie;
 mod server;

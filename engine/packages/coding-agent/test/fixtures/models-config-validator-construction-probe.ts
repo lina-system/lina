@@ -1,7 +1,7 @@
 import * as path from "node:path";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { ModelsConfigFile } from "@lina-engine/coding-agent/config/models-config";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { ModelsConfigFile } from "@lina-agent-runtime/coding-agent/config/models-config";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
 import { YAML } from "bun";
 
 interface HeapSnapshot {

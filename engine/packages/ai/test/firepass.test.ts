@@ -6,11 +6,11 @@
  * and the openai-completions provider translates them to router wire form at request time.
  */
 import { describe, expect, it } from "bun:test";
-import { getProviderDefinition } from "@lina-engine/ai/registry";
-import type { OAuthController } from "@lina-engine/ai/registry/oauth/types";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { Context, FetchImpl, Model } from "@lina-engine/ai/types";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
+import type { OAuthController } from "@lina-agent-runtime/ai/registry/oauth/types";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { Context, FetchImpl, Model } from "@lina-agent-runtime/ai/types";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 
 function sseResponse(events: unknown[]): Response {
 	const payload = `${events.map(e => `data: ${typeof e === "string" ? e : JSON.stringify(e)}`).join("\n\n")}\n\n`;

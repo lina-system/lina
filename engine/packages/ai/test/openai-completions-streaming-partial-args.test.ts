@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { FetchImpl, ModelSpec } from "@lina-engine/ai/types";
-import { getStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
-import { buildModel } from "@lina-engine/catalog/build";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { FetchImpl, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { getStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
 const model = buildModel({
 	id: "local-bash-model",

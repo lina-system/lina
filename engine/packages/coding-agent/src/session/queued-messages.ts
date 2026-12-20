@@ -1,6 +1,6 @@
-import type { AgentMessage } from "@lina-engine/agent-core";
-import type { AssistantMessage, ImageContent } from "@lina-engine/ai";
-import type { RichTextPart } from "@lina-engine/wire";
+import type { AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, ImageContent } from "@lina-agent-runtime/ai";
+import type { RichTextPart } from "@lina-agent-runtime/wire";
 import { expandUnwrappedPastes, legacyTextToRichText, richTextToPlainCopy } from "../atoms";
 import { MAGIC_KEYWORDS } from "./magic-keywords-table";
 import type { RestoredQueuedMessage } from "./agent-session-types";

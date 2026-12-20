@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type Type, type } from "@lina-engine/schema/ark";
+import { scope, type Type, type } from "@lina-agent-runtime/schema/ark";
 
 // https://github.com/arktypeio/arktype/issues/915
 it("time stub w/ private constructor", () => {

@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { getBundledModels } from "@lina-engine/catalog/models";
-import { verdaModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl, ModelSpec } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModels } from "@lina-agent-runtime/catalog/models";
+import { verdaModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl, ModelSpec } from "@lina-agent-runtime/catalog/types";
 
 const BASE_URL = "https://inference.verda.com/v1";
 

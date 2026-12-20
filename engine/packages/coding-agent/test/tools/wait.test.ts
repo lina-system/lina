@@ -4,22 +4,22 @@ import {
 	type AgentMessage,
 	type AgentToolResult,
 	TOOL_INTERRUPT_ABORT_REASON,
-} from "@lina-engine/agent-core";
-import { buildJobResult } from "@lina-engine/coding-agent/async/job-control";
-import { AsyncJobManager } from "@lina-engine/coding-agent/async/job-manager";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
-import { USER_AWAIT_ID } from "@lina-engine/coding-agent/registry/agent-awaits";
-import { AgentRegistry, type AgentRegistryApi } from "@lina-engine/coding-agent/registry/agent-registry";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { IrcBridge, type IrcBridgeHost } from "@lina-engine/coding-agent/session/irc-bridge";
-import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { cfgWaitIdleTimeout } from "@lina-engine/coding-agent/tools/settings";
-import { WaitTool } from "@lina-engine/coding-agent/tools/wait";
-import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
-import type { CoordinationDetails } from "@lina-engine/coding-agent/tools/details/wait";
-import { withTimeout } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core";
+import { buildJobResult } from "@lina-agent-runtime/coding-agent/async/job-control";
+import { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async/job-manager";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { IrcBus } from "@lina-agent-runtime/coding-agent/irc/bus";
+import { USER_AWAIT_ID } from "@lina-agent-runtime/coding-agent/registry/agent-awaits";
+import { AgentRegistry, type AgentRegistryApi } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { IrcBridge, type IrcBridgeHost } from "@lina-agent-runtime/coding-agent/session/irc-bridge";
+import type { CustomMessage } from "@lina-agent-runtime/coding-agent/session/messages";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { cfgWaitIdleTimeout } from "@lina-agent-runtime/coding-agent/tools/settings";
+import { WaitTool } from "@lina-agent-runtime/coding-agent/tools/wait";
+import type { IrcMessage } from "@lina-agent-runtime/coding-agent/irc/irc-types";
+import type { CoordinationDetails } from "@lina-agent-runtime/coding-agent/tools/details/wait";
+import { withTimeout } from "@lina-agent-runtime/utils";
 
 type WaitResult = AgentToolResult<CoordinationDetails>;
 

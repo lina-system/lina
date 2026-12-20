@@ -22,7 +22,7 @@
  * turn off as a process exit does, so a restart and a crash go on the same way.
  */
 import * as path from "node:path";
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import { AsyncJobError, type AsyncJobManagerApi } from "../async";
 import { MAIN_AGENT_ID } from "../registry/agent-hub-types";
 import { type AgentRef, AgentRegistry } from "../registry/agent-registry";

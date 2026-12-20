@@ -1,4 +1,8 @@
-import type { MCPServerCapabilities, MCPServerConnection, MCPTransport } from "@lina-engine/coding-agent/mcp/types";
+import type {
+	MCPServerCapabilities,
+	MCPServerConnection,
+	MCPTransport,
+} from "@lina-agent-runtime/coding-agent/mcp/types";
 
 export function createMockTransport(
 	responses: Map<string, unknown[]>,

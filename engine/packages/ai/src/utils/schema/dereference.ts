@@ -9,7 +9,7 @@
  *
  * After dereferencing, `$defs` and `definitions` are stripped from the root.
  */
-import { parseLocalRefPointer } from "@lina-engine/schema";
+import { parseLocalRefPointer } from "@lina-agent-runtime/schema";
 import { isJsonObject, type JsonObject } from "./types";
 
 // Only schema-valued keywords may contain references; literal JSON is opaque.

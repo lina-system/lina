@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema/ark";
+import { type } from "@lina-agent-runtime/schema/ark";
 
 it("brands are type-only: fluent and string syntax compile to the unbranded node", () => {
 	expect(type("string").brand("foo").expression).toEqual("string");

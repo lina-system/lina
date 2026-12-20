@@ -10,8 +10,8 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 	UserMessage,
-} from "@lina-engine/ai";
-import { isRecord } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { readForeignJsonRecords } from "./foreign-session-jsonl";
 import { emptyForeignUsage, type ForeignSessionInfo, type ForeignSessionStore } from "./foreign-session-store";
 import type { CompactionEntry, ModelChangeEntry, SessionEntry, SessionMessageEntry } from "./session-entries";

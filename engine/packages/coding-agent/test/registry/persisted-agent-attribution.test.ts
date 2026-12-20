@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { TempDir } from "@lina-engine/utils";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-agent-runtime/coding-agent/registry/persisted-agents";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const SONNET = { provider: "anthropic", model: "claude-sonnet-5" };
 const SOL = { provider: "openai-codex", model: "gpt-5.6-sol" };

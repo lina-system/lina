@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@lina-engine/schema/ark";
+import { type } from "@lina-agent-runtime/schema/ark";
 
 it("parses divisors with bounds and whitespace", () => {
 	const T = type("7<number%8<222");

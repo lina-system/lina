@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import type { Message } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import type { Message } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { assistantMessage, stubTool, useSessionHarness } from "./helpers/agent-session-9";
 
 /**

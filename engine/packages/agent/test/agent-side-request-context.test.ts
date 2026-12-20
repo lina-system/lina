@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { Context, Model } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { buildModel } from "@lina-engine/catalog/build";
+import { type } from "@lina-agent-runtime/schema";
+import type { Context, Model } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { Agent, type AgentOptions } from "../src/agent";
 import type { AgentTool } from "../src/types";
 import { textReply } from "./helpers/tagent2";

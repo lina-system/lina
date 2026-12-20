@@ -1,5 +1,8 @@
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { type AgentSessionHandle, isLocalAgentSession } from "@lina-engine/coding-agent/session/agent-session-handle";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import {
+	type AgentSessionHandle,
+	isLocalAgentSession,
+} from "@lina-agent-runtime/coding-agent/session/agent-session-handle";
 
 /** Narrow a registry/lifecycle/reviver session handle to the in-process session it is in these tests. */
 export function localSession(session: AgentSessionHandle | null | undefined): AgentSession {

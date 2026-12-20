@@ -1,5 +1,5 @@
-import type { Agent, AgentMessage } from "@lina-engine/agent-core";
-import { isRecord, prompt } from "@lina-engine/utils";
+import type { Agent, AgentMessage } from "@lina-agent-runtime/agent-core";
+import { isRecord, prompt } from "@lina-agent-runtime/utils";
 import { type IrcMessage } from "../irc/irc-types";
 import parentIrcSteerTemplate from "../prompts/steering/parent-irc.md" with { type: "text" };
 import ircIncomingTemplate from "../prompts/system/irc-incoming.md" with { type: "text" };

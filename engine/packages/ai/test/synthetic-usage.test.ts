@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 
-import type { FetchImpl } from "@lina-engine/ai/types";
-import type { UsageFetchParams } from "@lina-engine/ai/usage";
-import { syntheticUsageProvider } from "@lina-engine/ai/usage/synthetic";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import type { UsageFetchParams } from "@lina-agent-runtime/ai/usage";
+import { syntheticUsageProvider } from "@lina-agent-runtime/ai/usage/synthetic";
 
 const PLAN_FIXTURE = {
 	planWeeklyLimit: {

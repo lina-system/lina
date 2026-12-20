@@ -6,7 +6,7 @@ import {
 	isSyntheticToolResultMessage,
 	lastContextIndex,
 	type ThinkingLevel,
-} from "@lina-engine/agent-core";
+} from "@lina-agent-runtime/agent-core";
 import type {
 	AssistantMessage,
 	AssistantRetryRecovery,
@@ -18,17 +18,17 @@ import type {
 	TextContent,
 	ToolChoice,
 	AnthropicFallbackCreditHandle,
-} from "@lina-engine/ai";
-import { calculateRateLimitBackoffMs, isBillingCapUsageLimit, parseRateLimitReason } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { shouldDropTruncatedThinkingOnlyAssistant } from "@lina-engine/ai/providers/transform-messages";
-import { extractProviderRetryHint } from "@lina-engine/ai/utils/retry-after";
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
-import { fallbackCreditTargets } from "@lina-engine/catalog/compat/fallback-credit";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
-import { isFireworksFastModelId, toFireworksBaseModelId } from "@lina-engine/catalog/fireworks-model-id";
-import { routedModelsAreEqual } from "@lina-engine/catalog/models";
-import { isUnexpectedSocketCloseMessage, logger, prompt, sleepLong, sleepUntil } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import { calculateRateLimitBackoffMs, isBillingCapUsageLimit, parseRateLimitReason } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { shouldDropTruncatedThinkingOnlyAssistant } from "@lina-agent-runtime/ai/providers/transform-messages";
+import { extractProviderRetryHint } from "@lina-agent-runtime/ai/utils/retry-after";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
+import { fallbackCreditTargets } from "@lina-agent-runtime/catalog/compat/fallback-credit";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
+import { isFireworksFastModelId, toFireworksBaseModelId } from "@lina-agent-runtime/catalog/fireworks-model-id";
+import { routedModelsAreEqual } from "@lina-agent-runtime/catalog/models";
+import { isUnexpectedSocketCloseMessage, logger, prompt, sleepLong, sleepUntil } from "@lina-agent-runtime/utils";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { ModelRegistry } from "../config/model-registry";
 import { formatModelStringWithRouting, resolveModelOverride } from "../config/model-resolver";

@@ -1,7 +1,7 @@
 //! macOS per-run user account slot execution and one-sweep reclaim
 //! (docs/core/machines.md, docs/core/nodes.md, lina#1039).
 //!
-//! When macOS account slot mode is enabled, each worker run (`lina-engine` or external tool),
+//! When macOS account slot mode is enabled, each worker run (`lina-agent-runtime` or external tool),
 //! its spawned tools, preview server, and any detached descendants run under an ephemeral
 //! per-run macOS user account (`lina_<node8>_<run12>`) with a private home directory.
 //! Before creating the account, the node records `ObjectKind::Account` in `ledger.jsonl`
@@ -718,7 +718,7 @@ impl MacAccountSlot {
         &self.backend
     }
 
-    /// Returns `(program, args)` suitable for `Worker::start_contained` (`lina-engine`).
+    /// Returns `(program, args)` suitable for `Worker::start_contained` (`lina-agent-runtime`).
     pub fn engine_launch(&self, spec: &AccountSpec) -> (PathBuf, Vec<OsString>) {
         match &self.backend {
             AccountBackend::NativeMacos => (
@@ -1688,7 +1688,7 @@ esac
             workdir: PathBuf::from("/tmp/work"),
             env: vec![("TMPDIR".into(), "/tmp/run-tmp".into())],
             secret_env: vec![("API_KEY".into(), "super-secret-value-42".into())],
-            command: vec!["/usr/local/bin/lina-engine".into(), "lina".into()],
+            command: vec!["/usr/local/bin/lina-agent-runtime".into(), "lina".into()],
             outbound_port: Some(43210),
         };
         let sudo_args: Vec<String> = sudo_exec_args(&acct, &home, &spec)

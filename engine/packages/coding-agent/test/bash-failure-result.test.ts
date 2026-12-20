@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { Skill } from "@lina-engine/coding-agent/extensibility/skills";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { BashTool } from "@lina-engine/coding-agent/tools/bash";
-import { formatRawOutputNotice } from "@lina-engine/coding-agent/tools/output-meta-format";
-import { Shell } from "@lina-engine/natives";
-import { TempDir } from "@lina-engine/utils";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { Skill } from "@lina-agent-runtime/coding-agent/extensibility/skills";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { BashTool } from "@lina-agent-runtime/coding-agent/tools/bash";
+import { formatRawOutputNotice } from "@lina-agent-runtime/coding-agent/tools/output-meta-format";
+import { Shell } from "@lina-agent-runtime/natives";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 afterEach(() => {
 	mock.restore();

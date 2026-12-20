@@ -1,5 +1,5 @@
 [package]
-name = "omp-vfs"
+name = "lina-agent-runtime-vfs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

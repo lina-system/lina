@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Agent } from "@lina-engine/agent-core";
-import { SUPERSEDED_NOTICE } from "@lina-engine/agent-core/compaction/pruning";
-import type { AssistantMessage, Model, ToolResultMessage } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { SUPERSEDED_NOTICE } from "@lina-agent-runtime/agent-core/compaction/pruning";
+import type { AssistantMessage, Model, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 
 import { createPrefixBindingModel, createUnboundModel } from "./helpers/Ucodingagen19";
 

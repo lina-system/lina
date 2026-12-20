@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import type { MCPTool } from "@lina-engine/coding-agent/mcp/tool-bridge";
-import type { MCPHttpServerConfig } from "@lina-engine/coding-agent/mcp/types";
-import { removeSyncWithRetries } from "@lina-engine/utils";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import type { MCPTool } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
+import type { MCPHttpServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 import { type FlakyHttpMcpServer, startFlakyHttpMcpServer } from "./fixtures/flaky-http-mcp";
 
 const GUARD_MS = 5_000;

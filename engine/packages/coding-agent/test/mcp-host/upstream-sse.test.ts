@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { MCPTransportError } from "@lina-engine/coding-agent/mcp/errors";
-import type { McpRemoteSpec } from "@lina-engine/coding-agent/mcp/host/contract";
-import type { McpPeer } from "@lina-engine/coding-agent/mcp/host/peer";
-import { mcpUpstreams } from "@lina-engine/coding-agent/mcp/host/peers";
-import { SseUpstream } from "@lina-engine/coding-agent/mcp/host/sse-upstream";
-import { MCP_LEGACY_TTL_MS } from "@lina-engine/coding-agent/mcp/host/store";
-import { requestMeta } from "@lina-engine/coding-agent/mcp/protocol";
-import { isRetriableConnectionError } from "@lina-engine/coding-agent/mcp/tool-bridge";
-import { withTimeout } from "@lina-engine/utils";
+import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
+import type { McpRemoteSpec } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
+import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
+import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
+import { SseUpstream } from "@lina-agent-runtime/coding-agent/mcp/host/sse-upstream";
+import { MCP_LEGACY_TTL_MS } from "@lina-agent-runtime/coding-agent/mcp/host/store";
+import { requestMeta } from "@lina-agent-runtime/coding-agent/mcp/protocol";
+import { isRetriableConnectionError } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
+import { withTimeout } from "@lina-agent-runtime/utils";
 import { rejectionOf } from "../helpers/rejection";
 import { httpSpec, realDeps } from "./upstream-support";
 

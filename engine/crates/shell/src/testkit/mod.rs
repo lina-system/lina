@@ -1,5 +1,5 @@
-//! `omp_shell::testkit`: deterministic infrastructure for testing the bash
-//! engine and its hosts.
+//! `lina_agent_runtime_shell::testkit`: deterministic infrastructure for
+//! testing the bash engine and its hosts.
 //!
 //! - [`FakeHost`]: captured output, a deterministic clock, scripted host
 //!   callouts and native tasks, recorded events.

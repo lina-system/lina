@@ -1,5 +1,5 @@
-import { type AgentMessage, ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@lina-engine/agent-core";
-import { errorMessage, logger, toError } from "@lina-engine/utils";
+import { type AgentMessage, ASIDE_MESSAGE_COMMIT, ASIDE_MESSAGE_DISCARD } from "@lina-agent-runtime/agent-core";
+import { errorMessage, logger, toError } from "@lina-agent-runtime/utils";
 
 /** Rejection message for a queued entry whose dispatcher's `isStale` dropped it. */
 export function yieldQueueStaleMessage(kind: string): string {

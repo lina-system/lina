@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isPidAlive } from "@lina-engine/utils";
+import { isPidAlive } from "@lina-agent-runtime/utils";
 
 /**
  * The session code keeps an image of a session in a file named by its hash. Every engine of a home folder runs at the
@@ -16,6 +16,6 @@ export function useOwnBlobsDir(home: string): void {
 	}
 	const own = path.join(root, String(process.pid));
 	fs.mkdirSync(own, { recursive: true });
-	process.env.LINA_ENGINE_BLOBS_DIR = own;
+	process.env.LINA_AGENT_RUNTIME_BLOBS_DIR = own;
 	process.on("exit", () => fs.rmSync(own, { recursive: true, force: true }));
 }

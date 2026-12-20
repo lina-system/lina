@@ -5,7 +5,7 @@ import {
 	TINY_MODEL_DTYPE_DEFAULT,
 	TINY_MODEL_DTYPE_SETTING_VALUES,
 	tinyModelDtypeSettingToEnv,
-} from "@lina-engine/coding-agent/tiny/dtype";
+} from "@lina-agent-runtime/coding-agent/tiny/dtype";
 
 it("treats a blank override as unset, normalizes known values, and rejects unsupported precision", () => {
 	for (const input of [undefined, "   "]) expect(resolveTinyModelDtypeOverride(input)).toBeUndefined();

@@ -1,14 +1,14 @@
 import { describe, expect, mock, test } from "bun:test";
-import type { FetchImpl } from "@lina-engine/ai/types";
-import type { UsageFetchParams } from "@lina-engine/ai/usage";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import type { UsageFetchParams } from "@lina-agent-runtime/ai/usage";
 import {
 	alibabaTokenPlanRankingStrategy,
 	alibabaTokenPlanUsageProvider,
-} from "@lina-engine/ai/usage/alibaba-token-plan";
+} from "@lina-agent-runtime/ai/usage/alibaba-token-plan";
 import {
 	ALIBABA_TOKEN_PLAN_CN_BASE_URL,
 	serializeAlibabaTokenPlanCredential,
-} from "@lina-engine/catalog/wire/alibaba-token-plan";
+} from "@lina-agent-runtime/catalog/wire/alibaba-token-plan";
 
 function params(apiKey: string): UsageFetchParams {
 	return {

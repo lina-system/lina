@@ -18,7 +18,7 @@
  * // …the stream finishes:
  * settleClaudeCacheKeepalive(sessionId, requestId);
  */
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 
 /** Response header naming the request's keepalive record live. */

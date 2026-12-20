@@ -1,5 +1,5 @@
 /**
- * Protocol handler for `git://` URLs backed by `@lina-engine/natives/vcs`.
+ * Protocol handler for `git://` URLs backed by `@lina-agent-runtime/natives/vcs`.
  *
  * URL shapes:
  * - `git://` — HEAD state, local branches, tags, and recent commits.
@@ -12,8 +12,14 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { VcsCommitDetails, VcsDiffOptions, VcsGitRepo, VcsHeadState, VcsNumstatEntry } from "@lina-engine/natives";
-import * as vcs from "@lina-engine/natives/vcs";
+import type {
+	VcsCommitDetails,
+	VcsDiffOptions,
+	VcsGitRepo,
+	VcsHeadState,
+	VcsNumstatEntry,
+} from "@lina-agent-runtime/natives";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
 import gitDoc from "../prompts/internal-urls/git.md" with { type: "text" };
 import { AgentRegistry } from "../registry/agent-registry";
 import type {

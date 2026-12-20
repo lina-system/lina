@@ -4,11 +4,11 @@ import {
 	type AgentToolResult,
 	type AgentTurnEndContext,
 	ThinkingLevel,
-} from "@lina-engine/agent-core";
-import { invalidateMessageCache } from "@lina-engine/agent-core/compaction";
-import type { Model, ToolResultMessage } from "@lina-engine/ai";
-import { getUpstreamPin, modelsAreEqual, routedModelsAreEqual } from "@lina-engine/catalog/models";
-import { logger, prompt } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core";
+import { invalidateMessageCache } from "@lina-agent-runtime/agent-core/compaction";
+import type { Model, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { getUpstreamPin, modelsAreEqual, routedModelsAreEqual } from "@lina-agent-runtime/catalog/models";
+import { logger, prompt } from "@lina-agent-runtime/utils";
 import type { AutoPrewalkDecision } from "../auto-prewalk/classifier";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import { formatModelString, formatModelStringWithRouting } from "../config/model-resolver";

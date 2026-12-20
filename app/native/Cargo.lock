@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "lina-core"
-version = "0.0.1"
-
-[[package]]
 name = "lina-native-app"
 version = "0.0.1"
 dependencies = [
- "lina-core",
+ "lina-native-client",
 ]
+
+[[package]]
+name = "lina-native-client"
+version = "0.0.1"

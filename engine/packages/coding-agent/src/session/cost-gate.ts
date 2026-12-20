@@ -1,5 +1,5 @@
-import type { StreamFn } from "@lina-engine/agent-core";
-import type { AssistantMessageEventStream } from "@lina-engine/ai";
+import type { StreamFn } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessageEventStream } from "@lina-agent-runtime/ai";
 import type { Settings } from "../config/settings";
 import { cfgSessionMaxCost, cfgSessionWarnCost } from "./settings";
 

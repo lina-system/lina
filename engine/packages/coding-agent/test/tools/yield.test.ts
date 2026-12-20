@@ -1,17 +1,17 @@
 import { describe, expect, it } from "bun:test";
-import { Agent, type AgentEvent, validateAgentToolArguments } from "@lina-engine/agent-core";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { convertTools } from "@lina-engine/ai/providers/openai-responses";
-import type { Model, Tool, ToolCall } from "@lina-engine/ai/types";
-import { validateToolArguments } from "@lina-engine/ai/utils/validation";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { buildOutputValidator } from "@lina-engine/coding-agent/tools/output-schema-validator";
-import { YieldTool } from "@lina-engine/coding-agent/tools/yield";
+import { Agent, type AgentEvent, validateAgentToolArguments } from "@lina-agent-runtime/agent-core";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { convertTools } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { Model, Tool, ToolCall } from "@lina-agent-runtime/ai/types";
+import { validateToolArguments } from "@lina-agent-runtime/ai/utils/validation";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { buildOutputValidator } from "@lina-agent-runtime/coding-agent/tools/output-schema-validator";
+import { YieldTool } from "@lina-agent-runtime/coding-agent/tools/yield";
 import { buildWorkPoolOutputSchema } from "../../src/task/workpool-yield";
 import { yieldSectionShapes } from "../../src/task/yield-assembly";
-import { assembleYieldResult } from "@lina-engine/coding-agent/task/yield-sections";
+import { assembleYieldResult } from "@lina-agent-runtime/coding-agent/task/yield-sections";
 
 function makeTool(outputSchema?: unknown, overrides: Partial<ToolSession> = {}): YieldTool {
 	return new YieldTool({

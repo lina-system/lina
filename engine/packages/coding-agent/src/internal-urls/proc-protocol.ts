@@ -1,4 +1,4 @@
-import { formatDuration, formatBytes, sanitizeText, spillUrl, truncate } from "@lina-engine/utils";
+import { formatDuration, formatBytes, sanitizeText, spillUrl, truncate } from "@lina-agent-runtime/utils";
 import type { AsyncJob } from "../async";
 import {
 	agentStaleNote,

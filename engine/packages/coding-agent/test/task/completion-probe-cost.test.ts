@@ -1,15 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
-import { Agent } from "@lina-engine/agent-core";
-import type { AssistantMessage, Model, Usage } from "@lina-engine/ai";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { type CompletionProbeOptions, startCompletionProbe } from "@lina-engine/coding-agent/task/completion-probe";
-import { TempDir } from "@lina-engine/utils";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, Model, Usage } from "@lina-agent-runtime/ai";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-agent-runtime/coding-agent/registry/persisted-agents";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import {
+	type CompletionProbeOptions,
+	startCompletionProbe,
+} from "@lina-agent-runtime/coding-agent/task/completion-probe";
+import { TempDir } from "@lina-agent-runtime/utils";
 import * as path from "node:path";
 import { mkdir } from "node:fs/promises";
 

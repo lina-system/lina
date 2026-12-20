@@ -40,7 +40,7 @@ python3 scripts/ci/check_old_names.py
 cargo test --locked --package lina-core --test goals_suite
 ```
 
-5. When a built `lina-engine` binary is available (`LINA_ENGINE=<path>`), run the contract suites:
+5. When a built `lina-agent-runtime` binary is available (`LINA_AGENT_RUNTIME=<path>`), run the contract suites:
 
 ```sh
 cargo test --locked --package lina-core --features engine --test contract --test engine_api

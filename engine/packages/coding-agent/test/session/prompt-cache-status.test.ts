@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { ThinkingLevel } from "@lina-engine/agent-core";
-import type { AssistantMessage, Message, Model, StopReason, Usage } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { CacheWarmer } from "@lina-engine/coding-agent/session/cache-warmer";
-import { cfgProvidersCacheRetention, cfgProvidersCacheWarming } from "@lina-engine/coding-agent/session/settings";
+import { ThinkingLevel } from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, Message, Model, StopReason, Usage } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { CacheWarmer } from "@lina-agent-runtime/coding-agent/session/cache-warmer";
+import {
+	cfgProvidersCacheRetention,
+	cfgProvidersCacheWarming,
+} from "@lina-agent-runtime/coding-agent/session/settings";
 import { createAssistantMessage } from "../helpers/agent-session-setup";
 import { useSessionHarness } from "../helpers/agent-session-9";
 

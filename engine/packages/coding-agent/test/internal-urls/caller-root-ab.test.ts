@@ -1,16 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { InternalUrlRouter } from "@lina-engine/coding-agent/internal-urls";
-import { resetRegisteredArtifactDirsForTests } from "@lina-engine/coding-agent/internal-urls/registry-helpers";
-import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
-import { AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "@lina-engine/coding-agent/registry/agent-registry";
-import { ensurePersistedRoster } from "@lina-engine/coding-agent/registry/persisted-agents";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { GrepTool } from "@lina-engine/coding-agent/tools/grep";
-import { ShellFsOp } from "@lina-engine/natives";
-import { TempDir } from "@lina-engine/utils";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { InternalUrlRouter } from "@lina-agent-runtime/coding-agent/internal-urls";
+import { resetRegisteredArtifactDirsForTests } from "@lina-agent-runtime/coding-agent/internal-urls/registry-helpers";
+import { InternalUrlFilesystem } from "@lina-agent-runtime/coding-agent/internal-urls/url-filesystem";
+import {
+	AgentRegistry,
+	type AgentRegistryApi,
+	MAIN_AGENT_ID,
+} from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { ensurePersistedRoster } from "@lina-agent-runtime/coding-agent/registry/persisted-agents";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { GrepTool } from "@lina-agent-runtime/coding-agent/tools/grep";
+import { ShellFsOp } from "@lina-agent-runtime/natives";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { resourceText } from "../helpers/resource-text";
 import { readText, sessionJsonl, userMessage } from "../helpers/ucodingagen8";
 

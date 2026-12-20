@@ -138,7 +138,7 @@ printf 'result: done\nstands: Reviewed.\nnext: Deliver.\nartifacts: review.json\
     std::fs::create_dir(&bin).unwrap();
     std::os::unix::fs::symlink(
         std::fs::canonicalize(crate::server::engine()).unwrap(),
-        bin.join("lina-engine"),
+        bin.join("lina-agent-runtime"),
     )
     .unwrap();
     let node = scratch.0.join("node");

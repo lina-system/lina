@@ -3,13 +3,13 @@ import type {
 	ExtensionApprovalAnswer,
 	ExtensionApprovalPrompt,
 	ToolApprovalRequestedEvent,
-} from "@lina-engine/coding-agent/extensibility/extensions/types";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+} from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import {
 	type ApprovalAnswerer,
 	ApprovalBroker,
 	type ApprovalRequestSubject,
-} from "@lina-engine/coding-agent/tools/approval";
+} from "@lina-agent-runtime/coding-agent/tools/approval";
 
 const prompt = { full: "Allow tool: probe", compact: "Allow tool: probe", session: "Approve probe for this session" };
 const buildPrompt = async () => prompt;

@@ -1,5 +1,5 @@
 import { afterEach } from "bun:test";
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import {
 	Agent,
 	type AgentMessage,
@@ -7,21 +7,24 @@ import {
 	type AgentState,
 	type AgentTool,
 	type StreamFn,
-} from "@lina-engine/agent-core";
-import type { AssistantMessage, Model } from "@lina-engine/ai";
-import { createMockModel, type MockModel, type MockModelOptions } from "@lina-engine/ai/providers/mock";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions";
-import { ExtensionRuntime, loadExtensionFromFactory } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import { AgentSession, type AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session";
-import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/agent-core";
+import type { AssistantMessage, Model } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockModel, type MockModelOptions } from "@lina-agent-runtime/ai/providers/mock";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionFactory } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import {
+	ExtensionRuntime,
+	loadExtensionFromFactory,
+} from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import { AgentSession, type AgentSessionConfig } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import type { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { createInMemoryAuthStorage } from "./agent-session-setup";
 
 export const ZERO_USAGE = {

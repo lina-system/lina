@@ -4,7 +4,7 @@ import {
 	getLongestModelLikeIdSegment,
 	getModelLikeIdSegments,
 	stripBracketedModelIdAffixes,
-} from "@lina-engine/catalog/identity/id";
+} from "@lina-agent-runtime/catalog/identity/id";
 
 describe("model-like id segments", () => {
 	test.each([

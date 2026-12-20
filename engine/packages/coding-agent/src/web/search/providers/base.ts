@@ -1,4 +1,4 @@
-import type { Api, AuthStorage, FetchImpl, Model } from "@lina-engine/ai";
+import type { Api, AuthStorage, FetchImpl, Model } from "@lina-agent-runtime/ai";
 import type { ConfiguredThinkingLevel } from "../../../utils/render-utils";
 import type { ModelRegistry } from "../../../config/model-registry";
 import type { StructuredQuery } from "../query";

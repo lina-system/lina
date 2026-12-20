@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { IncomingDoc, IncomingJsonError, rescannedMembers } from "@lina-engine/utils/incoming-json";
-import { parseJsonWithRepair } from "@lina-engine/utils/json-parse";
+import { IncomingDoc, IncomingJsonError, rescannedMembers } from "@lina-agent-runtime/utils/incoming-json";
+import { parseJsonWithRepair } from "@lina-agent-runtime/utils/json-parse";
 
 function start(input: string) {
 	const { doc, feed } = IncomingDoc.channel();

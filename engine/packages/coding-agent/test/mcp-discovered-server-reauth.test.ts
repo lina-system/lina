@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { TempDir } from "@lina-engine/utils";
+import { TempDir } from "@lina-agent-runtime/utils";
 import type { SourceMeta } from "../src/capability/types";
 import { readMCPConfigFile, updateMCPServer } from "../src/mcp/config-writer";
 import { MCPManager } from "../src/mcp/manager";

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import type { CreateAgentSessionOptions } from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import type { CreateAgentSessionOptions } from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import { createSessionDefaults } from "../helpers/session-defaults";
 import {
 	assistantText,

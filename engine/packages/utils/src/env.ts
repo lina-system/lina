@@ -286,10 +286,18 @@ export function parseEnvFile(filePath: string): Record<string, string> {
 	return result;
 }
 
-// LINA: an engine the core started (it names LINA_ENGINE_HOME) takes its prompt, tools, models and
+/**
+ * The home a launcher names for the runtime: `LINA_AGENT_RUNTIME_HOME`, else `LINA_ENGINE_HOME`, the name launchers
+ * gave it before the rename to lina-agent-runtime.
+ */
+export function launchedHome(): string | undefined {
+	return process.env.LINA_AGENT_RUNTIME_HOME || process.env.LINA_ENGINE_HOME || undefined;
+}
+
+// LINA: an engine the core started (it names its home, launchedHome) takes its prompt, tools, models and
 // environment from the core alone: nothing in the home folder, the engine home or the project may reach
 // a request. This module loads before the `lina` entry can say so itself, so discovery sites ask here.
-export const discoversFromDisk = !Bun.env.LINA_ENGINE_HOME;
+export const discoversFromDisk = !launchedHome();
 const readsDotenv = discoversFromDisk;
 // Eagerly parse the user's $HOME/.env and the launch project's .env
 const homeEnv = readsDotenv ? parseEnvFile(path.join(homeDir, ".env")) : {};
@@ -406,7 +414,7 @@ refreshDirsFromEnv();
 /**
  * Intentional re-export of Bun.env.
  *
- * All users should import this env module (import { $env } from "@lina-engine/utils")
+ * All users should import this env module (import { $env } from "@lina-agent-runtime/utils")
  * before using environment variables. This ensures that .env files have been loaded and
  * overrides (project, home) have been applied, so $env always reflects the correct values.
  */

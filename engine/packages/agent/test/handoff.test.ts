@@ -1,18 +1,18 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { AgentMessage, AgentTool } from "@lina-engine/agent-core";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentMessage, AgentTool } from "@lina-agent-runtime/agent-core";
 import {
 	createCompactionSummaryMessage,
 	defaultConvertToLlm,
 	generateHandoff,
 	generateHandoffFromContext,
 	MAX_SUMMARY_TOKENS,
-} from "@lina-engine/agent-core/compaction";
-import { ThinkingLevel } from "@lina-engine/agent-core/thinking";
-import type { AssistantMessage } from "@lina-engine/ai";
-import * as ai from "@lina-engine/ai";
-import { Effort } from "@lina-engine/ai";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/agent-core/compaction";
+import { ThinkingLevel } from "@lina-agent-runtime/agent-core/thinking";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import * as ai from "@lina-agent-runtime/ai";
+import { Effort } from "@lina-agent-runtime/ai";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { createAssistantMessage } from "./helpers";
 
 const model = getBundledModel("anthropic", "claude-sonnet-4-5");

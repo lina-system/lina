@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
 import type { SingleResult } from "../../packages/coding-agent/src/task/task-details";
 import type { PartPlan } from "../../packages/coding-agent/src/task/types";
 import type { EngineFrame } from "../frames";

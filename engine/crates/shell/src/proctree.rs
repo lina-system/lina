@@ -8,10 +8,11 @@ use std::{
 use anyhow::Result;
 /// Current state of a process reference.
 ///
-/// Defined in `omp-builtins` alongside the process-table snapshots its process
-/// builtins read, and re-exported here so this module — and `omp-natives`
-/// through it — keeps one status type for both concerns.
-pub use omp_builtins::ProcessStatus;
+/// Defined in `lina-agent-runtime-builtins` alongside the process-table
+/// snapshots its process builtins read, and re-exported here so this module —
+/// and `lina-agent-runtime-natives` through it — keeps one status type for both
+/// concerns.
+pub use lina_agent_runtime_builtins::ProcessStatus;
 
 use crate::cancel::CancelToken;
 
@@ -25,7 +26,7 @@ mod platform {
 		sync::Arc,
 	};
 
-	use omp_builtins::proc_sys as sys;
+	use lina_agent_runtime_builtins::proc_sys as sys;
 
 	use super::ProcessStatus;
 
@@ -264,7 +265,7 @@ mod platform {
 		ptr,
 	};
 
-	use omp_builtins::proc_sys as sys;
+	use lina_agent_runtime_builtins::proc_sys as sys;
 
 	use super::ProcessStatus;
 
@@ -512,7 +513,7 @@ mod platform {
 		sync::Arc,
 	};
 
-	use omp_builtins::proc_sys as sys;
+	use lina_agent_runtime_builtins::proc_sys as sys;
 	use smallvec::SmallVec;
 
 	use super::ProcessStatus;

@@ -1,13 +1,13 @@
 import {
 	getOAuthProviders as rootGetOAuthProviders,
 	refreshOAuthToken as rootRefreshOAuthToken,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	getOAuthProviders as oauthGetOAuthProviders,
 	refreshOAuthToken as oauthRefreshOAuthToken,
-} from "@lina-engine/ai/registry/oauth";
-import "@lina-engine/ai/providers/anthropic";
-import "@lina-engine/ai/auth-storage";
+} from "@lina-agent-runtime/ai/registry/oauth";
+import "@lina-agent-runtime/ai/providers/anthropic";
+import "@lina-agent-runtime/ai/auth-storage";
 
 const publicExports = [rootGetOAuthProviders, rootRefreshOAuthToken, oauthGetOAuthProviders, oauthRefreshOAuthToken];
 

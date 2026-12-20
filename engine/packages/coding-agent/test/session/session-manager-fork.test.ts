@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { ImageContent, TextContent, Usage } from "@lina-engine/ai";
-import { isSyntheticToolResultMessage } from "@lina-engine/agent-core";
+import type { ImageContent, TextContent, Usage } from "@lina-agent-runtime/ai";
+import { isSyntheticToolResultMessage } from "@lina-agent-runtime/agent-core";
 import {
 	collectPendingToolCalls,
 	createInterruptedToolResults,
@@ -10,24 +10,30 @@ import {
 	describePendingToolCalls,
 	SESSION_EXIT_CUSTOM_TYPE,
 	TOOL_EXECUTION_START_CUSTOM_TYPE,
-} from "@lina-engine/coding-agent/session/exit-diagnostics";
+} from "@lina-agent-runtime/coding-agent/session/exit-diagnostics";
 import {
 	CURRENT_SESSION_VERSION,
 	type SessionEntry,
 	type SessionHeader,
 	type SessionMessageEntry,
-} from "@lina-engine/coding-agent/session/session-entries";
-import { readSessionInfo } from "@lina-engine/coding-agent/session/session-listing";
-import { loadEntriesFromFile } from "@lina-engine/coding-agent/session/session-loader";
+} from "@lina-agent-runtime/coding-agent/session/session-entries";
+import { readSessionInfo } from "@lina-agent-runtime/coding-agent/session/session-listing";
+import { loadEntriesFromFile } from "@lina-agent-runtime/coding-agent/session/session-loader";
 import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
-} from "@lina-engine/coding-agent/session/indexed-session-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { FileSessionStorage, MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
-import { isTaskToolDetails, type TaskToolDetails } from "@lina-engine/coding-agent/task/task-details";
-import { getTerminalId } from "@lina-engine/coding-agent/utils/ttyid";
-import { getAgentDir, getTerminalSessionsDir, removeWithRetries, setAgentDir, TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/session/indexed-session-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { FileSessionStorage, MemorySessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
+import { isTaskToolDetails, type TaskToolDetails } from "@lina-agent-runtime/coding-agent/task/task-details";
+import { getTerminalId } from "@lina-agent-runtime/coding-agent/utils/ttyid";
+import {
+	getAgentDir,
+	getTerminalSessionsDir,
+	removeWithRetries,
+	setAgentDir,
+	TempDir,
+} from "@lina-agent-runtime/utils";
 
 type Json = Record<string, unknown>;
 const timestamp = new Date().toISOString();

@@ -21,4 +21,4 @@ name = "lina-proto-ios"
 path = "src/entry/ios.rs"
 
 [dependencies]
-lina-core.workspace = true
+lina-native-client.workspace = true

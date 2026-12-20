@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@lina-engine/ai";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
 import type {
 	AgentToolCall,
 	SpeculativeAuthorization,

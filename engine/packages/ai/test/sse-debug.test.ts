@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { RawSseEvent } from "@lina-engine/ai/types";
-import { notifyRawSseEvent } from "@lina-engine/ai/utils/sse-debug";
+import type { RawSseEvent } from "@lina-agent-runtime/ai/types";
+import { notifyRawSseEvent } from "@lina-agent-runtime/ai/utils/sse-debug";
 
 describe("notifyRawSseEvent", () => {
 	it("dispatches diagnostic events without cloning raw lines", () => {

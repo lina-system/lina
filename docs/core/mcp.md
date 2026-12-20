@@ -13,7 +13,7 @@ MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITEC
 - **Secret masking**. Put credentials in environment variables or HTTP headers. The core masks their values in tool output, model requests, session records, approval cards and engine diagnostics. [OAuth masks](secrets.md#mcp-oauth-grants) include encoded values and follow token rotation.
 - **`timeout`:** optional positive number in seconds, converted with `ceil(timeout * 1000)` to `timeout_ms` and capped at `2,147,483,646` ms (`i32::MAX - 1`). Values `<= 0` are ignored.
 - **Ignored legacy keys:** `trust`, `connect_timeout`, `tool_costs`, `spend_limit`, and `cost_unit` log a warning and are not applied.
-- **Built-in web search:** legacy seeded `exa` (`https://mcp.exa.ai/mcp`) and `parallel` (`https://search.parallel.ai/mcp`) entries are skipped because web search runs through `lina-engine`'s built-in `web_search`.
+- **Built-in web search:** legacy seeded `exa` (`https://mcp.exa.ai/mcp`) and `parallel` (`https://search.parallel.ai/mcp`) entries are skipped because web search runs through `lina-agent-runtime`'s built-in `web_search`.
 
 ## Discovery and calls
 

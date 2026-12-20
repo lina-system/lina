@@ -1,5 +1,5 @@
 import { expect, it, vi } from "bun:test";
-import type { Model } from "@lina-engine/ai";
+import type { Model } from "@lina-agent-runtime/ai";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 // Regression (#3260, PR #3236): a /model switch must evict

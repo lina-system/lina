@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type Api, AuthStorage, type Model } from "@lina-engine/ai";
+import { type Api, AuthStorage, type Model } from "@lina-agent-runtime/ai";
 import {
 	ALIBABA_TOKEN_PLAN_CN_BASE_URL,
 	serializeAlibabaTokenPlanCredential,
-} from "@lina-engine/catalog/wire/alibaba-token-plan";
+} from "@lina-agent-runtime/catalog/wire/alibaba-token-plan";
 import {
 	discoverAndLoadExtensions,
 	emitSessionShutdownEvent,

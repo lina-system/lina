@@ -1,18 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import {
 	buildParams,
 	convertTools,
 	mapOpenAIResponsesToolChoiceForTools,
 	supportsFreeformApplyPatch,
-} from "@lina-engine/ai/providers/openai-responses";
-import type { ResponseStreamEvent } from "@lina-engine/ai/providers/openai-responses-wire";
+} from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { ResponseStreamEvent } from "@lina-agent-runtime/ai/providers/openai-responses-wire";
 import {
 	appendResponsesToolResultMessages,
 	convertResponsesAssistantMessage,
 	processResponsesStream,
-} from "@lina-engine/ai/providers/openai-shared";
-import type { AssistantMessage, AssistantMessageEvent, ModelSpec, Tool } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { AssistantMessage, AssistantMessageEvent, ModelSpec, Tool } from "@lina-agent-runtime/ai/types";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 const GRAMMAR = [

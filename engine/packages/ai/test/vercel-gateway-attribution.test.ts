@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
-import { streamSimple } from "@lina-engine/ai";
-import type { Api, Context, FetchImpl, Model } from "@lina-engine/ai/types";
+import { streamSimple } from "@lina-agent-runtime/ai";
+import type { Api, Context, FetchImpl, Model } from "@lina-agent-runtime/ai/types";
 import { testModel, userMessage } from "./helpers/uai7";
 
 const context: Context = { messages: [userMessage("Hello")] };

@@ -3,22 +3,22 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MCPTransportError } from "@lina-engine/coding-agent/mcp/errors";
-import { type McpRemoteSpec, mcpIdentity, mcpPublicIdentity } from "@lina-engine/coding-agent/mcp/host/contract";
-import { encodeMcpHeaderValue, HttpUpstream } from "@lina-engine/coding-agent/mcp/host/http-upstream";
-import { LocalMcpHost } from "@lina-engine/coding-agent/mcp/host/local";
-import type { McpPeer } from "@lina-engine/coding-agent/mcp/host/peer";
-import { mcpUpstreams } from "@lina-engine/coding-agent/mcp/host/peers";
-import { McpStore } from "@lina-engine/coding-agent/mcp/host/store";
-import { HostLink } from "@lina-engine/coding-agent/mcp/link";
-import { analyzeAuthError } from "@lina-engine/coding-agent/mcp/oauth-discovery";
+import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
+import { type McpRemoteSpec, mcpIdentity, mcpPublicIdentity } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
+import { encodeMcpHeaderValue, HttpUpstream } from "@lina-agent-runtime/coding-agent/mcp/host/http-upstream";
+import { LocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
+import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
+import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
+import { McpStore } from "@lina-agent-runtime/coding-agent/mcp/host/store";
+import { HostLink } from "@lina-agent-runtime/coding-agent/mcp/link";
+import { analyzeAuthError } from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
 import {
 	MCP_LEGACY_PROTOCOL_VERSION,
 	MCP_PROTOCOL_VERSION,
 	MCPMeta,
 	requestMeta,
-} from "@lina-engine/coding-agent/mcp/protocol";
-import { postmortem, removeWithRetries, withTimeout } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/mcp/protocol";
+import { postmortem, removeWithRetries, withTimeout } from "@lina-agent-runtime/utils";
 import { rejectionOf, trackUnhandled } from "../helpers/rejection";
 import { httpSpec, realDeps } from "./upstream-support";
 

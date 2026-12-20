@@ -1,4 +1,4 @@
-import { getEnvApiKey } from "@lina-engine/ai";
+import { getEnvApiKey } from "@lina-agent-runtime/ai";
 import type { AgentStorageApi } from "../session/agent-storage";
 import { findCredential } from "./search/providers/utils";
 

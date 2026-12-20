@@ -57,7 +57,7 @@ fn the_engine_identifies_the_executable_in_its_first_frame() {
     let output = std::process::Command::new(&engine.program)
         .arg("lina")
         .current_dir(&engine.dir)
-        .env("LINA_ENGINE_HOME", &engine.home)
+        .env("LINA_AGENT_RUNTIME_HOME", &engine.home)
         .output()
         .unwrap();
     let hello: Value =

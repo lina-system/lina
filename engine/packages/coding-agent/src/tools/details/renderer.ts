@@ -1,4 +1,4 @@
-import type { ShellTrace, ShellVizPresentation } from "@lina-engine/wire";
+import type { ShellTrace, ShellVizPresentation } from "@lina-agent-runtime/wire";
 import type { ShellStepView } from "../shell-steps";
 
 /** Display state handed to `renderCall`/`renderResult`. */

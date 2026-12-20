@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import * as AIError from "@lina-engine/ai/error";
+import * as AIError from "@lina-agent-runtime/ai/error";
 import {
 	type AnthropicClientOptions,
 	AnthropicMessagesClient,
 	type AnthropicRequestOptions,
-} from "@lina-engine/ai/providers/anthropic-client";
-import type { MessageCreateParamsStreaming } from "@lina-engine/ai/providers/anthropic-wire";
-import type { FetchImpl } from "@lina-engine/ai/types";
+} from "@lina-agent-runtime/ai/providers/anthropic-client";
+import type { MessageCreateParamsStreaming } from "@lina-agent-runtime/ai/providers/anthropic-wire";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 
 const params: MessageCreateParamsStreaming = {
 	model: "claude-sonnet-4-5",

@@ -12,7 +12,7 @@
  * collisions across repeated or nested task invocations.
  */
 import * as fs from "node:fs/promises";
-import { isWindowsReservedBasename } from "@lina-engine/utils";
+import { isWindowsReservedBasename } from "@lina-agent-runtime/utils";
 import type { Settings } from "../config/settings";
 const ADVISOR_TRANSCRIPT_STEM = "__advisor";
 const JSONL_SUFFIX = ".jsonl";

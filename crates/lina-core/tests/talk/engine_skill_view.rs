@@ -109,7 +109,7 @@ fn len_cmd() -> String {
         )
     };
     format!(
-        r#"e=none; p=$$; while [ "$p" -gt 1 ]; do if [ "$(basename "$({name})")" = lina-engine ]; then e=$({environ}); break; fi; p=$({parent}); done; printf '%s %s' "${{#{VAR}}}" "$e""#
+        r#"e=none; p=$$; while [ "$p" -gt 1 ]; do if [ "$(basename "$({name})")" = lina-agent-runtime ]; then e=$({environ}); break; fi; p=$({parent}); done; printf '%s %s' "${{#{VAR}}}" "$e""#
     )
 }
 

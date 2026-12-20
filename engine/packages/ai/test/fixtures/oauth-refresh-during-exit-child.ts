@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
-import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
-import { postmortem } from "@lina-engine/utils";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import { postmortem } from "@lina-agent-runtime/utils";
 
 // Usage: <db> <exchange-marker> <during-pass|after-pass>
 const [db, marker, mode] = process.argv.slice(2);

@@ -9,17 +9,17 @@
 //! environment ([`GitLayers::from_env`]):
 //!
 //! - `PI_SMART_GIT`: `git worktree add` creates linked worktrees through
-//!   [`omp_vcs`], described below.
+//!   [`lina_agent_runtime_vcs`], described below.
 //! - `PI_GIT_GUARD`: commands that discard or move work are refused in a
 //!   checkout other sessions may share, and run after saving what they discard
 //!   in a worktree of one's own; see [`guard`].
 //!
-//! `git worktree add` checks out every file of the target commit. omp-vcs
-//! instead copy-on-write clones the source checkout (APFS `clonefile`, Linux
-//! reflinks, Windows block cloning), registers the worktree metadata, and
-//! rewrites only the paths that differ from the target commit, so ignored build
-//! caches come along for free. Without a working clone backend it falls back to
-//! an in-process checkout.
+//! `git worktree add` checks out every file of the target commit.
+//! lina-agent-runtime-vcs instead copy-on-write clones the source checkout
+//! (APFS `clonefile`, Linux reflinks, Windows block cloning), registers the
+//! worktree metadata, and rewrites only the paths that differ from the target
+//! commit, so ignored build caches come along for free. Without a working clone
+//! backend it falls back to an in-process checkout.
 //!
 //! Arguments are parsed the way git's parse-options does: bundled short flags
 //! (`-qd`, `-qbname`), unique long-option abbreviations, `--no-` negations,
@@ -39,7 +39,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use omp_vcs::{WorktreeAddOptions, WorktreeClone, git::GitRepo};
+use lina_agent_runtime_vcs::{WorktreeAddOptions, WorktreeClone, git::GitRepo};
 
 /// Exit status of a git `fatal:` error.
 pub const FATAL_EXIT: u8 = 128;
@@ -247,7 +247,7 @@ impl AddRequest {
 		}
 
 		// git rejects these combinations; `--orphan` and `--no-checkout` leave
-		// states omp-vcs does not produce.
+		// states lina-agent-runtime-vcs does not produce.
 		let modes = usize::from(create_branch.is_some())
 			+ usize::from(reset_branch.is_some())
 			+ usize::from(request.detach);
@@ -265,8 +265,9 @@ impl AddRequest {
 	}
 
 	/// Creates the worktree in-process, or reports that git must. `native`
-	/// tells whether a path is a plain host filesystem object (omp-vfs
-	/// `Fs::is_native_local`): omp-vcs works on those only.
+	/// tells whether a path is a plain host filesystem object
+	/// (lina-agent-runtime-vfs `Fs::is_native_local`): lina-agent-runtime-vcs
+	/// works on those only.
 	///
 	/// Planning and cloning are synchronous filesystem work: run it off the
 	/// shell's thread. It is not abandoned on cancellation: a
@@ -291,8 +292,13 @@ impl AddRequest {
 		}
 	}
 
-	/// Decides how omp-vcs reproduces this request; `None` hands it to git.
-	fn plan(self, cwd: &Path, native: &dyn Fn(&Path) -> bool) -> omp_vcs::Result<Option<Plan>> {
+	/// Decides how lina-agent-runtime-vcs reproduces this request; `None` hands
+	/// it to git.
+	fn plan(
+		self,
+		cwd: &Path,
+		native: &dyn Fn(&Path) -> bool,
+	) -> lina_agent_runtime_vcs::Result<Option<Plan>> {
 		// `-` and `@{…}` name branches through reflogs, which git expands itself.
 		if self.track == Some(true)
 			|| self
@@ -338,8 +344,8 @@ impl AddRequest {
 				.any(|entry| entry.branch.as_deref() == Some(full.as_str()))
 		};
 		let branch_exists = |branch: &str| repo.ref_exists(&format!("refs/heads/{branch}"));
-		// Whether creating a branch at `start` stays untracked, as omp-vcs
-		// creates it.
+		// Whether creating a branch at `start` stays untracked, as
+		// lina-agent-runtime-vcs creates it.
 		let untracked = |start: &str| match self.track {
 			Some(false) => Ok(true),
 			_ => creates_untracked_branch(&repo, start),
@@ -451,8 +457,8 @@ fn long_option(options: &[&'static str], spelled: &str) -> Option<(&'static str,
 pub enum Outcome {
 	/// Not reproducible in-process; the git binary runs instead.
 	External,
-	/// omp-vcs failed after starting; reported as a git `fatal:` error
-	/// ([`FATAL_EXIT`]).
+	/// lina-agent-runtime-vcs failed after starting; reported as a git `fatal:`
+	/// error ([`FATAL_EXIT`]).
 	Failed(String),
 	/// Created: print [`Created::report`], then run [`Created::hook_args`].
 	Created(Created),
@@ -480,7 +486,7 @@ struct Plan {
 
 impl Plan {
 	/// Creates and optionally locks the worktree.
-	fn add(self) -> omp_vcs::Result<Created> {
+	fn add(self) -> lina_agent_runtime_vcs::Result<Created> {
 		self
 			.repo
 			.worktree_add(&self.path, &self.target, WorktreeAddOptions {
@@ -517,7 +523,7 @@ enum Preparing {
 	Detached,
 }
 
-/// A worktree omp-vcs created, awaiting git's report and hook.
+/// A worktree lina-agent-runtime-vcs created, awaiting git's report and hook.
 pub struct Created {
 	path:      PathBuf,
 	preparing: Preparing,
@@ -585,7 +591,7 @@ impl Created {
 
 /// Whether git creates a branch from `start` without upstream tracking,
 /// which is all `GitRepo::create_branch` does.
-fn creates_untracked_branch(repo: &GitRepo, start: &str) -> omp_vcs::Result<bool> {
+fn creates_untracked_branch(repo: &GitRepo, start: &str) -> lina_agent_runtime_vcs::Result<bool> {
 	if matches!(repo.config_get("branch.autoSetupMerge")?.as_deref(), Some("always" | "inherit")) {
 		return Ok(false);
 	}
@@ -597,12 +603,16 @@ fn creates_untracked_branch(repo: &GitRepo, start: &str) -> omp_vcs::Result<bool
 }
 
 /// A command-line switch when given, else the git boolean `key`.
-fn resolve_flag(repo: &GitRepo, flag: Option<bool>, key: &str) -> omp_vcs::Result<bool> {
+fn resolve_flag(
+	repo: &GitRepo,
+	flag: Option<bool>,
+	key: &str,
+) -> lina_agent_runtime_vcs::Result<bool> {
 	flag.map_or_else(|| config_true(repo, key), Ok)
 }
 
 /// Reads a git boolean; valueless and unparsable entries count as unset.
-fn config_true(repo: &GitRepo, key: &str) -> omp_vcs::Result<bool> {
+fn config_true(repo: &GitRepo, key: &str) -> lina_agent_runtime_vcs::Result<bool> {
 	Ok(repo.config_get(key)?.is_some_and(|value| {
 		matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "on")
 			|| value.parse::<i64>().is_ok_and(|number| number != 0)
@@ -694,8 +704,8 @@ mod tests {
 		assert_eq!(parse("worktree add --end-of-options -wt"), Some(request("-wt")));
 	}
 
-	/// Every form below has behavior omp-vcs does not reproduce, or is an
-	/// error git must report itself.
+	/// Every form below has behavior lina-agent-runtime-vcs does not reproduce,
+	/// or is an error git must report itself.
 	#[test]
 	fn leaves_other_invocations_to_git() {
 		for line in [

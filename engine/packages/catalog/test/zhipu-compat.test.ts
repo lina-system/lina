@@ -1,15 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
-import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
+import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import {
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
 	mapModelsDevToModels,
 	zaiModelManagerOptions,
 	zhipuCodingPlanModelManagerOptions,
-} from "@lina-engine/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-engine/catalog/types";
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 const zhipu = "zhipu-coding-plan";

@@ -6,9 +6,9 @@
  * checkout also records its commit and branch, because its version string stays the same
  * across unreleased commits.
  */
-import type { VcsGitRepo } from "@lina-engine/natives";
-import * as vcs from "@lina-engine/natives/vcs";
-import { $env, isCompiledBinary, isRecord, logger, VERSION } from "@lina-engine/utils";
+import type { VcsGitRepo } from "@lina-agent-runtime/natives";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { $env, isCompiledBinary, isRecord, logger, VERSION } from "@lina-agent-runtime/utils";
 import type { SessionEntry } from "./session-entries";
 
 export interface RuntimeIdentity {

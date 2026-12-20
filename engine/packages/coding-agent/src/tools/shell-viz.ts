@@ -1,5 +1,5 @@
-import { RunTrace, ShellVisualization, type ShellVizOptions } from "@lina-engine/natives";
-import { isRecord, logger } from "@lina-engine/utils";
+import { RunTrace, ShellVisualization, type ShellVizOptions } from "@lina-agent-runtime/natives";
+import { isRecord, logger } from "@lina-agent-runtime/utils";
 import type {
 	ShellTrace,
 	ShellTraceHistoryEvent,
@@ -7,7 +7,7 @@ import type {
 	ShellTraceUnit,
 	ShellVizPreferences,
 	ShellVizPresentation,
-} from "@lina-engine/wire";
+} from "@lina-agent-runtime/wire";
 
 /** Native live-run or restored-trace owner; the UI never holds shell syntax. */
 export type ShellVisualizationSource = RunTrace | ShellVisualization;

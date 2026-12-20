@@ -1,10 +1,15 @@
 import { type GlobToolDetails, globSearchPath } from "./details/glob";
 import { earlierCalls, OBSERVED_BY } from "./earlier-calls";
 import * as fs from "node:fs";
-import { type } from "@lina-engine/schema";
-import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@lina-engine/agent-core";
-import * as natives from "@lina-engine/natives";
-import { formatGroupedPaths, hasFsCode, isEnoent, prompt, untilAborted } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import type {
+	AgentTool,
+	AgentToolContext,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+} from "@lina-agent-runtime/agent-core";
+import * as natives from "@lina-agent-runtime/natives";
+import { formatGroupedPaths, hasFsCode, isEnoent, prompt, untilAborted } from "@lina-agent-runtime/utils";
 import { InternalUrlRouter, sessionResolveContext } from "../internal-urls";
 import { InternalUrlFilesystem, type UrlFileStat } from "../internal-urls/url-filesystem";
 import globDescription from "../prompts/tools/glob.md" with { type: "text" };

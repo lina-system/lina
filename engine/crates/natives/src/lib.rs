@@ -44,7 +44,7 @@ pub mod svg;
 pub mod utok;
 pub mod vcs;
 pub mod web;
-pub use omp_ast::language;
+pub use lina_agent_runtime_ast::language;
 
 pub mod iso;
 pub mod ps;
@@ -199,12 +199,12 @@ fn configure_rayon_pool() {
 			.num_threads(threads)
 			.build_global(),
 		RayonPoolPlan::SkipGlobalPool => {
-			omp_shell::set_rayon_global_pool_available(false);
+			lina_agent_runtime_shell::set_rayon_global_pool_available(false);
 			return;
 		},
 	};
 	if result.is_ok() {
-		omp_shell::set_rayon_global_pool_available(true);
+		lina_agent_runtime_shell::set_rayon_global_pool_available(true);
 	}
 }
 

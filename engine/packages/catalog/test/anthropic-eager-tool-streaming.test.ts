@@ -1,8 +1,8 @@
 import { expect, it } from "bun:test";
-import { buildAnthropicClientOptions, streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { Context } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { ModelSpec } from "@lina-engine/catalog/types";
+import { buildAnthropicClientOptions, streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { Context } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { ModelSpec } from "@lina-agent-runtime/catalog/types";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 const official = "https://api.anthropic.com";

@@ -26,12 +26,12 @@ import {
 	type AgentToolUpdateCallback,
 	type ToolLoadMode,
 	validateAgentToolArguments,
-} from "@lina-engine/agent-core";
-import { toolWireSchema } from "@lina-engine/ai";
-import { shellReservedCommandNames } from "@lina-engine/natives";
+} from "@lina-agent-runtime/agent-core";
+import { toolWireSchema } from "@lina-agent-runtime/ai";
+import { shellReservedCommandNames } from "@lina-agent-runtime/natives";
 import { truncateHeadBytes } from "./streaming-output";
 import { ToolError } from "./tool-errors";
-import { isRecord, prompt } from "@lina-engine/utils";
+import { isRecord, prompt } from "@lina-agent-runtime/utils";
 import { renderToolHelp } from "../exec/tool-cli";
 import toolCommandCatalogPrompt from "../prompts/system/tool-command-catalog.md" with { type: "text" };
 import toolCommandDescriptionCutPrompt from "../prompts/system/tool-command-description-cut.md" with { type: "text" };
@@ -241,7 +241,7 @@ export function resolveMountedToolCommand(state: ToolCommandState, name: string)
  * Resolve a mounted tool with its execution-only permission decorator.
  *
  * Mounted-only, matching {@link resolveMountedToolCommand}, and a published export
- * under `@lina-engine/coding-agent/tools/tool-commands`, so its semantics must not
+ * under `@lina-agent-runtime/coding-agent/tools/tool-commands`, so its semantics must not
  * drift. `sdk.ts` composes this with the calling agent's advertised tools to
  * recover a Claude Code-spelled MCP name: the union has to be resolved in one
  * pass for the ambiguity rule to hold, so that composition lives with the

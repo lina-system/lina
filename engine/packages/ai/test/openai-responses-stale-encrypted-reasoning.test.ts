@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import type { AssistantMessage, Context, Model } from "@lina-engine/ai/types";
-import { createOpenAIResponsesHistoryPayload } from "@lina-engine/ai/utils";
-import { buildModel } from "@lina-engine/catalog/build";
-import { seedModels } from "@lina-engine/catalog/compat/providers";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { AssistantMessage, Context, Model } from "@lina-agent-runtime/ai/types";
+import { createOpenAIResponsesHistoryPayload } from "@lina-agent-runtime/ai/utils";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { seedModels } from "@lina-agent-runtime/catalog/compat/providers";
 import { type ResponsesWireEvent, sse, textEvents } from "./fixtures/openai-responses-server";
 import { assistantMessage, scriptedFetch, toolResult, type WireItem } from "./helpers/tai4";
 

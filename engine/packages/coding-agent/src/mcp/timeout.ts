@@ -1,4 +1,4 @@
-import { logger } from "@lina-engine/utils";
+import { logger } from "@lina-agent-runtime/utils";
 
 const DEFAULT_MCP_TIMEOUT_MS = 30_000;
 const DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS = 600_000;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { FileSessionStorage, isSessionLeaseHeld } from "@lina-engine/coding-agent/session/session-storage";
-import { TempDir } from "@lina-engine/utils";
+import { FileSessionStorage, isSessionLeaseHeld } from "@lina-agent-runtime/coding-agent/session/session-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 const SESSION_STORAGE_MODULE = path.join(import.meta.dir, "../../src/session/session-storage.ts");
 

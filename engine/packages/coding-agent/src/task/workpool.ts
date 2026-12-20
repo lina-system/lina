@@ -1,4 +1,4 @@
-import { isRecord, logger, prompt } from "@lina-engine/utils";
+import { isRecord, logger, prompt } from "@lina-agent-runtime/utils";
 import type { CustomTool } from "../extensibility/custom-tools/types";
 import workpoolBatchTemplate from "../prompts/tools/workpool-batch.md" with { type: "text" };
 import workpoolTurnResultTemplate from "../prompts/tools/workpool-turn-result.md" with { type: "text" };

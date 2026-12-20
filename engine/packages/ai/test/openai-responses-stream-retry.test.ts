@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import type { AssistantMessageEvent, Context, FetchImpl, Model } from "@lina-engine/ai/types";
-import { postOpenAIStream } from "@lina-engine/ai/utils/openai-http";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { AssistantMessageEvent, Context, FetchImpl, Model } from "@lina-agent-runtime/ai/types";
+import { postOpenAIStream } from "@lina-agent-runtime/ai/utils/openai-http";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { type ResponsesWireEvent, sse, textEvents, toolEvents } from "./fixtures/openai-responses-server";
 import { scriptedFetch, type WireItem, ZERO_USAGE } from "./helpers/tai4";
 

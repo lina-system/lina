@@ -4,11 +4,11 @@
  */
 import { expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { createMockModel, type MockHandler } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import { createMockModel, type MockHandler } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { IrcBus } from "@lina-agent-runtime/coding-agent/irc/bus";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";

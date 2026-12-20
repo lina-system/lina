@@ -32,8 +32,8 @@
  *
  * https://platform.claude.com/docs/en/build-with-claude/message-threads
  */
-import { isOfficialAnthropicApiUrl } from "@lina-engine/catalog/compat/anthropic";
-import { $flag } from "@lina-engine/utils";
+import { isOfficialAnthropicApiUrl } from "@lina-agent-runtime/catalog/compat/anthropic";
+import { $flag } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import type { Model } from "../types";
 import { normalizeExtraBetas } from "./anthropic-headers";

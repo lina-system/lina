@@ -39,9 +39,9 @@ export {
 	type TranscriptPresentation,
 	type TranscriptPresenter,
 } from "./render-types";
-import type { type as ArkType } from "@lina-engine/schema";
-import type * as TypeBox from "@lina-engine/schema/typebox";
-import type * as zod from "@lina-engine/schema/zod";
+import type { type as ArkType } from "@lina-agent-runtime/schema";
+import type * as TypeBox from "@lina-agent-runtime/schema/typebox";
+import type * as zod from "@lina-agent-runtime/schema/zod";
 import type {
 	AgentMessage,
 	AgentToolContext,
@@ -50,8 +50,8 @@ import type {
 	ThinkingLevel,
 	ToolApproval,
 	ToolLoadMode,
-} from "@lina-engine/agent-core";
-import type { CompactionResult } from "@lina-engine/agent-core/compaction";
+} from "@lina-agent-runtime/agent-core";
+import type { CompactionResult } from "@lina-agent-runtime/agent-core/compaction";
 import type { ConfiguredThinkingLevel } from "../../utils/render-utils";
 
 export interface ContextUsage {
@@ -81,8 +81,8 @@ import type {
 	TextContent,
 	TSchema,
 	UsageProvider,
-} from "@lina-engine/ai";
-import type { OAuthCredentials, OAuthLoginCallbacks } from "@lina-engine/ai/oauth/types";
+} from "@lina-agent-runtime/ai";
+import type { OAuthCredentials, OAuthLoginCallbacks } from "@lina-agent-runtime/ai/oauth/types";
 import type {
 	AppKeybinding,
 	AutocompleteItem,
@@ -117,7 +117,7 @@ export type {
 	SubmitTransform,
 	VimMode,
 };
-import type { logger as PiLogger } from "@lina-engine/utils";
+import type { logger as PiLogger } from "@lina-agent-runtime/utils";
 import type { ModelRegistry, ProviderConfigInput } from "../../config/model-registry";
 import type { BashResult } from "../../exec/bash-executor";
 import type { ExecOptions, ExecResult } from "../../exec/exec";

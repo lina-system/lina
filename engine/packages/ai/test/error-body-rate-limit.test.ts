@@ -7,13 +7,13 @@
  * Envelopes that are not a recognised throttle fall through untouched.
  */
 import { describe, expect, it } from "bun:test";
-import { createInBandProviderError, createInBandProviderErrorFromText } from "@lina-engine/ai/error/body-error";
-import { isAuthRetryableError } from "@lina-engine/ai/error/auth-classify";
-import { ProviderHttpError } from "@lina-engine/ai/error/classes";
-import { classify, Flag, is, retriable } from "@lina-engine/ai/error/flags";
-import { isUsageLimitOutcome } from "@lina-engine/ai/error/rate-limit";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { processResponsesStream } from "@lina-engine/ai/providers/openai-shared";
+import { createInBandProviderError, createInBandProviderErrorFromText } from "@lina-agent-runtime/ai/error/body-error";
+import { isAuthRetryableError } from "@lina-agent-runtime/ai/error/auth-classify";
+import { ProviderHttpError } from "@lina-agent-runtime/ai/error/classes";
+import { classify, Flag, is, retriable } from "@lina-agent-runtime/ai/error/flags";
+import { isUsageLimitOutcome } from "@lina-agent-runtime/ai/error/rate-limit";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { processResponsesStream } from "@lina-agent-runtime/ai/providers/openai-shared";
 import { minimaxTokenPlanOpenAIModel } from "./helpers";
 import { assistantMessage, testModel } from "./helpers/uai2";
 

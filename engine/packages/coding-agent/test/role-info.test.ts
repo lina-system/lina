@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { Model } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getRoleInfo } from "@lina-engine/coding-agent/config/model-roles";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { Model } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getRoleInfo } from "@lina-agent-runtime/coding-agent/config/model-roles";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
 
 function makeModel(id: string, metadata: Partial<Pick<Model, "api" | "kind" | "webSearch">> = {}): Model {
 	return buildModel({

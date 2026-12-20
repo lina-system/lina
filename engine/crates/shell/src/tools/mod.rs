@@ -92,7 +92,7 @@ const TIMEOUT_OFF: &str = "PI_DISABLE_TIMEOUT_BUILTIN";
 /// omp's bash tool lists them to the model.
 pub fn builtins(on: impl Fn(&str) -> bool) -> Vec<&'static str> {
 	let extras = ExtrasGate::from_switches(&on);
-	let mut names: Vec<&'static str> = omp_builtins::extras::extras()
+	let mut names: Vec<&'static str> = lina_agent_runtime_builtins::extras::extras()
 		.filter(|&(name, kind)| extras.allows(name, kind))
 		.map(|(name, _)| name)
 		.chain(["time", "urlmap"])
@@ -117,7 +117,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 	TOOLS
 		.iter()
 		.map(|&(name, _)| name)
-		.chain(omp_builtins::extras::extras().map(|(name, _)| name))
+		.chain(lina_agent_runtime_builtins::extras::extras().map(|(name, _)| name))
 }
 
 /// Which tools a session offers; fixed when the session starts, as pi
@@ -209,11 +209,11 @@ impl ToolConfig {
 	}
 
 	/// The filesystem extras started now run on.
-	pub fn filesystem(&self) -> omp_vfs::Fs {
+	pub fn filesystem(&self) -> lina_agent_runtime_vfs::Fs {
 		self
 			.vfs
 			.as_ref()
-			.map_or_else(omp_vfs::Fs::native, VfsFs::filesystem)
+			.map_or_else(lina_agent_runtime_vfs::Fs::native, VfsFs::filesystem)
 	}
 
 	/// Whether `path` is a plain host filesystem object.
@@ -934,7 +934,7 @@ mod tests {
 		let runtime = tokio::runtime::Builder::new_current_thread()
 			.build()
 			.expect("runtime");
-		let candidates: Vec<&str> = omp_builtins::extras::extras()
+		let candidates: Vec<&str> = lina_agent_runtime_builtins::extras::extras()
 			.map(|(name, _)| name)
 			.chain(["time", "timeout", "nohup", "urlmap"])
 			.collect();

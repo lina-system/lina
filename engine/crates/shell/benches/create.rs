@@ -9,7 +9,7 @@
 //! (`EventMask::DEFAULT`, as a host that does not choose one), delivered to a
 //! null sink. Allocator: system, as `obash`.
 //!
-//! Run (release): `cango bench -p omp-shell --bench create`.
+//! Run (release): `cango bench -p lina-agent-runtime-shell --bench create`.
 //! Output:
 //!
 //! ```text
@@ -28,7 +28,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	bash::{Engine, EngineConfig, MemStore},
 	testkit::FakeHost,
 };

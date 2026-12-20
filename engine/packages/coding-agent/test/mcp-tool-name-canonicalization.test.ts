@@ -3,12 +3,12 @@ import {
 	canonicalMCPToolNameCandidates,
 	createMCPToolName,
 	resolveMCPToolAlias,
-} from "@lina-engine/coding-agent/mcp/tool-bridge";
+} from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
 import {
 	resolveMountedToolCommandExecutable,
 	type ToolCommandState,
-} from "@lina-engine/coding-agent/tools/tool-commands";
-import type { Tool } from "@lina-engine/coding-agent/tools/index";
+} from "@lina-agent-runtime/coding-agent/tools/tool-commands";
+import type { Tool } from "@lina-agent-runtime/coding-agent/tools/index";
 
 const long = "a_very_long_tool_name_that_definitely_overflows_the_sixty_four_char_cap";
 

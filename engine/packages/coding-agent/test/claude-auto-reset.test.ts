@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import type { OAuthAccountSummary, ResetCreditAccountStatus, UsageReport, UsageResetCredit } from "@lina-engine/ai";
+import type {
+	OAuthAccountSummary,
+	ResetCreditAccountStatus,
+	UsageReport,
+	UsageResetCredit,
+} from "@lina-agent-runtime/ai";
 import {
 	type ClaudeResetPlan,
 	type ClaudeResetPlanInput,
@@ -7,7 +12,7 @@ import {
 	type ClaudeResetSkipReason,
 	claudeResetStatusesFromReports,
 	planClaudeResetRedemptions,
-} from "@lina-engine/coding-agent/session/claude-auto-reset";
+} from "@lina-agent-runtime/coding-agent/session/claude-auto-reset";
 
 const NOW = 1_700_000_040_000;
 const HOUR = 3_600_000;

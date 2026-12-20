@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { resolvePromptCacheLookback } from "@lina-engine/catalog/compat/prompt-cache-lookback";
-import type { Api } from "@lina-engine/catalog/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { resolvePromptCacheLookback } from "@lina-agent-runtime/catalog/compat/prompt-cache-lookback";
+import type { Api } from "@lina-agent-runtime/catalog/types";
 import { spec } from "./helpers/ucatalog2";
 
 // Claude carries its 20-position lookback on every host; other lines have no bound.

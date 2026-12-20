@@ -51,7 +51,7 @@ import {
 	type ThinkingLevel,
 	type ToolChoiceDirective,
 	wireToolsFingerprint,
-} from "@lina-engine/agent-core";
+} from "@lina-agent-runtime/agent-core";
 import {
 	type CompactionPreparation,
 	type CompactionResult,
@@ -61,7 +61,7 @@ import {
 	getMessageFromEntry,
 	type ShakeConfig,
 	messageEstimateVersion,
-} from "@lina-engine/agent-core/compaction";
+} from "@lina-agent-runtime/agent-core/compaction";
 import type {
 	AnthropicFallbackCreditHandle,
 	AssistantMessage,
@@ -88,22 +88,22 @@ import type {
 	ToolResultMessage,
 	UsageReport,
 	UserMessage,
-} from "@lina-engine/ai";
-import { type Effort, SERVICE_TIER_UNAVAILABLE_FEATURE, serviceTierFamily, streamSimple } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { getOAuthCredentialProvider } from "@lina-engine/ai/oauth";
-import { clearAnthropicFastModeFallback } from "@lina-engine/ai/providers/anthropic-state";
-import { noteClaudeCacheActivity } from "@lina-engine/ai/providers/anthropic-cache-keepalive";
-import { withCredentialRedaction } from "@lina-engine/ai/providers/transform-messages";
-import { markPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
-import { presentNarrationAsAnswer } from "@lina-engine/ai/utils/narration";
-import { toolWireSchema } from "@lina-engine/ai/utils/schema";
-import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
-import { supportsOutputTokenLimit } from "@lina-engine/catalog/compat/output-limits";
-import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@lina-engine/catalog/compat/tools";
-import { modelsAreEqual, routedModelsAreEqual } from "@lina-engine/catalog/models";
-import type { CatalogPolicyInputs } from "@lina-engine/catalog/types";
-import { EditStore } from "@lina-engine/natives";
+} from "@lina-agent-runtime/ai";
+import { type Effort, SERVICE_TIER_UNAVAILABLE_FEATURE, serviceTierFamily, streamSimple } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { getOAuthCredentialProvider } from "@lina-agent-runtime/ai/oauth";
+import { clearAnthropicFastModeFallback } from "@lina-agent-runtime/ai/providers/anthropic-state";
+import { noteClaudeCacheActivity } from "@lina-agent-runtime/ai/providers/anthropic-cache-keepalive";
+import { withCredentialRedaction } from "@lina-agent-runtime/ai/providers/transform-messages";
+import { markPerCallContextMessage } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { presentNarrationAsAnswer } from "@lina-agent-runtime/ai/utils/narration";
+import { toolWireSchema } from "@lina-agent-runtime/ai/utils/schema";
+import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
+import { supportsOutputTokenLimit } from "@lina-agent-runtime/catalog/compat/output-limits";
+import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@lina-agent-runtime/catalog/compat/tools";
+import { modelsAreEqual, routedModelsAreEqual } from "@lina-agent-runtime/catalog/models";
+import type { CatalogPolicyInputs } from "@lina-agent-runtime/catalog/types";
+import { EditStore } from "@lina-agent-runtime/natives";
 import {
 	$env,
 	escapeXmlText,
@@ -123,9 +123,9 @@ import {
 	withTimeout,
 	spillUrl,
 	withFileLock,
-} from "@lina-engine/utils";
-import { writeArchive } from "@lina-engine/utils/ar";
-import { flattenRichText, type RichText, type RichTextPart } from "@lina-engine/wire";
+} from "@lina-agent-runtime/utils";
+import { writeArchive } from "@lina-agent-runtime/utils/ar";
+import { flattenRichText, type RichText, type RichTextPart } from "@lina-agent-runtime/wire";
 import { readerIncludesThinking } from "./messages";
 import {
 	expandUnwrappedPastes,

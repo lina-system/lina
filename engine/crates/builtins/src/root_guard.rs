@@ -86,10 +86,10 @@ pub(crate) fn check(
 
 /// The filesystem root `resolved` names, if it names one.
 fn filesystem_root(resolved: &Path) -> Option<PathBuf> {
-	if omp_vfs::is_virtual_path(resolved) {
+	if lina_agent_runtime_vfs::is_virtual_path(resolved) {
 		return None;
 	}
-	let normalized = omp_vfs::normalize_lexically(resolved);
+	let normalized = lina_agent_runtime_vfs::normalize_lexically(resolved);
 	(normalized.has_root() && normalized.parent().is_none()).then_some(normalized)
 }
 

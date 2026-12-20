@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { Model } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { TaskTool, taskSchema } from "@lina-engine/coding-agent/task";
-import { loadBundledAgents } from "@lina-engine/coding-agent/task/agents";
-import { cfgTaskPerCallModel, cfgTaskPerCallModelAllow } from "@lina-engine/coding-agent/task/settings";
-import { getTaskSchema } from "@lina-engine/coding-agent/task/types";
-import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
-import { isRecord } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import type { Model } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { TaskTool, taskSchema } from "@lina-agent-runtime/coding-agent/task";
+import { loadBundledAgents } from "@lina-agent-runtime/coding-agent/task/agents";
+import { cfgTaskPerCallModel, cfgTaskPerCallModelAllow } from "@lina-agent-runtime/coding-agent/task/settings";
+import { getTaskSchema } from "@lina-agent-runtime/coding-agent/task/types";
+import type { AgentDefinition } from "@lina-agent-runtime/coding-agent/task/types";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { mockDiscovery, taskSession } from "../helpers/Ucodingagen10";
 
 let taskSchemaSessionIndex = 0;

@@ -1,5 +1,5 @@
-import type { PipeStreamInfo, PipeStreams } from "@lina-engine/natives";
-import { truncate } from "@lina-engine/utils";
+import type { PipeStreamInfo, PipeStreams } from "@lina-agent-runtime/natives";
+import { truncate } from "@lina-agent-runtime/utils";
 import { shortenPath } from "../utils/render-utils";
 import { shellStreamId } from "../tools/shell-steps";
 import type { AgentProgress } from "../task/task-details";

@@ -1,7 +1,9 @@
 mod common;
 
 use common::{DiskWriter, Workspace, run_fixture};
-use omp_edit::{EditMode, ModeEngine, modes::replace::ReplaceEngine, stream_json::ArgSnapshot};
+use lina_agent_runtime_edit::{
+	EditMode, ModeEngine, modes::replace::ReplaceEngine, stream_json::ArgSnapshot,
+};
 use serde_json::json;
 
 #[tokio::test]
@@ -146,7 +148,7 @@ fn replace_matcher_omits_incomplete_entries() {
 #[test]
 fn replace_matcher_entries_join_batch_new_strings() {
 	let engine = ReplaceEngine { allow_fuzzy: true, fuzzy_threshold: 0.95 };
-	let deleted = omp_edit::stream_json::snapshot_from_text(
+	let deleted = lina_agent_runtime_edit::stream_json::snapshot_from_text(
 		&json!({
 			"path": "secret.ts",
 			"edits": [{ "old_string": "FORBIDDEN_PATTERN", "new_string": "" }]
@@ -159,7 +161,7 @@ fn replace_matcher_entries_join_batch_new_strings() {
 	assert_eq!(engine.inspect(&deleted).paths, vec!["secret.ts"]);
 	assert_eq!(engine.inspect(&deleted).entries, vec![("secret.ts".into(), String::new())]);
 
-	let batch = omp_edit::stream_json::snapshot_from_text(
+	let batch = lina_agent_runtime_edit::stream_json::snapshot_from_text(
 		&json!({
 			"path": "src/foo.ts",
 			"new_string": "ignored top-level",

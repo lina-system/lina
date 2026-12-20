@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { createAbortSourceTracker } from "@lina-engine/ai/utils/abort";
+import { createAbortSourceTracker } from "@lina-agent-runtime/ai/utils/abort";
 
 const localReason = new Error("idle timeout");
 const callerReason = "Interrupted by user";

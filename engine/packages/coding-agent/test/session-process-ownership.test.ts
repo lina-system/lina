@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { ownedTagged } from "@lina-engine/coding-agent/exec/session-processes";
-import type { TaggedProcess } from "@lina-engine/natives";
+import { ownedTagged } from "@lina-agent-runtime/coding-agent/exec/session-processes";
+import type { TaggedProcess } from "@lina-agent-runtime/natives";
 
 function proc(pid: number, startedAt: number, envValue?: string): TaggedProcess {
 	return { pid, ppid: 1, sid: pid, startedAt, command: `cmd ${pid}`, ignoresHangup: false, stopped: false, envValue };

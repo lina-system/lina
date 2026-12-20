@@ -9,11 +9,11 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
-import type { AgentEvent, AgentIdentity, AgentMessage, AgentTelemetryConfig } from "@lina-engine/agent-core";
-import { AgentBusyError, extractIntent, recordHandoff, resolveTelemetry } from "@lina-engine/agent-core";
-import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@lina-engine/ai";
-import { SERVICE_TIER_FAMILIES } from "@lina-engine/ai/types";
-import { isCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
+import type { AgentEvent, AgentIdentity, AgentMessage, AgentTelemetryConfig } from "@lina-agent-runtime/agent-core";
+import { AgentBusyError, extractIntent, recordHandoff, resolveTelemetry } from "@lina-agent-runtime/agent-core";
+import type { Api, AssistantMessageEvent, Model, ServiceTierByFamily, ToolCall, Usage } from "@lina-agent-runtime/ai";
+import { SERVICE_TIER_FAMILIES } from "@lina-agent-runtime/ai/types";
+import { isCursorExecResolved } from "@lina-agent-runtime/ai/utils/block-symbols";
 import {
 	flattenLine,
 	isRecord,
@@ -24,8 +24,8 @@ import {
 	pushLoopPhase,
 	sanitizeText,
 	untilAborted,
-} from "@lina-engine/utils";
-import { discoversFromDisk } from "@lina-engine/utils/env";
+} from "@lina-agent-runtime/utils";
+import { discoversFromDisk } from "@lina-agent-runtime/utils/env";
 import {
 	ASYNC_JOB_MANAGER_SHUTDOWN_REASON,
 	AsyncJobError,

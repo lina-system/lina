@@ -1,5 +1,5 @@
-import { toNumber } from "@lina-engine/catalog/utils";
-import { isRecord } from "@lina-engine/utils/type-guards";
+import { toNumber } from "@lina-agent-runtime/catalog/utils";
+import { isRecord } from "@lina-agent-runtime/utils/type-guards";
 import { ProviderHttpError } from "../error";
 import type {
 	UsageFetchContext,

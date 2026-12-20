@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { createModelManager } from "@lina-engine/catalog/model-manager";
-import * as modelsModule from "@lina-engine/catalog/models";
-import { yoloAutoModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { createModelManager } from "@lina-agent-runtime/catalog/model-manager";
+import * as modelsModule from "@lina-agent-runtime/catalog/models";
+import { yoloAutoModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, spec } from "./helpers/ucatalog2";
 
 const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };

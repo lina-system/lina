@@ -4,8 +4,8 @@
  * RPC `prompt` ack never waits out the handler's full duration.
  */
 import { expect, it } from "bun:test";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { withTimeout } from "@lina-engine/utils";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { withTimeout } from "@lina-agent-runtime/utils";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness();

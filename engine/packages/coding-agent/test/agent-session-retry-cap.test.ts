@@ -2,8 +2,8 @@ import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { scheduler } from "node:timers/promises";
-import { type } from "@lina-engine/schema";
-import { Agent, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent, type AgentOptions, type AgentTool } from "@lina-agent-runtime/agent-core";
 import type {
 	ApiKey,
 	AssistantMessage,
@@ -14,24 +14,29 @@ import type {
 	ThinkingContent,
 	ToolCall,
 	ToolResultMessage,
-} from "@lina-engine/ai";
-import { unregisterCustomApis } from "@lina-engine/ai/api-registry";
-import * as envApiKey from "@lina-engine/ai/env-api-key";
-import * as AIError from "@lina-engine/ai/error";
-import { createMockModel, type MockModel, type MockResponse, registerMockApi } from "@lina-engine/ai/providers/mock";
-import * as aiStream from "@lina-engine/ai/stream";
-import { opencodeGoUsageProvider } from "@lina-engine/ai/usage/opencode-go";
-import { kCursorExecResolved, kStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import type { Model } from "@lina-engine/catalog/types";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
-import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
-import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai";
+import { unregisterCustomApis } from "@lina-agent-runtime/ai/api-registry";
+import * as envApiKey from "@lina-agent-runtime/ai/env-api-key";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import {
+	createMockModel,
+	type MockModel,
+	type MockResponse,
+	registerMockApi,
+} from "@lina-agent-runtime/ai/providers/mock";
+import * as aiStream from "@lina-agent-runtime/ai/stream";
+import { opencodeGoUsageProvider } from "@lina-agent-runtime/ai/usage/opencode-go";
+import { kCursorExecResolved, kStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import type { Model } from "@lina-agent-runtime/catalog/types";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-agent-runtime/coding-agent/session/agent-session-types";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";
 import {
 	applied,

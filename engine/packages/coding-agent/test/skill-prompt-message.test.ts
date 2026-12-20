@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { obfuscateRichText } from "@lina-engine/coding-agent/atoms";
+import { obfuscateRichText } from "@lina-agent-runtime/coding-agent/atoms";
 import {
 	buildSkillPromptMessage,
 	parseSkillInvocation,
 	renderSkillPromptMessage,
 	type Skill,
 	splitSkillDraft,
-} from "@lina-engine/coding-agent/extensibility/skills";
-import { SecretObfuscator } from "@lina-engine/coding-agent/secrets/obfuscator";
-import { projectSkillPromptText } from "@lina-engine/coding-agent/session/messages";
-import { TempDir } from "@lina-engine/utils";
-import type { RichTextAtom } from "@lina-engine/wire";
+} from "@lina-agent-runtime/coding-agent/extensibility/skills";
+import { SecretObfuscator } from "@lina-agent-runtime/coding-agent/secrets/obfuscator";
+import { projectSkillPromptText } from "@lina-agent-runtime/coding-agent/session/messages";
+import { TempDir } from "@lina-agent-runtime/utils";
+import type { RichTextAtom } from "@lina-agent-runtime/wire";
 
 const header = "---\nname: reviewer\ndescription: Review code\n---";
 async function skillFile(dir: TempDir, content: string): Promise<Skill> {

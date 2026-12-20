@@ -8,7 +8,7 @@
  * and the title benchmark MUST use this same policy; `archive.transcript`
  * reuses it with placeholders to compact archived messages.
  */
-import { countNewlines, formatCount } from "@lina-engine/utils";
+import { countNewlines, formatCount } from "@lina-agent-runtime/utils";
 
 /** Maximum characters emitted by {@link preprocessTinyMessage}. */
 export const MAX_TINY_MESSAGE_CHARS = 2000;

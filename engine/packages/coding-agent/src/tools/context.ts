@@ -1,4 +1,4 @@
-import type { AgentToolContext, AgentToolResult, ToolCallContext } from "@lina-engine/agent-core";
+import type { AgentToolContext, AgentToolResult, ToolCallContext } from "@lina-agent-runtime/agent-core";
 import type { CustomToolContext } from "../extensibility/custom-tools/types";
 import type { ExtensionUIContext } from "../extensibility/extensions/types";
 import type { ApprovalBroker } from "./approval";
@@ -11,7 +11,7 @@ export interface ToolSecretBoundary {
 	sanitizeText(text: string): string;
 }
 
-declare module "@lina-engine/agent-core" {
+declare module "@lina-agent-runtime/agent-core" {
 	interface AgentToolContext extends CustomToolContext {
 		ui?: ExtensionUIContext;
 		hasUI?: boolean;

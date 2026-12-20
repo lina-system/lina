@@ -1,4 +1,4 @@
-import type { AgentTool } from "@lina-engine/agent-core";
+import type { AgentTool } from "@lina-agent-runtime/agent-core";
 
 export const BUILTIN_TOOL_NAMES = [
 	"read",

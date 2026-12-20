@@ -3,9 +3,9 @@
 // tool refresh, MM-TTL refresh) lands in the prompt window (#7755), and for a turn an idle
 // `sendCustomMessage(..., { triggerTurn: true })` starts.
 import { expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import type { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const OVERRIDE = "OVERRIDE-SYSTEM-PROMPT-LIFEOS_ROUTE";

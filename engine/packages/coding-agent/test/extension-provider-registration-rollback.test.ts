@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import type { UsageProvider, UsageReport } from "@lina-engine/ai";
-import { unregisterOAuthProvider } from "@lina-engine/ai/oauth";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { ExtensionRuntime, loadExtensionFromFactory } from "@lina-engine/coding-agent/extensibility/extensions/loader";
-import { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions/runner";
-import type { ProviderConfig } from "@lina-engine/coding-agent/extensibility/extensions/types";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { TempDir } from "@lina-engine/utils";
+import type { UsageProvider, UsageReport } from "@lina-agent-runtime/ai";
+import { unregisterOAuthProvider } from "@lina-agent-runtime/ai/oauth";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import {
+	ExtensionRuntime,
+	loadExtensionFromFactory,
+} from "@lina-agent-runtime/coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@lina-agent-runtime/coding-agent/extensibility/extensions/runner";
+import type { ProviderConfig } from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { initializeRunnerForTest } from "./helpers/sdk-bare-session";
 
 const testProviderConfig: ProviderConfig = {

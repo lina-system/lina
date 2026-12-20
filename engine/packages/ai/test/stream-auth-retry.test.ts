@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { ApiKeyResolution, ApiKeyResolveContext } from "@lina-engine/ai";
-import { registerCustomApi, resolveApiKeyOnce, seedApiKeyResolver, unregisterCustomApis } from "@lina-engine/ai";
-import { isModelScopedLimit, OAuthError, ProviderHttpError } from "@lina-engine/ai/error";
-import { classify } from "@lina-engine/ai/error/flags";
-import { streamSimple } from "@lina-engine/ai/stream";
+import type { ApiKeyResolution, ApiKeyResolveContext } from "@lina-agent-runtime/ai";
+import { registerCustomApi, resolveApiKeyOnce, seedApiKeyResolver, unregisterCustomApis } from "@lina-agent-runtime/ai";
+import { isModelScopedLimit, OAuthError, ProviderHttpError } from "@lina-agent-runtime/ai/error";
+import { classify } from "@lina-agent-runtime/ai/error/flags";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
 import type {
 	Api,
 	AssistantMessage,
@@ -11,9 +11,9 @@ import type {
 	Context,
 	Model,
 	SimpleStreamOptions,
-} from "@lina-engine/ai/types";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
-import { classifyModel } from "@lina-engine/catalog/compat/taxonomy";
+} from "@lina-agent-runtime/ai/types";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
+import { classifyModel } from "@lina-agent-runtime/catalog/compat/taxonomy";
 import { assistantMessage } from "./helpers/uai2";
 
 const SOURCE_ID = "stream-auth-retry-test";

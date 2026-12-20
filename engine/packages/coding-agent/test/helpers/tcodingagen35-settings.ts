@@ -1,8 +1,8 @@
 import { afterEach, beforeEach } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { TempDir } from "@lina-engine/utils";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "./settings-test-state";
 

@@ -17,7 +17,7 @@ import check_ported_notices as cpn
 HEAD = "| " + " | ".join(cpn.COLUMNS) + " |\n|" + " --- |" * len(cpn.COLUMNS) + "\n"
 ROW = "| Vendor | `vendor/` | example.org | MIT | `vendor/LICENSE` | None | `lina-server` | Keep. |\n"
 OWN = "| Path | What |\n| --- | --- |\n| `LICENSE` | Own. |\n"
-RELEASE = "LICENSE lina-server lina-engine\nvendor/LICENSE lina-server\n"
+RELEASE = "LICENSE lina-server lina-agent-runtime\nvendor/LICENSE lina-server\n"
 
 
 def _tree(root: Path, files: dict[str, str]) -> Path:
@@ -78,7 +78,7 @@ def test_a_row_with_no_notice_or_no_archive_fails(tmp_path, row, said):
 
 
 def test_a_shipped_slices_notice_missing_from_the_release_list_fails(tmp_path):
-    errors = cpn.check(_tree(tmp_path, {cpn.RELEASE_LIST: "LICENSE lina-server lina-engine\n"}))
+    errors = cpn.check(_tree(tmp_path, {cpn.RELEASE_LIST: "LICENSE lina-server lina-agent-runtime\n"}))
     assert errors == [f"{cpn.RELEASE_LIST}: the archive lina-server must carry vendor/LICENSE ({cpn.TABLE})"]
 
 

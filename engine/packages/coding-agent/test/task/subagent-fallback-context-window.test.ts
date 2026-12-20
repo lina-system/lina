@@ -7,13 +7,13 @@
  * of the run.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { Model } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { TurnRecovery, type TurnRecoveryHost } from "@lina-engine/coding-agent/session/turn-recovery";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
-import type { AgentProgress } from "@lina-engine/coding-agent/task/task-details";
+import type { Model } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { TurnRecovery, type TurnRecoveryHost } from "@lina-agent-runtime/coding-agent/session/turn-recovery";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
+import type { AgentProgress } from "@lina-agent-runtime/coding-agent/task/task-details";
 import {
 	assistantStop,
 	childSessionDefaults,

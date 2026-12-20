@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import type { AgentTool } from "@lina-engine/agent-core";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { type CustomMessage, convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentTool } from "@lina-agent-runtime/agent-core";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { type CustomMessage, convertToLlm } from "@lina-agent-runtime/coding-agent/session/messages";
 import { toolCallResponse, useSessionHarness } from "./helpers/agent-session-8";
 
 describe("AgentSession tool-call loop guard", () => {

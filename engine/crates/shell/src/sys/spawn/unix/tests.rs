@@ -459,8 +459,8 @@ fn detached_externals_lead_their_own_sessions_without_a_terminal() {
 	let mut lead = s.spawn(spec(&a, &env, NEW)).unwrap();
 	let lead_pid = lead.pid();
 	assert_eq!((pgid(lead_pid), sid(lead_pid)), (lead_pid as i32, lead_pid as i32));
-	// omp-shell lesson (shell.rs ~6105): a later stage must not setpgid-join a
-	// leader that moved sessions; detached stages lead their own.
+	// lina-agent-runtime-shell lesson (shell.rs ~6105): a later stage must not
+	// setpgid-join a leader that moved sessions; detached stages lead their own.
 	let mut stage = s.spawn(spec(&a, &env, PgroupSpec::Join(lead_pid))).unwrap();
 	let pid = stage.pid();
 	assert_eq!((pgid(pid), sid(pid)), (pid as i32, pid as i32));
@@ -470,9 +470,9 @@ fn detached_externals_lead_their_own_sessions_without_a_terminal() {
 	}
 }
 
-/// omp-shell lesson (shell.rs ~6105/~7827): joining a group whose leader is
-/// in another session fails with EPERM; the spawner must not try, and the
-/// stage leads its own group in our session instead.
+/// lina-agent-runtime-shell lesson (shell.rs ~6105/~7827): joining a group
+/// whose leader is in another session fails with EPERM; the spawner must not
+/// try, and the stage leads its own group in our session instead.
 #[test]
 fn share_join_of_a_leader_in_another_session_leads_its_own_group() {
 	let mut foreign = std::process::Command::new("/bin/sleep");

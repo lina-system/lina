@@ -4,9 +4,9 @@
  * complete with the default stopReason 'stop'.
  */
 import { describe, expect, it } from "bun:test";
-import type { ProxyAssistantMessageEvent } from "@lina-engine/agent-core/proxy";
-import type { AssistantMessage } from "@lina-engine/ai";
-import { getStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import type { ProxyAssistantMessageEvent } from "@lina-agent-runtime/agent-core/proxy";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import { getStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
 import { firstToolCall, proxyModel, runProxy, THROTTLED_LS_DELTAS, ZERO_USAGE } from "./helpers/uagent1";
 
 const TEXT_HEL: ProxyAssistantMessageEvent[] = [

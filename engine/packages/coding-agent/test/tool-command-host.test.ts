@@ -6,20 +6,20 @@
 import { describe, expect, it } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
-import type { AgentTool, AgentToolResult } from "@lina-engine/agent-core";
-import type { ImageContent } from "@lina-engine/ai";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { createToolCommandHandler, toolCommandNames } from "@lina-engine/coding-agent/exec/tool-command-host";
-import type { Tool, ToolSession } from "@lina-engine/coding-agent/tools";
+import { type } from "@lina-agent-runtime/schema";
+import type { AgentTool, AgentToolResult } from "@lina-agent-runtime/agent-core";
+import type { ImageContent } from "@lina-agent-runtime/ai";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { createToolCommandHandler, toolCommandNames } from "@lina-agent-runtime/coding-agent/exec/tool-command-host";
+import type { Tool, ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 import {
 	resolveToolCommand,
 	type ToolCommandDispatch,
 	type ToolCommandState,
-} from "@lina-engine/coding-agent/tools/tool-commands";
-import { TerminalGraphicsDecoder } from "@lina-engine/coding-agent/utils/terminal-graphics";
-import type { ShellCommandRequest } from "@lina-engine/natives";
-import { convertImageToPng } from "@lina-engine/coding-agent/utils/png-conversion";
+} from "@lina-agent-runtime/coding-agent/tools/tool-commands";
+import { TerminalGraphicsDecoder } from "@lina-agent-runtime/coding-agent/utils/terminal-graphics";
+import type { ShellCommandRequest } from "@lina-agent-runtime/natives";
+import { convertImageToPng } from "@lina-agent-runtime/coding-agent/utils/png-conversion";
 
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 

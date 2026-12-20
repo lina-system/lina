@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import type { Tool } from "@lina-engine/ai/types";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import type { Tool } from "@lina-agent-runtime/ai/types";
 import { minimaxTokenPlanOpenAIModel } from "./helpers";
 import { deltaStream, recordingFetch, runStream, userContext } from "./helpers/tai8";
 

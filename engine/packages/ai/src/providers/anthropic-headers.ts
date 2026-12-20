@@ -1,5 +1,5 @@
-import { isOfficialAnthropicApiUrl, resolveAnthropicApiVersion } from "@lina-engine/catalog/compat/anthropic";
-import { $env, logger } from "@lina-engine/utils";
+import { isOfficialAnthropicApiUrl, resolveAnthropicApiVersion } from "@lina-agent-runtime/catalog/compat/anthropic";
+import { $env, logger } from "@lina-agent-runtime/utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { getHeaderCaseInsensitive } from "../utils";
 import { isFoundryEnabled } from "../utils/foundry";

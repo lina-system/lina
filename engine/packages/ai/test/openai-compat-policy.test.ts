@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { ResponseCreateParamsStreaming } from "@lina-engine/ai/providers/openai-responses-wire";
+import type { ResponseCreateParamsStreaming } from "@lina-agent-runtime/ai/providers/openai-responses-wire";
 import {
 	applyChatCompletionsCompatPolicy,
 	applyChatCompletionsReasoningParams,
@@ -8,11 +8,11 @@ import {
 	type ChatCompletionsReasoningOptions,
 	type OpenAICompletionsParams,
 	resolveOpenAICompatPolicy,
-} from "@lina-engine/ai/providers/openai-shared";
-import type { Model, ModelSpec, OpenAICompat } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getBundledModel } from "@lina-engine/catalog/models";
+} from "@lina-agent-runtime/ai/providers/openai-shared";
+import type { Model, ModelSpec, OpenAICompat } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 
 function compatModel<TApi extends "openai-completions" | "openai-responses">(
 	api: TApi,

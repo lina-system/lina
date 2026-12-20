@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
-import { convertMessages } from "@lina-engine/ai/providers/openai-completions";
-import { getOAuthProviders } from "@lina-engine/ai/registry/oauth";
-import type { AssistantMessage } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { getBundledModels } from "@lina-engine/catalog/models";
-import { xiaomiModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
-import type { Model } from "@lina-engine/catalog/types";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import { convertMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { getOAuthProviders } from "@lina-agent-runtime/ai/registry/oauth";
+import type { AssistantMessage } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { getBundledModels } from "@lina-agent-runtime/catalog/models";
+import { xiaomiModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { Model } from "@lina-agent-runtime/catalog/types";
 import { jsonFetch, listFetch, spec } from "./helpers/ucatalog2";
 
 const TP_KEY = "tp-ci1p8t1w4e1sbxgyc8v65tnrjbzro287igmvyf25van9mt76";

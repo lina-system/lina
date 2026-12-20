@@ -1,4 +1,4 @@
-import { escapeXmlAttribute } from "@lina-engine/utils";
+import { escapeXmlAttribute } from "@lina-agent-runtime/utils";
 
 const KINDS = "IMG|VID|ATT|MDL|SEC";
 const NUMBER = "[1-9][0-9]*";

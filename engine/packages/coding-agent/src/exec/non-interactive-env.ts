@@ -1,4 +1,4 @@
-import { $which } from "@lina-engine/utils";
+import { $which } from "@lina-agent-runtime/utils";
 
 /** Portable command that rejects credential prompts without assuming an FHS layout. */
 export const REJECT_PROMPT_COMMAND = $which("false") ?? "false";

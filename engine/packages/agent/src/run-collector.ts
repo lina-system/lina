@@ -15,7 +15,7 @@
  * produced a result message).
  */
 
-import type { AssistantMessage, Model, StopReason } from "@lina-engine/ai";
+import type { AssistantMessage, Model, StopReason } from "@lina-agent-runtime/ai";
 import type { Span } from "./telemetry";
 
 /** Terminal status reported by an `execute_tool` span. */

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { removeWithRetries } from "@lina-engine/utils";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { GrepTool, MULTI_FILE_PER_FILE_MATCHES, SINGLE_FILE_MATCHES } from "../../src/tools/grep";
 import { resultText as textOf, toolSession } from "../helpers/ucodingagen7";
 

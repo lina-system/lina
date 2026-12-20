@@ -4,9 +4,9 @@
  * `Settings` migrates and merges them into its overlay layer.
  */
 import * as path from "node:path";
-import { isEnoent } from "@lina-engine/utils/fs-error";
-import { expandTilde } from "@lina-engine/utils/path";
-import { isRecord } from "@lina-engine/utils/type-guards";
+import { isEnoent } from "@lina-agent-runtime/utils/fs-error";
+import { expandTilde } from "@lina-agent-runtime/utils/path";
+import { isRecord } from "@lina-agent-runtime/utils/type-guards";
 import { YAML } from "bun";
 
 /** Overlay files in merge order: `PI_CONFIG_FILES` entries, then `files` (the `--config` values), resolved against `cwd`. */

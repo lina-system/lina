@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { EditTool } from "@lina-engine/coding-agent/edit";
-import { getEditStore } from "@lina-engine/coding-agent/edit/store";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
-import { WriteTool } from "@lina-engine/coding-agent/tools/write";
-import { cfgEditMode } from "@lina-engine/coding-agent/edit/settings";
-import { TempDir } from "@lina-engine/utils";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { EditTool } from "@lina-agent-runtime/coding-agent/edit";
+import { getEditStore } from "@lina-agent-runtime/coding-agent/edit/store";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { WriteTool } from "@lina-agent-runtime/coding-agent/tools/write";
+import { cfgEditMode } from "@lina-agent-runtime/coding-agent/edit/settings";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 function createSession(cwd: string): ToolSession {
 	return {

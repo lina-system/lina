@@ -7,10 +7,10 @@
 import type { Database, Statement } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { authPolicyFor } from "@lina-engine/catalog/compat/auth";
-import { parseAlibabaTokenPlanCredential } from "@lina-engine/catalog/wire/alibaba-token-plan";
-import { parseCloudflareCredential } from "@lina-engine/catalog/wire/cloudflare";
-import { parseOtariCredential } from "@lina-engine/catalog/wire/otari";
+import { authPolicyFor } from "@lina-agent-runtime/catalog/compat/auth";
+import { parseAlibabaTokenPlanCredential } from "@lina-agent-runtime/catalog/wire/alibaba-token-plan";
+import { parseCloudflareCredential } from "@lina-agent-runtime/catalog/wire/cloudflare";
+import { parseOtariCredential } from "@lina-agent-runtime/catalog/wire/otari";
 import {
 	getAgentDbPath,
 	getDbBusyTimeoutMs,
@@ -21,7 +21,7 @@ import {
 	openQuarantinedStoreForSalvage,
 	openSqliteDatabase,
 	readSalvageableRows,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import {
 	CredentialCipher,
 	credentialVaultAvailable,
@@ -166,7 +166,7 @@ const CREDENTIAL_BLOCK_SWEEP_INTERVAL_MS = 60_000;
 
 // SQLite error classifiers live in pi-utils so the credential store and the
 // model cache share one implementation; re-exported here to preserve the
-// pre-existing `@lina-engine/ai/auth-storage` surface.
+// pre-existing `@lina-agent-runtime/ai/auth-storage` surface.
 export { isSqliteBusyError, isSqliteCorruptionError };
 
 function normalizeStoredAccountId(accountId: string | null | undefined): string | null {

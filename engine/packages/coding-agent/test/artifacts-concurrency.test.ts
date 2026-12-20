@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { ArtifactManager } from "@lina-engine/coding-agent/session/artifacts";
-import { spillFileName, TempDir } from "@lina-engine/utils";
+import { ArtifactManager } from "@lina-agent-runtime/coding-agent/session/artifacts";
+import { spillFileName, TempDir } from "@lina-agent-runtime/utils";
 
 async function read(manager: ArtifactManager, id: string | undefined): Promise<string> {
 	if (id === undefined) throw new Error("The spill was not saved");

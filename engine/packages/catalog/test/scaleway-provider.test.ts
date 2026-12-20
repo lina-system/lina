@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Effort } from "@lina-engine/catalog/effort";
-import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { scalewayModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { scalewayModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { listFetch, spec, withTempDir } from "./helpers/ucatalog2";
 
 /** A row as `/v1/models` reports it with no bundled reference: no capabilities, limits, or prices. */

@@ -1,5 +1,10 @@
-import type { ImageContent, Model } from "@lina-engine/ai";
-import { decodeBase64ImageData, formatBytes, parseImageMetadata, SUPPORTED_IMAGE_MIME_TYPES } from "@lina-engine/utils";
+import type { ImageContent, Model } from "@lina-agent-runtime/ai";
+import {
+	decodeBase64ImageData,
+	formatBytes,
+	parseImageMetadata,
+	SUPPORTED_IMAGE_MIME_TYPES,
+} from "@lina-agent-runtime/utils";
 import { convertImageToPng } from "./png-conversion";
 
 export const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;

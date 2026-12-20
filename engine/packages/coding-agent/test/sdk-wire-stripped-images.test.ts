@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 import { captureFetchBodies, LeanSessionKit } from "./helpers/sdk-lean-session";
 import { testModel } from "./helpers/t-model-3";

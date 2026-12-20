@@ -259,7 +259,7 @@ async fn check_upstream(mode: &str) {
         ("machine", r.token.clone())
     };
     db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
-    let engine = h.bin.join("lina-engine");
+    let engine = h.bin.join("lina-agent-runtime");
     let files = h.dir(dest).join("files");
     fs::create_dir_all(&files).unwrap();
     let real = files.join("test-engine");

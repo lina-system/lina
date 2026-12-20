@@ -7,8 +7,8 @@
  * keeps itself attached: when the tunnel drops it takes a new one and tells
  * its owner, so nothing above it deals with processes, sockets or handshakes.
  */
-import { type } from "@lina-engine/schema";
-import { isRecord, logger } from "@lina-engine/utils";
+import { type } from "@lina-agent-runtime/schema";
+import { isRecord, logger } from "@lina-agent-runtime/utils";
 import { createMCPJsonRpcError, MCPTransportError, type MCPTransportKind } from "./errors";
 import { mcpHostAccess } from "./host/access";
 import {

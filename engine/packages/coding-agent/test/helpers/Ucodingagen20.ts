@@ -1,8 +1,8 @@
-import type { AsyncJobManager } from "@lina-engine/coding-agent/async/job-manager";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExecutorOptions } from "@lina-engine/coding-agent/task/executor";
-import type { SingleResult } from "@lina-engine/coding-agent/task/task-details";
-import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import type { AsyncJobManager } from "@lina-agent-runtime/coding-agent/async/job-manager";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExecutorOptions } from "@lina-agent-runtime/coding-agent/task/executor";
+import type { SingleResult } from "@lina-agent-runtime/coding-agent/task/task-details";
+import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
 
 export function vibeParent(
 	asyncJobManager: AsyncJobManager,

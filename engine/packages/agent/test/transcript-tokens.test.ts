@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { Tokenizer } from "@lina-engine/agent-core";
+import { Tokenizer } from "@lina-agent-runtime/agent-core";
 import {
 	createCompactionSummaryMessage,
 	estimateTranscriptTokens,
 	findTranscriptUsageAnchor,
 	isTranscriptUsageAnchor,
 	usageTailStart,
-} from "@lina-engine/agent-core/compaction";
-import type { AssistantMessage, ToolCall, ToolResultMessage } from "@lina-engine/ai";
-import { kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
+} from "@lina-agent-runtime/agent-core/compaction";
+import type { AssistantMessage, ToolCall, ToolResultMessage } from "@lina-agent-runtime/ai";
+import { kCursorExecResolved } from "@lina-agent-runtime/ai/utils/block-symbols";
 import { createAssistantMessage, createUserMessage as user } from "./helpers";
 import { usage } from "./helpers/uagent2";
 

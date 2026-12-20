@@ -14,7 +14,7 @@ import {
 	setAgentDir,
 	setProfile,
 	TempDir,
-} from "@lina-engine/utils";
+} from "@lina-agent-runtime/utils";
 import { useTempAgentDir as useSessionTempAgentDir } from "./helpers/session-dirs-3";
 import { restoreEnvValue } from "./helpers/settings-test-state";
 import { useTempAgentDir as useConfigTempAgentDir } from "./helpers/ucodingagen22";

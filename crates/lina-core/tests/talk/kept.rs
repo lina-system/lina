@@ -114,7 +114,7 @@ async fn a_command_whose_scope_is_too_large_to_keep_asks_on_its_own_card() {
 #[tokio::test]
 async fn a_terminal_starts_in_its_own_work_folder_where_a_delete_is_kept_and_never_writes_the_engines_state()
  {
-    let plant = r#"touch "$LINA_ENGINE_HOME/planted""#;
+    let plant = r#"touch "$LINA_AGENT_RUNTIME_HOME/planted""#;
     let (db, m, core) = start_alpha(
         "kept_work_folder",
         rs! {

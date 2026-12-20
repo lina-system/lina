@@ -1,11 +1,11 @@
-import type { FetchImpl } from "@lina-engine/ai";
+import type { FetchImpl } from "@lina-agent-runtime/ai";
 import {
 	Reader,
 	type ReaderHeader,
 	type ReaderOptions,
 	type ReaderOutput,
 	type ReaderResponse,
-} from "@lina-engine/natives";
+} from "@lina-agent-runtime/natives";
 import { ToolAbortError } from "../tools/tool-errors";
 import { HttpSession } from "./http-session";
 

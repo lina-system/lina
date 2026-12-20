@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { InvalidImageDataError } from "@lina-engine/coding-agent/utils/image-input";
-import { readImageMetadata, TempDir } from "@lina-engine/utils";
+import { InvalidImageDataError } from "@lina-agent-runtime/coding-agent/utils/image-input";
+import { readImageMetadata, TempDir } from "@lina-agent-runtime/utils";
 import { loadImageAttachmentInput, loadImageInput } from "../src/utils/image-loading";
 
 const GRAY_1X1_PNG = Buffer.from(

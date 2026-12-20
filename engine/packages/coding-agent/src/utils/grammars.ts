@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type WasmGrammarInfo, type WasmGrammarQuery, wasmGrammarFor } from "@lina-engine/natives";
-import { getNativeGrammarsDir, logger, withFileLock } from "@lina-engine/utils";
+import { type WasmGrammarInfo, type WasmGrammarQuery, wasmGrammarFor } from "@lina-agent-runtime/natives";
+import { getNativeGrammarsDir, logger, withFileLock } from "@lina-agent-runtime/utils";
 import { withDownload } from "../downloads/activity";
 import { downloadFile } from "../downloads/file";
 

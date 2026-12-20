@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { peekFile, peekFileEnds, peekFileSync, peekFileTail } from "@lina-engine/utils/peek-file";
+import { peekFile, peekFileEnds, peekFileSync, peekFileTail } from "@lina-agent-runtime/utils/peek-file";
 
 let tempDir: string;
 beforeEach(async () => {

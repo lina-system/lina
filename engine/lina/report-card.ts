@@ -1,6 +1,6 @@
-import type { AssistantMessage, AssistantMessageEvent } from "@lina-engine/ai";
-import { getStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
-import { parseStreamingJson, STREAMING_JSON_PARSE_MIN_GROWTH } from "@lina-engine/utils/json-parse";
+import type { AssistantMessage, AssistantMessageEvent } from "@lina-agent-runtime/ai";
+import { getStreamingPartialJson } from "@lina-agent-runtime/ai/utils/block-symbols";
+import { parseStreamingJson, STREAMING_JSON_PARSE_MIN_GROWTH } from "@lina-agent-runtime/utils/json-parse";
 import type { EngineFrame } from "./frames";
 
 type Draft = Extract<EngineFrame, { type: "report_card" }>;

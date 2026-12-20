@@ -1,6 +1,6 @@
-import type { Agent } from "@lina-engine/agent-core";
-import type { Message } from "@lina-engine/ai";
-import { formatDuration, logger, prompt } from "@lina-engine/utils";
+import type { Agent } from "@lina-agent-runtime/agent-core";
+import type { Message } from "@lina-agent-runtime/ai";
+import { formatDuration, logger, prompt } from "@lina-agent-runtime/utils";
 import type { Settings } from "../config/settings";
 import type { AsyncJobManagerApi } from "../async";
 import { heldShellProcesses } from "../exec/bash-executor";

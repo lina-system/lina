@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
-import * as vcs from "@lina-engine/natives/vcs";
-import { TempDir } from "@lina-engine/utils";
+import * as vcs from "@lina-agent-runtime/natives/vcs";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { git } from "../helpers/ucodingagen14";
 
 describe("git reference directory fallback", () => {

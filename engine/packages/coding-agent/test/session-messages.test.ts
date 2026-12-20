@@ -1,18 +1,18 @@
 import { describe, expect, it } from "bun:test";
-import { invalidateMessageCache } from "@lina-engine/agent-core/compaction/message-cache";
+import { invalidateMessageCache } from "@lina-agent-runtime/agent-core/compaction/message-cache";
 import {
 	type AgentMessage,
 	filterProviderReplayMessages,
 	PROVIDER_ERROR_NOT_EXECUTED_TEXT,
-} from "@lina-engine/agent-core";
-import type { ImageContent, Message, TextContent } from "@lina-engine/ai";
-import { inferCopilotInitiator } from "@lina-engine/ai/providers/github-copilot-headers";
+} from "@lina-agent-runtime/agent-core";
+import type { ImageContent, Message, TextContent } from "@lina-agent-runtime/ai";
+import { inferCopilotInitiator } from "@lina-agent-runtime/ai/providers/github-copilot-headers";
 import {
 	convertToLlm,
 	SKILL_PROMPT_MESSAGE_TYPE,
 	wrapSteeringForModel,
-} from "@lina-engine/coding-agent/session/messages";
-import { COLLAB_PROMPT_MESSAGE_TYPE } from "@lina-engine/wire";
+} from "@lina-agent-runtime/coding-agent/session/messages";
+import { COLLAB_PROMPT_MESSAGE_TYPE } from "@lina-agent-runtime/wire";
 import { assistantMsg } from "./utilities";
 
 type Block = TextContent | ImageContent;

@@ -1,4 +1,4 @@
-import type { AuthStorage } from "@lina-engine/ai";
+import type { AuthStorage } from "@lina-agent-runtime/ai";
 import type { SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import type { QuerySyntax } from "../query";

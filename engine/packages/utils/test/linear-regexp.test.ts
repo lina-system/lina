@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { type EngineLimits, LinearRegExp } from "@lina-engine/utils/regex";
-import { canUseNativeExec } from "@lina-engine/utils/regex/native-exec";
-import { CharClasses } from "@lina-engine/utils/regex/nfa";
-import { parsePattern } from "@lina-engine/utils/regex/parse";
+import { type EngineLimits, LinearRegExp } from "@lina-agent-runtime/utils/regex";
+import { canUseNativeExec } from "@lina-agent-runtime/utils/regex/native-exec";
+import { CharClasses } from "@lina-agent-runtime/utils/regex/nfa";
+import { parsePattern } from "@lina-agent-runtime/utils/regex/parse";
 
 /** Deterministic xorshift32, so a failure reproduces from its seed. */
 function rng(seed: number): () => number {

@@ -8,7 +8,7 @@ import {
 	readSseJson,
 	readSseJsonOrText,
 	type ServerSentEvent,
-} from "@lina-engine/utils/stream";
+} from "@lina-agent-runtime/utils/stream";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

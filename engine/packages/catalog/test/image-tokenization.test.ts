@@ -1,14 +1,14 @@
 import { describe, expect, it } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import {
 	deliveredImageSize,
 	type ImageTokenization,
 	imageTokens,
 	resolveImageMaxEdge,
 	resolveImageTokenization,
-} from "@lina-engine/catalog/compat/image-tokenization";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { isRecord } from "@lina-engine/utils/type-guards";
+} from "@lina-agent-runtime/catalog/compat/image-tokenization";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { isRecord } from "@lina-agent-runtime/utils/type-guards";
 import rules from "../src/compat/rules.json";
 import { fixtureModel } from "./helpers/ucatalog1";
 

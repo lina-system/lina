@@ -26,8 +26,8 @@
 //! ```text
 //! rm -f target/release/deps/pi-shell-overhead-runs.txt
 //! for r in 1 2 3 4 5; do
-//!   cango bench -p omp-shell --bench overhead
-//!   cango bench -p omp-shell --features no-safepoint-check --bench overhead
+//!   cango bench -p lina-agent-runtime-shell --bench overhead
+//!   cango bench -p lina-agent-runtime-shell --features no-safepoint-check --bench overhead
 //! done
 //! ```
 //!
@@ -50,7 +50,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	bash::{Engine, EngineConfig, EventMask, MemStore},
 	testkit::FakeHost,
 };

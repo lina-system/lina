@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
-import { resolveExplicitSearchPaths } from "@lina-engine/coding-agent/tools/path-utils";
-import { removeWithRetries } from "@lina-engine/utils";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { InternalUrlFilesystem } from "@lina-agent-runtime/coding-agent/internal-urls/url-filesystem";
+import { resolveExplicitSearchPaths } from "@lina-agent-runtime/coding-agent/tools/path-utils";
+import { removeWithRetries } from "@lina-agent-runtime/utils";
 import { GrepTool } from "../../src/tools/grep";
 
 const isWindows = process.platform === "win32";

@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import type { OutputMeta } from "../output-meta-format";
 import type { TruncationResult } from "../streaming-output";
 

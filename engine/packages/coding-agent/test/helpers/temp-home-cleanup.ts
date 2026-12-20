@@ -1,4 +1,4 @@
-import { removeSyncWithRetries } from "@lina-engine/utils";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 
 export interface TempHomeState {
 	tempDir: string;

@@ -1,14 +1,14 @@
 import { expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { createAgentSession } from "@lina-engine/coding-agent/sdk";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { cfgWorkspaceAdditionalDirectories } from "@lina-engine/coding-agent/session/context-settings";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { TempDir } from "@lina-engine/utils";
+import { createMockModel, registerMockApi } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { createAgentSession } from "@lina-agent-runtime/coding-agent/sdk";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { cfgWorkspaceAdditionalDirectories } from "@lina-agent-runtime/coding-agent/session/context-settings";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { TempDir } from "@lina-agent-runtime/utils";
 
 registerMockApi();
 

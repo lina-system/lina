@@ -1,21 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
-import type { Context, Model, ProviderSessionState, SimpleStreamOptions } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { buildParams as buildResponsesParams } from "@lina-engine/ai/providers/openai-responses";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import * as sdk from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import * as settingsStream from "@lina-engine/coding-agent/session/settings-stream-fn";
-import type { TaskTool } from "@lina-engine/coding-agent/task";
-import * as discovery from "@lina-engine/coding-agent/task/discovery";
-import { TempDir } from "@lina-engine/utils";
+import type { Context, Model, ProviderSessionState, SimpleStreamOptions } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { buildParams as buildResponsesParams } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import * as sdk from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import * as settingsStream from "@lina-agent-runtime/coding-agent/session/settings-stream-fn";
+import type { TaskTool } from "@lina-agent-runtime/coding-agent/task";
+import * as discovery from "@lina-agent-runtime/coding-agent/task/discovery";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { localSession } from "../helpers/local-session";
 
 interface RecordedRequest {

@@ -13,13 +13,14 @@
 //!   difference down by allocation size (8-byte classes, live allocations per
 //!   vproc), which names the structures that cost the bytes; the `memory
 //!   sizes:` line gives `size_of` of the engine structures an idle vproc holds
-//!   (`omp_shell::bash::vproc_layout`), to match against those classes.
+//!   (`lina_agent_runtime_shell::bash::vproc_layout`), to match against those
+//!   classes.
 //! - **allocs**: allocations, reallocations and bytes per iteration of the
 //!   loop/func/strops workloads with `EventMask::NONE` (the event-off path) and
 //!   `DEFAULT` into a null sink, from two runs of different length on a warm
 //!   engine (so compilation cancels out).
 //!
-//! Run (release): `cango bench -p omp-shell --bench memory`.
+//! Run (release): `cango bench -p lina-agent-runtime-shell --bench memory`.
 //! Output:
 //!
 //! ```text
@@ -45,7 +46,7 @@ use std::{
 };
 
 use bstr::BString;
-use omp_shell::{
+use lina_agent_runtime_shell::{
 	bash::{
 		Cx, Engine, EngineConfig, EventMask, MemStore, Platform, Script, Shell, Signal, Step, Task,
 		vproc_layout,

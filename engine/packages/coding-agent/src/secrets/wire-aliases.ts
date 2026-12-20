@@ -1,5 +1,5 @@
-import type { AssistantMessage, Context, Message } from "@lina-engine/ai";
-import { isRecord } from "@lina-engine/utils";
+import type { AssistantMessage, Context, Message } from "@lina-agent-runtime/ai";
+import { isRecord } from "@lina-agent-runtime/utils";
 import {
 	formatWireReference,
 	formatWireXmlTag,

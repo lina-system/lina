@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "bun:test";
-import type { FetchImpl } from "@lina-engine/ai";
-import { searchMojeek } from "@lina-engine/coding-agent/web/search/providers/mojeek";
-import { SearchProviderError } from "@lina-engine/coding-agent/web/search/types";
+import type { FetchImpl } from "@lina-agent-runtime/ai";
+import { searchMojeek } from "@lina-agent-runtime/coding-agent/web/search/providers/mojeek";
+import { SearchProviderError } from "@lina-agent-runtime/coding-agent/web/search/types";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { searchFixture } from "../helpers/ucodingagen7";
 

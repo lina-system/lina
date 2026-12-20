@@ -1,5 +1,5 @@
 {
-	"name": "@lina-engine/utils",
+	"name": "@lina-agent-runtime/utils",
 	"version": "19.4.6",
 	"description": "Shared utilities for pi packages",
 	"keywords": [
@@ -48,8 +48,8 @@
 		"fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'"
 	},
 	"dependencies": {
-		"@lina-engine/schema": "catalog:",
-		"@lina-engine/natives": "catalog:"
+		"@lina-agent-runtime/schema": "catalog:",
+		"@lina-agent-runtime/natives": "catalog:"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:"

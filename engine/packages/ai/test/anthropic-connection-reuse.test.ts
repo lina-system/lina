@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
-import type { Context, Model } from "@lina-engine/ai/types";
+import { streamAnthropic } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { Context, Model } from "@lina-agent-runtime/ai/types";
 import { modelFixture, userContext } from "./helpers/uai9";
 
 const SSE_EVENTS = [

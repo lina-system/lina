@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { renderDemotedThinking } from "@lina-engine/ai/dialect";
-import { type AnthropicConversionOptions, convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
-import type { AssistantMessage, Message, Model, ModelSpec } from "@lina-engine/ai/types";
+import { renderDemotedThinking } from "@lina-agent-runtime/ai/dialect";
+import { type AnthropicConversionOptions, convertAnthropicMessages } from "@lina-agent-runtime/ai/providers/anthropic";
+import type { AssistantMessage, Message, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
 import { assistantMessage, testModel, toolResultMessage } from "./helpers/uai2";
 
 /**

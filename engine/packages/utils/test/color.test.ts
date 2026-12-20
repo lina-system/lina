@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { colorLuma, hexToOklch, hslToHex, oklchToHex, relativeLuminance } from "@lina-engine/utils/color";
+import { colorLuma, hexToOklch, hslToHex, oklchToHex, relativeLuminance } from "@lina-agent-runtime/utils/color";
 
 it.each([colorLuma, relativeLuminance])(
 	"%p accepts sRGB and palette indices but rejects unresolved colors",

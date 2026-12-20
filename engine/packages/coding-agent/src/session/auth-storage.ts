@@ -1,5 +1,5 @@
 /**
- * Re-exports from @lina-engine/ai.
+ * Re-exports from @lina-agent-runtime/ai.
  * All credential storage types and the AuthStorage class now live in the ai package.
  */
 
@@ -19,5 +19,5 @@ export type {
 	ResetCreditRedeemOutcome,
 	ResetCreditTarget,
 	StoredAuthCredential,
-} from "@lina-engine/ai";
-export { AuthStorage, REMOTE_REFRESH_SENTINEL, SqliteAuthCredentialStore } from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
+export { AuthStorage, REMOTE_REFRESH_SENTINEL, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai";

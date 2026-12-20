@@ -17,13 +17,13 @@ import {
 	resolveAnthropicMetadataUserId,
 	stripClaudeToolPrefix,
 	withAuth,
-} from "@lina-engine/ai";
+} from "@lina-agent-runtime/ai";
 import {
 	buildAnthropicSystemBlocks,
 	buildGitHubCopilotAnthropicHeaders,
 	wrapFetchForCch,
-} from "@lina-engine/ai/providers/anthropic";
-import { normalizeAnthropicBaseUrl } from "@lina-engine/ai/providers/anthropic-state";
+} from "@lina-agent-runtime/ai/providers/anthropic";
+import { normalizeAnthropicBaseUrl } from "@lina-agent-runtime/ai/providers/anthropic-state";
 import {
 	buildCopilotDynamicHeaders,
 	getCachedCopilotIntegrationId,
@@ -31,15 +31,15 @@ import {
 	resolveCopilotRequestIdentity,
 	resolveGitHubCopilotBaseUrl,
 	wrapFetchForCopilotFallback,
-} from "@lina-engine/ai/providers/github-copilot-headers";
+} from "@lina-agent-runtime/ai/providers/github-copilot-headers";
 import {
 	anthropicApiVersionAcceptsSamplingParams,
 	isOfficialAnthropicApiUrl,
 	resolveAnthropicApiVersion,
-} from "@lina-engine/catalog/compat/anthropic";
-import { fallbackCreditTargets } from "@lina-engine/catalog/compat/fallback-credit";
-import { parseGitHubCopilotApiKey } from "@lina-engine/catalog/wire/github-copilot";
-import { $env } from "@lina-engine/utils";
+} from "@lina-agent-runtime/catalog/compat/anthropic";
+import { fallbackCreditTargets } from "@lina-agent-runtime/catalog/compat/fallback-credit";
+import { parseGitHubCopilotApiKey } from "@lina-agent-runtime/catalog/wire/github-copilot";
+import { $env } from "@lina-agent-runtime/utils";
 // The model decides whether to search and answers from its weights when a query
 // reads as stable knowledge; a search backend must always search.
 import searchInstruction from "../../../prompts/system/web-search-anthropic.md" with { type: "text" };

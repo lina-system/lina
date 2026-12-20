@@ -4,10 +4,10 @@ import {
 	type AnthropicOptions,
 	buildAnthropicClientOptions,
 	streamAnthropic,
-} from "@lina-engine/ai/providers/anthropic";
-import type { Context, Model, ModelSpec } from "@lina-engine/ai/types";
-import { buildAnthropicUrl } from "@lina-engine/ai/utils/anthropic-auth";
-import { COPILOT_API_HEADERS } from "@lina-engine/catalog/wire/github-copilot";
+} from "@lina-agent-runtime/ai/providers/anthropic";
+import type { Context, Model, ModelSpec } from "@lina-agent-runtime/ai/types";
+import { buildAnthropicUrl } from "@lina-agent-runtime/ai/utils/anthropic-auth";
+import { COPILOT_API_HEADERS } from "@lina-agent-runtime/catalog/wire/github-copilot";
 import { captureFetch, copilotModel } from "./helpers/tai10-copilot";
 
 const TOKEN = "ghu_test_token_12345";

@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai/auth-storage";
-import { getProviderDefinition } from "@lina-engine/ai/registry";
-import { stream } from "@lina-engine/ai/stream";
-import type { Model } from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { parseCloudflareCredential, serializeCloudflareCredential } from "@lina-engine/catalog/wire/cloudflare";
-import { CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL } from "@lina-engine/catalog/wire/cloudflare-ai-gateway";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
+import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
+import { stream } from "@lina-agent-runtime/ai/stream";
+import type { Model } from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { parseCloudflareCredential, serializeCloudflareCredential } from "@lina-agent-runtime/catalog/wire/cloudflare";
+import { CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL } from "@lina-agent-runtime/catalog/wire/cloudflare-ai-gateway";
 import { withEnv } from "./helpers";
 
 const GATEWAY = "https://gateway.ai.cloudflare.com/v1/account-id/my-gateway";

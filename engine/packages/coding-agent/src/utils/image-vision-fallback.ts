@@ -18,12 +18,12 @@ import {
 	type AgentTelemetryConfig,
 	instrumentedCompleteSimple,
 	resolveTelemetry,
-} from "@lina-engine/agent-core";
-import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
-import type { Api, Context, completeSimple, ImageContent, Message, Model, TextContent } from "@lina-engine/ai";
-import { getEffectiveTokenCost, getModelPricingStatus } from "@lina-engine/catalog/models";
-import { isEnoent, logger, prompt, toError, untilAborted } from "@lina-engine/utils";
-import { LRUCache } from "@lina-engine/utils/lru";
+} from "@lina-agent-runtime/agent-core";
+import { sendsImageInputOnWire } from "@lina-agent-runtime/ai/providers/vision-guard";
+import type { Api, Context, completeSimple, ImageContent, Message, Model, TextContent } from "@lina-agent-runtime/ai";
+import { getEffectiveTokenCost, getModelPricingStatus } from "@lina-agent-runtime/catalog/models";
+import { isEnoent, logger, prompt, toError, untilAborted } from "@lina-agent-runtime/utils";
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 
 function extractTextContent(message: { content: Array<{ type: string; text?: string }> }): string {

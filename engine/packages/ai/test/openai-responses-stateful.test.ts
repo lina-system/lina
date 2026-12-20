@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { stream } from "@lina-engine/ai/stream";
+import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { stream } from "@lina-agent-runtime/ai/stream";
 import type {
 	AssistantMessage,
 	Context,
@@ -8,12 +8,12 @@ import type {
 	Model,
 	ProviderSessionState,
 	ToolResultMessage,
-} from "@lina-engine/ai/types";
-import { buildModel } from "@lina-engine/catalog/build";
-import { resolveModelPolicy } from "@lina-engine/catalog/compat/resolve";
-import { classifyModel } from "@lina-engine/catalog/compat/taxonomy";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import * as utils from "@lina-engine/utils";
+} from "@lina-agent-runtime/ai/types";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { resolveModelPolicy } from "@lina-agent-runtime/catalog/compat/resolve";
+import { classifyModel } from "@lina-agent-runtime/catalog/compat/taxonomy";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import * as utils from "@lina-agent-runtime/utils";
 
 type Body = Record<string, unknown>;
 

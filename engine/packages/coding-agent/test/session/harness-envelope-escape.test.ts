@@ -1,11 +1,11 @@
 import { afterEach, expect, it } from "bun:test";
-import type { Agent, AgentMessage } from "@lina-engine/agent-core";
-import type { Message } from "@lina-engine/ai";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import { buildAsyncResultBatchMessage } from "@lina-engine/coding-agent/session/async-job-delivery";
-import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
-import { IrcBridge, type IrcBridgeHost } from "@lina-engine/coding-agent/session/irc-bridge";
-import { convertToLlm, wrapSteeringForModel } from "@lina-engine/coding-agent/session/messages";
+import type { Agent, AgentMessage } from "@lina-agent-runtime/agent-core";
+import type { Message } from "@lina-agent-runtime/ai";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import { buildAsyncResultBatchMessage } from "@lina-agent-runtime/coding-agent/session/async-job-delivery";
+import type { IrcMessage } from "@lina-agent-runtime/coding-agent/irc/irc-types";
+import { IrcBridge, type IrcBridgeHost } from "@lina-agent-runtime/coding-agent/session/irc-bridge";
+import { convertToLlm, wrapSteeringForModel } from "@lina-agent-runtime/coding-agent/session/messages";
 
 // Markup an agent writes that is not a harness tag; it must reach the model as written.
 const CODE = "keep `Array<string>`, `a && b` and <placeholder> as written";

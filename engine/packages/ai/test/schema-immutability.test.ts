@@ -5,7 +5,7 @@ import {
 	schemaNeedsDraft202012Upgrade,
 	stripSchemaDescriptions,
 	toolWireSchema,
-} from "@lina-engine/ai/utils/schema";
+} from "@lina-agent-runtime/ai/utils/schema";
 
 it("normalizes frozen tool parameters without modifying caller-owned required fields", () => {
 	const parameters = Object.freeze({

@@ -1,4 +1,4 @@
-# @lina-engine/coding-agent
+# @lina-agent-runtime/coding-agent
 
 Core implementation package for the `omp` coding agent in the `omp` monorepo.
 

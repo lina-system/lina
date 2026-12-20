@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { isEnoent, isRecord } from "@lina-engine/utils";
+import { isEnoent, isRecord } from "@lina-agent-runtime/utils";
 import { removeCheckout } from "./checkouts";
 
 /** Record of the checkout an isolation dir stands for. */

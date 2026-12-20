@@ -2,22 +2,22 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resolveThresholdTokens } from "@lina-engine/agent-core/compaction";
-import type { Model } from "@lina-engine/ai";
-import { getProjectAgentDir } from "@lina-engine/utils";
+import { resolveThresholdTokens } from "@lina-agent-runtime/agent-core/compaction";
+import type { Model } from "@lina-agent-runtime/ai";
+import { getProjectAgentDir } from "@lina-agent-runtime/utils";
 import {
 	matchModelCompactionThreshold,
 	parseCompactionPointInput,
 	validateAgentCompactionThresholdOverrides as validate,
-} from "@lina-engine/coding-agent/config/compaction-threshold";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgCompactionModelThresholds as modelThresholds } from "@lina-engine/coding-agent/session/context-settings";
+} from "@lina-agent-runtime/coding-agent/config/compaction-threshold";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgCompactionModelThresholds as modelThresholds } from "@lina-agent-runtime/coding-agent/session/context-settings";
 import {
 	resolveModelCompactionSettings as resolve,
 	setModelCompactionPoint as setPoint,
-} from "@lina-engine/coding-agent/session/model-compaction-threshold";
-import { compactionThresholdSettings, createSubagentSettings } from "@lina-engine/coding-agent/task/executor";
-import { cfgTaskAgentCompactionThresholdOverrides as agentOverrides } from "@lina-engine/coding-agent/task/settings";
+} from "@lina-agent-runtime/coding-agent/session/model-compaction-threshold";
+import { compactionThresholdSettings, createSubagentSettings } from "@lina-agent-runtime/coding-agent/task/executor";
+import { cfgTaskAgentCompactionThresholdOverrides as agentOverrides } from "@lina-agent-runtime/coding-agent/task/settings";
 
 const OVERRIDES = "task.agentCompactionThresholdOverrides";
 const tiers = { standard: 272_000, extended: 1_050_000 };

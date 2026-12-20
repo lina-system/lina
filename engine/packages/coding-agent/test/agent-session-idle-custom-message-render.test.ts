@@ -1,6 +1,6 @@
 import { expect, it, spyOn } from "bun:test";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness({ openai: "openai-test-key" });

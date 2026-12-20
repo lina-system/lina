@@ -23,7 +23,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { ToolTier } from "@lina-engine/agent-core";
+import type { ToolTier } from "@lina-agent-runtime/agent-core";
 import {
 	type ShellAccess,
 	type ShellFileChange,
@@ -35,8 +35,8 @@ import {
 	type ShellFsRequest,
 	ShellFsResolve,
 	type ShellFsResponse,
-} from "@lina-engine/natives";
-import { isFsError } from "@lina-engine/utils";
+} from "@lina-agent-runtime/natives";
+import { isFsError } from "@lina-agent-runtime/utils";
 import { getFileChangePrivacy } from "../exec/file-change-privacy";
 import { TIER_RANK } from "../tools/approval";
 import { type ParsedSelector, parseSel, resolveTailSelector } from "../tools/read-selector";
@@ -154,7 +154,7 @@ function encodeSegment(name: string): string {
 
 /**
  * `base` URL followed by a `/`-separated path of raw entry names (a native
- * walk's root-relative result), each name percent-encoded as `omp_vfs::child_path` does.
+ * walk's root-relative result), each name percent-encoded as `lina_agent_runtime_vfs::child_path` does.
  */
 export function joinUrlPath(base: string, relative: string): string {
 	return appendSegments(

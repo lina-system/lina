@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { untilAborted } from "@lina-engine/utils/abortable";
+import { untilAborted } from "@lina-agent-runtime/utils/abortable";
 
 describe("untilAborted with an already-aborted signal", () => {
 	const unhandled: unknown[] = [];

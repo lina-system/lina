@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { IsoBackendKind } from "@lina-engine/natives";
-import { needsNativeTeardown } from "@lina-engine/coding-agent/task/isolation-ownership";
+import { IsoBackendKind } from "@lina-agent-runtime/natives";
+import { needsNativeTeardown } from "@lina-agent-runtime/coding-agent/task/isolation-ownership";
 
 // The sidecar set decides which retained workspaces `omp worktree clear`
 // routes through native `isoStop` instead of plain recursive `rm`.

@@ -3,11 +3,11 @@
  * plan-internal abort flag is armed, consuming the flag; the stamp lands before the obfuscator's display copy.
  */
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage } from "@lina-engine/ai";
-import * as AIError from "@lina-engine/ai/error";
-import { SecretObfuscator } from "@lina-engine/coding-agent/secrets/obfuscator";
-import type { AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { SILENT_ABORT_MARKER } from "@lina-engine/coding-agent/session/messages";
+import type { AssistantMessage } from "@lina-agent-runtime/ai";
+import * as AIError from "@lina-agent-runtime/ai/error";
+import { SecretObfuscator } from "@lina-agent-runtime/coding-agent/secrets/obfuscator";
+import type { AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SILENT_ABORT_MARKER } from "@lina-agent-runtime/coding-agent/session/messages";
 import { assistantMessage, useSessionHarness } from "./helpers/agent-session-8";
 
 function expectMarked(message: AssistantMessage): void {

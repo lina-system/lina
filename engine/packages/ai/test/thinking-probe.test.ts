@@ -1,13 +1,13 @@
-import { buildModel } from "@lina-engine/catalog/build";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 import { describe, expect, it, spyOn } from "bun:test";
-import { streamSimple } from "@lina-engine/ai/stream";
-import type { Api, Context, Model, SimpleStreamOptions } from "@lina-engine/ai/types";
-import { Effort, THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { streamSimple } from "@lina-agent-runtime/ai/stream";
+import type { Api, Context, Model, SimpleStreamOptions } from "@lina-agent-runtime/ai/types";
+import { Effort, THINKING_EFFORTS } from "@lina-agent-runtime/catalog/effort";
 import { sseResponse } from "./helpers/tai8";
 import { mockFetch } from "./helpers/fetch-mock";
-import { readThinkingCapability } from "@lina-engine/catalog/thinking-capability";
-import type { ModelSpec } from "@lina-engine/catalog/types";
-import { isRecord, TempDir, untilAborted } from "@lina-engine/utils";
+import { readThinkingCapability } from "@lina-agent-runtime/catalog/thinking-capability";
+import type { ModelSpec } from "@lina-agent-runtime/catalog/types";
+import { isRecord, TempDir, untilAborted } from "@lina-agent-runtime/utils";
 
 const context: Context = { messages: [{ role: "user", content: "the real task", timestamp: 1 }] };
 

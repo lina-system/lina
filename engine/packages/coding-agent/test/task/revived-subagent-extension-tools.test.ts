@@ -4,15 +4,15 @@
  * registers from that hook must still reach the revived session's first request.
  */
 import { expect, it, vi } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
-import { createPersistedSubagentReviverFactory } from "@lina-engine/coding-agent/task/persisted-revive";
+import { type } from "@lina-agent-runtime/schema";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import type { ExtensionFactory } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
+import { createPersistedSubagentReviverFactory } from "@lina-agent-runtime/coding-agent/task/persisted-revive";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import { quietWorkerSettings, useMockWorkspace } from "../helpers/Ucodingagen10";

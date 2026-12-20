@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Pins omp-ast to a stencil-hq/wasm-grammars release: fetches its
+ * Pins lina-agent-runtime-ast to a stencil-hq/wasm-grammars release: fetches its
  * `manifest.json` and regenerates `crates/ast/src/language/wasm_grammars.rs`,
  * the table of WebAssembly grammars (file names, SHA-256 digests, sizes) the
  * addon loads and the agent downloads on demand.
@@ -10,11 +10,11 @@
  *   bun run gen:grammars -- v3                   # a specific release tag
  *   bun run gen:grammars -- ./dist/manifest.json # a local wasm-grammars build
  *
- * A language omp-ast maps to a wasm grammar but the manifest lacks fails to
+ * A language lina-agent-runtime-ast maps to a wasm grammar but the manifest lacks fails to
  * compile (`grammar!(wasm …)` in `crates/ast/src/language/mod.rs`).
  */
 import * as path from "node:path";
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 
 const REPO = "stencil-hq/wasm-grammars";
 const REPO_ROOT = path.join(import.meta.dir, "..");
@@ -45,7 +45,7 @@ const [builtMinor, runtimeMinor] = [manifest.tree_sitter, runtime].map(version =
 if (builtMinor !== runtimeMinor) {
 	console.error(
 		`gen-grammars: ${manifest.release} was built by tree-sitter-cli ${manifest.tree_sitter}, ` +
-			`but omp-ast links tree-sitter ${runtime}; their wasm ABIs differ`,
+			`but lina-agent-runtime-ast links tree-sitter ${runtime}; their wasm ABIs differ`,
 	);
 	process.exit(1);
 }

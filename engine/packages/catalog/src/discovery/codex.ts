@@ -1,4 +1,4 @@
-import { type } from "@lina-engine/schema";
+import { type } from "@lina-agent-runtime/schema";
 import { compareRevision, parseRevision } from "../compat/revision";
 import { classifyModel } from "../compat/taxonomy";
 import { getBundledModels } from "../models";

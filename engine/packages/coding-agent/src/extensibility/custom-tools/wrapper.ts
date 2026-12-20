@@ -1,8 +1,8 @@
 /**
  * CustomToolAdapter wraps CustomTool instances into AgentTool for use with the agent.
  */
-import type { AgentTool, AgentToolUpdateCallback, ToolLoadMode } from "@lina-engine/agent-core";
-import type { Static, TSchema } from "@lina-engine/ai";
+import type { AgentTool, AgentToolUpdateCallback, ToolLoadMode } from "@lina-agent-runtime/agent-core";
+import type { Static, TSchema } from "@lina-agent-runtime/ai";
 import { defaultLoadModeForToolName } from "../../tools/essential-tools";
 import { applyToolProxy } from "../tool-proxy";
 import type { CustomTool, CustomToolContext } from "./types";

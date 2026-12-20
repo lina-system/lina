@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
-import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir, TempDir } from "@lina-engine/utils";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import { FileSessionStorage } from "@lina-agent-runtime/coding-agent/session/session-storage";
+import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir, TempDir } from "@lina-agent-runtime/utils";
 
 const tempDirs: TempDir[] = [];
 const ENV_KEYS = ["PI_CODING_AGENT_DIR", "PI_PROFILE", "OMP_PROFILE"] as const;

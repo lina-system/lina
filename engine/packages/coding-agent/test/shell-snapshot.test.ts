@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getOrCreateSnapshot } from "@lina-engine/coding-agent/utils/shell-snapshot";
-import { procmgr } from "@lina-engine/utils";
+import { getOrCreateSnapshot } from "@lina-agent-runtime/coding-agent/utils/shell-snapshot";
+import { procmgr } from "@lina-agent-runtime/utils";
 import fnEnvHelper from "../src/utils/shell-snapshot-fn-env.sh" with { type: "text" };
 
 // macOS ships bash at `/bin/bash`, not `/usr/bin/bash`; resolve a real bash as

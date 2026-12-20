@@ -2,11 +2,11 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentStorageApi, ModelPerfSample } from "@lina-engine/coding-agent/session/agent-storage";
-import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
-import { createSubagentSettings } from "@lina-engine/coding-agent/task/executor";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentStorageApi, ModelPerfSample } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { AgentStorage } from "@lina-agent-runtime/coding-agent/session/agent-storage";
+import { createSubagentSettings } from "@lina-agent-runtime/coding-agent/task/executor";
 import { createTestSession, disposeTestSessions, harnessDir } from "./helpers/t-agent-session-7";
 
 const MODEL_PERF_FLUSH_DELAY_MS = 60_000;

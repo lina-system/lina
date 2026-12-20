@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { hasFsCode, isEexist, isEnoent, logger, toError } from "@lina-engine/utils";
+import { hasFsCode, isEexist, isEnoent, logger, toError } from "@lina-agent-runtime/utils";
 
 const RENAME_RETRY_BUDGET_MS = 2_000;
 const RENAME_RETRY_INITIAL_MS = 5;

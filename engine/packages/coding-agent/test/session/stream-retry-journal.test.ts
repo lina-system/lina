@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { createAgentSession } from "@lina-engine/coding-agent/sdk";
-import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
-import { TempDir } from "@lina-engine/utils";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { createAgentSession } from "@lina-agent-runtime/coding-agent/sdk";
+import { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
+import { TempDir } from "@lina-agent-runtime/utils";
 import { asGlobalFetch } from "../helpers/fetch-mock";
 import { bareSessionOptions } from "../helpers/session-dirs-3";
 

@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { VcsWorktreeEntry } from "@lina-engine/natives";
-import { isEnoent } from "@lina-engine/utils";
+import type { VcsWorktreeEntry } from "@lina-agent-runtime/natives";
+import { isEnoent } from "@lina-agent-runtime/utils";
 
 /** Maximum disambiguation suffixes we try before giving up on a worktree path. */
 const WORKTREE_PATH_MAX_SUFFIX = 100;

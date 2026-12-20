@@ -1,9 +1,9 @@
-/** `lina-engine lina` frame loop entry point (docs/core/engine.md). */
+/** `lina-agent-runtime lina` frame loop entry point (docs/core/engine.md). */
 import * as path from "node:path";
-import { logRejectedRequestMetadataOnly } from "@lina-engine/ai/utils/http-inspector";
-import { VERSION, setAgentDir, setLogsDir } from "@lina-engine/utils/dirs";
-import { isCompiledBinary } from "@lina-engine/utils/env";
-import { readLines } from "@lina-engine/utils/stream";
+import { logRejectedRequestMetadataOnly } from "@lina-agent-runtime/ai/utils/http-inspector";
+import { VERSION, setAgentDir, setLogsDir } from "@lina-agent-runtime/utils/dirs";
+import { isCompiledBinary, launchedHome } from "@lina-agent-runtime/utils/env";
+import { readLines } from "@lina-agent-runtime/utils/stream";
 import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
 import { useOwnBlobsDir } from "./blobs";
 import { moveFramesOffStdout } from "./channel";
@@ -25,14 +25,14 @@ async function engineBuild(): Promise<string | undefined> {
 	return `${VERSION}+sha256:${hash.digest("hex")}`;
 }
 
-export async function runLinaEngine(): Promise<void> {
+export async function runLinaAgentRuntime(): Promise<void> {
 	let engine: Engine | undefined;
 	try {
 		process.env.PI_NOTIFICATIONS = "off";
 		sendFramesTo(moveFramesOffStdout());
 		sendFrame({ type: "hello", version: PROTOCOL_VERSION, build: await engineBuild() });
-		const home = process.env.LINA_ENGINE_HOME;
-		if (!home) throw new FrameError("failed", "LINA_ENGINE_HOME is not set");
+		const home = launchedHome();
+		if (!home) throw new FrameError("failed", "LINA_AGENT_RUNTIME_HOME is not set");
 		setLogsDir(path.join(home, "logs"));
 		process.env.XDG_STATE_HOME = prepareState(home);
 		setAgentDir(home);

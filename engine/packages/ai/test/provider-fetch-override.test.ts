@@ -1,7 +1,7 @@
 import { expect, it, spyOn } from "bun:test";
-import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
-import { streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
+import { streamOpenAIResponses } from "@lina-agent-runtime/ai/providers/openai-responses";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { ResponsesWebSocketConnection } from "../src/providers/responses-websocket-connection";
 import { chatSse, recordingFetch, responsesSse } from "./helpers/tai12";
 import { userMessage } from "./helpers/uai7";

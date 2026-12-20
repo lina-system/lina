@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { FetchImpl } from "@lina-engine/catalog/types";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
 import { offlineFetch, useRegistryFixture, writeProviders } from "./helpers/t-model-3";
 
 const DEEPSEEK = "deepseek-ai/DeepSeek-V4.1-Flash";

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@lina-engine/catalog/build";
-import { carriesReasoning } from "@lina-engine/catalog/compat/reasoning-carry";
-import { Effort } from "@lina-engine/catalog/effort";
-import { clampThinkingLevelForModel } from "@lina-engine/catalog/model-thinking";
-import { refuselessModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { carriesReasoning } from "@lina-agent-runtime/catalog/compat/reasoning-carry";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { clampThinkingLevelForModel } from "@lina-agent-runtime/catalog/model-thinking";
+import { refuselessModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { listFetch } from "./helpers/ucatalog2";
 
 /** Rows mirror keyed `GET https://api.refuseless.com/v1/models` (2026-11-25). */

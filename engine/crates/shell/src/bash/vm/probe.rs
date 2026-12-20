@@ -449,7 +449,10 @@ pub fn perform(
 			let input = &mut sc.io.get_or_insert_with(Box::default).input;
 			let lines = (*lines).max(1) as usize;
 			// Delimiters read so far.
-			#[expect(clippy::naive_bytecount, reason = "bytecount is not a omp-shell dependency")]
+			#[expect(
+				clippy::naive_bytecount,
+				reason = "bytecount is not a lina-agent-runtime-shell dependency"
+			)]
 			let mut seen = delim.map_or(0, |d| input.iter().filter(|&&c| c == d).count());
 			let mut reads = 0;
 			loop {

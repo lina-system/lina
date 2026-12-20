@@ -1,5 +1,5 @@
-import { pdfToMarkdown } from "@lina-engine/natives";
-import { prompt } from "@lina-engine/utils";
+import { pdfToMarkdown } from "@lina-agent-runtime/natives";
+import { prompt } from "@lina-agent-runtime/utils";
 import pdfTextIncompleteTemplate from "../../../prompts/tools/pdf-text-incomplete.md" with { type: "text" };
 import { type ConversionResult, type Converter, type StreamInfo, streamMatches } from "../../types";
 

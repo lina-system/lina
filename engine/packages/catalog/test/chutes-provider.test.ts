@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { createModelManager } from "@lina-engine/catalog/model-manager";
-import { getBundledModels } from "@lina-engine/catalog/models";
-import { chutesModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import { createModelManager } from "@lina-agent-runtime/catalog/model-manager";
+import { getBundledModels } from "@lina-agent-runtime/catalog/models";
+import { chutesModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, withTempDir } from "./helpers/ucatalog2";
 
 // Mirrors live `llm.chutes.ai/v1/models` rows; `chutes-test/` ids are never bundled.

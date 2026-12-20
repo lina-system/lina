@@ -2,14 +2,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:te
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type completeSimple, Effort, type ImageContent, type Model } from "@lina-engine/ai";
-import { buildModel } from "@lina-engine/catalog/build";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import { cfgImagesNoAutoResize } from "@lina-engine/coding-agent/session/settings";
-import type { ImageAttachmentEntry, ToolSession } from "@lina-engine/coding-agent/tools";
-import { ReadTool } from "@lina-engine/coding-agent/tools/read";
-import * as pdfRead from "@lina-engine/coding-agent/tools/read-pdf";
-import { removeSyncWithRetries } from "@lina-engine/utils";
+import { type completeSimple, Effort, type ImageContent, type Model } from "@lina-agent-runtime/ai";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { cfgImagesNoAutoResize } from "@lina-agent-runtime/coding-agent/session/settings";
+import type { ImageAttachmentEntry, ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
+import * as pdfRead from "@lina-agent-runtime/coding-agent/tools/read-pdf";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

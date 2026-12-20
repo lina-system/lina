@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { hasFsCode, isEnoent, isEnotdir } from "@lina-engine/utils";
+import { hasFsCode, isEnoent, isEnotdir } from "@lina-agent-runtime/utils";
 import { isMarkdownPath } from "../utils/lang-from-path";
 import type { InternalResource } from "./types";
 

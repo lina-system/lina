@@ -1,5 +1,5 @@
-import type { AgentToolResult } from "@lina-engine/agent-core";
-import type { ImageContent, TextContent } from "@lina-engine/ai";
+import type { AgentToolResult } from "@lina-agent-runtime/agent-core";
+import type { ImageContent, TextContent } from "@lina-agent-runtime/ai";
 import type { OutputSummary, TruncationResult } from "./streaming-output";
 import type { MinimizedMeta, OutputMeta } from "./output-meta-format";
 import type { LimitsInput, TruncationMetaInput, TruncationSummaryOptions } from "./output-meta";

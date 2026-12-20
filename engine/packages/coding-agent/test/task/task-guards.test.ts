@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { AgentSession, AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
-import { formatResultOutputFallback } from "@lina-engine/coding-agent/task";
-import { runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { AgentSession, AgentSessionEvent } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { formatResultOutputFallback } from "@lina-agent-runtime/coding-agent/task";
+import { runSubprocess } from "@lina-agent-runtime/coding-agent/task/executor";
 import {
 	childSessionDefaults,
 	executorOptions,

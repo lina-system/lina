@@ -1,4 +1,4 @@
-import { formatBytes, spillUrl } from "@lina-engine/utils";
+import { formatBytes, spillUrl } from "@lina-agent-runtime/utils";
 import { formatGroupedFiles } from "./grouped-file-output";
 import type { OutputArtifactError } from "./streaming-output";
 

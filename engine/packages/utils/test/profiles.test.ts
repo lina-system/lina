@@ -16,8 +16,8 @@ import {
 	resolveProfileEnv,
 	setAgentDir,
 	setProfile,
-} from "@lina-engine/utils/dirs";
-import { Snowflake } from "@lina-engine/utils/snowflake";
+} from "@lina-agent-runtime/utils/dirs";
+import { Snowflake } from "@lina-agent-runtime/utils/snowflake";
 import { saveEnv } from "./helpers/Uutils2";
 
 const xdgKeys = ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] as const;
@@ -76,7 +76,9 @@ describe("profile directories", () => {
 	function setupXdg() {
 		const roots = ["data", "state", "cache"].map(dir => path.join(tempRoot, dir));
 		for (const [index, key] of xdgKeys.entries()) process.env[key] = roots[index];
-		return roots.map((dir, index) => path.join(dir, xdgKeys[index] === "XDG_STATE_HOME" ? "lina-engine" : "omp"));
+		return roots.map((dir, index) =>
+			path.join(dir, xdgKeys[index] === "XDG_STATE_HOME" ? "lina-agent-runtime" : "omp"),
+		);
 	}
 
 	it("moves agent and root data under the named profile root", () => {
@@ -225,7 +227,7 @@ describe("dirs module import behavior", () => {
 	});
 
 	it("exposes worker-host without loading agent env", async () => {
-		const host = JSON.stringify(import.meta.resolve("@lina-engine/utils/worker-host"));
+		const host = JSON.stringify(import.meta.resolve("@lina-agent-runtime/utils/worker-host"));
 		const agentDir = path.join(root, "agent");
 		await Bun.write(path.join(agentDir, ".env"), "OMP_WORKER_HOST_PROBE=from-agent-env\n");
 		const result = await probe(
@@ -264,7 +266,7 @@ describe("dirs module import behavior", () => {
 		if (process.platform === "win32") return;
 		const config = ".omp-env-xdg";
 		const xdgState = path.join(root, "xdg-state");
-		const xdgProfile = path.join(xdgState, "lina-engine", "profiles", "work");
+		const xdgProfile = path.join(xdgState, "lina-agent-runtime", "profiles", "work");
 		const agent = path.join(root, config, "profiles", "work", "agent");
 		await fs.mkdir(xdgProfile, { recursive: true });
 		await Bun.write(path.join(agent, ".env"), `XDG_STATE_HOME=${xdgState}\n`);

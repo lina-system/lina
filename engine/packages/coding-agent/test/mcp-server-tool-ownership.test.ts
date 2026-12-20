@@ -22,9 +22,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
-import type { MCPStdioServerConfig } from "@lina-engine/coding-agent/mcp/types";
-import { removeSyncWithRetries } from "@lina-engine/utils";
+import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
+import type { MCPStdioServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
+import { removeSyncWithRetries } from "@lina-agent-runtime/utils";
 import { MANY_TOOL_COUNT, manyToolName } from "./fixtures/many-tools-mcp";
 
 const FIXTURE_PATH = path.join(import.meta.dir, "fixtures", "many-tools-mcp.ts");

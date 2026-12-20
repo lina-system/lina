@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildParams, type OpenAIResponsesOptions } from "@lina-engine/ai/providers/openai-responses";
-import type { Context } from "@lina-engine/ai/types";
-import { Effort } from "@lina-engine/catalog/effort";
-import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
-import { getBundledModel } from "@lina-engine/catalog/models";
+import { buildParams, type OpenAIResponsesOptions } from "@lina-agent-runtime/ai/providers/openai-responses";
+import type { Context } from "@lina-agent-runtime/ai/types";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
 import { assistantMessage } from "./helpers/uai2";
 
 const params = (provider: string, id: string, options?: OpenAIResponsesOptions, context?: Context) =>

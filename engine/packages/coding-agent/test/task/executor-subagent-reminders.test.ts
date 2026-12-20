@@ -1,15 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { AgentBusyError, type AgentTelemetryConfig, type Tracer } from "@lina-engine/agent-core";
-import { type AssistantMessage, Effort } from "@lina-engine/ai";
-import { kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
-import type { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionActions, LoadExtensionsResult } from "@lina-engine/coding-agent/extensibility/extensions/types";
-import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
-import * as sdkModule from "@lina-engine/coding-agent/sdk";
-import type { AgentSession, AgentSessionEvent, PromptOptions } from "@lina-engine/coding-agent/session/agent-session";
-import type { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { AgentBusyError, type AgentTelemetryConfig, type Tracer } from "@lina-agent-runtime/agent-core";
+import { type AssistantMessage, Effort } from "@lina-agent-runtime/ai";
+import { kCursorExecResolved } from "@lina-agent-runtime/ai/utils/block-symbols";
+import type { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type {
+	ExtensionActions,
+	LoadExtensionsResult,
+} from "@lina-agent-runtime/coding-agent/extensibility/extensions/types";
+import { AgentLifecycleManager } from "@lina-agent-runtime/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-agent-runtime/coding-agent/registry/agent-registry";
+import * as sdkModule from "@lina-agent-runtime/coding-agent/sdk";
+import type {
+	AgentSession,
+	AgentSessionEvent,
+	PromptOptions,
+} from "@lina-agent-runtime/coding-agent/session/agent-session";
+import type { AuthStorage } from "@lina-agent-runtime/coding-agent/session/auth-storage";
 import {
 	type ExecutorOptions,
 	finalizeSubprocessOutput,
@@ -17,11 +24,11 @@ import {
 	runSubprocess,
 	SUBAGENT_WARNING_EMPTY_MESSAGE,
 	SUBAGENT_WARNING_MISSING_YIELD,
-} from "@lina-engine/coding-agent/task/executor";
-import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
-import { YieldTool } from "@lina-engine/coding-agent/tools/yield";
-import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
-import { logger } from "@lina-engine/utils";
+} from "@lina-agent-runtime/coding-agent/task/executor";
+import type { AgentDefinition } from "@lina-agent-runtime/coding-agent/task/types";
+import { YieldTool } from "@lina-agent-runtime/coding-agent/tools/yield";
+import { EventBus } from "@lina-agent-runtime/coding-agent/utils/event-bus";
+import { logger } from "@lina-agent-runtime/utils";
 import { createSessionDefaults } from "../helpers/session-defaults";
 
 interface PromptCtx {

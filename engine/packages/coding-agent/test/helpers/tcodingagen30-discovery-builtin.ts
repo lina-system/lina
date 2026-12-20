@@ -2,13 +2,13 @@ import { afterEach, beforeEach, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getCapability } from "@lina-engine/coding-agent/capability";
-import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
-import type { LoadContext } from "@lina-engine/coding-agent/capability/types";
-import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
-import { initializeWithSettings } from "@lina-engine/coding-agent/discovery";
-import { clearClaudePluginRootsCache } from "@lina-engine/coding-agent/discovery/helpers";
-import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@lina-engine/utils";
+import { getCapability } from "@lina-agent-runtime/coding-agent/capability";
+import { clearCache as clearFsCache } from "@lina-agent-runtime/coding-agent/capability/fs";
+import type { LoadContext } from "@lina-agent-runtime/coding-agent/capability/types";
+import { resetSettingsForTest, Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import { initializeWithSettings } from "@lina-agent-runtime/coding-agent/discovery";
+import { clearClaudePluginRootsCache } from "@lina-agent-runtime/coding-agent/discovery/helpers";
+import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@lina-agent-runtime/utils";
 import { restoreEnvValue } from "./settings-test-state";
 
 // setAgentDir() rewrites the agent/profile keys; restore them all so later test files see the original resolver.

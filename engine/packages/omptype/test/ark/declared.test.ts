@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { declare, type } from "@lina-engine/schema/ark";
+import { declare, type } from "@lina-agent-runtime/schema/ark";
 import { expectAllows } from "../helpers/tomptype1";
 
 it("declared types validate like their undeclared equivalents", () => {

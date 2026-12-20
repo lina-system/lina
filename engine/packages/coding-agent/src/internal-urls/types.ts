@@ -12,9 +12,9 @@ import type {
 	AgentToolUpdateCallback,
 	ToolApprovalDecision,
 	ToolTier,
-} from "@lina-engine/agent-core";
-import type { ImageContent, TextContent } from "@lina-engine/ai";
-import type { ShellFsDirEntry } from "@lina-engine/natives";
+} from "@lina-agent-runtime/agent-core";
+import type { ImageContent, TextContent } from "@lina-agent-runtime/ai";
+import type { ShellFsDirEntry } from "@lina-agent-runtime/natives";
 import type { Settings } from "../config/settings";
 import type { Rule } from "../capability/rule";
 import type { Skill } from "../extensibility/skills";

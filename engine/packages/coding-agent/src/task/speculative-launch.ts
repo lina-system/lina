@@ -23,7 +23,7 @@ import {
 	type SpeculativeToolReference,
 	type ToolSpeculationFinalizeContext,
 	type ToolSpeculationStreamSession,
-} from "@lina-engine/agent-core";
+} from "@lina-agent-runtime/agent-core";
 import type { TaskParams } from "./task-details";
 import type { SpawnRun } from "./spawn-run";
 

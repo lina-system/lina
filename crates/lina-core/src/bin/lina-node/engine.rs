@@ -12,7 +12,7 @@ use lina_core::goals::progress;
 use lina_core::goals::recovery::{Cause as Kind, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
-use lina_core::wire::pump::{Report as Frame, WORKER_PATH};
+use lina_core::wire::pump::{Report as Frame, WORKER_PATH, runtime_env};
 use lina_core::wire::session::{End, Event};
 use lina_core::wire::worker::{Journal, Start, Worker};
 use reqwest::StatusCode;
@@ -274,23 +274,17 @@ impl Session {
                 mounts.push(m);
             }
             mounts.push(answers::mount(&dirs.temp.root));
-            let mut container_env = vec![
-                (
-                    "HOME".to_owned(),
-                    engine_home.to_string_lossy().into_owned(),
-                ),
-                (
-                    "LINA_ENGINE_HOME".to_owned(),
-                    engine_home.to_string_lossy().into_owned(),
-                ),
-                (
-                    "LINA_ENGINE_NATIVES_DIR".to_owned(),
-                    engine_home.join("natives").to_string_lossy().into_owned(),
-                ),
+            let natives = engine_home.join("natives");
+            let mut container_env = vec![(
+                "HOME".to_owned(),
+                engine_home.to_string_lossy().into_owned(),
+            )];
+            container_env.extend(runtime_env(&engine_home, &natives).map(owned_var));
+            container_env.extend([
                 ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
                 ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
                 ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
-            ];
+            ]);
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
@@ -791,6 +785,10 @@ impl Updates {
     }
 }
 
+fn owned_var((name, value): (&str, &Path)) -> (String, String) {
+    (name.to_owned(), value.to_string_lossy().into_owned())
+}
+
 fn mac_account_env(
     run_home: &Path,
     run_tmp: &Path,
@@ -799,21 +797,15 @@ fn mac_account_env(
     run: Uuid,
     safe_dirs: &[&Path],
 ) -> Vec<(String, String)> {
-    let mut account_env = vec![
-        ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
-        (
-            "LINA_ENGINE_HOME".to_owned(),
-            run_tmp.join("engine").to_string_lossy().into_owned(),
-        ),
-        (
-            "LINA_ENGINE_NATIVES_DIR".to_owned(),
-            run_home.join("natives").to_string_lossy().into_owned(),
-        ),
+    let (engine_home, natives) = (run_tmp.join("engine"), run_home.join("natives"));
+    let mut account_env = vec![("HOME".to_owned(), run_home.to_string_lossy().into_owned())];
+    account_env.extend(runtime_env(&engine_home, &natives).map(owned_var));
+    account_env.extend([
         ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ("PATH".to_owned(), WORKER_PATH.to_owned()),
-    ];
+    ]);
     for (k, v) in preview::variables(port, run) {
         account_env.push((k.to_owned(), v));
     }
@@ -901,7 +893,7 @@ mod tests {
             Uuid::new_v4(),
             &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
         );
-        assert!(env.iter().any(|(k, v)| k == "LINA_ENGINE_HOME"
+        assert!(env.iter().any(|(k, v)| k == "LINA_AGENT_RUNTIME_HOME"
             && v == abs_tmp.join("engine").to_string_lossy().as_ref()));
         let count: usize = env
             .iter()

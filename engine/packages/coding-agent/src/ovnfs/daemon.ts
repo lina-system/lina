@@ -10,7 +10,7 @@
  * const daemon = await startDaemon("ovnfs");
  * await callSocket(daemon.socket, "ls", {});
  */
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { PROTOCOL_VERSION } from "./client";
 
 /** A running ovnfs daemon. */

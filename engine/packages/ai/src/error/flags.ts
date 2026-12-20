@@ -1,5 +1,5 @@
-import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
-import { isUnexpectedSocketCloseMessage } from "@lina-engine/utils/fetch-retry";
+import { THINKING_EFFORTS } from "@lina-agent-runtime/catalog/effort";
+import { isUnexpectedSocketCloseMessage } from "@lina-agent-runtime/utils/fetch-retry";
 import type { Api, AssistantMessage, Usage } from "../types";
 import { AwsCredentialsError } from "./aws";
 import {

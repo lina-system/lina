@@ -15,7 +15,7 @@
  * `:raw` and line selectors read the original JSON.
  */
 
-import { isRecord } from "@lina-engine/utils";
+import { isRecord } from "@lina-agent-runtime/utils";
 import { formatPct, mergeInto, type ProfileNode, type RenderTreeContext, renderProfileNode } from "./profile-tree";
 
 /** Matches paths the read tool should treat as V8 CPU profiles. */

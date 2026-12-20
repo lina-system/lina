@@ -1,10 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { Agent } from "@lina-engine/agent-core";
-import { agentLoop } from "@lina-engine/agent-core/agent-loop";
-import type { AgentLoopConfig, AgentMessage, AgentTool, SoftToolRequirement } from "@lina-engine/agent-core/types";
-import type { Message, Model, ToolChoice } from "@lina-engine/ai";
-import { createMockModel, type MockModelOptions, type MockResponse } from "@lina-engine/ai/providers/mock";
+import { type } from "@lina-agent-runtime/schema";
+import { Agent } from "@lina-agent-runtime/agent-core";
+import { agentLoop } from "@lina-agent-runtime/agent-core/agent-loop";
+import type {
+	AgentLoopConfig,
+	AgentMessage,
+	AgentTool,
+	SoftToolRequirement,
+} from "@lina-agent-runtime/agent-core/types";
+import type { Message, Model, ToolChoice } from "@lina-agent-runtime/ai";
+import { createMockModel, type MockModelOptions, type MockResponse } from "@lina-agent-runtime/ai/providers/mock";
 import { createHarmonyMitigationModel, createUserMessage } from "./helpers";
 
 const convertToLlm = (messages: AgentMessage[]): Message[] =>

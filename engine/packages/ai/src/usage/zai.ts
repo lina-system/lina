@@ -1,5 +1,5 @@
-import { toNumber } from "@lina-engine/catalog/utils";
-import { USER_AGENT } from "@lina-engine/utils";
+import { toNumber } from "@lina-agent-runtime/catalog/utils";
+import { USER_AGENT } from "@lina-agent-runtime/utils";
 import type {
 	CredentialRankingStrategy,
 	UsageFetchContext,

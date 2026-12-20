@@ -9,16 +9,16 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentTool } from "@lina-engine/agent-core";
-import { getBundledModel } from "@lina-engine/catalog/models";
-import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
-import { Settings } from "@lina-engine/coding-agent/config/settings";
-import type { ExtensionFactory } from "@lina-engine/coding-agent/extensibility/extensions";
-import { createAgentSession, discoverAuthStorage } from "@lina-engine/coding-agent/sdk";
-import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
-import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
-import type { FileWriteFallbackRequest } from "@lina-engine/coding-agent/tools/file-write-fallback";
-import { removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
+import type { AgentTool } from "@lina-agent-runtime/agent-core";
+import { getBundledModel } from "@lina-agent-runtime/catalog/models";
+import { ModelRegistry } from "@lina-agent-runtime/coding-agent/config/model-registry";
+import { Settings } from "@lina-agent-runtime/coding-agent/config/settings";
+import type { ExtensionFactory } from "@lina-agent-runtime/coding-agent/extensibility/extensions";
+import { createAgentSession, discoverAuthStorage } from "@lina-agent-runtime/coding-agent/sdk";
+import type { AgentSession } from "@lina-agent-runtime/coding-agent/session/agent-session";
+import { SessionManager } from "@lina-agent-runtime/coding-agent/session/session-manager";
+import type { FileWriteFallbackRequest } from "@lina-agent-runtime/coding-agent/tools/file-write-fallback";
+import { removeSyncWithRetries, Snowflake } from "@lina-agent-runtime/utils";
 import { bareSessionOptions, initializeRunnerForTest } from "./helpers/sdk-bare-session";
 
 const HASHLINE_HEADER_LINE = /^\[([^#\r\n]+)#([0-9A-F]{4})\]$/;

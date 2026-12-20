@@ -19,9 +19,9 @@
  * notifier.poll();
  * ```
  */
-import { LineMatcher } from "@lina-engine/natives";
+import { LineMatcher } from "@lina-agent-runtime/natives";
 import { ToolError } from "../tools/tool-errors";
-import { sanitizeText, truncate } from "@lina-engine/utils";
+import { sanitizeText, truncate } from "@lina-agent-runtime/utils";
 
 const MAX_LINE_CHARS = 4096;
 

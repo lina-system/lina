@@ -1,5 +1,5 @@
-import { type } from "@lina-engine/schema";
-import { resolveAnthropicApiVersion } from "@lina-engine/catalog/compat/anthropic";
+import { type } from "@lina-agent-runtime/schema";
+import { resolveAnthropicApiVersion } from "@lina-agent-runtime/catalog/compat/anthropic";
 import { AnthropicHttpClient, type AnthropicClientOptions, type AnthropicRequestOptions } from "./anthropic-client";
 
 const USER_PROFILES_BETA = "user-profiles-2026-09-04";

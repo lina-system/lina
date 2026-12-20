@@ -1,4 +1,4 @@
-import type { ToolLoadMode } from "@lina-engine/agent-core";
+import type { ToolLoadMode } from "@lina-agent-runtime/agent-core";
 
 /**
  * Built-in tools whose classes declare `loadMode = "essential"`: always top-level (`bash` carries tool

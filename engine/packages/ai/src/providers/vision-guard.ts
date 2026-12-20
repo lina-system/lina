@@ -1,4 +1,4 @@
-import { $env } from "@lina-engine/utils";
+import { $env } from "@lina-agent-runtime/utils";
 import type { Api, ImageContent, Model, TextContent } from "../types";
 
 export const NON_VISION_IMAGE_PLACEHOLDER = "[image omitted: model does not support vision]";

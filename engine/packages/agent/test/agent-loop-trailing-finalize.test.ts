@@ -3,12 +3,12 @@
  * event. The trailing message must still be appended, announced and replayed (#12543).
  */
 import { describe, expect, it } from "bun:test";
-import { type } from "@lina-engine/schema";
-import { agentLoop } from "@lina-engine/agent-core/agent-loop";
-import type { AgentContext, AgentEvent, AgentMessage, AgentTool } from "@lina-engine/agent-core/types";
-import type { AssistantMessage, Context, Message } from "@lina-engine/ai";
-import { createMockModel } from "@lina-engine/ai/providers/mock";
-import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { type } from "@lina-agent-runtime/schema";
+import { agentLoop } from "@lina-agent-runtime/agent-core/agent-loop";
+import type { AgentContext, AgentEvent, AgentMessage, AgentTool } from "@lina-agent-runtime/agent-core/types";
+import type { AssistantMessage, Context, Message } from "@lina-agent-runtime/ai";
+import { createMockModel } from "@lina-agent-runtime/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-agent-runtime/ai/utils/event-stream";
 import { createAssistantMessage, createUserMessage } from "./helpers";
 
 /** A stream that ends at once with `result`: zero events. */

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { stream } from "@lina-engine/ai";
-import type { AssistantMessage, Context, Model, ToolResultMessage } from "@lina-engine/ai/types";
+import { stream } from "@lina-agent-runtime/ai";
+import type { AssistantMessage, Context, Model, ToolResultMessage } from "@lina-agent-runtime/ai/types";
 import { inspectPayload, modelFixture } from "./helpers/uai9";
 
 // vLLM's Llama 3 chat templates reject an assistant message holding several
