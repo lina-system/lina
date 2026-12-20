@@ -247,3 +247,39 @@ def test_doc_examples_and_external_urls_are_not_files(tmp_path: Path) -> None:
         "\n```md\n[Example](missing.md)\n```\n"
     )
     assert mod.check_repo(tmp_path) == []
+
+
+def test_extra_readmes_body_links_are_checked(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    _write(tmp_path, "docs/api/README.md", "# API\n\n[Missing](../README.md#gone)\n")
+    _write(tmp_path, "docs/design/README.md", "# Design\n\n[Also missing](../README.md#absent)\n")
+    errors = mod.check_repo(tmp_path)
+    assert any("docs/api/README.md" in e and "#gone" in e for e in errors)
+    assert any("docs/design/README.md" in e and "#absent" in e for e in errors)
+
+
+def test_top_level_pair_heading_levels_must_match(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    _write(tmp_path, "docs/WORKFLOWS.md", "# Workflows\n\n## One\n\n### Sub\n")
+    _write(tmp_path, "docs/WORKFLOWS.ko.md", "# 워크플로\n\n## 하나\n\n## 둘\n")
+    errors = mod.check_repo(tmp_path)
+    assert any("WORKFLOWS" in e and "heading levels" in e for e in errors)
+
+
+def test_architecture_forbids_not_yet_outside_code_fences(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    arch = tmp_path / "docs/ARCHITECTURE.md"
+    arch.write_text(arch.read_text(encoding="utf-8").replace("Stores.", "Not yet built."), encoding="utf-8")
+    errors = mod.check_repo(tmp_path)
+    assert any("docs/ARCHITECTURE.md" in e and "Not yet" in e for e in errors)
+
+
+def test_top_level_hygiene_rules_catch_retired_terms_and_dashes(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    _write(tmp_path, "docs/WORKFLOWS.ko.md", "# 워크플로\n\n하위 에이전트와 상시 업무를 쓴다.\n")
+    _write(tmp_path, "docs/WORKFLOWS.md", "# Workflows\n\nA LINA Worker runs — always.\n")
+    errors = mod.check_repo(tmp_path)
+    assert any("서브에이전트" in e for e in errors)
+    assert any("루틴" in e for e in errors)
+    assert any("LINA Worker" in e for e in errors)
+    assert any("em/en dashes" in e for e in errors)
