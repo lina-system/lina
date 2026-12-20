@@ -30,7 +30,7 @@ const statePath = path.join(runDir, "state.json");
 const evidenceRoot = path.join(runDir, "evidence");
 const viteBin = path.join(repo, "node_modules", "vite", "bin", "vite.js");
 
-// The synthetic scene's first screen (src/fixtures/synthetic.ts): the first agent's chat, with 할 일 6 and
+// The synthetic scene's first screen (src/fixtures/synthetic.ts): the first agent's chat, four weekday questions and
 // the three agents in core order. Doctor compares that screen, so a page showing anything else is not this
 // run's instance. The board sidebar's counts are gone (lina-app#302).
 const APP_PATH = "/app/?source=synthetic";
@@ -180,7 +180,8 @@ async function checkInstance(state) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    // The app opens on the first agent's chat.
+    // Probe a weekday. The sample adds a personal to-do to today's count on Sundays.
+    await page.clock.setFixedTime(new Date(2026, 11, 16, 12));
     await page.goto(state.url + APP_PATH);
     await page.getByTestId("agent-talk").waitFor({ timeout: 10_000 });
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
@@ -2480,6 +2481,7 @@ const drivers = {
     });
     await step("read and tap the report card: document mark, conclusion, the agent's action; it opens the report", async () => {
       const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");
+      await report.scrollIntoViewIfNeeded();
       const look = await report.evaluate((element) => ({ tag: element.tagName, title: element.querySelector(".report-card-title").innerText.trim(), status: element.querySelector(".report-card-line").innerText.replace(/\s+/g, " ").trim(), mark: element.firstElementChild.tagName, face: Math.round(element.querySelector(".report-card-line > .mark").getBoundingClientRect().width) }));
       check(look.tag === "A" && look.title === "차트, 흐름도, 확인 기록까지" && look.status.endsWith("읽어만 보시면 돼요.") && look.face === 19 && look.mark === "svg", "the report card reads " + JSON.stringify(look));
       await report.click();
