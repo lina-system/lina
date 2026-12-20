@@ -104,6 +104,7 @@ export interface OpenFrame {
 	/** Each HTTP request to a model carries an id of its own, which its `usage` frame says. */
 	request_ids: boolean;
 	browser?: BrowserSpec;
+	drift_probe?: string;
 	/** The engine compacts the session itself; false leaves the session's length to the core. */
 	compaction: boolean;
 }
