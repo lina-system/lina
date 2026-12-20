@@ -14,6 +14,10 @@ export interface GrepToolDetails {
 	files?: string[];
 	fileMatches?: Array<{ path: string; count: number }>;
 	truncated?: boolean;
+	/** The scan hit the shared deadline, so the returned matches are an
+	 * incomplete set rather than a complete answer. Distinct from `truncated`,
+	 * which also covers match/file-limit and output truncation. */
+	timedOut?: boolean;
 	error?: string;
 	/** Pre-formatted text for the user-visible TUI render. Mirrors the model-facing
 	 * `result.text` lines but uses a `│` gutter and `*` to mark match lines (vs space for

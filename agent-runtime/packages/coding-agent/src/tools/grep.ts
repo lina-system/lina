@@ -72,7 +72,7 @@ import { toPathList } from "../utils/render-utils";
 import { isRawSelector } from "./read-selector";
 import { gateSearchFiles } from "./search-gate";
 import { formatCodeFrameLine } from "../utils/render-utils";
-import { ToolError } from "./tool-errors";
+import { ToolAbortError, ToolError, throwIfAborted } from "./tool-errors";
 import { toolResult } from "./tool-result";
 
 import { cfgGrepContextAfter, cfgGrepContextBefore } from "./settings";
@@ -454,15 +454,77 @@ async function recordSnapshotTags(store: EditStore, snapshotPaths: readonly stri
  * keeps the scaled global budget inside the native layer's u32 bounds; a
  * range past that many matched lines is not fetched.
  */
+function lineRangeFetchCapFromRanges(ranges: readonly LineRange[], perFileKeep: number): number {
+	let cap = 0;
+	for (const range of ranges) {
+		cap = Math.max(cap, range.endLine ?? range.startLine - 1 + perFileKeep);
+	}
+	return Math.min(cap, NATIVE_GREP_MAX_FILE_BYTES);
+}
+
 function lineRangeFetchCap(pathSpecs: readonly GrepPathSpec[], perFileKeep: number): number {
 	let cap = 0;
 	for (const spec of pathSpecs) {
 		if (!spec.ranges) continue;
-		for (const range of spec.ranges) {
-			cap = Math.max(cap, range.endLine ?? range.startLine - 1 + perFileKeep);
-		}
+		cap = Math.max(cap, lineRangeFetchCapFromRanges(spec.ranges, perFileKeep));
 	}
-	return Math.min(cap, NATIVE_GREP_MAX_FILE_BYTES);
+	return cap;
+}
+
+function formatTimeoutLabel(timeoutMs: number): string {
+	const seconds = timeoutMs % 1000 === 0 ? `${timeoutMs / 1000}` : (timeoutMs / 1000).toFixed(1);
+	return `${seconds}s`;
+}
+
+function isTimeoutError(err: unknown): boolean {
+	return err instanceof Error && (err.name === "TimeoutError" || err.message.includes("Aborted: Timeout"));
+}
+
+function isRegexError(err: unknown): err is Error {
+	return err instanceof Error && /^regex(?: parse)? error/i.test(err.message);
+}
+
+function filterLineRangeMatch(match: GrepMatch, ranges: readonly LineRange[]): GrepMatch | undefined {
+	if (!isLineInRanges(match.lineNumber, ranges)) return undefined;
+	// Drop context lines that fall outside the allowed ranges; they would
+	// otherwise leak content the caller explicitly excluded.
+	const trimBefore = match.contextBefore?.filter(c => isLineInRanges(c.lineNumber, ranges));
+	const trimAfter = match.contextAfter?.filter(c => isLineInRanges(c.lineNumber, ranges));
+	return {
+		...match,
+		contextBefore: trimBefore && trimBefore.length > 0 ? trimBefore : undefined,
+		contextAfter: trimAfter && trimAfter.length > 0 ? trimAfter : undefined,
+	};
+}
+
+function partialTimeoutNotice(
+	timeoutMs: number,
+	matchCount: number,
+	totalTargets: number,
+	completedTargets: number,
+	notStartedTargets: number,
+	refusedAny: boolean,
+): string {
+	const label = formatTimeoutLabel(timeoutMs);
+	const progress =
+		totalTargets > 1
+			? ` (${completedTargets} of ${totalTargets} targets finished${notStartedTargets > 0 ? `, ${notStartedTargets} not started` : ""})`
+			: "";
+	if (matchCount === 0) {
+		const outcome = refusedAny ? "returning permitted" : "finding any";
+		return `Grep timed out after ${label}${progress} before ${outcome} matches — the scan is incomplete, NOT proof of absence; narrow paths or pattern, or scope with \`glob\` first.`;
+	}
+	const hitWord = matchCount === 1 ? "match" : "matches";
+	const tail = totalTargets > 1 ? `${progress}; returning` : " before finishing all checks; returning";
+	return `Grep timed out after ${label}${tail} ${matchCount} partial ${hitWord} — results are incomplete, narrow paths or pattern, or scope with \`glob\` first.`;
+}
+
+function capCoverageNotice(totalCap: number, totalTargets: number, capNotStartedTargets: number): string {
+	if (capNotStartedTargets > 0) {
+		const targetWord = capNotStartedTargets === 1 ? "target" : "targets";
+		return `Match cap (${totalCap}) reached across targets (${capNotStartedTargets} of ${totalTargets} ${targetWord} not started); results are incomplete — narrow paths or pattern.`;
+	}
+	return `Match cap (${totalCap}) reached; results are incomplete — narrow paths or pattern.`;
 }
 
 /** Names of the files a per-file cap trimmed: the first few, then a count. */
@@ -557,6 +619,12 @@ export interface GrepToolOptions {
 	contextAfter?: number;
 	/** Caps total surfaced matches. Applied on top of the built-in per-file and file-window caps, never above them. */
 	totalMatchLimit?: number;
+	/** Native grep backend (`natives.grep`). Override only in tests. */
+	nativeGrep?: typeof grep;
+	/** Shared wall-clock scan budget in milliseconds. Override only in tests. */
+	timeoutMs?: number;
+	/** Monotonic scan clock in milliseconds (`performance.now`). Override only in tests. */
+	now?: () => number;
 }
 
 export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails> {
@@ -633,6 +701,9 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 	readonly #contextBeforeOverride?: number;
 	readonly #contextAfterOverride?: number;
 	readonly #totalMatchLimit?: number;
+	readonly #nativeGrep: typeof grep;
+	readonly #timeoutMs: number;
+	readonly #now: () => number;
 	#descriptionKey = -1;
 	#description = "";
 
@@ -646,6 +717,12 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 		this.#contextAfterOverride = after !== undefined ? Math.max(0, Math.floor(after)) : undefined;
 		const total = options?.totalMatchLimit;
 		this.#totalMatchLimit = total !== undefined ? Math.max(1, Math.floor(total)) : undefined;
+		this.#nativeGrep = options?.nativeGrep ?? grep;
+		this.#timeoutMs = options?.timeoutMs ?? SEARCH_GREP_TIMEOUT_MS;
+		if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0) {
+			throw new TypeError("Grep timeout must be a positive number");
+		}
+		this.#now = options?.now ?? (() => performance.now());
 	}
 
 	async execute(
@@ -659,7 +736,17 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 		if (earlier) await earlier;
 		const { pattern, path: rawPath, case: caseSensitive, gitignore, skip } = params;
 
-		return untilAborted(signal, async () => {
+		throwIfAborted(signal);
+		// Preparation rejects immediately on caller abort. Once native scanning
+		// begins, detach this proxy so execute drains the active scan through the
+		// real caller signal before throwing ToolAbortError.
+		const preparationController = signal ? new AbortController() : undefined;
+		const abortPreparation = (): void => preparationController?.abort();
+		if (preparationController && signal) {
+			signal.addEventListener("abort", abortPreparation, { once: true });
+		}
+
+		const execution = untilAborted(preparationController?.signal, async () => {
 			// Preserve the pattern verbatim — leading/trailing whitespace is
 			// meaningful in regexes (indentation anchors, trailing-space matches).
 			if (!pattern.trim()) {
@@ -719,6 +806,13 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				unreadable: archiveUnreadable,
 				cleanup: cleanupArchiveScratch,
 			} = await resolveArchiveSearchPaths(pathSpecs, this.session.cwd);
+			let scanTimer: NodeJS.Timeout | undefined;
+			const clearScanTimer = () => {
+				if (scanTimer !== undefined) {
+					clearTimeout(scanTimer);
+					scanTimer = undefined;
+				}
+			};
 			try {
 				const rangesByAbsPath = new Map<string, LineRange[]>();
 
@@ -816,7 +910,27 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 					? Math.ceil(INTERNAL_TOTAL_CAP / (perFileMatchCap + 1)) * nativeMaxCountPerFile
 					: INTERNAL_TOTAL_CAP;
 
-				// Run grep
+				// Run grep under one shared scan deadline across all targets, notebook
+				// projections, and the optional zero-hit gitignore probe.
+				const timeoutMs = this.#timeoutMs;
+				let scanDeadlineMs = 0;
+				const deadlineController = new AbortController();
+				const scanSignal = signal
+					? AbortSignal.any([signal, deadlineController.signal])
+					: deadlineController.signal;
+				const armScanTimer = (ms: number) => {
+					clearScanTimer();
+					if (deadlineController.signal.aborted) return;
+					if (ms <= 0) {
+						deadlineController.abort(new DOMException("Timeout", "TimeoutError"));
+						return;
+					}
+					scanTimer = setTimeout(() => {
+						scanTimer = undefined;
+						deadlineController.abort(new DOMException("Timeout", "TimeoutError"));
+					}, ms);
+				};
+				const remainingScanMs = () => Math.max(0, Math.ceil(scanDeadlineMs - this.#now()));
 				let result: GrepResult = {
 					matches: [],
 					totalMatches: 0,
@@ -829,6 +943,19 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				// Native sets `limitReached` for the per-file cap too; only the total cap
 				// stops the walk before every file has been surfaced.
 				let totalCapReached = false;
+				let timedOut = false;
+				let totalTargets = 1;
+				let completedTargets = 0;
+				let timeoutNotStartedTargets = 0;
+				let capNotStartedTargets = 0;
+				let rangeFilteredInLoop = false;
+				const rangesByMatch = new Map<GrepMatch, LineRange[]>();
+				if (preparationController && signal) {
+					signal.removeEventListener("abort", abortPreparation);
+				}
+				throwIfAborted(signal);
+				scanDeadlineMs = this.#now() + timeoutMs;
+				armScanTimer(timeoutMs);
 				// Only a glob spelled without a directory prefix matches at any depth.
 				// The parsed base alone cannot distinguish `*.ts` from `./*.ts`.
 				try {
@@ -845,101 +972,209 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 									bareGlob: false,
 								}))
 							: (multiTargets ?? []);
-						for (const target of targets) {
-							const targetResult = await grep(
-								{
-									pattern: normalizedPattern,
-									path: target.basePath,
-									glob: target.glob,
-									recursive: target.bareGlob === true,
-									ignoreCase,
-									multiline: effectiveMultiline,
-									hidden: true,
-									gitignore: useGitignore,
-									// Skills are often linked into place, file by file or whole trees; read follows those links too.
-									followLinks: target.basePath.startsWith("skill://"),
-									maxCount: nativeMaxCount,
-									contextBefore: normalizedContextBefore,
-									contextAfter: normalizedContextAfter,
-									maxColumns: DEFAULT_MAX_COLUMN,
-									mode: effectiveOutputMode,
-									maxCountPerFile: nativeMaxCountPerFile,
-									exclude: exclusionsForRoot(exclusions, this.session.cwd, target.basePath),
-									signal,
-									timeoutMs: SEARCH_GREP_TIMEOUT_MS,
-									filesystem,
-								},
-								undefined,
-							);
+						totalTargets = targets.length;
+						const targetBaseSet = new Set(
+							targets.map(target =>
+								router.canHandle(target.basePath) ? target.basePath : path.resolve(target.basePath),
+							),
+						);
+						rangeFilteredInLoop = rangesByAbsPath.size > 0;
+						for (let idx = 0; idx < targets.length; idx++) {
+							const target = targets[idx]!;
+							if (signal?.aborted) throw new ToolAbortError();
+							const remainingMs = remainingScanMs();
+							if (remainingMs <= 0) {
+								timedOut = true;
+								timeoutNotStartedTargets = targets.length - idx;
+								break;
+							}
+							const remainingBudget = INTERNAL_TOTAL_CAP - matches.length;
+							if (remainingBudget <= 0) {
+								totalCapReached = true;
+								capNotStartedTargets = targets.length - idx;
+								break;
+							}
+							const targetAbs = router.canHandle(target.basePath)
+								? target.basePath
+								: path.resolve(target.basePath);
+							const ownRanges = rangesByAbsPath.get(targetAbs);
+							const targetRanges: LineRange[] = ownRanges ? [...ownRanges] : [];
+							if (!ownRanges && rangesByAbsPath.size > 0) {
+								for (const [rangePath, ranges] of rangesByAbsPath) {
+									if (targetBaseSet.has(rangePath)) continue;
+									if (
+										!router.canHandle(target.basePath) &&
+										!router.canHandle(rangePath) &&
+										relativeInside(targetAbs, rangePath) !== undefined
+									) {
+										targetRanges.push(...ranges);
+									}
+								}
+							}
+							const hasTargetRanges = targetRanges.length > 0;
+							const targetMaxCountPerFile = hasTargetRanges
+								? Math.max(perFileMatchCap + 1, lineRangeFetchCapFromRanges(targetRanges, perFileMatchCap + 1))
+								: perFileMatchCap + 1;
+							const isExactTarget = Boolean(exactFilePaths) || ownRanges !== undefined;
+							const targetMaxCount = hasTargetRanges
+								? isExactTarget
+									? targetMaxCountPerFile
+									: Math.ceil(remainingBudget / (perFileMatchCap + 1)) * targetMaxCountPerFile
+								: isExactTarget
+									? Math.min(targetMaxCountPerFile, remainingBudget)
+									: remainingBudget;
+							let targetResult: GrepResult;
+							try {
+								targetResult = await this.#nativeGrep(
+									{
+										pattern: normalizedPattern,
+										path: target.basePath,
+										glob: target.glob,
+										recursive: target.bareGlob === true,
+										ignoreCase,
+										multiline: effectiveMultiline,
+										hidden: true,
+										gitignore: useGitignore,
+										// Skills are often linked into place, file by file or whole trees; read follows those links too.
+										followLinks: target.basePath.startsWith("skill://"),
+										maxCount: targetMaxCount,
+										contextBefore: normalizedContextBefore,
+										contextAfter: normalizedContextAfter,
+										maxColumns: DEFAULT_MAX_COLUMN,
+										mode: effectiveOutputMode,
+										maxCountPerFile: targetMaxCountPerFile,
+										exclude: exclusionsForRoot(exclusions, this.session.cwd, target.basePath),
+										signal: scanSignal,
+										timeoutMs: remainingMs,
+										filesystem,
+									},
+									undefined,
+								);
+							} catch (err) {
+								if (signal?.aborted) throw new ToolAbortError(undefined, { cause: err });
+								if (isRegexError(err)) throw err;
+								if (deadlineController.signal.aborted || isTimeoutError(err)) {
+									timedOut = true;
+									timeoutNotStartedTargets = targets.length - (idx + 1);
+									break;
+								}
+								throw err;
+							}
+							if (signal?.aborted) throw new ToolAbortError();
+							completedTargets++;
 							skippedOversizedCount += targetResult.skippedOversized ?? 0;
 							for (const binaryPath of targetResult.binaryMatches ?? []) {
 								const absolute = resolveSearchResultPath(target.basePath, binaryPath);
 								binaryMatches.push(relativeSearchResultPath(searchPath, absolute));
 							}
 							limitReached = limitReached || Boolean(targetResult.limitReached);
-							totalCapReached ||= targetResult.matches.length >= nativeMaxCount;
+							const hitTargetGlobalCap = hasTargetRanges
+								? !isExactTarget && targetResult.matches.length >= targetMaxCount
+								: targetResult.matches.length >= remainingBudget;
+							if (hitTargetGlobalCap) {
+								totalCapReached = true;
+							}
 							totalMatches += targetResult.totalMatches;
 							filesSearched += targetResult.filesSearched;
 							for (const match of targetResult.matches) {
 								const absolute = resolveSearchResultPath(target.basePath, match.path);
+								const rangeKey = path.isAbsolute(absolute) ? path.resolve(absolute) : absolute;
+								const ranges =
+									rangeFilteredInLoop && !absolute.toLowerCase().endsWith(".ipynb")
+										? rangesByAbsPath.get(rangeKey)
+										: undefined;
+								let keptMatch = match;
+								if (ranges) {
+									const filtered = filterLineRangeMatch(match, ranges);
+									if (!filtered) {
+										totalMatches = Math.max(0, totalMatches - 1);
+										continue;
+									}
+									keptMatch = filtered;
+								}
 								// Overlapping targets (a directory plus a file nested
 								// inside it) surface the same physical line twice;
 								// keep the first occurrence.
-								const matchKey = `${absolute}\0${match.lineNumber}`;
+								const matchKey = `${absolute}\0${keptMatch.lineNumber}`;
 								if (seenMatchKeys.has(matchKey)) {
 									totalMatches = Math.max(0, totalMatches - 1);
 									continue;
 								}
+								if (matches.length >= INTERNAL_TOTAL_CAP) {
+									totalCapReached = true;
+									totalMatches = Math.max(0, totalMatches - 1);
+									break;
+								}
 								seenMatchKeys.add(matchKey);
-								matches.push({ ...match, path: relativeSearchResultPath(searchPath, absolute) });
+								const stored: GrepMatch = {
+									...keptMatch,
+									path: relativeSearchResultPath(searchPath, absolute),
+								};
+								matches.push(stored);
+								if (ranges) rangesByMatch.set(stored, ranges);
+							}
+							if (matches.length >= INTERNAL_TOTAL_CAP && idx + 1 < targets.length) {
+								totalCapReached = true;
+								capNotStartedTargets = targets.length - (idx + 1);
+								break;
 							}
 						}
 						result = {
 							matches,
 							totalMatches: exactFilePaths ? matches.length : totalMatches,
 							filesWithMatches: new Set(matches.map(match => match.path)).size,
-							filesSearched: exactFilePaths ? exactFilePaths.length : filesSearched,
+							filesSearched: exactFilePaths ? completedTargets : filesSearched,
 							limitReached,
 						};
 					} else {
-						result = await grep(
-							{
-								pattern: normalizedPattern,
-								path: searchPath,
-								glob: globFilter,
-								recursive: scope.bareGlob,
-								ignoreCase,
-								multiline: effectiveMultiline,
-								hidden: true,
-								gitignore: useGitignore,
-								followLinks: searchPath.startsWith("skill://"),
-								maxCount: nativeMaxCount,
-								contextBefore: normalizedContextBefore,
-								contextAfter: normalizedContextAfter,
-								maxColumns: DEFAULT_MAX_COLUMN,
-								mode: effectiveOutputMode,
-								maxCountPerFile: nativeMaxCountPerFile,
-								exclude: exclusionsForRoot(exclusions, this.session.cwd, searchPath),
-								signal,
-								timeoutMs: SEARCH_GREP_TIMEOUT_MS,
-								filesystem,
-							},
-							undefined,
-						);
-						skippedOversizedCount = result.skippedOversized ?? 0;
-						binaryMatches = result.binaryMatches ?? [];
-						totalCapReached = result.matches.length >= nativeMaxCount;
+						const remainingMs = remainingScanMs();
+						if (remainingMs <= 0) {
+							timedOut = true;
+						} else {
+							result = await this.#nativeGrep(
+								{
+									pattern: normalizedPattern,
+									path: searchPath,
+									glob: globFilter,
+									recursive: scope.bareGlob,
+									ignoreCase,
+									multiline: effectiveMultiline,
+									hidden: true,
+									gitignore: useGitignore,
+									followLinks: searchPath.startsWith("skill://"),
+									maxCount: nativeMaxCount,
+									contextBefore: normalizedContextBefore,
+									contextAfter: normalizedContextAfter,
+									maxColumns: DEFAULT_MAX_COLUMN,
+									mode: effectiveOutputMode,
+									maxCountPerFile: nativeMaxCountPerFile,
+									exclude: exclusionsForRoot(exclusions, this.session.cwd, searchPath),
+									signal: scanSignal,
+									timeoutMs: remainingMs,
+									filesystem,
+								},
+								undefined,
+							);
+							completedTargets = 1;
+							skippedOversizedCount = result.skippedOversized ?? 0;
+							binaryMatches = result.binaryMatches ?? [];
+							totalCapReached = result.matches.length >= nativeMaxCount;
+						}
 					}
 				} catch (err) {
-					if (err instanceof Error && /^regex(?: parse)? error/i.test(err.message)) {
+					if (signal?.aborted || err instanceof ToolAbortError) {
+						throw err instanceof ToolAbortError ? err : new ToolAbortError(undefined, { cause: err });
+					}
+					if (isRegexError(err)) {
 						throw new ToolError(err.message.replace(/^regex(?: parse)? error:?\s*/i, "Invalid regex: "));
 					}
-					if (err instanceof Error && err.message.includes("Aborted: Timeout")) {
-						throw new ToolError(
-							`Grep timed out after ${SEARCH_GREP_TIMEOUT_MS / 1000}s; narrow paths or pattern, or scope with \`glob\` first`,
-						);
+					if (deadlineController.signal.aborted || isTimeoutError(err)) {
+						timedOut = true;
+					} else {
+						throw err;
 					}
-					throw err;
+				} finally {
+					clearScanTimer();
 				}
 				// The tree was approved as a folder. Which of its files may be shown is the gate's say, file by
 				// file, before anything of a match is read again or rendered. A file this call made itself (a
@@ -961,7 +1196,13 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 					const file = gatedFile(resultPath);
 					if (file !== undefined) found.set(file, (found.get(file) ?? 0) + 1);
 				}
-				const gated = await gate(found);
+				// Time spent awaiting permission is excluded from the scan deadline.
+				const gateStartedAt = this.#now();
+				const gated = await untilAborted(signal, () => gate(found)).catch(error => {
+					if (signal?.aborted) throw new ToolAbortError(undefined, { cause: error });
+					throw error;
+				});
+				scanDeadlineMs += this.#now() - gateStartedAt;
 				const shown = (resultPath: string): boolean => {
 					const file = gatedFile(resultPath);
 					return file === undefined || !gated.refused.has(file);
@@ -983,11 +1224,16 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				const notebookPaths = new Set(
 					result.matches.map(match => match.path).filter(matchPath => matchPath.toLowerCase().endsWith(".ipynb")),
 				);
-				if (notebookPaths.size > 0) {
+				if (notebookPaths.size > 0 && !timedOut) {
 					const scratch = await mkdtemp(path.join(tmpdir(), "omp-grep-ipynb-"));
 					try {
 						const projectedMatches = new Map<string, GrepMatch[]>();
 						for (const notebookPath of notebookPaths) {
+							const remainingMs = remainingScanMs();
+							if (remainingMs <= 0) {
+								timedOut = true;
+								break;
+							}
 							const absolute = resolveSearchResultPath(searchPath, notebookPath);
 							if (!path.isAbsolute(absolute)) continue;
 							let text: string;
@@ -998,24 +1244,40 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							}
 							const scratchPath = path.join(scratch, `${projectedMatches.size}.txt`);
 							await writeFile(scratchPath, text);
-							const projected = await grep(
-								{
-									pattern: normalizedPattern,
-									path: scratchPath,
-									ignoreCase,
-									multiline: effectiveMultiline,
-									hidden: true,
-									gitignore: false,
-									contextBefore: normalizedContextBefore,
-									contextAfter: normalizedContextAfter,
-									maxColumns: DEFAULT_MAX_COLUMN,
-									mode: effectiveOutputMode,
-									maxCountPerFile: nativeMaxCountPerFile,
-									signal,
-									timeoutMs: SEARCH_GREP_TIMEOUT_MS,
-								},
-								undefined,
-							);
+							armScanTimer(remainingMs);
+							let projected: GrepResult;
+							try {
+								projected = await this.#nativeGrep(
+									{
+										pattern: normalizedPattern,
+										path: scratchPath,
+										ignoreCase,
+										multiline: effectiveMultiline,
+										hidden: true,
+										gitignore: false,
+										contextBefore: normalizedContextBefore,
+										contextAfter: normalizedContextAfter,
+										maxColumns: DEFAULT_MAX_COLUMN,
+										mode: effectiveOutputMode,
+										maxCountPerFile: nativeMaxCountPerFile,
+										signal: scanSignal,
+										timeoutMs: remainingMs,
+									},
+									undefined,
+								);
+							} catch (err) {
+								if (signal?.aborted) throw new ToolAbortError(undefined, { cause: err });
+								if (isRegexError(err)) {
+									throw new ToolError(err.message.replace(/^regex(?: parse)? error:?\s*/i, "Invalid regex: "));
+								}
+								if (deadlineController.signal.aborted || isTimeoutError(err)) {
+									timedOut = true;
+									break;
+								}
+								throw err;
+							} finally {
+								clearScanTimer();
+							}
 							projectedMatches.set(
 								notebookPath,
 								projected.matches.map(match => ({ ...match, path: notebookPath })),
@@ -1049,10 +1311,13 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				}
 				// A cross-line match is kept by its first line alone, so it carries its file's
 				// ranges to the renderer, which hides the continuation rows they exclude.
-				const rangesByMatch = new Map<GrepMatch, LineRange[]>();
-				if (rangesByAbsPath.size > 0) {
+				if (rangesByAbsPath.size > 0 && (!rangeFilteredInLoop || notebookPaths.size > 0)) {
 					const filteredMatches: GrepMatch[] = [];
 					for (const match of result.matches) {
+						if (rangeFilteredInLoop && !notebookPaths.has(match.path)) {
+							filteredMatches.push(match);
+							continue;
+						}
 						const abs = resolveSearchResultPath(searchPath, match.path);
 						// Native absolute matches can retain forward slashes on Windows; range keys use path.resolve.
 						const ranges = rangesByAbsPath.get(path.isAbsolute(match.path) ? path.resolve(abs) : abs);
@@ -1061,16 +1326,8 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							filteredMatches.push(match);
 							continue;
 						}
-						if (!isLineInRanges(match.lineNumber, ranges)) continue;
-						// Drop context lines that fall outside the allowed ranges; they would
-						// otherwise leak content the caller explicitly excluded.
-						const trimBefore = match.contextBefore?.filter(c => isLineInRanges(c.lineNumber, ranges));
-						const trimAfter = match.contextAfter?.filter(c => isLineInRanges(c.lineNumber, ranges));
-						const kept: GrepMatch = {
-							...match,
-							contextBefore: trimBefore && trimBefore.length > 0 ? trimBefore : undefined,
-							contextAfter: trimAfter && trimAfter.length > 0 ? trimAfter : undefined,
-						};
+						const kept = filterLineRangeMatch(match, ranges);
+						if (!kept) continue;
 						filteredMatches.push(kept);
 						rangesByMatch.set(kept, ranges);
 					}
@@ -1225,8 +1482,31 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				const missingPathsForNote = missingPaths.filter(p => !archiveUnreadablePaths.has(p));
 				const missingPathsNote =
 					missingPathsForNote.length > 0 ? `Skipped missing paths: ${missingPathsForNote.join(", ")}` : undefined;
+				const timeoutNote = timedOut
+					? partialTimeoutNotice(
+							timeoutMs,
+							selectedMatches.length,
+							totalTargets,
+							completedTargets,
+							timeoutNotStartedTargets,
+							gated.refused.size > 0,
+						)
+					: undefined;
+				const incompleteCapNote =
+					capNotStartedTargets > 0 || (totalCapReached && !fileLimitReached)
+						? capCoverageNotice(INTERNAL_TOTAL_CAP, totalTargets, capNotStartedTargets)
+						: undefined;
 				const warningNote =
-					[gated.note, missingPathsNote, archiveNote, oversizedNote, oversizedScanNote, binaryMatchNote]
+					[
+						gated.note,
+						missingPathsNote,
+						archiveNote,
+						oversizedNote,
+						oversizedScanNote,
+						binaryMatchNote,
+						timeoutNote,
+						incompleteCapNote,
+					]
 						.filter((s): s is string => Boolean(s))
 						.join("\n") || undefined;
 				if (selectedMatches.length === 0) {
@@ -1237,56 +1517,81 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 						matchCount: 0,
 						fileCount: 0,
 						files: [],
-						truncated: false,
+						truncated: Boolean(timedOut || totalCapReached),
+						timedOut: timedOut || undefined,
 						binaryMatches: binaryMatchPaths.length > 0 ? binaryMatchPaths : undefined,
 						missingPaths: missingPaths.length > 0 ? missingPaths : undefined,
 					};
 					const skipPastEnd = canPaginate && normalizedSkip > 0 && totalFiles > 0 && skipFiles >= totalFiles;
-					const noMatchText = skipPastEnd
-						? `No more results (${totalFilesLabel} files total; skip=${normalizedSkip} is past the end)`
-						: oversizedNote
-							? `No matches in searched content (multiline search limited large files to their first ${limitMb}MB)`
-							: binaryMatchNote
-								? "No matches in text files"
-								: "No matches found";
+					const noMatchText = timedOut
+						? timeoutNote
+						: skipPastEnd
+							? `No more results (${totalFilesLabel} files total; skip=${normalizedSkip} is past the end)`
+							: oversizedNote
+								? `No matches in searched content (multiline search limited large files to their first ${limitMb}MB)`
+								: binaryMatchNote
+									? "No matches in text files"
+									: "No matches found";
 					// A directory search that respected .gitignore and found nothing says
 					// whether ignored files would have matched, so "no matches" is not
 					// mistaken for absence (generated docs, plans, vendored sources).
 					let ignoredNote: string | undefined;
-					if (useGitignore && isDirectory && !multiTargets && !exactFilePaths && !skipPastEnd) {
-						const ignored = await grep(
-							{
-								pattern: normalizedPattern,
-								path: searchPath,
-								glob: globFilter,
-								recursive: scope.bareGlob,
-								ignoreCase,
-								multiline: effectiveMultiline,
-								hidden: true,
-								gitignore: false,
-								followLinks: searchPath.startsWith("skill://"),
-								maxCount: 1,
-								mode: GrepOutputMode.FilesWithMatches,
-								exclude: exclusionsForRoot(exclusions, this.session.cwd, searchPath),
-								signal,
-								timeoutMs: GITIGNORE_PROBE_TIMEOUT_MS,
-								filesystem,
-							},
-							undefined,
-						).catch(error => {
-							// Best effort: a probe that times out or fails leaves the plain no-match result.
-							if (signal?.aborted) throw error;
-							return undefined;
-						});
-						const example = ignored?.matches[0]?.path;
-						const exampleFile = example === undefined ? undefined : gatedFile(example);
-						const named =
-							exampleFile === undefined || !(await gate(new Map([[exampleFile, 1]]))).refused.has(exampleFile);
-						if (example !== undefined && named) {
-							ignoredNote = `Gitignored files match (e.g. ${formatPath(example)}); pass \`gitignore: false\` to search them.`;
+					if (!timedOut && useGitignore && isDirectory && !multiTargets && !exactFilePaths && !skipPastEnd) {
+						const probeTimeoutMs = Math.min(GITIGNORE_PROBE_TIMEOUT_MS, remainingScanMs());
+						if (probeTimeoutMs <= 0) {
+							ignoredNote = "Ignored-file check skipped (scan budget exhausted).";
+						} else {
+							armScanTimer(probeTimeoutMs);
+							const ignored = await this.#nativeGrep(
+								{
+									pattern: normalizedPattern,
+									path: searchPath,
+									glob: globFilter,
+									recursive: scope.bareGlob,
+									ignoreCase,
+									multiline: effectiveMultiline,
+									hidden: true,
+									gitignore: false,
+									followLinks: searchPath.startsWith("skill://"),
+									maxCount: 1,
+									mode: GrepOutputMode.FilesWithMatches,
+									exclude: exclusionsForRoot(exclusions, this.session.cwd, searchPath),
+									signal: scanSignal,
+									timeoutMs: probeTimeoutMs,
+									filesystem,
+								},
+								undefined,
+							)
+								.catch(error => {
+									// Best effort: a probe that times out or fails leaves the plain no-match result.
+									if (signal?.aborted) throw new ToolAbortError(undefined, { cause: error });
+									return undefined;
+								})
+								.finally(clearScanTimer);
+							const example = ignored?.matches[0]?.path;
+							const exampleFile = example === undefined ? undefined : gatedFile(example);
+							const named =
+								exampleFile === undefined ||
+								!(await gate(new Map([[exampleFile, 1]]))).refused.has(exampleFile);
+							if (example !== undefined && named) {
+								ignoredNote = `Gitignored files match (e.g. ${formatPath(example)}); pass \`gitignore: false\` to search them.`;
+							}
 						}
 					}
-					const text = [noMatchText, ignoredNote, warningNote].filter(Boolean).join("\n");
+					const zeroWarningNote = timedOut
+						? [
+								gated.note,
+								missingPathsNote,
+								archiveNote,
+								oversizedNote,
+								oversizedScanNote,
+								binaryMatchNote,
+								incompleteCapNote,
+							]
+								.filter((s): s is string => Boolean(s))
+								.join("\n") || undefined
+						: warningNote;
+					const text = [noMatchText, ignoredNote, zeroWarningNote].filter(Boolean).join("\n");
 					// Zero matches is useless regardless of warnings: by the time
 					// compaction runs, the follow-up call has already corrected course.
 					return toolResult(details).text(text).useless().done();
@@ -1488,6 +1793,8 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 					if (resolved) (displayTargets ??= {})[target] = resolved;
 				}
 				const truncated = Boolean(
+					timedOut ||
+					totalCapReached ||
 					fileLimitReached ||
 					perFileLimitReached ||
 					totalMatchLimitReached ||
@@ -1507,6 +1814,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 						count: fileMatchCounts.get(path) ?? 0,
 					})),
 					truncated,
+					timedOut: timedOut || undefined,
 					binaryMatches: binaryMatchPaths.length > 0 ? binaryMatchPaths : undefined,
 					fileLimitReached: fileLimitReached ? fileWindow : undefined,
 					perFileLimitReached: totalMatchLimitReached
@@ -1528,8 +1836,12 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 				}
 				return resultBuilder.done();
 			} finally {
+				clearScanTimer();
 				await cleanupArchiveScratch();
 			}
+		});
+		return execution.finally(() => {
+			signal?.removeEventListener("abort", abortPreparation);
 		});
 	}
 }
