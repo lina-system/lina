@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use lina_core::wire::frame::{
-    Agent, CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Subagents, Tier,
-    ToEngine, Tool, ToolLoadMode, Transport, Verdict, When, decode,
+    Agent, Browser, CommandEnv, Effort, FromEngine, McpServer, Model, Open, Outcome, Subagents,
+    Tier, ToEngine, Tool, ToolLoadMode, Transport, Verdict, When, decode,
 };
 use lina_core::wire::pump::{Handle, Launch, Report, start};
 use lina_core::wire::session::Event;
@@ -107,7 +107,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 edit: Default::default(),
                 compaction: false,
                 worker_activity: false,
-                worker_commands: false, request_ids: false,
+                worker_commands: false, browser: None, request_ids: false,
             }),
         },
         "note" => ToEngine::Note {
@@ -308,6 +308,31 @@ async fn normal_turn(
             return events;
         }
     }
+}
+
+#[test]
+fn open_browser_serializes_when_set_and_omits_when_none() {
+    let without = serde_json::to_value(ToEngine::Open {
+        version: 1,
+        open: Box::new(open()),
+    })
+    .unwrap();
+    assert!(without.get("browser").is_none());
+
+    let mut spec = open();
+    spec.browser = Some(Browser {
+        url: "https://host.example:9000".into(),
+        run: "a-b_c/d.e".into(),
+    });
+    let with = serde_json::to_value(ToEngine::Open {
+        version: 1,
+        open: Box::new(spec),
+    })
+    .unwrap();
+    assert_eq!(
+        with["browser"],
+        json!({"url": "https://host.example:9000", "run": "a-b_c/d.e"})
+    );
 }
 
 #[tokio::test]

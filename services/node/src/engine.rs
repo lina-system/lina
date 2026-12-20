@@ -187,6 +187,7 @@ impl Session {
             compaction: true,
             worker_activity: true,
             worker_commands: given.supports_command_until,
+            browser: None,
             request_ids: true,
             models: config.models,
             model: config.model,

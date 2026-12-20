@@ -1073,6 +1073,7 @@ async fn launch(
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        browser: None,
         request_ids: false,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {

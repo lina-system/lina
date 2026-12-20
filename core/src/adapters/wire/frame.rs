@@ -206,9 +206,19 @@ pub struct Open {
     pub worker_activity: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub worker_commands: bool,
+    /// The browser host this session drives with its `browser` tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<Browser>,
     /// Each HTTP request to a model carries an id of its own, which its `usage` frame says ([`Usage::request`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub request_ids: bool,
+}
+
+/// The browser host a session drives with its `browser` tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Browser {
+    pub url: String,
+    pub run: String,
 }
 
 /// A file edit tool other than the engine's default.
@@ -667,7 +677,7 @@ pub enum Admission {
 #[rustfmt::skip]
 pub enum FromEngine {
     Noted { note_id: uuid::Uuid, outcome: Admission },
-    Hello { version: u32 },
+    Hello { version: u32, #[serde(default)] build: Option<String> },
     Line { line: String },
     Rewrite { from: u64, lines: Vec<String>, size: u64 },
     ToolCall(Call),
@@ -804,5 +814,14 @@ mod tests {
         assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "kind", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 7);
         assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
         assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "search", "bash"]), 3);
+    }
+
+    #[test]
+    fn hello_accepts_optional_build_and_browser_is_serializable() {
+        let Ok(FromEngine::Hello { version, build }) = decode(br#"{"type":"hello","version":1}"#) else { panic!("hello without build"); };
+        assert_eq!((version, build), (1, None));
+        let Ok(FromEngine::Hello { version, build }) = decode(br#"{"type":"hello","version":1,"build":"0.1.0+sha256:abc"}"#) else { panic!("hello with build"); };
+        assert_eq!((version, build.as_deref()), (1, Some("0.1.0+sha256:abc")));
+        assert!(matches!(decode(br#"{"type":"hello","version":1,"build":123}"#), Err(Broken::Malformed(_))));
     }
 }

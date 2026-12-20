@@ -63,10 +63,14 @@ fn engine() -> Session {
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        browser: None,
         request_ids: false,
     };
     let (mut session, _) = Session::start(open, vec![]);
-    session.frame(FromEngine::Hello { version: VERSION });
+    session.frame(FromEngine::Hello {
+        version: VERSION,
+        build: None,
+    });
     session
 }
 

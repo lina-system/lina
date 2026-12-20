@@ -93,6 +93,7 @@ impl Fx {
             compaction: false,
             worker_activity: false,
             worker_commands: false,
+            browser: None,
             request_ids: false,
         };
         let (h, r) = kept::start(&self.store, self.sess.clone(), None, open, launch)
