@@ -56,6 +56,8 @@ mod destination;
 mod device_sign_in;
 #[path = "goals_suite/devices.rs"]
 mod devices;
+#[path = "goals_suite/events.rs"]
+mod events;
 #[path = "goals_suite/evidence.rs"]
 mod evidence;
 #[path = "goals_suite/finish.rs"]
