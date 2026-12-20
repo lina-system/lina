@@ -52,7 +52,7 @@ Confirm before tagging:
 Verify `Cargo.toml`, `app/package.json`, `Cargo.lock`, and `app/package-lock.json` agree on the
 release version, `changelog.d/` fragments are folded into `CHANGELOG.md` via
 `scripts/release/fold_changelog.py`, toolchains stay pinned (`rust-toolchain.toml`,
-`engine/rust-toolchain.toml`, `app/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
+`agent-runtime/rust-toolchain.toml`, `app/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
 `.github/workflows/cargo-deny.yml`) and inherited-source notices are clean, and public text leaks
 no personal data:
 

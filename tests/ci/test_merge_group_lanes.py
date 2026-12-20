@@ -60,10 +60,10 @@ def test_empty_queue_diff_fails_open():
     "crates/lina-core/src/platform/linux.rs",
     "rust-toolchain.toml",
     "Cargo.lock",
-    "engine/crates/natives/src/rawproc.rs",
-    "engine/packages/coding-agent/src/subprocess/worker-runtime.ts",
-    "engine/packages/coding-agent/package.json",
-    "engine/lina/build.ts",
+    "agent-runtime/crates/natives/src/rawproc.rs",
+    "agent-runtime/packages/coding-agent/src/subprocess/worker-runtime.ts",
+    "agent-runtime/packages/coding-agent/package.json",
+    "agent-runtime/lina/build.ts",
 ])
 def test_one_platform_risk_selects_both_rust_jobs(path):
     lanes = _lanes(_output([path]))
@@ -71,5 +71,5 @@ def test_one_platform_risk_selects_both_rust_jobs(path):
 
 
 def test_ordinary_changes_leave_both_platform_jobs_off():
-    lanes = _lanes(_output(["docs/core/pages.md", "engine/lina/entry.ts", "app/native/app/src/macos.rs"]))
+    lanes = _lanes(_output(["docs/core/pages.md", "agent-runtime/lina/entry.ts", "app/native/app/src/macos.rs"]))
     assert not lanes["macos"] and not lanes["arm64"]

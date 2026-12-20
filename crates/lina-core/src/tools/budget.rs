@@ -11,7 +11,7 @@ const PREVIEW: usize = 1_500;
 
 /// The tag that opens LINA's own block, which know-7 of the base text tells apart from a note the route puts in place of a
 /// result: the route's notes also name a saved file, and only LINA's is the agent's to read. The engine's block opens the
-/// same way (`engine/lina/result-block.md`).
+/// same way (`agent-runtime/lina/result-block.md`).
 const BLOCK_OPEN: &str = "<lina-saved-result>";
 
 /// The most UTF-8 bytes one tool result may take when it reaches the model, from the core or its engine. The gateway

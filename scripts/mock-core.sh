@@ -11,8 +11,8 @@ if [ $# -gt 0 ]; then
     shift
 fi
 
-engine=${LINA_AGENT_RUNTIME:-$root/engine/packages/coding-agent/dist/lina-agent-runtime}
-[ -x "$engine" ] || { echo "mock-core: no engine at $engine: build it under engine/ or name one with LINA_AGENT_RUNTIME" >&2; exit 2; }
+engine=${LINA_AGENT_RUNTIME:-$root/agent-runtime/packages/coding-agent/dist/lina-agent-runtime}
+[ -x "$engine" ] || { echo "mock-core: no engine at $engine: build it under agent-runtime/ or name one with LINA_AGENT_RUNTIME" >&2; exit 2; }
 
 cargo build --locked --manifest-path "$root/Cargo.toml" --bin lina-core --bin lina-mock-magpie
 target=${CARGO_TARGET_DIR:-$root/target}/debug

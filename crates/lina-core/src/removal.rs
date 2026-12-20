@@ -27,7 +27,7 @@ pub const ENGINE_SESSIONS_FOR: Duration = Duration::from_secs(24 * 3600);
 pub const ENGINE_SESSIONS_EVERY: Duration = Duration::from_secs(3600);
 pub const EVERY: Duration = Duration::from_secs(24 * 3600);
 const SCRATCH: [&str; 3] = ["tool-results", "scratch", keep::WORK];
-/// The folder of the engine's sessions under its home (`engine/lina/host.ts`).
+/// The folder of the engine's sessions under its home (`agent-runtime/lina/host.ts`).
 const ENGINE_SESSIONS: &str = "sessions";
 
 const ROWS: &str = "SELECT a.sha256, bool_or(r.state NOT IN ('rejected', 'cancelled')),

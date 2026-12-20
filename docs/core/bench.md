@@ -4,10 +4,10 @@
 
 ## Run it
 
-Build `lina-agent-runtime` under `engine/` first, and name it by its absolute path in `LINA_AGENT_RUNTIME`. The store is a temporary cluster of the machine's own Postgres when `pg_config` finds one with `pgvector`, otherwise a container of the store's image, as in the core's tests. The cluster and every folder the run makes are removed when it ends. The engine's native add-on stays unpacked in the target directory's `tmp/engine-natives`, which the core's tests share, so the first run after a build unpacks it during warmup.
+Build `lina-agent-runtime` under `agent-runtime/` first, and name it by its absolute path in `LINA_AGENT_RUNTIME`. The store is a temporary cluster of the machine's own Postgres when `pg_config` finds one with `pgvector`, otherwise a container of the store's image, as in the core's tests. The cluster and every folder the run makes are removed when it ends. The engine's native add-on stays unpacked in the target directory's `tmp/engine-natives`, which the core's tests share, so the first run after a build unpacks it during warmup.
 
 ```sh
-LINA_AGENT_RUNTIME="$PWD/engine/packages/coding-agent/dist/lina-agent-runtime" \
+LINA_AGENT_RUNTIME="$PWD/agent-runtime/packages/coding-agent/dist/lina-agent-runtime" \
   cargo bench --locked -p lina-core --features engine --bench turn_path -- --json before.json
 ```
 

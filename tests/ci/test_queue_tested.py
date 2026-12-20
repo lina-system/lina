@@ -257,7 +257,7 @@ def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_nightly_
 def test_mac_archive_checks_both_unpacked_files_with_the_input_before_verify_arch(tmp_path):
     steps = _JOBS["engine-native-darwin-arm64"]["steps"]
     [check] = [s["run"] for s in steps if s.get("name") == "Check the unpacked worker and engine"]
-    for path in ("target/release/lina-node", "engine/packages/coding-agent/dist/lina-agent-runtime"):
+    for path in ("target/release/lina-node", "agent-runtime/packages/coding-agent/dist/lina-agent-runtime"):
         binary = tmp_path / path
         binary.parent.mkdir(parents=True)
         binary.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "${0##*/} version"\n', encoding="utf-8")

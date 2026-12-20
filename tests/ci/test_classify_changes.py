@@ -82,8 +82,8 @@ CASES = {
                         _lanes("app", "talk") | {"core": False, "contract": False}),
     "API schema → app too": (["contracts/openapi/goals.yaml"], _lanes("app", "talk", "glasses")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
-    "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
-                                    "engine/Cargo.lock"], _lanes("engine") | {"core": False}),
+    "engine → engine + contract": (["agent-runtime/crates/natives/src/desktop/macos/mod.rs", "agent-runtime/python/x.py",
+                                    "agent-runtime/Cargo.lock"], _lanes("engine") | {"core": False}),
     # The browser task suite is its own Node package: no Rust or engine contract run.
     "browser suite → browser alone": (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"],
                                       _only("browser")),
@@ -140,7 +140,7 @@ def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app
 
 
 @pytest.mark.parametrize("paths,core,contract", [
-    (["engine/lina/entry.ts"], "false", "true"),
+    (["agent-runtime/lina/entry.ts"], "false", "true"),
     (["crates/lina-core/src/wire/session.rs"], "true", "true"),
     (["crates/lina-core/src/store.rs"], "true", "true"),
     (["app/src/app.tsx"], "false", "false"),
@@ -249,13 +249,13 @@ def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
 
 def test_a_capped_compare_list_classifies_the_pull_request_files(monkeypatch, capsys):
     """The compare API stops at 300 files: a core path past the cap must still start the core."""
-    engine = [f"engine/packages/f{i}.ts" for i in range(300)]
+    engine = [f"agent-runtime/packages/f{i}.ts" for i in range(300)]
     monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: [*engine, "crates/lina-core/src/lib.rs"])
     assert "core=true" in _main_output(monkeypatch, capsys, engine)
 
 
 def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypatch, capsys):
-    engine = [f"engine/packages/f{i}.ts" for i in range(3000)]
+    engine = [f"agent-runtime/packages/f{i}.ts" for i in range(3000)]
     monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: engine)
     out = _main_output(monkeypatch, capsys, engine[:300])
     assert all(f"{lane}=true" in out for lane in LANES)

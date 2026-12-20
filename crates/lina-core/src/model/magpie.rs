@@ -100,7 +100,7 @@ pub struct Gateway {
     pub code: Option<&'static str>,
 }
 
-/// The codes the engine sorts a failure by (engine/lina/failure.ts).
+/// The codes the engine sorts a failure by (agent-runtime/lina/failure.ts).
 const SORTED_CODES: [&str; 3] = ["model_not_found", "account_limit", "content_filter"];
 
 impl Gateway {

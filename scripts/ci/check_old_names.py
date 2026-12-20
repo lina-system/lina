@@ -61,25 +61,25 @@ RULES = [
          "the files are api/{talk,goals,world,permissions,platform}.yaml, api/platform-node.yaml, core/nodes.md, core/goals.md and core/pages.md"),
     Rule("settings key", re.compile(r"devices\??\.workers\b"), "the settings key is devices.nodes"),
     Rule("module", re.compile(r"\b(crate|lina_core)::(work|brain|refine|policy|ask|keep|roster)\b"),
-         "the module is under its domain: talk, goals, memory, world or permissions", ("engine/",)),
+         "the module is under its domain: talk, goals, memory, world or permissions", ("agent-runtime/",)),
     # cognition-engine and world-engine are module names (docs/development/modules.md), Moirai and Cradle their aliases.
     Rule("engine", re.compile(r"(?i)\b(context|memory|brain|refine|refiner|goal|work|policy|dream) engine\b"
                               r"|(?i:\b(lachesis|clotho|atropos)\b)"),
          "the one runner is lina-agent-runtime and the engine modules are cognition-engine and world-engine; "
-         "name the domain or the module", ("engine/",)),
+         "name the domain or the module", ("agent-runtime/",)),
     Rule("placeholder", re.compile(r"HERMES_SKILL_DIR|HERMES_SESSION_ID"),
          "a skill's placeholders are ${LINA_SKILL_DIR} and ${LINA_SESSION_ID}"),
     Rule("home", re.compile(r"\bHERMES_[A-Z]|\$\{?hermes_home\b|~/\.hermes\b|(?<![\w.])\.hermes/"),
-         "the home is LINA_HOME (~/.lina)", ("engine/",)),
+         "the home is LINA_HOME (~/.lina)", ("agent-runtime/",)),
     Rule("agent folder", re.compile(r"\bprofiles/<|\bprofiles/\{|join\(\"profiles\"\)|\bprofile_roots\b|LINA_HOME/profiles\b"),
-         "an agent's state is in LINA_HOME/agents/<agent>", ("engine/",)),
+         "an agent's state is in LINA_HOME/agents/<agent>", ("agent-runtime/",)),
     Rule("events source", re.compile(r"VALUES \('work',|\bsource = 'work'|source === \"work\"|source: \"work\"|\"source\": \"work\""),
          "the goals domain's events carry source 'goals'"),
     Rule("tool field", re.compile(r"\b(invalid_runner|unknown_runner|NoRunner|MachineRunner)\b|machine-runner|of this runner\b|no runner of this name"),
          "a node's coding tool is a tool: the field tool, the list tools, invalid_tool and unknown_tool"),
     Rule("tier", re.compile(r"\btier-[23]\b"),
          "say proxy judgment for tier 2 and the approval floor for tier 3",
-         ("engine/",)),
+         ("agent-runtime/",)),
 ]
 STORE_USE = "the store name is the one in the third column of " + MAP
 
@@ -97,9 +97,9 @@ ALLOWED = {
     "scripts/rename-engine.mjs": {
         "engine package", "engine variable", "engine state", "runtime package", "runtime variable", "runtime program",
     },
-    "engine/lina/state.ts": {"engine state"},
-    "engine/lina/test/state.test.ts": {"engine state", "runtime variable"},
-    "engine/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
+    "agent-runtime/lina/state.ts": {"engine state"},
+    "agent-runtime/lina/test/state.test.ts": {"engine state", "runtime variable"},
+    "agent-runtime/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
     "docs/core/engine.md": {"engine state", "runtime variable"},
     # Launchers also pass the runtime's variables under their names before the rename, and the runtime reads them.
     "crates/lina-core/src/wire/pump.rs": {"runtime variable"},
@@ -108,19 +108,19 @@ ALLOWED = {
     "crates/lina-core/tests/engine_local/wire.rs": {"runtime variable"},
     "services/browser/src/agent.ts": {"runtime variable"},
     "services/browser/test/agent.test.ts": {"runtime variable"},
-    "engine/packages/utils/src/env.ts": {"runtime variable"},
-    "engine/packages/utils/src/dirs.ts": {"runtime variable"},
-    "engine/packages/natives/native/loader-state.js": {"runtime variable"},
+    "agent-runtime/packages/utils/src/env.ts": {"runtime variable"},
+    "agent-runtime/packages/utils/src/dirs.ts": {"runtime variable"},
+    "agent-runtime/packages/natives/native/loader-state.js": {"runtime variable"},
     "docs/core/permissions.md": {"runtime variable"},
     # The module map says which names from before the rename stay, and names the document aliases of the modules.
     "docs/development/modules.md": {"engine state", "runtime variable"},
     # These notices and recorded token and session inputs retain the original text.
-    "engine/packages/coding-agent/THIRD-PARTY-NOTICES.txt": {"engine package"},
-    "engine/packages/natives/THIRD-PARTY-NOTICES.txt": {"engine package"},
-    "engine/crates/natives/src/utok/claude/testdata/fixtures.json": {"engine package"},
-    "engine/packages/ai/test/fixtures/harmony-leak-corpus.json": {"engine package"},
-    "engine/packages/coding-agent/test/fixtures/before-compaction.jsonl": {"engine package"},
-    "engine/packages/coding-agent/test/fixtures/large-session.jsonl": {"engine package"},
+    "agent-runtime/packages/coding-agent/THIRD-PARTY-NOTICES.txt": {"engine package"},
+    "agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt": {"engine package"},
+    "agent-runtime/crates/natives/src/utok/claude/testdata/fixtures.json": {"engine package"},
+    "agent-runtime/packages/ai/test/fixtures/harmony-leak-corpus.json": {"engine package"},
+    "agent-runtime/packages/coding-agent/test/fixtures/before-compaction.jsonl": {"engine package"},
+    "agent-runtime/packages/coding-agent/test/fixtures/large-session.jsonl": {"engine package"},
     # The node program moves the folder and the marker the earlier program wrote.
     "crates/lina-core/src/bin/lina-node/main.rs": {"program"},
     "crates/lina-core/src/bin/lina-node/skills.rs": {"program"},
@@ -161,7 +161,7 @@ def store_rule(root: Path) -> Rule | None:
 
 
 def skipped(path: str) -> bool:
-    if path != "engine/bun.lock" and SKIPPED.match(path):
+    if path != "agent-runtime/bun.lock" and SKIPPED.match(path):
         return True
     if path.startswith(MIGRATIONS):
         number = path[len(MIGRATIONS):][:4]

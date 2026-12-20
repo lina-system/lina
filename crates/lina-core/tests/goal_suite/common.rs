@@ -37,7 +37,7 @@ pub fn other() -> TaskKind {
 }
 
 /// Which session sent the request: a subagent carries its session's prompt and tools, and the subagent block after
-/// the prompt (engine/lina/subagent-block.md).
+/// the prompt (agent-runtime/lina/subagent-block.md).
 pub fn session(req: &Request) -> &'static str {
     let ts = req.body["tools"].as_array();
     if req.body["messages"][0]["content"]

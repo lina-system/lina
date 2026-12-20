@@ -126,7 +126,7 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
         ),
     ),
     "engine": (
-        CheckSpec(id="engine-check-ts", lane="engine", command=("bun", "run", "check:ts"), cwd="engine", safe=True),
+        CheckSpec(id="engine-check-ts", lane="engine", command=("bun", "run", "check:ts"), cwd="agent-runtime", safe=True),
     ),
 }
 

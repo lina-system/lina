@@ -41,7 +41,7 @@ RUN apt-get update \
 # The rustup home stays writable: a checkout that pins a newer toolchain installs it into the running slot instead
 # of failing.
 COPY rust-toolchain.toml /opt/toolchains/root/
-COPY engine/rust-toolchain.toml /opt/toolchains/engine/
+COPY agent-runtime/rust-toolchain.toml /opt/toolchains/engine/
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none \
     && cd /opt/toolchains/root && rustup toolchain install \
     && cd /opt/toolchains/engine && rustup toolchain install \

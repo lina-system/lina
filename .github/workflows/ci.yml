@@ -72,7 +72,7 @@ jobs:
       glasses: ${{ steps.classify.outputs.glasses }}
       # The Engine contract jobs: any change outside app/ and plain docs.
       contract: ${{ steps.classify.outputs.contract }}
-      # The Engine build, check and test jobs: engine/ and tests/mock-gateway/.
+      # The Engine build, check and test jobs: agent-runtime/ and tests/mock-gateway/.
       engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
@@ -297,26 +297,26 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install packages
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/packages/natives/native/pi_natives.linux-x64.node
-          key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
+          path: agent-runtime/packages/natives/native/pi_natives.linux-x64.node
+          key: engine-addon-linux-x64-${{ hashFiles('agent-runtime/Cargo.toml', 'agent-runtime/Cargo.lock', 'agent-runtime/rust-toolchain.toml', 'agent-runtime/.cargo/**', 'agent-runtime/crates/**', 'agent-runtime/packages/natives/scripts/**', 'agent-runtime/scripts/bazel-natives.ts') }}
       - name: Build the native add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          path: agent-runtime/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
       - name: Build lina-agent-runtime
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
@@ -329,13 +329,13 @@ jobs:
       - name: Run the contract test
         if: github.job == 'engine_talk'
         env:
-          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
         # Engine contract (goal) runs the other six engine-required targets in parallel.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
       - name: Run engine-only cases from the default test targets
         if: github.job == 'engine_only'
         env:
-          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
 
   engine_only:
@@ -383,26 +383,26 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install packages
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/packages/natives/native/pi_natives.linux-x64.node
-          key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
+          path: agent-runtime/packages/natives/native/pi_natives.linux-x64.node
+          key: engine-addon-linux-x64-${{ hashFiles('agent-runtime/Cargo.toml', 'agent-runtime/Cargo.lock', 'agent-runtime/rust-toolchain.toml', 'agent-runtime/.cargo/**', 'agent-runtime/crates/**', 'agent-runtime/packages/natives/scripts/**', 'agent-runtime/scripts/bazel-natives.ts') }}
       - name: Build the native add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          path: agent-runtime/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
       - name: Build lina-agent-runtime
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
@@ -417,7 +417,7 @@ jobs:
       - name: Run the goal, voice, to-do and API contract tests
         env:
           TEST_PARTITION: ${{ matrix.partition }}
-          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
         run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
@@ -841,26 +841,26 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install packages
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun install --frozen-lockfile
       - name: Restore the add-on built from these sources
         id: addon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/packages/natives/native/pi_natives.linux-x64.node
-          key: engine-addon-linux-x64-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/rust-toolchain.toml', 'engine/.cargo/**', 'engine/crates/**', 'engine/packages/natives/scripts/**', 'engine/scripts/bazel-natives.ts') }}
+          path: agent-runtime/packages/natives/native/pi_natives.linux-x64.node
+          key: engine-addon-linux-x64-${{ hashFiles('agent-runtime/Cargo.toml', 'agent-runtime/Cargo.lock', 'agent-runtime/rust-toolchain.toml', 'agent-runtime/.cargo/**', 'agent-runtime/crates/**', 'agent-runtime/packages/natives/scripts/**', 'agent-runtime/scripts/bazel-natives.ts') }}
       - name: Build the native add-on
         if: steps.addon.outputs.cache-hit != 'true'
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun run build:native
       - name: Save the add-on
         if: steps.addon.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/packages/natives/native/pi_natives.linux-x64.node
+          path: agent-runtime/packages/natives/native/pi_natives.linux-x64.node
           key: ${{ steps.addon.outputs.cache-primary-key }}
       - name: Build lina-agent-runtime
-        working-directory: engine
+        working-directory: agent-runtime
         run: bun --cwd=packages/coding-agent run build
       - name: Install the Rust toolchain
         run: rustup toolchain install
@@ -901,7 +901,7 @@ jobs:
         run: npm run build
       - name: Run core-talk.spec.ts against a core per script
         env:
-          LINA_AGENT_RUNTIME: ${{ github.workspace }}/engine/packages/coding-agent/dist/lina-agent-runtime
+          LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
         # One project and one worker: the scripted model answers one conversation. A skipped test fails the step, so
         # a core that lacks the token or the store cannot pass by skipping.
         run: |
@@ -1050,7 +1050,7 @@ jobs:
 
   engine-check:
     # Engine type-check and provider-login boundary check (docs/core/engine.md). Runs on the
-    # `engine` lane (engine/ or tests/mock-gateway/ changes); skipped (passes) otherwise.
+    # `engine` lane (agent-runtime/ or tests/mock-gateway/ changes); skipped (passes) otherwise.
     name: Engine checks
     needs: detect
     if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') }}
@@ -1058,7 +1058,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: engine
+        working-directory: agent-runtime
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -1115,7 +1115,7 @@ jobs:
           cargo build --release --locked --bin lina-node
       - name: Check the unpacked worker and engine
         run: |
-          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-agent-runtime
+          tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/agent-runtime/packages/coding-agent/dist" lina-agent-runtime
           mkdir "$RUNNER_TEMP/worker"
           tar -xzf lina-darwin-arm64.tar.gz -C "$RUNNER_TEMP/worker"
           cd "$RUNNER_TEMP/worker"

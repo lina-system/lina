@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-_APP, _ENGINE, _BROWSER = "app/", "engine/", "tests/browser/"
+_APP, _ENGINE, _BROWSER = "app/", "agent-runtime/", "tests/browser/"
 _BROWSER_SETUP = "scripts/ci/browser-apt.sh"
 # The lens reads shared talk text and models. Its simulator uses SyntheticSource and the app fixtures.
 _GLASSES_PATHS = ("app/src/glasses/", "app/src/api/", "app/src/data/", "app/src/model/", "app/src/fixtures/")
@@ -31,10 +31,10 @@ _PLATFORM_PREFIXES = (
     *_WIDE_PATHS, "services/helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
     "crates/lina-core/Cargo.toml", "crates/lina-core/build.rs", "scripts/release/pack_server.sh",
     # Native add-on inputs and the worker package are shared by the platform builds.
-    "engine/Cargo.toml", "engine/Cargo.lock", "engine/rust-toolchain.toml", "engine/.cargo/",
-    "engine/crates/", "engine/packages/natives/", "engine/scripts/bazel-natives.ts",
-    "engine/bun.lock", "engine/package.json", "engine/lina/build.ts", "engine/lina/test/worker-package.test.ts",
-    "engine/packages/coding-agent/scripts/build-binary.ts",
+    "agent-runtime/Cargo.toml", "agent-runtime/Cargo.lock", "agent-runtime/rust-toolchain.toml", "agent-runtime/.cargo/",
+    "agent-runtime/crates/", "agent-runtime/packages/natives/", "agent-runtime/scripts/bazel-natives.ts",
+    "agent-runtime/bun.lock", "agent-runtime/package.json", "agent-runtime/lina/build.ts", "agent-runtime/lina/test/worker-package.test.ts",
+    "agent-runtime/packages/coding-agent/scripts/build-binary.ts",
 )
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
@@ -116,7 +116,7 @@ def classify(files: list[str]) -> dict[str, bool]:
 def _platform_path(path: str) -> bool:
     if path.startswith((*_PLATFORM_PREFIXES, *_PLATFORM_CORE_PATHS)):
         return True
-    if path.startswith("engine/packages/"):
+    if path.startswith("agent-runtime/packages/"):
         return path.endswith("/package.json") or ("/src/" in path and "worker" in path.rsplit("/", 1)[-1])
     if path.startswith((_APP, _ENGINE, _BROWSER)):
         return False

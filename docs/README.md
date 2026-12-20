@@ -39,7 +39,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Agent runtime (Icarus)
 
-- **Primary:** [Execution protocol](core/engine.md) · [Model selection](core/model-uses.md) · [Runtime workspace](../engine/README.md)
+- **Primary:** [Execution protocol](core/engine.md) · [Model selection](core/model-uses.md) · [Runtime workspace](../agent-runtime/README.md)
 - [Architecture](ARCHITECTURE.md#agent-runtime-icarus) · [Subagents](core/engine.md#subagents) · [Process isolation](core/engine.md#process-isolation-and-lina-entry) · [Test gateway](core/mock.md)
 
 ### Cognition engine (Moirai)

@@ -2,7 +2,7 @@
 
 > Architecture: [Agent runtime (Icarus)](../docs/ARCHITECTURE.md#agent-runtime-icarus)
 
-`engine/` builds `lina-agent-runtime`, the headless agent runtime. `lina-core` starts one process per conversation turn or goal wake. `lina-node` starts one per worker run (#111). A node can also run an external coding tool with its own protocol. [Session lifetimes](../docs/core/engine.md#who-runs-a-session) describe the current launchers. The agent runtime isolates inputs and cancellation. The core and runtime exchange UTF-8 JSON lines over `stdin` and `stdout`. See the [protocol](../docs/core/engine.md) and #163 for worker bundles.
+`agent-runtime/` builds `lina-agent-runtime`, the headless agent runtime. `lina-core` starts one process per conversation turn or goal wake. `lina-node` starts one per worker run (#111). A node can also run an external coding tool with its own protocol. [Session lifetimes](../docs/core/engine.md#who-runs-a-session) describe the current launchers. The agent runtime isolates inputs and cancellation. The core and runtime exchange UTF-8 JSON lines over `stdin` and `stdout`. See the [protocol](../docs/core/engine.md) and #163 for worker bundles.
 
 The `lina-agent-runtime` workspace uses the `@lina-agent-runtime` package scope. On first start, the engine moves its previous state directory to `state/lina-agent-runtime` under `LINA_AGENT_RUNTIME_HOME`. [Upgrade and rollback](../docs/core/engine.md#engine-state) cover existing installations.
 
@@ -17,7 +17,7 @@ The engine has no interactive CLI, no provider sign-in path, and stores no provi
 
 ## Workspace layout
 
-`engine/` has a Bun workspace ([`package.json`](package.json)) and a Cargo workspace ([`Cargo.toml`](Cargo.toml)):
+`agent-runtime/` has a Bun workspace ([`package.json`](package.json)) and a Cargo workspace ([`Cargo.toml`](Cargo.toml)):
 
 | Path | Role |
 | --- | --- |
@@ -36,7 +36,7 @@ The engine has no interactive CLI, no provider sign-in path, and stores no provi
 
 ## Build and test
 
-Requires Bun `>= 1.4.4`, `rustup` (toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), and `cmake`. From `engine/`:
+Requires Bun `>= 1.4.4`, `rustup` (toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml)), and `cmake`. From `agent-runtime/`:
 
 ```sh
 bun install

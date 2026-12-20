@@ -462,7 +462,7 @@ pub struct Usage {
     pub status: Option<u16>,
 }
 
-/// How a failed model request failed (engine/lina/failure.ts, lina#166). Only a model not served and a transient
+/// How a failed model request failed (agent-runtime/lina/failure.ts, lina#166). Only a model not served and a transient
 /// failure move a part; every kind is recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

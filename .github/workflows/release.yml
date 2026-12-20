@@ -248,7 +248,7 @@ jobs:
     timeout-minutes: 75
     defaults: &engine_defaults
       run:
-        working-directory: engine
+        working-directory: agent-runtime
     steps: &engine_steps
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -270,7 +270,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-${{ matrix.target }}
-          path: engine/packages/coding-agent/dist/lina-agent-runtime
+          path: agent-runtime/packages/coding-agent/dist/lina-agent-runtime
           retention-days: 7
           if-no-files-found: error
 

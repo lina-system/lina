@@ -10,7 +10,7 @@ This folder contains the LINA agent runtime (forked from oh-my-pi `19.4.6` at `e
 
 ## Workspace Layout
 
-This folder (`engine/`) contains multiple TypeScript packages and Rust crates; **`packages/coding-agent/`** and **`lina/`** hold the core agent runtime and LINA entrypoint.
+This folder (`agent-runtime/`) contains multiple TypeScript packages and Rust crates; **`packages/coding-agent/`** and **`lina/`** hold the core agent runtime and LINA entrypoint.
 
 ### Package & Crate Structure
 

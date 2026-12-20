@@ -51,7 +51,7 @@ def test_the_new_names_pass(tmp_path: Path):
         "src/tool.rs": 'r.tool = \'lina-engine\'; // the stored tool name; its program is dist/lina-agent-runtime\n',
         "docs/m.md": "The cognition engine (`cognition-engine`, Moirai) and the world engine (`world-engine`, Cradle) are "
                      "modules; Icarus is the agent runtime and Mnemosyne the storage.\n",
-        "engine/package.json": '{"name": "lina-agent-runtime"}\n',
+        "agent-runtime/package.json": '{"name": "lina-agent-runtime"}\n',
         "src/run.ts": 'import { logger } from "@lina-agent-runtime/utils"; // LINA_AGENT_RUNTIME_HOME\n',
     })
     assert proc.returncode == 0, proc.stderr
@@ -104,13 +104,13 @@ def test_an_old_name_fails_and_the_message_names_the_line(tmp_path: Path, line: 
 def test_engine_lockfile_is_checked_and_notices_are_preserved(tmp_path: Path):
     old = '"@oh-my-pi/pi-ai": "catalog:"'
     proc = _check(tmp_path, {
-        "engine/bun.lock": old,
-        "engine/packages/natives/THIRD-PARTY-NOTICES.txt": old,
-        "engine/package.json": '{"name":"lina-agent-runtime"}',
-        "engine/src/run.ts": 'import "@lina-agent-runtime/ai";',
+        "agent-runtime/bun.lock": old,
+        "agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt": old,
+        "agent-runtime/package.json": '{"name":"lina-agent-runtime"}',
+        "agent-runtime/src/run.ts": 'import "@lina-agent-runtime/ai";',
     })
     assert proc.returncode == 1
-    assert "engine/bun.lock:1: old engine package name" in proc.stderr
+    assert "agent-runtime/bun.lock:1: old engine package name" in proc.stderr
     assert "1 old name(s)" in proc.stderr
 
 
@@ -143,7 +143,7 @@ def test_the_names_that_replaced_the_old_ones_pass(tmp_path: Path):
     proc = _check(tmp_path, {
         "src/a.rs": 'home.join("agents").join(agent); VALUES (\'goals\', $1, $2); Refusal::bad_request("invalid_tool", "x")\n',
         "src/b.md": "Copy ${LINA_SKILL_DIR}/x. A proxy judgment, the approval floor. `$LINA_HOME/.env`. Tier 3 of the plan.\n",
-        "engine/c.ts": "LLAMA_3_1_8B_HERMES_3 = 176; HERMES = 2; profiles/<name>\n",
+        "agent-runtime/c.ts": "LLAMA_3_1_8B_HERMES_3 = 176; HERMES = 2; profiles/<name>\n",
     })
     assert proc.returncode == 0, proc.stderr
 

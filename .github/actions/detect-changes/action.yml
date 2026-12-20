@@ -39,7 +39,7 @@ outputs:
     description: Run the Engine contract job (any change outside app/).
     value: ${{ steps.classify.outputs.contract }}
   engine:
-    description: Run the Engine build, check, and test jobs (engine/ or tests/mock-gateway/ changes).
+    description: Run the Engine build, check, and test jobs (agent-runtime/ or tests/mock-gateway/ changes).
     value: ${{ steps.classify.outputs.engine }}
   library:
     description: Run the library script tests (library/ changes).

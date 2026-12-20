@@ -314,7 +314,7 @@ async fn the_claim_stops_working_when_the_run_ends() {
     assert_eq!(chat_requests(&t.h).len(), 1);
 }
 
-/// One HTTP request of an engine that names it, as engine/lina/host.ts sends it.
+/// One HTTP request of an engine that names it, as agent-runtime/lina/host.ts sends it.
 async fn ask(t: &Taken, id: Uuid, content: &str) -> reqwest::Response {
     asking(t, id, content).send().await.unwrap()
 }

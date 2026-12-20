@@ -509,7 +509,7 @@ async fn an_engine_the_core_kills_takes_its_mcp_server_and_what_that_started() {
     let launch = launch("mcp-killed");
     let record = launch.dir.join("pids");
     let d = env!("CARGO_MANIFEST_DIR");
-    let fix = format!("{d}/../../engine/lina/test/mcp-fixture.ts");
+    let fix = format!("{d}/../../agent-runtime/lina/test/mcp-fixture.ts");
     let rec: String = record.to_str().unwrap().into();
     let args = vec![fix, "stubborn".into(), rec];
     let tr = Transport::Stdio {

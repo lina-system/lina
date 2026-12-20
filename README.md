@@ -46,7 +46,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | Path | What lives here |
 | --- | --- |
 | `crates/` | Two crates: `lina-core` builds three binaries (the core, `lina-node`, `lina-telegram`); `lina-mock-magpie` is the mock gateway |
-| `engine/` | Agent execution engine (`lina-agent-runtime`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `agent-runtime/` | Agent execution engine (`lina-agent-runtime`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `app/` | Web app and glasses client |
 | `services/helper/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `deploy/` | Server and node install scripts, systemd unit, AppArmor profile, and slot container image |
@@ -69,7 +69,7 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 ## Repository
 
 `main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`crates/`), the agent engine (`engine/`), database migrations (`storage/postgres/`), the install command (`deploy/server/`), the web
+repository: the Rust core (`crates/`), the agent engine (`agent-runtime/`), database migrations (`storage/postgres/`), the install command (`deploy/server/`), the web
 and glasses client (`app/`), macOS helper (`services/helper/`), the built-in library (`library/`), and docs (`docs/`).
 
 ## License and contributions

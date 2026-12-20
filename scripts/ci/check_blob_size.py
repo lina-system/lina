@@ -18,7 +18,7 @@ from pathlib import Path
 
 MAX_BYTES = 500 * 1024
 ALLOWLIST = ".github/blob-size-allowlist.txt"
-UPSTREAM_TREE = "engine/"  # Vendored agent engine fork; history holds large tokenizer/model fixtures.
+UPSTREAM_TREE = "agent-runtime/"  # Vendored agent engine fork; history holds large tokenizer/model fixtures.
 _GITLINK = "160000"
 _ZERO_SHA = "0" * 40
 _SNIFF_BYTES = 8000  # Matches git xdiff buffer_is_binary NUL check.

@@ -99,7 +99,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         ],
     ),
     "sleep-in-test": RuleFixture(
-        "engine/lina/test/sample.test.ts",
+        "agent-runtime/lina/test/sample.test.ts",
         [
             "await new Promise((r) => setTimeout(r, 150));\n",
             "await new Promise(resolve => setTimeout(resolve, 50));\n",
@@ -157,7 +157,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
         ],
     ),
     "unsafe-any-cast": RuleFixture(
-        "engine/lina/sample.ts",
+        "agent-runtime/lina/sample.ts",
         [
             "const x = value as any;\n",
             "return (node as any).id;\n",
