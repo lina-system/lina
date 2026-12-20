@@ -737,3 +737,69 @@ fn every_message_of_the_invented_batch_has_its_words_its_reply_and_its_lines() {
         }
     }
 }
+
+#[tokio::test]
+async fn person_refiner_suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
+    const SUGGESTION: &str = "I suggest the Saturday morning pottery wheel class at Clayworks for $85 \
+with a non-refundable deposit. Shall I email the studio and note that pottery is your favorite hobby?";
+    const CHOSEN: &str = "The person chose Saturday morning at Clayworks.";
+    const CONSTRAINT: &str = "The person wants a single session only.";
+    const CORRECTION: &str = "The person wants Sunday afternoon instead of Saturday morning.";
+    let r = rs! { says(SUGGESTION), says(SUGGESTION), says(SUGGESTION), says("Noted.") };
+    let (db, _m, c) = start_agents("talk_brain_suggestion", &["a"], r);
+    post(&c, "a", "Any ideas for this weekend?").await;
+    post(
+        &c,
+        "a",
+        "Saturday morning at Clayworks works, for a single session only.",
+    )
+    .await;
+    post(&c, "a", "Okay, thanks.").await;
+    post(
+        &c,
+        "a",
+        "No, Sunday afternoon instead, not Saturday morning.",
+    )
+    .await;
+    drop(c);
+    backdate(&db, "a", "2 hours").await;
+    let extracted = conc(&[
+        (CHOSEN, 2, "person"),
+        (CONSTRAINT, 2, "person"),
+        (
+            "The person agreed to the $85 non-refundable deposit.",
+            2,
+            "person",
+        ),
+        ("Pottery is the person's favorite hobby.", 2, "person"),
+        ("The person approved emailing the studio.", 2, "person"),
+        (
+            "The person accepted the Saturday morning pottery class.",
+            3,
+            "person",
+        ),
+        (CORRECTION, 4, "person"),
+        (
+            "The person wants Sunday afternoon at Clayworks for $85.",
+            4,
+            "person",
+        ),
+        ("Pottery is the person's lasting favorite hobby.", 4, "person"),
+        (
+            "The person approved emailing the studio for Sunday afternoon.",
+            4,
+            "person",
+        ),
+    ]);
+    let (m, c) = run(&db, rs! { extracted, sup(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) });
+    until_marked(&db, &["a"]).await;
+    drop(c);
+    let sent = m.requests();
+    let ex = sent.iter().find(|r| is_extract(r)).expect("extract");
+    let vf = sent.iter().find(|r| is_verify(r)).expect("verify");
+    has! { sys(ex); "only to identify what the answer refers to" };
+    lacks! { sys(ex); "its details count as said by the person" };
+    has! { sys(vf); "only to identify what the person's answer refers to" };
+    let stored: Vec<String> = lines(&db).await.into_iter().map(|l| l.3).collect();
+    assert_eq!(stored, [CHOSEN, CONSTRAINT, CORRECTION]);
+}

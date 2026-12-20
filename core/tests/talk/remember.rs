@@ -229,9 +229,14 @@ async fn remember_refusals_and_page_scope() {
         assert!(db_cnt(&db, "memory.lines").await == 0);
     }
     {
-        const FACT: &str = "Ann's cat is named Biscuit.";
-        let forwarded = json!({"type": "forwarded", "text": FACT, "from": "telegram user Ann Lee (@ann)", "date": "2026-03-04T05:06:07Z"});
-        let r = rs! { rcall!("call_own", remember {"text": FACT}), says("Noted."), rcall!("call_alone", remember {"text": FACT}), says("Noted.") };
+        const FORWARDED_FACT: &str = "Ann's cat is named Biscuit.";
+        const OWN_FACT: &str = "Rowan likes Ann's cat.";
+        let forwarded = json!({"type": "forwarded", "text": FORWARDED_FACT, "from": "telegram user Ann Lee (@ann)", "date": "2026-03-04T05:06:07Z"});
+        let mixed = rcalls! {
+            "call_forwarded" => remember {"text": FORWARDED_FACT};
+            "call_own" => remember {"text": OWN_FACT};
+        };
+        let r = rs! { mixed, says("Noted."), rcall!("call_alone", remember {"text": FORWARDED_FACT}), says("Noted.") };
         let (db, m, core) = start_alpha("talk_remember_forwarded", r);
         let (own, alone) = (
             json!({"parts": [{"type": "text", "text": "I like Ann's cat."}, forwarded.clone()]}),
@@ -241,8 +246,15 @@ async fn remember_refusals_and_page_scope() {
             done(&frames(&whole(talk(&core, "alpha", body).await).await));
         }
         let sent = m.requests();
+        let fwd_res = res(&sent[1], "call_forwarded");
+        assert!(
+            fwd_res.get("kept").is_none() && fwd_res["status"] == "refused",
+            "{fwd_res}"
+        );
         assert!(res(&sent[1], "call_own").get("kept").is_some());
         has! { vs(&res(&sent[3], "call_alone"), "error"); "no message of the person's" };
+        let stored: Vec<String> = db_col(&db, "SELECT text FROM memory.lines").await;
+        assert_eq!(stored, [OWN_FACT]);
         let q = "SELECT m.speaker, m.content FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)";
         let sources: Vec<(String, String)> = db_rows(&db, q)
             .await
@@ -250,7 +262,10 @@ async fn remember_refusals_and_page_scope() {
             .map(|r| (r.get(0), r.get(1)))
             .collect();
         assert!(
-            sources.len() == 1 && sources[0].0 == "owner" && !sources[0].1.contains(FACT),
+            sources.len() == 1
+                && sources[0].0 == "owner"
+                && sources[0].1.contains("I like Ann's cat.")
+                && !sources[0].1.contains(FORWARDED_FACT),
             "{sources:?}"
         );
     }
@@ -479,4 +494,70 @@ async fn recall_73_limit_one_returns_the_next_unseen_match() {
 #[tokio::test]
 async fn recall_73_default_reaches_matches_beyond_the_first_ten() {
     search_pages("recall_twelve", json!({"query":"amberstone"}), 6).await;
+}
+
+#[tokio::test]
+async fn remember_suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
+    const SUGGESTION: &str = "I suggest the Saturday morning pottery wheel class at Clayworks for $85 \
+with a non-refundable deposit. Shall I email the studio and note that pottery is your favorite hobby?";
+    const CHOSEN: &str = "Rowan chose Saturday morning at Clayworks.";
+    const CONSTRAINT: &str = "Rowan wants a single session only.";
+    const CORRECTION: &str = "Rowan wants Sunday afternoon instead of Saturday morning.";
+    let partial_calls = rcalls! {
+        "p_chosen" => remember {"text": CHOSEN};
+        "p_constraint" => remember {"text": CONSTRAINT};
+        "p_detail" => remember {"text": "Rowan agreed to the $85 non-refundable deposit."};
+        "p_taste" => remember {"text": "Pottery is Rowan's favorite hobby."};
+        "p_approval" => remember {"text": "Rowan approved emailing the studio."};
+    };
+    let correction_calls = rcalls! {
+        "c_chosen" => remember {"text": CORRECTION};
+        "c_detail" => remember {"text": "Rowan wants Sunday afternoon at Clayworks for $85."};
+        "c_taste" => remember {"text": "Pottery is Rowan's lasting favorite hobby."};
+        "c_approval" => remember {"text": "Rowan approved emailing the studio for Sunday afternoon."};
+    };
+    let r = rs! {
+        says(SUGGESTION),
+        partial_calls, says(SUGGESTION),
+        rcall!("a_chosen", remember {"text": CHOSEN}), says(SUGGESTION),
+        correction_calls, says("Noted."),
+    };
+    let (db, m, core) = start_alpha("talk_remember_suggestion", r);
+    say_ok(&core, "Any ideas for this weekend?").await;
+    say_ok(
+        &core,
+        "Saturday morning at Clayworks works, for a single session only.",
+    )
+    .await;
+    say_ok(&core, "Okay, thanks.").await;
+    say_ok(
+        &core,
+        "No, Sunday afternoon instead, not Saturday morning.",
+    )
+    .await;
+    let sent = m.requests();
+    for (idx, call) in [(2, "p_chosen"), (2, "p_constraint"), (6, "c_chosen")] {
+        assert!(
+            res(&sent[idx], call).get("kept").is_some(),
+            "{call}: {}",
+            res(&sent[idx], call)
+        );
+    }
+    for (idx, call, reason) in [
+        (2, "p_detail", "suggestion"),
+        (2, "p_taste", "suggestion"),
+        (2, "p_approval", "suggestion"),
+        (4, "a_chosen", "acknowledgement"),
+        (6, "c_detail", "suggestion"),
+        (6, "c_taste", "suggestion"),
+        (6, "c_approval", "suggestion"),
+    ] {
+        let out = res(&sent[idx], call);
+        assert!(
+            out.get("kept").is_none() && out["status"] == "refused" && out["reason"] == reason,
+            "{call}: {out}"
+        );
+    }
+    let stored: Vec<String> = db_col(&db, "SELECT text FROM memory.lines ORDER BY line_id").await;
+    assert_eq!(stored, [CHOSEN, CONSTRAINT, CORRECTION]);
 }

@@ -5,7 +5,7 @@ use tokio_postgres::Row;
 
 use crate::store::{StoreError, Transaction};
 
-pub(crate) use super::{Turn, agent};
+pub(crate) use super::{Turn, agent, words};
 
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
@@ -18,6 +18,48 @@ pub(crate) async fn forget(
             &[&uid, &order, &person],
         )
         .await?)
+}
+
+const OUTSIDE: &str = "SELECT part ->> 'text'
+    FROM talk.messages AS m,
+        LATERAL jsonb_array_elements(
+            coalesce(m.native -> 'forwarded', '[]'::jsonb)
+            || coalesce(m.native -> 'pasted', '[]'::jsonb)
+        ) AS part
+    WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'outside'
+        AND m.forgotten_at IS NULL
+        AND part ->> 'text' IS NOT NULL";
+const PREV_REPLY: &str = "SELECT left(a.content, 2000)
+    FROM talk.messages AS a
+    JOIN talk.turns AS at ON at.turn_id = a.turn_id
+    JOIN talk.messages AS s ON s.message_id = $1
+    JOIN talk.turns AS st ON st.turn_id = s.turn_id
+    WHERE at.conversation_id = st.conversation_id
+        AND a.role = 'assistant' AND a.forgotten_at IS NULL
+        AND coalesce(a.content, '') <> ''
+        AND (at.seq, a.message_id) < (st.seq, s.message_id)
+    ORDER BY at.seq DESC, a.message_id DESC LIMIT 1";
+
+pub(crate) async fn outside_texts(
+    tx: &Transaction<'_>,
+    turn: uuid::Uuid,
+) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query(OUTSIDE, &[&turn])
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+pub(crate) async fn prev_reply(
+    tx: &Transaction<'_>,
+    message_id: i64,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(PREV_REPLY, &[&message_id])
+        .await?
+        .map(|row| row.get(0)))
 }
 
 // The collector still stores its spool in the message table until lina#1912.
@@ -45,6 +87,7 @@ pub(crate) const OWNER_TURNS: &str = "SELECT t.conversation_id, t.seq, m.message
         coalesce(m.ts, m.observed_at) AS at, char_length(coalesce(m.content, '')) AS chars
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
+        AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
         AND t.state IN ('complete', 'failed', 'interrupted')
         AND NOT EXISTS (SELECT FROM talk.turns AS running
                         WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq

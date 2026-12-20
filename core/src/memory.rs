@@ -23,6 +23,7 @@ pub use refine::{
     Refiner,
     consolidate::Consolidate,
     extract::{Extract, Outcome as ExtractionOutcome},
+    person::{Outcome as PersonOutcome, Person},
     summary::Summary,
 };
 pub mod routine_outputs;
