@@ -33,15 +33,14 @@ pub(crate) fn no_node() -> &'static str {
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
-                SELECT 1 FROM public.nodes able
-                WHERE able.removed_at IS NULL
-                  AND able.token_sha256 IS NOT NULL
-                  AND coalesce((able.facts->>'slots')::int, 0) > (
+                SELECT 1 FROM {offers} able
+                WHERE coalesce((able.facts->>'slots')::int, 0) > (
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
                   AND {pin}
-                  AND {write})"
+                  AND {write})",
+            offers = crate::nodes::ACTIVE_OFFERS
         )
     });
     SQL.as_str()
@@ -158,7 +157,7 @@ macro_rules! item_select {
                                 'artifacts', ",
             super::artifact::output_names!($desk),
             ") ORDER BY r.attempt)
-                        FROM goals.runs r LEFT JOIN public.nodes m USING (node_id)
+                        FROM goals.runs r LEFT JOIN NODE_CONTACTS m USING (node_id)
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM goals.tasks t WHERE t.task_id = i.item_id)
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
@@ -278,6 +277,7 @@ fn filled(sql: &str) -> String {
         .replace("RUN_LINE", super::activity::RUN_LINE)
         .replace("MID_STATE", super::stall::MID_STATE)
         .replace("GOAL_PROGRESS", &goal_progress())
+        .replace("NODE_CONTACTS", crate::nodes::NODE_CONTACTS)
 }
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {

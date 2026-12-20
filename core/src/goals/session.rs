@@ -63,25 +63,15 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
             FROM goals.run_notes n WHERE n.run_id = r.run_id)
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN goals.pull_requests p ON r.pull_request = '/forge/pulls/' || p.pull_request_id::text
-        LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
+        LEFT JOIN {} m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
     WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
         crate::goals::no_node(),
-        super::artifact::output_names!()
+        super::artifact::output_names!(),
+        crate::nodes::NODE_NAMES
     )
 });
 
-/// Proven tools on joined nodes (tools that failed proof are omitted by the node).
-const PROVEN: &str =
-    "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM public.nodes m,
-    jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
-    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
-
-const NEEDED: &str = "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, exit %s, since %s',
-        f.key, m.name, f.value->>'kind', coalesce(f.value->>'exit_code', 'none'),
-        to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
-    FROM goals.tasks t JOIN goals.goals g ON g.goal_id = t.goal_id JOIN public.nodes m ON m.keeper = g.agent AND m.removed_at IS NULL
-    CROSS JOIN LATERAL jsonb_each(m.failing) AS f
-    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.tool = f.key ORDER BY m.name, f.key";
+const PLANNED_TOOLS: &str = "SELECT DISTINCT tool FROM goals.tasks WHERE goal_id = $1 AND state = 'planned' AND tool IS NOT NULL";
 
 macro_rules! undelivered {
     ($states:literal) => {
@@ -463,7 +453,17 @@ async fn digest(
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
     let tasks = tx.query(TASKS.as_str(), &[g, &None::<i32>]).await?;
-    let needed = tx.query(NEEDED, &[g]).await?;
+    let planned: Vec<String> = tx
+        .query(PLANNED_TOOLS, &[g])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let needed = if planned.is_empty() {
+        Vec::new()
+    } else {
+        crate::nodes::failing_for_tools(tx, &goal.agent, &planned).await?
+    };
     let earlier =
         talk::history::entries(tx, &goal.agent, Some(&goal.conversation.to_string())).await?;
     let said = said(tx, goal, turn).await?;
@@ -471,7 +471,7 @@ async fn digest(
     let answered = tx
         .query(ANSWERED, &[&a, g, &goal.conversation, &turn])
         .await?;
-    let proven = tx.query(PROVEN, &[]).await?;
+    let proven = crate::nodes::proven_tools(tx).await?;
     let (direction, reading): (&str, &str) = (record.get(0), record.get(1));
     let dir = match record.get::<_, Option<i64>>(7) {
         Some(m) => format!("Direction, the person's from message {m}: {direction}"),
@@ -513,11 +513,7 @@ async fn digest(
     let start = lines.join("\n");
     lines.clear();
     section_bullets(&mut lines, "Proven tools:", &proven_lines(&proven));
-    section_bullets(
-        &mut lines,
-        "Failing tools this plan needs:",
-        &texts(&needed),
-    );
+    section_bullets(&mut lines, "Failing tools this plan needs:", &needed);
     section_bullets(&mut lines, "Open to-dos:", &col(4));
     section_bullets(&mut lines, "Your other open to-dos:", &texts(&others));
     section_bullets(
@@ -911,11 +907,10 @@ pub(crate) async fn untold(
     Ok(tx.query_one(UNTOLD, params).await?.get(0))
 }
 
-fn proven_lines(rows: &[Row]) -> Vec<String> {
+fn proven_lines(rows: &[(String, String, bool)]) -> Vec<String> {
     rows.iter()
-        .map(|r| {
-            let (m, t, u): (&str, &str, bool) = (r.get(0), r.get(1), r.get(2));
-            if crate::goals::node_tools::reads_web(t, u) {
+        .map(|(m, t, u)| {
+            if crate::goals::node_tools::reads_web(t, *u) {
                 format!("{t} on {m}, reads the web")
             } else {
                 format!("{t} on {m}")

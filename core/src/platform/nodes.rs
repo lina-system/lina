@@ -968,11 +968,16 @@ pub struct Machine {
 // A room poll survives a restart. A live report belongs only to the running core.
 macro_rules! contact_time {
     ($contacts:literal) => {
-        $crate::nodes::contact_time!($contacts, "m.seen_current")
+        $crate::nodes::contact_time!($contacts, "m.seen_current", "m.joined")
     };
     ($contacts:literal, $stored:literal) => {
+        $crate::nodes::contact_time!($contacts, $stored, "m.token_sha256 IS NOT NULL")
+    };
+    ($contacts:literal, $stored:literal, $joined:literal) => {
         concat!(
-            "CASE WHEN m.token_sha256 IS NOT NULL AND ",
+            "CASE WHEN ",
+            $joined,
+            " AND ",
             $contacts,
             "::jsonb ? m.node_id::text THEN (",
             $contacts,
@@ -1099,6 +1104,55 @@ pub(crate) async fn machines_with_contacts(
 /// Registry projection for matching authenticated offers with eligible tasks.
 pub(crate) const ACTIVE_OFFERS: &str = "(SELECT node_id, facts, tools, os_only
     FROM public.nodes WHERE removed_at IS NULL AND token_sha256 IS NOT NULL)";
+
+/// Registry projection for claiming or taking over a run for a specific node id (including unjoined test nodes).
+pub(crate) const REGISTRY_FACTS: &str = "(SELECT node_id, facts, os_only FROM public.nodes)";
+
+/// Registry projection for naming any node, including removed ones.
+pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
+
+/// Registry projection for naming any node and computing its contact time, including removed ones.
+pub(crate) const NODE_CONTACTS: &str = "(SELECT node_id, name, seen_at, seen_current, token_sha256 IS NOT NULL AS joined FROM public.nodes)";
+
+const PROVEN_TOOLS: &str =
+    "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM public.nodes m,
+    jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
+    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
+
+/// Proven tools on active joined nodes: `(node_name, tool, unconfined)`.
+pub(crate) async fn proven_tools(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(String, String, bool)>, StoreError> {
+    Ok(tx
+        .query(PROVEN_TOOLS, &[])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
+}
+
+const FAILING_FOR_TOOLS: &str =
+    "SELECT DISTINCT ON (m.name, f.key) format('%s on %s: %s, exit %s, since %s',
+        f.key, m.name, f.value->>'kind', coalesce(f.value->>'exit_code', 'none'),
+        to_char(to_timestamp((f.value->>'since')::bigint) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI\"Z\"'))
+    FROM public.nodes m
+    CROSS JOIN LATERAL jsonb_each(m.failing) AS f
+    WHERE m.keeper = $1 AND m.removed_at IS NULL AND f.key = ANY($2)
+    ORDER BY m.name, f.key";
+
+/// Failing-tool summary lines for active nodes kept by `keeper`, filtered to `tools`.
+pub(crate) async fn failing_for_tools(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    tools: &[String],
+) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query(FAILING_FOR_TOOLS, &[&keeper.as_str(), &tools])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect())
+}
 
 /// SQL predicate: whether `node_id_expr` refers to an active (joined, not removed) node
 /// satisfying `predicate` on the `pinned` table alias.
