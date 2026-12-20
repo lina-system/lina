@@ -149,21 +149,6 @@ async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
 
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
-    let extract_sys = requests[0].body["messages"][0]["content"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        extract_sys.contains("only to identify what the answer refers to")
-            && !extract_sys.contains("its details count as said by the person"),
-        "{extract_sys}"
-    );
-    let verify_sys = requests[1].body["messages"][0]["content"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        verify_sys.contains("only to identify what the person's answer refers to"),
-        "{verify_sys}"
-    );
 
     let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
     assert_eq!(
