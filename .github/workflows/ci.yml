@@ -721,6 +721,7 @@ jobs:
         # No locale, as a background service has none. The helper sets its own (#1508).
         timeout-minutes: 35
         run: |
+          cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
             cargo test --locked --workspace --features lina-node/test-tools
 

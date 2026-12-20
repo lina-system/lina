@@ -340,8 +340,10 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recommended_option() {
     let (st, ds, core) = Setup::start("push_words", &["phone"]).await;
-    let fixtures: Value =
-        serde_json::from_str(include_str!("../../../apps/web/src/fixtures/approvals.json")).unwrap();
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../apps/web/src/fixtures/approvals.json"
+    ))
+    .unwrap();
     let share = &fixtures["secret-share"];
     let decide: Vec<String> = vec!["approve".into(), "reject".into()];
     let approval = json!({"target": share["target"], "code": share["code"], "data": share["data"]});

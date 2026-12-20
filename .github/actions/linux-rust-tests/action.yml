@@ -9,8 +9,11 @@ runs:
       run: |
         # Link the node harness alongside the other binaries instead of building it first.
         cargo test --locked --workspace --features lina-node/test-tools --no-run --message-format=json-render-diagnostics |
-          jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable)' \
+          jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable and .profile.test)' \
           > "$RUNNER_TEMP/node.jsonl"
+        cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram --message-format=json-render-diagnostics |
+          jq -c 'select(.reason == "compiler-artifact" and .target.name == "lina-node" and .executable and (.profile.test == false))' \
+          >> "$RUNNER_TEMP/node.jsonl"
     - name: Check make before loading the profile
       shell: bash
       run: |

@@ -132,7 +132,7 @@ async function launch(args) {
     log("build: generating the client and building into the run directory");
     for (const [cmd, cmdArgs] of [
       ["npm", ["run", "generate"]],
-      [process.execPath, [viteBin, "build", "--outDir", distDir, "--emptyOutDir"]],
+      [process.execPath, [viteBin, "build", "--config", "web/vite.config.ts", "--outDir", distDir, "--emptyOutDir"]],
     ]) {
       const result = spawnSync(cmd, cmdArgs, { cwd: repo, stdio: "inherit" });
       if (result.status !== 0) fail(`build step failed: ${cmd} ${cmdArgs.join(" ")}`);
@@ -146,7 +146,7 @@ async function launch(args) {
   const out = openSync(logPath, "w");
   const child = spawn(
     process.execPath,
-    [viteBin, "preview", "--outDir", distDir, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    [viteBin, "preview", "--config", "web/vite.config.ts", "--outDir", distDir, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
     { cwd: repo, detached: true, stdio: ["ignore", out, out] },
   );
   child.unref();

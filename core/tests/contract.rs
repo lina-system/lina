@@ -61,7 +61,10 @@ const FILES: [(&str, &str); 5] = [
         "permissions",
         include_str!("../../contracts/openapi/permissions.yaml"),
     ),
-    ("platform", include_str!("../../contracts/openapi/platform.yaml")),
+    (
+        "platform",
+        include_str!("../../contracts/openapi/platform.yaml"),
+    ),
 ];
 const NO_ITEM: &str = "00000000-0000-4000-8000-000000000000";
 const WAIT: Duration = Duration::from_secs(10);

@@ -332,8 +332,7 @@ mod tests {
     #[test]
     fn a_skill_marked_for_no_model_joins_an_engine_task_and_no_other() {
         let library =
-            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills"))
-                .unwrap();
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/skills")).unwrap();
         let arena = ["arena".to_owned()];
         let engine = library.requirements(
             &arena,

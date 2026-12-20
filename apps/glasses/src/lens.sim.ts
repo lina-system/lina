@@ -47,7 +47,7 @@ test("the lens shows the agent's last message", { timeout: 90_000 }, async () =>
   const expected = plain(last?.content ?? "");
   expect(expected).not.toBe("");
 
-  start("node_modules/.bin/vite", ["preview", "-c", "vite.glasses.config.ts", "--host", "127.0.0.1", "--port", String(PREVIEW), "--strictPort"]);
+  start("node_modules/.bin/vite", ["preview", "-c", "glasses/vite.glasses.config.ts", "--host", "127.0.0.1", "--port", String(PREVIEW), "--strictPort"]);
   start("node_modules/.bin/evenhub-simulator", [`http://127.0.0.1:${PREVIEW}/?source=synthetic`, "--automation-port", String(AUTOMATION)]);
 
   let seen = "";

@@ -16,23 +16,23 @@ pub mod store;
 pub mod talk;
 pub mod world;
 
-pub use adapters::{push, serve, wire};
 pub(crate) use adapters::tools;
+pub use adapters::{push, serve, wire};
 pub use application::evaluation::{grade, voice};
 pub use application::intake;
 pub(crate) use application::services;
 pub(crate) use application::sessions::{host, prompt};
 pub use application::upkeep::removal;
 pub use lina_storage::large_files;
-pub use platform::assets::{kits, skills};
 pub(crate) use platform::assets::playbook;
+pub use platform::assets::{kits, skills};
 pub(crate) use platform::events;
 pub use platform::models::{judge, model};
 pub use platform::{nodes, outgoing, scheduler, settings, views};
 pub(crate) use platform::{process, quoted, text};
 
-#[cfg(feature = "test-tools")]
-pub use {host::Host, tools::Tools};
 pub use talk::calculate;
 pub use talk::figures;
 pub use tools::RESULT_MAX;
+#[cfg(feature = "test-tools")]
+pub use {host::Host, tools::Tools};
