@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-# Kept so owner.rs compiles identically when built inside lina-node and via #[path] in core/tests/node_suite.rs.
-test-tools = []
+# Forward to lina-core/test-tools so test builds of lina-node include stand-in tools and owner.rs crash seams.
+test-tools = ["lina-core/test-tools"]
 
 [[bin]]
 name = "lina-node"
