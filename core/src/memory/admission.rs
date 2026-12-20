@@ -172,6 +172,137 @@ pub(crate) fn borrowed_from_context(text: &str, own_words: &str, context: &[&str
     })
 }
 
+/// Checks a candidate against earlier agent replies while allowing tokens that only resolve an
+/// explicit answer (open wh-question wording or a numbered option selected by reference).
+pub(crate) fn borrowed_from_replies(text: &str, messages: &[(&str, &str)]) -> bool {
+    let context_tokens: Vec<String> = messages
+        .iter()
+        .flat_map(|(_, reply)| content_tokens(reply))
+        .collect();
+    if context_tokens.is_empty() {
+        return false;
+    }
+    let mut allowed: Vec<String> = messages
+        .iter()
+        .flat_map(|(own, _)| content_tokens(own))
+        .collect();
+    for (own, reply) in messages {
+        if !reply.is_empty() {
+            allowed.extend(referent_tokens(reply, own));
+        }
+    }
+    content_tokens(text).iter().any(|token| {
+        context_tokens.iter().any(|c| same_word(token, c))
+            && !allowed.iter().any(|o| same_word(token, o))
+    })
+}
+
+fn referent_tokens(reply: &str, own_words: &str) -> Vec<String> {
+    static WH_QUESTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:what|where|when|who|whom|whose|which|how)\b|^(?:무슨|어떤|어디|언제|누구|몇|왜)").unwrap()
+    });
+    static OPTION_MARKER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:option|choice)\s*[1-4]\b").unwrap());
+    let mut tokens = Vec::new();
+    for chunk in reply.split_inclusive(['.', '!', '?', '\n']) {
+        let Some(sentence) = chunk.strip_suffix('?') else {
+            continue;
+        };
+        let trimmed = sentence.trim();
+        if WH_QUESTION.is_match(trimmed) {
+            let head = trimmed
+                .split_once(':')
+                .map_or(trimmed, |(prefix, _)| prefix);
+            if !OPTION_MARKER.is_match(head) {
+                tokens.extend(content_tokens(head));
+            }
+        }
+    }
+    if let Some(selected) = selected_option_text(reply, own_words) {
+        tokens.extend(content_tokens(&selected));
+    }
+    tokens
+}
+
+fn selected_option_index(own_words: &str) -> Option<usize> {
+    static SELECTED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(?:the\s+)?(?:(first|1st)|(second|2nd)|(third|3rd)|(fourth|4th))\s+(?:option|one|choice)\b|\b(?:option|choice)\s*(?:(1|one)|(2|two)|(3|three)|(4|four))\b|(?:(첫\s*번째|1\s*번)|(두\s*번째|2\s*번)|(세\s*번째|3\s*번)|(네\s*번째|4\s*번))",
+        )
+        .unwrap()
+    });
+    let caps = SELECTED.captures(own_words)?;
+    for idx in 0..4 {
+        if caps.get(idx + 1).is_some() || caps.get(idx + 5).is_some() || caps.get(idx + 9).is_some()
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn selected_option_text(reply: &str, own_words: &str) -> Option<String> {
+    let idx = selected_option_index(own_words)?;
+    let options = extract_options(reply);
+    options
+        .into_iter()
+        .find_map(|(n, text)| (n == idx + 1).then_some(text))
+}
+
+fn extract_options(reply: &str) -> Vec<(usize, String)> {
+    static LABELED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(?:option|choice)\s*([1-4])\s*([:.(-])?").unwrap());
+    static NUMBERED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*([1-4])[.)]\s+([^\n]+)").unwrap());
+    let matches: Vec<_> = LABELED.captures_iter(reply).collect();
+    if matches.len() >= 2 {
+        let mut out = Vec::new();
+        for (i, caps) in matches.iter().enumerate() {
+            let Some(num) = caps.get(1).and_then(|m| m.as_str().parse::<usize>().ok()) else {
+                continue;
+            };
+            let full = caps.get(0).unwrap();
+            let delim = caps.get(2).map(|m| m.as_str());
+            let end = matches
+                .get(i + 1)
+                .map_or(reply.len(), |next| next.get(0).unwrap().start());
+            let slice = &reply[full.end()..end];
+            let body = if delim == Some("(") {
+                slice.split_once(')').map_or(slice, |(inside, _)| inside)
+            } else {
+                slice
+                    .split(['\n', '.', '?', ';', '('])
+                    .next()
+                    .unwrap_or(slice)
+            };
+            let body = body.trim().trim_end_matches([',', ' ']);
+            let body = body
+                .strip_suffix(" or")
+                .or_else(|| body.strip_suffix(" and"))
+                .unwrap_or(body)
+                .trim();
+            if !body.is_empty() {
+                out.push((num, body.to_owned()));
+            }
+        }
+        return out;
+    }
+    let numbered: Vec<(usize, String)> = NUMBERED
+        .captures_iter(reply)
+        .filter_map(|caps| {
+            let num = caps.get(1)?.as_str().parse::<usize>().ok()?;
+            let raw = caps.get(2)?.as_str();
+            let body = raw.split(['.', '?', ';', '(']).next().unwrap_or(raw).trim();
+            (!body.is_empty()).then(|| (num, body.to_owned()))
+        })
+        .collect();
+    if numbered.len() >= 2 {
+        numbered
+    } else {
+        Vec::new()
+    }
+}
+
 pub(crate) fn ground(
     text: &str,
     own_words: &str,
@@ -194,7 +325,7 @@ pub(crate) fn ground(
     }
     if let Some(reply) = prev_reply
         && !reply.is_empty()
-        && borrowed_from_context(text, own_words, &[reply])
+        && borrowed_from_replies(text, &[(own_words, reply)])
     {
         return Some(json!({
             "status": "refused",
@@ -466,6 +597,60 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
         ] {
             assert_eq!(
                 ground(unagreed, correction, &[], Some(suggestion))
+                    .and_then(|v| v["reason"].as_str().map(str::to_owned)),
+                Some("suggestion".to_owned()),
+                "{unagreed}"
+            );
+        }
+
+        // Question-answer referent resolution keeps standalone answers while still rejecting trailing offers.
+        let qa_reply = "What city do you live in? Shall I email the studio and note that pottery is your favorite hobby?";
+        assert_eq!(
+            ground("The person lives in Paris.", "Paris.", &[], Some(qa_reply)),
+            None
+        );
+        for unagreed in [
+            "The person approved emailing the studio.",
+            "Pottery is the person's favorite hobby.",
+        ] {
+            assert_eq!(
+                ground(unagreed, "Paris.", &[], Some(qa_reply))
+                    .and_then(|v| v["reason"].as_str().map(str::to_owned)),
+                Some("suggestion".to_owned()),
+                "{unagreed}"
+            );
+        }
+
+        // Explicit option selection resolves only the chosen option, keeping unselected options and extras out.
+        let options_reply = "Which works better: Option 1 (Saturday morning at Clayworks) or Option 2 (Sunday afternoon at Kiln House)? \
+Shall I email the studio for the $85 non-refundable deposit and note pottery as your favorite hobby?";
+        let picked = "The first option, for a single session only.";
+        assert_eq!(
+            ground(
+                "The person chose Saturday morning at Clayworks.",
+                picked,
+                &[],
+                Some(options_reply),
+            ),
+            None
+        );
+        assert_eq!(
+            ground(
+                "The person wants a single session only.",
+                picked,
+                &[],
+                Some(options_reply),
+            ),
+            None
+        );
+        for unagreed in [
+            "The person chose Sunday afternoon at Kiln House.",
+            "The person agreed to the $85 non-refundable deposit.",
+            "Pottery is the person's favorite hobby.",
+            "The person approved emailing the studio.",
+        ] {
+            assert_eq!(
+                ground(unagreed, picked, &[], Some(options_reply))
                     .and_then(|v| v["reason"].as_str().map(str::to_owned)),
                 Some("suggestion".to_owned()),
                 "{unagreed}"

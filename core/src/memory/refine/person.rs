@@ -530,18 +530,14 @@ fn conclusion(batch: &Batch, drawn: Drawn) -> Option<Conclusion> {
         return None;
     }
     let text = drawn.text.trim();
-    let own_words = cited
-        .iter()
-        .map(|s| words(&s.text))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let contexts: Vec<&str> = cited
-        .iter()
-        .map(|s| s.context.as_str())
-        .filter(|c| !c.is_empty())
-        .collect();
-    if !contexts.is_empty() && admission::borrowed_from_context(text, &own_words, &contexts) {
-        return None;
+    if cited.iter().any(|s| !s.context.is_empty()) {
+        let pairs: Vec<(&str, &str)> = cited
+            .iter()
+            .map(|s| (words(&s.text), s.context.as_str()))
+            .collect();
+        if admission::borrowed_from_replies(text, &pairs) {
+            return None;
+        }
     }
     let subject_key = drawn
         .subject_key
