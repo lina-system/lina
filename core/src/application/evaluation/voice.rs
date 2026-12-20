@@ -681,6 +681,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         steers: Steers::default(),
         store,
         tool_limit: run.tool_limit,
+        world_state: Arc::new(crate::world::context::Disabled),
     };
     let mut transcript = Transcript {
         on: run.transcripts,

@@ -336,6 +336,7 @@ pub async fn serve_with_routine_clock(
             steers: Steers::default(),
             store: core.store,
             tool_limit: core.tool_limit,
+            world_state: Arc::new(crate::world::context::Disabled),
         },
         spool: core.spool,
         stall: core.stall,

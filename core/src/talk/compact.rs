@@ -192,7 +192,7 @@ fn changes(after: Option<i64>, stale: bool, cut: Option<i64>) -> bool {
     stale || cut > after
 }
 
-async fn place(
+pub(super) async fn place(
     tx: &Transaction<'_>,
     turn: &Turn,
     running: bool,

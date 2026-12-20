@@ -77,6 +77,11 @@ const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
+const PROTECTED_WORK: &str = "SELECT EXISTS (
+    SELECT FROM talk.messages
+    WHERE turn_id = $1 AND speaker = 'owner'
+      AND (native ? 'ref' OR native ? 'answers' OR native ? 'kind')
+)";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
@@ -1027,6 +1032,93 @@ async fn record_prompt_reads(
     .map_err(Failure::store)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "turn prompt assembly takes the frozen prompt and independent eligibility flags"
+)]
+pub(super) async fn assemble_open_prompt(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    stored_prompt: &str,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<String, Failure> {
+    let base = crate::permissions::redact::stored(stored_prompt);
+    let slot = world_slot(
+        store,
+        world_state,
+        turn,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?;
+    let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
+    Ok(crate::world::context::append_slot(
+        &base,
+        redacted_slot.as_deref(),
+    ))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the independent eligibility gates evaluated per request"
+)]
+async fn world_slot(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<Option<String>, Failure> {
+    let snapshot = world_state.snapshot(turn.agent.as_str());
+    if !snapshot.has_candidates() {
+        return Ok(None);
+    }
+    let handoff_review = super::transfer_show::review(turn);
+    let ids = crate::world::context::source_message_ids(&snapshot);
+    turn.scoped(store, async |tx| {
+        let protected_work = if kind == Kind::App {
+            tx.query_one(PROTECTED_WORK, &[&turn.id])
+                .await?
+                .get::<_, bool>(0)
+        } else {
+            false
+        };
+        let req_kind = crate::world::context::request_kind(
+            kind == Kind::Goal,
+            talk,
+            turn.routine,
+            reset_reply,
+            awaiting,
+            final_record,
+            handoff_review,
+            protected_work,
+        );
+        let live = super::records::live_revisions(tx, &ids).await?;
+        Ok(crate::world::context::render_slot(
+            &snapshot,
+            turn.agent.as_str(),
+            req_kind,
+            |src| {
+                live.get(&src.message_id)
+                    .is_some_and(|rev| rev == &src.revision)
+            },
+        ))
+    })
+    .await
+    .map_err(Failure::store)
+}
+
 async fn launch(
     services: &Services,
     engine: &Engine,
@@ -1133,7 +1225,18 @@ async fn launch(
     }
     refresh_setup_prompt(services, turn, setup).await?;
     record_prompt_reads(services, turn, setup).await?;
-    open.system_prompt = crate::permissions::redact::stored(&setup.prompt);
+    open.system_prompt = assemble_open_prompt(
+        &services.store,
+        &*services.world_state,
+        turn,
+        &setup.prompt,
+        setup.kind,
+        setup.talk,
+        setup.awaiting,
+        setup.reset_reply,
+        setup.final_record,
+    )
+    .await?;
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => {

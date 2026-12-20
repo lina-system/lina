@@ -270,3 +270,19 @@ async fn lock_exec_event(
     event(tx, kind, id).await?;
     Ok(true)
 }
+
+/// Test seam rendering a worker brief and worker payload without touching `talk`.
+#[cfg(feature = "test-tools")]
+pub fn test_render_worker(base_brief: &str, skills: &[String]) -> (String, String, String) {
+    let worker_brief = drive::brief(base_brief, skills);
+    let kit = kit::Kit {
+        skills: run_skills::Skills {
+            version: String::new(),
+            skills: Vec::new(),
+        },
+        agents: Vec::new(),
+        prompt: String::new(),
+    };
+    let payload = worker::Worker::new(worker_brief.clone(), kit);
+    (worker_brief, payload.system_prompt, payload.brief)
+}

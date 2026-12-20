@@ -1075,3 +1075,84 @@ pub(crate) async fn workspace(
         })
         .await
 }
+
+/// Test seam calling the exact `open.system_prompt` assembly used by `talk::run::launch`.
+#[cfg(feature = "test-tools")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards the turn eligibility gates straight to talk::run::assemble_open_prompt"
+)]
+pub async fn test_assemble_open_prompt(
+    store: &Store,
+    world_state: &dyn crate::world::context::Provider,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    message: &str,
+    routine: bool,
+    stored_prompt: &str,
+    is_goal: bool,
+    owner_talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<String, String> {
+    let turn = Turn {
+        agent: agent.clone(),
+        conversation,
+        id: turn_id,
+        message: message.to_owned(),
+        reset_for: None,
+        content: String::new(),
+        routine,
+    };
+    let kind = if is_goal { Kind::Goal } else { Kind::App };
+    run::assemble_open_prompt(
+        store,
+        world_state,
+        &turn,
+        stored_prompt,
+        kind,
+        owner_talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await
+    .map_err(|f| f.text)
+}
+
+/// Test seam running compaction placement directly to inspect the stored system prompt and summary.
+#[cfg(feature = "test-tools")]
+pub async fn test_compact_place(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+) -> Result<Option<String>, StoreError> {
+    let turn = Turn {
+        agent: agent.clone(),
+        conversation,
+        id: turn_id,
+        message: String::new(),
+        reset_for: None,
+        content: String::new(),
+        routine: false,
+    };
+    Ok(compact::place(tx, &turn, false)
+        .await?
+        .map(|(system, _, _)| system))
+}
+
+/// Test seam rendering a goal session prompt through `goals::session` for `agent`.
+#[cfg(feature = "test-tools")]
+pub async fn test_goal_system_prompt(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<String, StoreError> {
+    let row = self::agent(tx, agent)
+        .await?
+        .expect("agent exists for goal render");
+    let (system, _) = crate::goals::session::system_prompt(tx, agent, &row).await?;
+    Ok(system)
+}

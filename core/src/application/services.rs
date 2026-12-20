@@ -14,6 +14,7 @@ use crate::store::Store;
 use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
+use crate::world::context::Provider as WorldStateProvider;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppTools {
@@ -35,4 +36,5 @@ pub struct Services {
     pub steers: Steers,
     pub store: Store,
     pub tool_limit: Duration,
+    pub world_state: Arc<dyn WorldStateProvider>,
 }
