@@ -1,4 +1,4 @@
-//! Node protocol client (docs/api/platform-node.yaml) and direct large-file store transfers.
+//! Node protocol client (contracts/openapi/platform-node.yaml) and direct large-file store transfers.
 
 use std::collections::BTreeMap;
 use std::io;

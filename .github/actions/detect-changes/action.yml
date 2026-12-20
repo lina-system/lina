@@ -30,7 +30,7 @@ outputs:
     description: Run the Rust tests on Linux (a change outside app/).
     value: ${{ steps.classify.outputs.core }}
   app:
-    description: Run the app's jobs (app/ or docs/api/ schema changes).
+    description: Run the app's jobs (app/ or contracts/openapi/ schema changes).
     value: ${{ steps.classify.outputs.app }}
   glasses:
     description: Run the glasses simulator for lens and simulator input changes.

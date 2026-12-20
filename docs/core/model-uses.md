@@ -6,7 +6,7 @@ An agent can use a different model and reasoning effort for goals. The goal over
 
 ## Read the choices
 
-`GET /api/lina/settings/models/uses` returns the current choices and the settings `ETag`. The [platform API](../api/platform.yaml) defines the response. In this example the owner device can change the goal entry.
+`GET /api/lina/settings/models/uses` returns the current choices and the settings `ETag`. The [platform API](../../contracts/openapi/platform.yaml) defines the response. In this example the owner device can change the goal entry.
 
 ```json
 {

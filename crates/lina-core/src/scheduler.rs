@@ -31,7 +31,7 @@ pub use script::{Decision, supervised_check};
 pub struct RoutineId(pub Uuid);
 
 /// A routine change reaches clients as before the scheduler left the goals domain: source `goals`, kind `routine`
-/// (`ChangeEvent` in docs/api/platform.yaml).
+/// (`ChangeEvent` in contracts/openapi/platform.yaml).
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'routine', $1)";
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];

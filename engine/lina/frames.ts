@@ -6,7 +6,7 @@ import type { ImageContent } from "@lina-agent-runtime/ai";
 import type { Effort as CatalogEffort } from "@lina-agent-runtime/catalog/effort";
 import type { TokenField } from "@lina-agent-runtime/catalog/types";
 import { stringifyJsonLine } from "@lina-agent-runtime/utils";
-import levels from "../../crates/lina-core/efforts.json" with { type: "json" };
+import levels from "../../contracts/models/efforts.json" with { type: "json" };
 import type { FailureKind } from "./failure";
 
 export const PROTOCOL_VERSION = 1;

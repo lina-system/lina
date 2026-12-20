@@ -1,4 +1,4 @@
-// The core's side of the v0.8 access calls (#26, docs/api/permissions.yaml), kept in memory for the app's tests: one
+// The core's side of the v0.8 access calls (#26, contracts/openapi/permissions.yaml), kept in memory for the app's tests: one
 // allowance per agent and file, for the file at the path now (a file made again at the path is another, with none),
 // allowing again replaces it, a goal's result is read by its agent and is no allowance, and every write can be
 // refused, lost on the way, or answered after it was written with the answer lost.

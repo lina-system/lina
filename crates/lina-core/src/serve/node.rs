@@ -1,4 +1,4 @@
-//! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
+//! The node protocol (contracts/openapi/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
 mod act;

@@ -25,7 +25,7 @@ The planning agent sets the task's `needs`. Each skill can supply `needs` in its
 
 For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` or `gpu_vendor` (`nvidia`, `amd`, or `apple`) values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
 
-If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../api/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
+If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../../contracts/openapi/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
 
 ### Join proposal and fixed limits
 
@@ -115,7 +115,7 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 ## Current implementation
 
-`lina-node` runs `lina-agent-runtime` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../api/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
+`lina-node` runs `lina-agent-runtime` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../../contracts/openapi/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
 
 A joined node can save a completed [undo copy](permissions.md#decision-rows) with `PUT /api/lina/node/kept/{id}`. Send the node token and the lowercase SHA-256 of the body in `x-lina-sha256`. The server records the snapshot ID, digest and size in the decision journal. Keep the local copy until the server returns 204. Retry with identical bytes. The server rejects a replacement and refuses to reopen a pruned copy.
 
@@ -207,7 +207,7 @@ Every `POST /api/lina/node/poll` reports:
 
 ## Runner sign-in
 
-An owner can [request a sign-in](../api/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../api/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`.
+An owner can [request a sign-in](../../contracts/openapi/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../../contracts/openapi/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`.
 
 A whole-device node runs `codex login` or `claude auth login` with the executable it found at startup. Complete the browser prompt on that machine. Unsupported tools, container slots and separate macOS account slots fail without launching a login. The [web callback form](mcp.md#remote-sign-in) handles MCP connections only.
 
@@ -271,7 +271,7 @@ The route returns `403 not_owner_device` for other devices, `404 node_not_found`
 
 ## Sending run activity
 
-The [node API](../api/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count each token once, including any cached tokens already in the input total. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
+The [node API](../../contracts/openapi/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count each token once, including any cached tokens already in the input total. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
 
 | Response | Node action |
 | --- | --- |

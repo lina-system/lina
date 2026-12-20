@@ -30,7 +30,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 ### Core
 
 - **Primary:** [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [External messages](core/channels.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
-- [Architecture](ARCHITECTURE.md#core) · [Goal API](api/goals.yaml) · [Conversation API](api/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
+- [Architecture](ARCHITECTURE.md#core) · [Goal API](../contracts/openapi/goals.yaml) · [Conversation API](../contracts/openapi/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
 
 ### Agents
 
@@ -50,7 +50,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 ### World engine (Cradle)
 
 - **Primary:** [Identity and world simulation](core/world.md)
-- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](api/world.yaml) · [Memory](core/pages.md)
+- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](../contracts/openapi/world.yaml) · [Memory](core/pages.md)
 
 ### Storage (Mnemosyne)
 
@@ -65,12 +65,12 @@ If an example conflicts with the architecture, follow the architecture. Check th
 ### Services
 
 - **Primary:** [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../helper/macos/README.md) · [Bridges](core/channels.md)
-- [Architecture](ARCHITECTURE.md#services) · [Node API](api/platform-node.yaml) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram) · [Screen access](core/README.md#owner-client-gate)
+- [Architecture](ARCHITECTURE.md#services) · [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram) · [Screen access](core/README.md#owner-client-gate)
 
 ### Shared contracts
 
-- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md)
-- [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](api/platform.yaml) · [Permissions](api/permissions.yaml) · [Goals](api/goals.yaml) · [Nodes](api/platform-node.yaml)
+- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Contracts module](../contracts/README.md)
+- [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
 
 ### Library
 
@@ -85,7 +85,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 ## Authority and recovery
 
 - **Primary:** [Grants](core/permissions.md) · [Budgets](core/spend.md) · [Secrets](core/secrets.md) · [Recovery](core/README.md) · [Backup](core/storage.md)
-- [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](api/permissions.yaml) · [Recovery](core/talk.md)
+- [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](../contracts/openapi/permissions.yaml) · [Recovery](core/talk.md)
 
 ## Development and evaluation tools
 

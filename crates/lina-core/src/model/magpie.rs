@@ -329,7 +329,7 @@ impl Magpie {
         }
     }
 
-    /// The route below a node's API where the core relays a run's chat requests (docs/api/platform-node.yaml). The node sets
+    /// The route below a node's API where the core relays a run's chat requests (contracts/openapi/platform-node.yaml). The node sets
     /// each model's `base_url` to this route's prefix, `/runs/{run}/model`.
     pub const RELAY_ROUTE: &'static str = "/runs/{run}/model/chat/completions";
 

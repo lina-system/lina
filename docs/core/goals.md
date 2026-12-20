@@ -2,7 +2,7 @@
 
 > Architecture: [Core](../ARCHITECTURE.md#core) · [From request to verification](../ARCHITECTURE.md#from-request-to-verification)
 
-Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals.yaml](../api/goals.yaml) and [docs/api/platform.yaml](../api/platform.yaml)). Every committed state change appends an event to `public.events`.
+Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [contracts/openapi/goals.yaml](../../contracts/openapi/goals.yaml) and [contracts/openapi/platform.yaml](../../contracts/openapi/platform.yaml)). Every committed state change appends an event to `public.events`.
 
 The [workflow examples](../WORKFLOWS.md) use *to-do* for an action the person wants or needs to take personally. The storage term `todo` covers more. A record in `goals.todos` can also represent a question or an approval. Showing the record in the same list does not turn a question into a personal action. See the [card controls](../design/cards.md#questions-and-approvals) for the different ways to respond.
 
@@ -102,7 +102,7 @@ The `done_when` string can hold one JSON object. For example, `{"nonempty_files"
 
 The core reads upload sizes and recorded Forge checks. A missing hook, including `tests`, leaves the run `unverified`. A failed required hook rejects the run under the [code verification rules](#run-verification-resultmd).
 
-After a clean exit and a readable `done` report, a node that still holds the task folder lock can request a check in its [end report](../api/platform-node.yaml). The core records one request when the run enters `checking`. A repeated end report under the same claim returns the pending request with its original deadline. The node collects the evidence once while it still holds the folder. If delivery fails it can resend the same observation. The core checks the node, run, request ID, hash of the condition and commit ID before accepting the first observation. A repeated identical observation is harmless. A changed one is refused.
+After a clean exit and a readable `done` report, a node that still holds the task folder lock can request a check in its [end report](../../contracts/openapi/platform-node.yaml). The core records one request when the run enters `checking`. A repeated end report under the same claim returns the pending request with its original deadline. The node collects the evidence once while it still holds the folder. If delivery fails it can resend the same observation. The core checks the node, run, request ID, hash of the condition and commit ID before accepting the first observation. A repeated identical observation is harmless. A changed one is refused.
 
 - `command` starts the program directly in the task folder with an empty environment except for `PATH=/usr/bin:/bin` and `TMPDIR`, a temp folder of its own that the node removes afterwards. An approved runtime installed elsewhere on the node is linked ahead of those two folders, and the program may read its files, as in a [worker run](nodes.md#worker-engine-protocol). The program changes files only in those two folders, cannot read the node's folder or the home, and cannot open a network connection. On Linux the node uses Landlock and seccomp: the program reads only those two folders and system folders such as `/usr` and `/etc`, and creating a socket fails. On macOS the node uses `sandbox-exec`. When the node cannot apply these limits, or its folder or the home lies inside a folder the program could read, the check does not run and the run stays `unverified`. The node stops the process group after at most 120 seconds or the requested limit, whichever is shorter. Standard output is limited to 64 KiB.
 - `file` reads a regular file of at most 4 MiB under the task folder. The node follows no symbolic links and creates no directories.
@@ -112,7 +112,7 @@ The node sends the exit code, digest or HTTP status and the results of optional 
 
 ## Run recovery
 
-The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`. For the worker engine, the core relays a refusal of its own credential as `502` with code `model_authentication` and none of the gateway's words, even when the gateway answered `429`, so the run is not parked for a reset ([the relay](../api/platform-node.yaml)).
+The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`. For the worker engine, the core relays a refusal of its own credential as `502` with code `model_authentication` and none of the gateway's words, even when the gateway answered `429`, so the run is not parked for a reset ([the relay](../../contracts/openapi/platform-node.yaml)).
 
 | Cause or state | Recovery rule |
 | --- | --- |
@@ -225,7 +225,7 @@ A to-do has two fields besides its keeper, the agent that asked (lina#60). Both 
 
 ## Run activity
 
-The app reads `GET /api/lina/runs/{run}/activity?after=0` with its app token. The response is an array in increasing `seq` order. An existing run starts with `[]`. An unknown run returns 404. Each row has a sequence number, a `kind`, its `data` and `at` in Unix seconds. The [activity schema](../api/goals.yaml) lists the fields for each kind.
+The app reads `GET /api/lina/runs/{run}/activity?after=0` with its app token. The response is an array in increasing `seq` order. An existing run starts with `[]`. An unknown run returns 404. Each row has a sequence number, a `kind`, its `data` and `at` in Unix seconds. The [activity schema](../../contracts/openapi/goals.yaml) lists the fields for each kind.
 
 Use the highest `seq` received as `after` on the next request. Keep the latest `text` for each `data.message`. A newer row replaces the earlier text, so sequence numbers in the response can skip. A `usage` row gives the running total for one model. Each subagent belongs to its parent run. It gets no separate task or run. Its `start` row and terminal `end` or `failed` row share the same `id`. Each step of a running subagent's own progress is another `start` row of that `id` with its tokens so far, and `until` on it is the end of the part's own time budget or of the long command it declared and still runs. When a model is unavailable, `retry` keeps the running subagent's `id`. When the lead assigns the part again, `retry` comes before `start` with the new `id`. Its `from` field names the model requested for the first attempt. Keep both rows in sequence order. Model IDs describe requests and do not establish which model served them.
 
@@ -417,7 +417,7 @@ The goal receives a note that the source is attached. For tasks with that messag
 
 ## Standalone model-free shell runs
 
-An owner device can start a standalone model-free shell run directly through `POST /api/lina/goals/shell-runs` (`docs/api/goals.yaml`) with `title`, `done_when`, `script`, and optional `agent`, `purpose`, `direction`, `area`, and `needs`. The core opens a goal and one `shell` task marked `needs.no_wake = true` without queuing a goal-session or app-agent turn.
+An owner device can start a standalone model-free shell run directly through `POST /api/lina/goals/shell-runs` (`contracts/openapi/goals.yaml`) with `title`, `done_when`, `script`, and optional `agent`, `purpose`, `direction`, `area`, and `needs`. The core opens a goal and one `shell` task marked `needs.no_wake = true` without queuing a goal-session or app-agent turn.
 
 When the run finishes on a joined node, `verify::one` evaluates `done_when`, exit code, `RESULT.md`, and uploaded artifacts as usual. On the next driver pass (`crates/lina-core/src/goals/drive.rs`), a `no_wake` shell goal settles automatically with zero model calls:
 - When every non-dropped task is `done` with a `proven` run, the driver marks the goal `done` (`verified: true`).

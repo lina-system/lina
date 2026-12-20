@@ -1,4 +1,4 @@
-//! Talk change events (`ChangeMessage` in docs/api/platform.yaml) and WebSocket stream.
+//! Talk change events (`ChangeMessage` in contracts/openapi/platform.yaml) and WebSocket stream.
 
 use std::collections::HashSet;
 use std::time::Duration;

@@ -59,7 +59,7 @@ The person can ask the agent to drop or reopen an entry in conversation. After a
 
 ### Read an entry
 
-`GET /agents/{agent}/notebook` lists entries in reverse order of opening. `GET /agents/{agent}/notebook/{id}` returns an entry and its tries in time order. The [talk API](../api/talk.yaml) defines both responses.
+`GET /agents/{agent}/notebook` lists entries in reverse order of opening. `GET /agents/{agent}/notebook/{id}` returns an entry and its tries in time order. The [talk API](../../contracts/openapi/talk.yaml) defines both responses.
 
 `memory.notebook_evidence` checks ownership, the turn and both source and span digests on each read. The measured line comes from that span. A missing or invalid span removes the try from the response. Forgetting a source also clears the method and retry reason. An entry with no remaining match loses its kept verdict.
 

@@ -38,7 +38,7 @@ fn conforms(op: &str, status: u16, body: &Value) {
         schema(
             &serde_norway::from_str(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../docs/api/platform.yaml"
+                "/../../contracts/openapi/platform.yaml"
             )))
             .unwrap(),
         )
@@ -201,7 +201,7 @@ async fn thinking_levels_match_the_store_frames_and_settings_contracts() {
         assert_eq!(json!(word.parse::<Effort>().unwrap()), *word);
     }
     let platform: Value =
-        serde_norway::from_str(include_str!("../../../../docs/api/platform.yaml")).unwrap();
+        serde_norway::from_str(include_str!("../../../../contracts/openapi/platform.yaml")).unwrap();
     for name in ["ModelChoice", "IntakeSettings"] {
         let field = &platform["components"]["schemas"][name]["properties"]["reasoning_effort"];
         assert_eq!(field["enum"], json!(EFFORTS), "{name}");

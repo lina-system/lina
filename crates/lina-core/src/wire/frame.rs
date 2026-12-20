@@ -105,7 +105,7 @@ impl fmt::Debug for Model {
     }
 }
 
-pub const EFFORTS: &[&str] = &include!("../../efforts.json");
+pub const EFFORTS: &[&str] = &include!("../../../../contracts/models/efforts.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

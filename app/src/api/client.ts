@@ -17,7 +17,7 @@ export type GoalItem = Goals["schemas"]["GoalItem"]; export type TaskItem = Goal
 export type TodoItem = Goals["schemas"]["TodoItem"]; export type Run = Goals["schemas"]["Run"];
 export type NewItem = Goals["schemas"]["NewItem"]; export type Notice = Talk["schemas"]["Notice"];
 export type NoticeUnread = Talk["schemas"]["NoticeUnread"]; export type NewTitle = Goals["schemas"]["NewTitle"];
-// Views (lina#26): the schemas are #26's, in docs/api/goals.yaml.
+// Views (lina#26): the schemas are #26's, in contracts/openapi/goals.yaml.
 export type ViewDefinitionDoc = Goals["schemas"]["ViewDefinition"]; export type DeskViewRead = Goals["schemas"]["DeskView"];
 export type ViewShownSource = Goals["schemas"]["ViewShown"]; export type DeskViewEditBody = Goals["schemas"]["DeskViewEdit"];
 export type DeskViewSavedBody = Goals["schemas"]["DeskViewSaved"]; export type DeskViewConflictBody = Goals["schemas"]["DeskViewConflict"];
@@ -89,7 +89,7 @@ export type TalkSearch = Talk["schemas"]["TalkSearch"];
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];
 export const CLIENT_HEADER = "X-Lina-Client";
-/** The id the history gives a message sent with a client-made id (docs/api/talk.yaml, SentMessageId). */
+/** The id the history gives a message sent with a client-made id (contracts/openapi/talk.yaml, SentMessageId). */
 export const sentMessageId = (agent: string, id: string): string => `agent:${agent}:${id.replaceAll("-", "").toLowerCase()}`;
 /** A version 4 UUID for a message. `crypto.randomUUID` exists only in a secure context, and the app is also opened over plain http on a private network, where `getRandomValues` still works. */
 export function newMessageId(): string {
@@ -148,7 +148,7 @@ export function routePath(name: RouteName, id?: string): string {
 
 export const VIEWS_PATH = `${BOARD_BASE}/desk/views`, VIEW_EDIT_PATH = `${BOARD_BASE}/desk/view/edit`;
 export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearchParams({ id })}`;
-// Access to one Desk file (#26, docs/api/permissions.yaml).
+// Access to one Desk file (#26, contracts/openapi/permissions.yaml).
 export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/access?${new URLSearchParams({ repo, path })}`;
 export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
 export const deskFilePath = (repo: string, path: string, commit?: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams(commit ? { repo, path, commit } : { repo, path })}`;

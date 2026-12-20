@@ -66,7 +66,7 @@ def test_a_core_change_starts_no_app_job(event):
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_schema_change_starts_both_sides(event):
-    assert _started(["docs/api/goals.yaml"], event) == {"rust", "app-glasses", "app", "core-talk-smoke"}
+    assert _started(["contracts/openapi/goals.yaml"], event) == {"rust", "app-glasses", "app", "core-talk-smoke"}
 
 
 def test_a_failed_detect_skips_neither_required_side():

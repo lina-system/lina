@@ -72,7 +72,7 @@ _PLATFORM_CORE_PATHS = (
 
 def _is_plain_doc(path: str) -> bool:
     """Markdown or changelog text that Rust and engine tests never read."""
-    if path in _CORE_DOCS or (path.startswith("docs/api/") and path.endswith(".yaml")):
+    if path in _CORE_DOCS or (path.startswith("contracts/openapi/") and path.endswith(".yaml")):
         return False
     if path.startswith("changelog.d/"):
         return True
@@ -89,7 +89,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     files = [f.strip() for f in files if f.strip()]
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
-    schema = any(f.startswith("docs/api/") and f.endswith(".yaml") for f in files)
+    schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
     app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) for f in files)
     return {
         "helper": wide or any(f.startswith("helper/") for f in files),

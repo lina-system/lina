@@ -919,7 +919,7 @@ mod tests {
 pub struct MachineId(pub Uuid);
 
 /// A node change reaches clients as before the registry left the goals domain: source `goals`, kind `machine`
-/// (`ChangeEvent` in docs/api/platform.yaml).
+/// (`ChangeEvent` in contracts/openapi/platform.yaml).
 const EVENT: &str = "INSERT INTO public.events (source, kind, id) VALUES ('goals', 'machine', $1)";
 
 /// Writers queue on the events lock before any row write, as every domain writer does.

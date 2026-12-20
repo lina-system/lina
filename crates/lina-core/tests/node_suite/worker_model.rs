@@ -136,11 +136,11 @@ fn request(content: &str) -> Value {
     })
 }
 
-/// The relay at the path docs/api/platform-node.yaml gives the operation nodeModelChat, so every test below asks the
+/// The relay at the path contracts/openapi/platform-node.yaml gives the operation nodeModelChat, so every test below asks the
 /// endpoint as documented, through the core's own router.
 fn documented_relay(run: &str) -> String {
     let spec: Value =
-        serde_norway::from_str(include_str!("../../../../docs/api/platform-node.yaml")).unwrap();
+        serde_norway::from_str(include_str!("../../../../contracts/openapi/platform-node.yaml")).unwrap();
     let (path, _) = spec["paths"]
         .as_object()
         .unwrap()

@@ -1,4 +1,4 @@
-// lina#25 against the #26 contract v0.8 (docs/api/permissions.yaml): the owner allows an agent one Desk file at a time,
+// lina#25 against the #26 contract v0.8 (contracts/openapi/permissions.yaml): the owner allows an agent one Desk file at a time,
 // to read or to edit, and takes it back. The app sends one call per file the person chose, for the file the screen
 // showed, and then reads each file's access again, so what the screen reports is what the core holds: a file the call
 // reached but whose answer was lost, a refusal in the middle, a file made again at its path, or a change by another

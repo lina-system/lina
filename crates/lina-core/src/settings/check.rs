@@ -1,4 +1,4 @@
-//! Settings schema validation against `docs/api/platform.yaml`.
+//! Settings schema validation against `contracts/openapi/platform.yaml`.
 
 use serde_json::Value;
 

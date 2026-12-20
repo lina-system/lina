@@ -80,7 +80,7 @@ CASES = {
     # The app is its own: no core lane, whatever a path under it is called.
     "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
                         _lanes("app", "talk") | {"core": False, "contract": False}),
-    "API schema → app too": (["docs/api/goals.yaml"], _lanes("app", "talk", "glasses")),
+    "API schema → app too": (["contracts/openapi/goals.yaml"], _lanes("app", "talk", "glasses")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
     "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
                                     "engine/Cargo.lock"], _lanes("engine") | {"core": False}),
@@ -128,8 +128,8 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
     (["crates/lina-core/src/lib.rs"], "true", "false"),
     (["README.md"], "false", "false"),
     (["docs/core/engine.md"], "true", "false"),
-    (["docs/api/goals.yaml"], "true", "true"),
-    (["docs/api/other.json"], "true", "false"),
+    (["contracts/openapi/goals.yaml"], "true", "true"),
+    (["contracts/openapi/other.json"], "true", "false"),
     (["crates/lina-core/src/lib.rs", "app/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
 ], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "both", "empty-diff"])

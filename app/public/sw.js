@@ -1,5 +1,5 @@
 // The app's service worker: only bundled font subsets are cached. The core's Web Push messages (lina#244,
-// docs/api/platform.yaml PushMessage) show and close notifications. One notification per item: its tag is the
+// contracts/openapi/platform.yaml PushMessage) show and close notifications. One notification per item: its tag is the
 // item's key, so a later message for the same item replaces it, and a `close` message takes it away.
 
 // Copies of PUSH_LINE and PUSH_RECOMMEND in src/words.ts; src/push-sw.test.tsx holds them equal.

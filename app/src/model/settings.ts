@@ -1,4 +1,4 @@
-import levels from "../../../crates/lina-core/efforts.json" with { type: "json" };
+import levels from "../../../contracts/models/efforts.json" with { type: "json" };
 import type { Effort } from "../api/client";
 import type { AgentCard, MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";

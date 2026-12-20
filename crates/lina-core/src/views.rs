@@ -193,7 +193,7 @@ impl Seen {
 }
 
 impl Opened {
-    /// The view as `docs/api/goals.yaml` declares it, for the app and for the agent's tool alike.
+    /// The view as `contracts/openapi/goals.yaml` declares it, for the app and for the agent's tool alike.
     pub fn answer(&self) -> Value {
         let sources: Map<String, Value> = self
             .sources

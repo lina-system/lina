@@ -197,5 +197,5 @@ nightly is never tagged, gets no release page and is never deployed.
 What reports it, by the rules above:
 
 - `lina-core --version`, `lina-node --version` and `lina-telegram --version` (`crates/lina-core/build.rs`).
-- `GET /api/lina/status/checks`, field `core_version` (`docs/api/platform.yaml`).
+- `GET /api/lina/status/checks`, field `core_version` (`contracts/openapi/platform.yaml`).
 - The app's settings, page 고급, group 버전: the app's own version and the core's (`app/scripts/version.ts`).

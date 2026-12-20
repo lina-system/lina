@@ -52,7 +52,7 @@ Add an entry under `mcpServers` and allow its name on the agent. Two entries can
 
 The authorization endpoint must use HTTPS. To discover endpoints, set `oauth.metadata_url` to the authorization server metadata URL. Without a client ID the core registers a public client at `registration_endpoint`. Public servers require HTTPS for metadata, registration and token exchange. The core checks every resolved address and connects only to the checked addresses. It follows no redirects.
 
-A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share the refresh. If authorization still fails, the engine gets a JSON-RPC error. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../api/permissions.yaml).
+A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share the refresh. If authorization still fails, the engine gets a JSON-RPC error. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
 
 ## Remote sign-in
 
@@ -61,6 +61,6 @@ A 401 from the server triggers one refresh and one retry. Requests for the same 
 3. Open the sign-in link in the browser and approve access. If the browser cannot open the callback, copy the full address from the address bar into the callback field. Complete sign-in on the same device. The web app checks the address, clears the field and sends only its query.
 4. If the provider requires a different registered address, choose the alternate login action. This cancels the previous flow and starts a new one with `http://localhost:43123/callback`, then `lina://oauth/callback`. A deep link requires a registered client on that device. The macOS and iOS entry points in this release do not register a handler. Use a loopback address and paste the callback in the web app.
 
-The [owner API](../api/permissions.yaml) starts a flow at `POST /oauth/flows`. Read its status with `GET /oauth/flows/{flow_id}`. Post to its `/complete` or `/cancel` path within ten minutes. Completion consumes the flow before exchange. A failed exchange requires a fresh sign-in. The core selects the destination and keeps the PKCE verifier. Restarting the core ends pending flows.
+The [owner API](../../contracts/openapi/permissions.yaml) starts a flow at `POST /oauth/flows`. Read its status with `GET /oauth/flows/{flow_id}`. Post to its `/complete` or `/cancel` path within ten minutes. Completion consumes the flow before exchange. A failed exchange requires a fresh sign-in. The core selects the destination and keeps the PKCE verifier. Restarting the core ends pending flows.
 
 The web app checks the active flow when its window regains focus. A completed flow shows the signed-in state. Cancelling in the app or pasting a matching provider denial ends the flow and restores the login controls. This flow applies to MCP servers. For a [runner sign-in](nodes.md#runner-sign-in), the node reports the result of the tool's own login command.

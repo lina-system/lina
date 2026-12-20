@@ -1,5 +1,5 @@
 // @vitest-environment node
-// The app's calls to #26's routes, as docs/api/goals.yaml writes them: the paths, the edit body, and each answer read
+// The app's calls to #26's routes, as contracts/openapi/goals.yaml writes them: the paths, the edit body, and each answer read
 // into what the screen does (saved, conflict with the current data, refused, a value the field does not take).
 import { describe, expect, test } from "vitest";
 import { HttpSource } from "../data/http-source";

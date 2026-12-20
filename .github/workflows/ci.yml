@@ -737,7 +737,7 @@ jobs:
         run: make -C helper/macos app
 
   app:
-    # The web client in app/: its personal-data check, its API types against docs/api, its tests,
+    # The web client in app/: its personal-data check, its API types against contracts/openapi, its tests,
     # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
     # committed). Runs on the `app` lane and when detect failed (fail open); skipped (which passes)
     # otherwise.
@@ -772,12 +772,12 @@ jobs:
           PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
         run: npm run check:personal
 
-      - name: The committed API types match docs/api
+      - name: The committed API types match contracts/openapi
         # app/src/api/*.generated.ts are generated from the core's schema files in this checkout.
         run: |
           npm run generate
           git diff --exit-code -- src/api || {
-            echo "::error::app/src/api differs from docs/api: run 'npm run generate' in app/ and commit the result"
+            echo "::error::app/src/api differs from contracts/openapi: run 'npm run generate' in app/ and commit the result"
             exit 1
           }
 

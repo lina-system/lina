@@ -8,7 +8,7 @@ use crate::permissions::outward::shown;
 
 const SEP: &str = " · ";
 
-/// Every rule code an approval names (`docs/api/talk.yaml`), in words.
+/// Every rule code an approval names (`contracts/openapi/talk.yaml`), in words.
 const RULES: [(&str, &str); 58] = [
     ("delete_in_root", "루트 경로 삭제"),
     ("recursive_delete", "폴더째 삭제"),
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn every_rule_code_of_the_talk_contract_has_words() {
-        let contract = include_str!("../../../../docs/api/talk.yaml");
+        let contract = include_str!("../../../../contracts/openapi/talk.yaml");
         let enum_at = contract
             .find("code: {type: string, enum: [")
             .expect("the contract lists the rule codes");

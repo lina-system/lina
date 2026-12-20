@@ -1,4 +1,4 @@
-// The core's side of the views contract (#26, docs/api/goals.yaml), kept in memory for the synthetic source and the app's
+// The core's side of the views contract (#26, contracts/openapi/goals.yaml), kept in memory for the synthetic source and the app's
 // tests: one version per source, `base` checked on every edit, one answer per request id, access only from `can`, a
 // files source's file unusable when its version is null. It starts from the two shared examples as they are
 // (fixtures/views), so the app and the core are checked against the same documents.

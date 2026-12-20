@@ -52,7 +52,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
 | `agents/` | [Shared behavior rules and worker prompts](agents/README.md) in [`prompts/base/`](agents/prompts/base/) and [`prompts/workers/`](agents/prompts/workers/) |
 | `library/` | [Built-in library](library/README.md) with playbooks, kit skills, and code in [`skills/`](library/skills/), and kit manifests and sample configs in [`kits/`](library/kits/) |
-| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/operations/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/development/delivery.md) |
+| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/operations/install.md), OpenAPI schemas (`contracts/openapi/`), and [delivery rules](docs/development/delivery.md) |
 | `scripts/` | CI and tooling scripts |
 | `tests/` | CI script tests |
 | `.agents/` | Skills for agents developing this repository |

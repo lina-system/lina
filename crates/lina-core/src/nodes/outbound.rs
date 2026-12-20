@@ -18,7 +18,7 @@ const READ_FIELD_LIMIT: usize = 256;
 /// Maximum combined target and header byte count allowed on an unlisted read.
 const READ_METADATA_LIMIT: usize = 1024;
 
-/// What the claim's answer gives a run that is held to the gate (docs/api/platform-node.yaml, `Outbound`).
+/// What the claim's answer gives a run that is held to the gate (contracts/openapi/platform-node.yaml, `Outbound`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Outbound {
     /// The model gateway's address as the run reaches it, when distinct from the core's origin.

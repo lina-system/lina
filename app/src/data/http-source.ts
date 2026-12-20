@@ -133,7 +133,7 @@ export class HttpSource implements Source {
     return { ok: false, code: known ? code : "failed", ...(body.source ? { source: body.source } : {}), ...(body.current ? { current: body.current as { version: string; records: ViewRecord[] } } : {}) };
   }
 
-  // Access to one Desk file (#26, docs/api/permissions.yaml): read with the session, written from an owner device alone.
+  // Access to one Desk file (#26, contracts/openapi/permissions.yaml): read with the session, written from an owner device alone.
   async deskAccess(file: DeskRef): Promise<AccessRead> {
     const r = await this.get<{ file: string; agents: readonly Allowed[] }>(accessPath(file.repo, file.path), undefined, false);
     return r.kind === "data" ? { ok: true, file: r.data.file, agents: r.data.agents } : { ok: false, code: r.kind === "missing" ? "unknown_file" : "failed" };

@@ -38,7 +38,7 @@ async fn report(node: &ScriptedRunner, run: RunId, proof: &str) -> Value {
 fn conforms(path: &str, response: bool, body: &Value) {
     static SPEC: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     let spec = SPEC.get_or_init(|| {
-        serde_norway::from_str(include_str!("../../../../docs/api/platform-node.yaml")).unwrap()
+        serde_norway::from_str(include_str!("../../../../contracts/openapi/platform-node.yaml")).unwrap()
     });
     let op = &spec["paths"][format!("/runs/{{run}}/{path}")]["post"];
     let message = if response {

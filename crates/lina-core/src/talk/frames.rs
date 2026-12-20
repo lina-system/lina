@@ -1,4 +1,4 @@
-//! `AgentTalkEvent` frames (docs/api/talk.yaml) and turn envelope.
+//! `AgentTalkEvent` frames (contracts/openapi/talk.yaml) and turn envelope.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
