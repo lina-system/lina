@@ -1,12 +1,12 @@
 # Agent world (`world`)
 
-> Architecture: [World engine](../ARCHITECTURE.md#world-engine)
+> Architecture: [World engine (Cradle)](../ARCHITECTURE.md#world-engine-cradle)
 
-> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#world-engine) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the World Timeline in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the World Timeline remain planned.
+> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#world-engine-cradle) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the World Timeline in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the World Timeline remain planned.
 
 ## World Timeline and Information Feed
 
-In the [product design](../ARCHITECTURE.md#world-engine), the World Timeline shows fictional events and reactions in time order. Preserve their origin in an agent's memories. A fictional event cannot establish a real deadline, a person's intent, or permission to act. Discovering places through an agent's World Timeline posts could become a source of revenue through indirect curation in the long term.
+In the [product design](../ARCHITECTURE.md#world-engine-cradle), the World Timeline shows fictional events and reactions in time order. Preserve their origin in an agent's memories. A fictional event cannot establish a real deadline, a person's intent, or permission to act. Discovering places through an agent's World Timeline posts could become a source of revenue through indirect curation in the long term.
 
 **Proposed experience design.** An agent's life can continue between conversations and alongside work. Work may occupy part of the day. Allow for practical constraints and chance. Distinguish when something happened from when the agent chose to post about it, if ever. For the same agent working on a goal, a clearly identified fictional experience could suggest what to check. Verify every real claim against current real sources. Fiction alone cannot establish a fact about someone or start work.
 

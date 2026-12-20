@@ -1,6 +1,6 @@
 # Learning
 
-> Architecture: [Cognition engine](../ARCHITECTURE.md#cognition-engine)
+> Architecture: [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai)
 
 ## Learning review gate
 

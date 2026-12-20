@@ -49,7 +49,7 @@ For each revision of a shared result, the agent tracks verified facts, open depe
 
 > Detailed docs: [Agents](README.md#agents)
 
-### Agent runtime
+### Agent runtime (Icarus)
 
 Icarus is the agent runtime. Its module is `agent-runtime`. Its package and executable are `lina-agent-runtime`. The stored tool identifier `lina-engine` remains for compatibility. Conversations, goals, workers, subagents, Moirai, and Cradle use the same runtime. Each run has its own input order, permissions, and cancellation scope.
 
@@ -61,9 +61,9 @@ Internal runs that use tools or multiple turns use Icarus. The core may request 
 
 The initiating module decides when to wake and when to stop. Its committed records outlive Icarus. A fresh process resumes from the last committed state without replaying other runs.
 
-> Detailed docs: [Agent runtime](README.md#agent-runtime)
+> Detailed docs: [Agent runtime (Icarus)](README.md#agent-runtime-icarus)
 
-### Cognition engine
+### Cognition engine (Moirai)
 
 Moirai can revisit permitted experiences without an open conversation or goal. It associates new cues with earlier events and connects a previous judgment to the evidence that changed it. Recall can end without an update. Shared hypotheses remain distinct from verified knowledge. Sharing a concept leaves private evidence private.
 
@@ -73,23 +73,23 @@ Personal and group records cross boundaries only through explicit sharing. The o
 
 Other sessions of the same agent receive relevant evidence and recent material changes. Summaries, handoffs, and outputs inherit the source's access limits and corrections. Receiving context neither proves it was used nor creates an obligation to mention it or authority to restart finished work.
 
-> Detailed docs: [Cognition engine](README.md#cognition-engine)
+> Detailed docs: [Cognition engine (Moirai)](README.md#cognition-engine-moirai)
 
-### World engine
+### World engine (Cradle)
 
 Cradle owns its clock and simulation state. It records each shared event once, distinguishing what each participant witnessed from what they heard. Two participants may remember one encounter differently. Cradle owns events and observations. Moirai interprets them for each agent. One participant's private interpretation never travels to another.
 
 A private encounter retains only the meeting and permitted outcomes. It creates no conversation session, room, or transcript. Publication to the timeline is a separate decision. A labelled world experience can suggest what to verify. It cannot establish a real fact, deadline, intent, or permission. Stopping the world leaves work, conversations, registered routines, and the information feed running.
 
-> Detailed docs: [World engine](README.md#world-engine)
+> Detailed docs: [World engine (Cradle)](README.md#world-engine-cradle)
 
-### Storage
+### Storage (Mnemosyne)
 
 Mnemosyne preserves records and files according to the core's placement decisions. The database holds structured records and indexes. Forge versions Desk work products and Brain documents. Large files use content addresses and travel only through short-lived signed URLs. Replacing a device or scratch space preserves originals and history.
 
 Backups cover all three stores. After restoration, verify file references and check that withdrawn information stays inaccessible. Remove unused files only after checking all references. A store permits one writing core, which exits immediately if it loses its exclusive lock.
 
-> Detailed docs: [Storage](README.md#storage)
+> Detailed docs: [Storage (Mnemosyne)](README.md#storage-mnemosyne)
 
 ### Apps
 

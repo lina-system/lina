@@ -2,7 +2,7 @@
 
 **A workflow library for goals and tasks**
 
-[한국어](WORKFLOWS.ko.md) · [Agent roles](AGENT-ROLES.md) · [Agent runtime](ARCHITECTURE.md#agent-runtime) · [Library](ARCHITECTURE.md#library)
+[한국어](WORKFLOWS.ko.md) · [Agent roles](AGENT-ROLES.md) · [Agent runtime (Icarus)](ARCHITECTURE.md#agent-runtime-icarus) · [Library](ARCHITECTURE.md#library)
 
 These design principles describe how LINA takes on work, hands it off, and verifies the result. The examples distinguish goals, tasks, and personal to-dos for this workflow. Check the [architecture](ARCHITECTURE.md#authority-and-recovery) and current service support for what can run. Examples confer no permissions.
 

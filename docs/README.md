@@ -14,9 +14,9 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | Task | Start here |
 | --- | --- |
 | Find the responsible module | [Product modules](#product-modules) · [Module names](development/modules.md) · [Shared contracts](#shared-contracts) |
-| Follow a request | [Agents](#agents) · [Agent runtime](#agent-runtime) · [Verification](#from-request-to-verification) |
-| Trace a memory or simulated event | [Cognition](#cognition-engine) · [World simulation](#world-engine) · [Access](#authority-and-recovery) |
-| Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage) |
+| Follow a request | [Agents](#agents) · [Agent runtime](#agent-runtime-icarus) · [Verification](#from-request-to-verification) |
+| Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
+| Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage-mnemosyne) |
 | Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
 | Write a reusable library entry | [Library guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)) |
 | Design a screen or workflow | [Design](design/README.md) · [Apps](#apps) · [Library](#library) |
@@ -37,25 +37,25 @@ If an example conflicts with the architecture, follow the architecture. Check th
 - **Primary:** [Agent roles](AGENT-ROLES.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [Assignments](design/agent-roles-guide.md) · [역할 배정](design/agent-roles-guide.ko.md) · [Request routing](core/kinds.md) · [Routines](core/routines.md)
 - [Architecture](ARCHITECTURE.md#agents) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md)
 
-### Agent runtime
+### Agent runtime (Icarus)
 
 - **Primary:** [Execution protocol](core/engine.md) · [Model selection](core/model-uses.md) · [Runtime workspace](../engine/README.md)
-- [Architecture](ARCHITECTURE.md#agent-runtime) · [Subagents](core/engine.md#subagents) · [Process isolation](core/engine.md#process-isolation-and-lina-entry) · [Test gateway](core/mock.md)
+- [Architecture](ARCHITECTURE.md#agent-runtime-icarus) · [Subagents](core/engine.md#subagents) · [Process isolation](core/engine.md#process-isolation-and-lina-entry) · [Test gateway](core/mock.md)
 
-### Cognition engine
+### Cognition engine (Moirai)
 
 - **Primary:** [Memory and Brain](core/pages.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
-- [Architecture](ARCHITECTURE.md#cognition-engine) · [Briefings](core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
+- [Architecture](ARCHITECTURE.md#cognition-engine-moirai) · [Briefings](core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
 
-### World engine
+### World engine (Cradle)
 
 - **Primary:** [Identity and world simulation](core/world.md)
-- [Architecture](ARCHITECTURE.md#world-engine) · [World API](api/world.yaml) · [Memory](core/pages.md)
+- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](api/world.yaml) · [Memory](core/pages.md)
 
-### Storage
+### Storage (Mnemosyne)
 
 - **Primary:** [Files and backup](core/storage.md) · [Database](store.md)
-- [Architecture](ARCHITECTURE.md#storage) · [Deployment](operations/install.md)
+- [Architecture](ARCHITECTURE.md#storage-mnemosyne) · [Deployment](operations/install.md)
 
 ### Apps
 

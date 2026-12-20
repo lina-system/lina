@@ -247,7 +247,7 @@ An `end` row can carry a branch, files, pictures and numbers with their sources.
 
 ## The judge and its switch table
 
-A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same runtime](../ARCHITECTURE.md#agent-runtime). The five [core domains](../ARCHITECTURE.md#core) retain their decisions.
+A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same runtime](../ARCHITECTURE.md#agent-runtime-icarus). The five [core domains](../ARCHITECTURE.md#core) retain their decisions.
 
 ### Current interface
 

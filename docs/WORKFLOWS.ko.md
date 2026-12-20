@@ -2,7 +2,7 @@
 
 **목표와 태스크를 위한 워크플로 라이브러리**
 
-[English](WORKFLOWS.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [에이전트 런타임](ARCHITECTURE.ko.md#에이전트-런타임) · [라이브러리](ARCHITECTURE.ko.md#라이브러리)
+[English](WORKFLOWS.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [에이전트 런타임 (이카루스)](ARCHITECTURE.ko.md#에이전트-런타임-이카루스) · [라이브러리](ARCHITECTURE.ko.md#라이브러리)
 
 LINA가 일을 맡고 인계하고 결과를 검증할 때 따르는 설계 원칙입니다. 이 문서에서 쓰는 목표·태스크·할 일의 구분은 아래 사례를 설명합니다. 현재의 권한과 실행 범위는 [아키텍처](ARCHITECTURE.ko.md#권한과-복구)와 각 서비스의 지원 여부를 확인합니다. 예시 자체로 권한이 늘어나지는 않습니다.
 

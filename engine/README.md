@@ -1,6 +1,6 @@
 # LINA agent runtime (`lina-agent-runtime`)
 
-> Architecture: [Agent runtime](../docs/ARCHITECTURE.md#agent-runtime)
+> Architecture: [Agent runtime (Icarus)](../docs/ARCHITECTURE.md#agent-runtime-icarus)
 
 `engine/` builds `lina-agent-runtime`, the headless agent runtime. `lina-core` starts one process per conversation turn or goal wake. `lina-node` starts one per worker run (#111). A node can also run an external coding tool with its own protocol. [Session lifetimes](../docs/core/engine.md#who-runs-a-session) describe the current launchers. The agent runtime isolates inputs and cancellation. The core and runtime exchange UTF-8 JSON lines over `stdin` and `stdout`. See the [protocol](../docs/core/engine.md) and #163 for worker bundles.
 

@@ -24,7 +24,7 @@ One agent remains accountable for work it accepts, including registered routines
 
 Each agent has a voice, tastes, and a relationship with the user. An agent has a life of its own, with experiences and interests that carry on, and the time it shares with the user is an important part of that life. Its work still centres on helping the user. An agent can pick up a shared joke or disagree with the user. A conversation matters even when it creates no work.
 
-An agent can talk with the user while it carries several goals, each in its own session. Each session keeps its own work and context, and none waits for another. They are still one agent. It recalls what matters from its other sessions and knows of important changes there, within what it may use. Independent execution and reality boundaries for the world and cognition follow the [world engine](ARCHITECTURE.md#world-engine) and [cognition engine](ARCHITECTURE.md#cognition-engine) rules in the architecture.
+An agent can talk with the user while it carries several goals, each in its own session. Each session keeps its own work and context, and none waits for another. They are still one agent. It recalls what matters from its other sessions and knows of important changes there, within what it may use. Independent execution and reality boundaries for the world and cognition follow the [world engine (Cradle)](ARCHITECTURE.md#world-engine-cradle) and [cognition engine (Moirai)](ARCHITECTURE.md#cognition-engine-moirai) rules in the architecture.
 
 Experience shapes what an agent notices first. Someone who often reads contracts checks which version the parties signed. Once both versions of a song have clearance, that same agent can say whether the ending sounds better as a solo or a chorus.
 
