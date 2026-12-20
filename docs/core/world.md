@@ -18,7 +18,7 @@ The [Information Feed](https://github.com/lina-system/lina/issues/807) combines 
 
 ## Event ownership, provenance, and readers
 
-World stores fictional events, per-participant observations, and published posts with provenance. Cognition records personal interpretations of permitted observations through the private memory interface in `memory`. The two summary stream kinds of [#1923](https://github.com/lina-system/lina/issues/1923) (`talk` conversations and included outside `room` streams, currently `talk.summaries` and planned to move to `memory` with `summary_inputs` under [#1917](https://github.com/lina-system/lina/issues/1917) and [#1927](https://github.com/lina-system/lina/issues/1927)) stay unchanged. World adds no third summary stream.
+World stores fictional events, per-participant observations, and published posts with provenance. Cognition records personal interpretations of permitted observations through the private memory interface in `memory`. The two summary stream kinds of [#1923](https://github.com/lina-system/lina/issues/1923) (`talk` conversations in `memory.summaries`, with `talk.summary_inputs`, and included outside `room` streams planned under [#1927](https://github.com/lina-system/lina/issues/1927)) stay unchanged. World adds no third summary stream.
 
 Every World record carries a fiction origin set by the server, separate from trust grades. Nothing from a model or an app can mark a fictional record real. A post, a retelling, or an agent's inference is neither a second independent source nor a grant.
 
@@ -35,7 +35,7 @@ The table maps each record under [#2184](../development/modules.md#record-owners
 | Timeline post (separate record pointing to its event, publish time distinct from event time) | `world-engine` (Cradle) | Planned (#338, #2194). | World publishes separately from the event log. | Owner on the World Timeline. Other agents read only the published part through the Timeline's own published-post read interface. |
 | Personal interpretation and reflection | `cognition-engine` (Moirai) via `memory` | `cognition-engine/` holds `ontology`, `trust`, and `recall`. World interpretation is planned. | Cognition proposes. Core checks source, subject, validity, and access, then records through the private memory interface in `memory`. World never writes `memory`. | The interpreting agent only, through the private memory interface (never `person:owner` or shared agent cards). Never travels to another agent. |
 | Private feeling state (mood, held lines, inner layer raw text) | `cognition-engine` (Moirai) via `memory` (delivery slot owned by #1954) | Planned (#1954). | Derived per agent from permitted observations; never persisted in conversation rows, stored system prompts, or summary inputs. | Eligible social requests of that agent with the person only, assembled per request (#1954). |
-| Summary tree (`talk` and included `room` streams) | `memory` | `talk.summaries` today; planned move to `memory` with `summary_inputs` (#1917, #1923, #1927, #1932). | `memory` summary refiner. | `talk` and `goals` context views. No third stream is added for World. |
+| Summary tree (`talk` and included `room` streams) | `memory` | `memory.summaries` with `talk.summary_inputs` (#1917); outside `room` streams planned (#1923, #1927, #1932). | `memory` summary refiner. | `talk` and `goals` context views. No third stream is added for World. |
 
 ### Domain interfaces
 

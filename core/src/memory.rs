@@ -28,6 +28,7 @@ pub use refine::{
 pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;
+pub(crate) mod summaries;
 pub mod trust;
 
 pub use channel_notice::channel_notices;

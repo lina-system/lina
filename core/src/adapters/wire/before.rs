@@ -11,9 +11,10 @@ use uuid::Uuid;
 use crate::model::{Call, Message, Part};
 use crate::store::{StoreError, Transaction};
 
-const CONVERSATION: &str = "SELECT c.kind, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+const CONVERSATION: &str =
+    "SELECT c.kind, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
         CASE WHEN NOT c.stale THEN c.summary END, coalesce(c.after_turn, 0), c.stale,
-        to_char(coalesce((SELECT max(s.made_at) FROM talk.summaries AS s WHERE s.conversation_id = c.conversation_id),
+        to_char(coalesce(({latest}),
                          c.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
     FROM talk.conversations AS c WHERE c.conversation_id = $1";
 const HITS: &str = "SELECT ref FROM memory.search($1, NULL, NULL, 50)";
@@ -47,7 +48,12 @@ pub async fn image(
     conversation: Uuid,
     running: Option<i64>,
 ) -> Result<Image, StoreError> {
-    let row = tx.query_one(CONVERSATION, &[&conversation]).await?;
+    let row = tx
+        .query_one(
+            &CONVERSATION.replace("{latest}", crate::memory::summaries::LATEST),
+            &[&conversation],
+        )
+        .await?;
     let (created, block, after): (&str, Option<String>, i64) = (row.get(1), row.get(2), row.get(3));
     let (stale, summarised): (bool, &str) = (row.get(4), row.get(5));
     let goal = row.get::<_, &str>(0) == "goal";

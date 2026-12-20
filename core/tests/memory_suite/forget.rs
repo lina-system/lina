@@ -107,7 +107,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     );
     ex!(
         c,
-        "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
          VALUES ('a', $1, 0, $2, $2, 'Alice mentioned honeybees and tea.')",
         conv_a,
         src_seq
@@ -307,7 +307,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     );
     ok!(order_preserved);
     eq!(
-        cnt!(c, "talk.summaries WHERE conversation_id = $1", conv_a),
+        cnt!(c, "memory.summaries WHERE conversation_id = $1", conv_a),
         0
     );
     let conv_stale: bool = q1!(
@@ -2402,7 +2402,7 @@ async fn pending_summary(name: &str, depth: i32) {
         if depth == 1 {
             ex!(
                 c,
-                "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, $3)",
+                "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, $3)",
                 conv,
                 seq,
                 if i == 0 { "Private fact" } else { "Kept fact" }
@@ -2437,17 +2437,17 @@ async fn pending_summary(name: &str, depth: i32) {
     .await
     .unwrap();
     if depth == 1 {
-        eq!(cnt!(c, "talk.summaries WHERE depth = 0"), 3);
+        eq!(cnt!(c, "memory.summaries WHERE depth = 0"), 3);
         ex!(
             c,
-            "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'Replacement child')",
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'Replacement child')",
             conv,
             seqs[0]
         );
     }
     sc!(&s, "a", |tx| job.store(tx, pending, stale).await);
     eq!(
-        cnt!(c, "talk.summaries WHERE depth = $1", depth),
+        cnt!(c, "memory.summaries WHERE depth = $1", depth),
         0,
         "late summary restored deleted input"
     );
@@ -2460,7 +2460,7 @@ async fn pending_summary(name: &str, depth: i32) {
     eq!(
         cnt!(
             c,
-            "talk.summaries WHERE depth = $1 AND text = $2",
+            "memory.summaries WHERE depth = $1 AND text = $2",
             depth,
             live
         ),

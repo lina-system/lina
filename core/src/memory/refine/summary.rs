@@ -6,9 +6,10 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::memory::refine::{self, ModelSpec, Refiner};
+use crate::memory::summaries;
 use crate::model::{Call, Magpie, Purpose};
 use crate::store::{AgentId, StoreError, Transaction};
-use crate::talk::records::{MESSAGES, SUMMARY_NODES, UNCOVERED_TURNS};
+use crate::talk::records::MESSAGES;
 
 const TAIL: i64 = 72_000;
 const CHUNK: i64 = 72_000;
@@ -152,7 +153,7 @@ impl Refiner for Summary {
 
 async fn leaf(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
     for conv in tx
-        .query(UNCOVERED_TURNS, &[])
+        .query(&summaries::uncovered_turns(), &[])
         .await?
         .chunk_by(|a, b| a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0))
     {
@@ -201,9 +202,13 @@ async fn leaf(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, St
 }
 
 async fn node(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, StoreError> {
-    for level in tx.query(SUMMARY_NODES, &[]).await?.chunk_by(|a, b| {
-        a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0) && a.get::<_, i32>(1) == b.get::<_, i32>(1)
-    }) {
+    for level in tx
+        .query(&summaries::summary_nodes(), &[])
+        .await?
+        .chunk_by(|a, b| {
+            a.get::<_, Uuid>(0) == b.get::<_, Uuid>(0) && a.get::<_, i32>(1) == b.get::<_, i32>(1)
+        })
+    {
         if !refiner.covers(level[0].get(0)) {
             continue;
         }

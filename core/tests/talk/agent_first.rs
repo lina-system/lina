@@ -68,7 +68,7 @@ async fn opened_with(name: &str, bodies: Vec<Value>) -> (Database, Magpie) {
         done(&frames(&whole(talk(&core, "alpha", body).await).await));
     }
     until("a summary", || async {
-        (db_cnt(&db, "talk.summaries").await > 0).then_some(())
+        (db_cnt(&db, "memory.summaries").await > 0).then_some(())
     })
     .await;
     drop(core);

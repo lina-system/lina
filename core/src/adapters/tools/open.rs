@@ -28,25 +28,6 @@ const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZO
 const CHANNEL: &str =
     "SELECT date, text, length, origin FROM memory.open_channel_message($1, $2, $3)";
 
-const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
-        substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
-    FROM talk.summaries AS s, LATERAL (SELECT coalesce(CASE WHEN s.depth = 0 THEN
-            (SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
-                    || coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
-                                                   || (c.call -> 'function' ->> 'arguments'), '')
-                                 FROM jsonb_array_elements(m.tool_calls) AS c (call)), ''),
-                    E'\\n\\n' ORDER BY t.seq, m.message_id)
-             FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-             WHERE t.conversation_id = s.conversation_id AND t.seq BETWEEN s.from_turn AND s.to_turn
-                 AND m.forgotten_at IS NULL)
-        ELSE
-            (SELECT string_agg('[sum:' || d.summary_id || E']\\n' || d.text, E'\\n\\n' ORDER BY d.from_turn)
-             FROM talk.summaries AS d
-             WHERE d.conversation_id = s.conversation_id AND d.depth = s.depth - 1
-                 AND d.from_turn >= s.from_turn AND d.to_turn <= s.to_turn)
-        END, '') AS text) AS body
-    WHERE s.summary_id = $1";
-
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
         ARRAY(SELECT 'msg:' || m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
@@ -224,7 +205,10 @@ pub(super) async fn open(
         let row = match target {
             Target::Message(uid) => tx.query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS]).await?,
             Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Summary(id) => tx.query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Summary(id) => {
+                tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
+                    .await?
+            }
             Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,

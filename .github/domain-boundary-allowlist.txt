@@ -512,9 +512,7 @@ core/src/adapters/tools/open.rs read memory.lines 2
 core/src/adapters/tools/open.rs read memory.pages
 core/src/adapters/tools/open.rs read memory.sources
 core/src/adapters/tools/open.rs read memory.spans
-core/src/adapters/tools/open.rs read talk.messages 3
-core/src/adapters/tools/open.rs read talk.summaries
-core/src/adapters/tools/open.rs read talk.turns
+core/src/adapters/tools/open.rs read talk.messages 2
 core/src/adapters/tools/plan.rs read goals.decisions
 core/src/adapters/tools/plan.rs read goals.goals 2
 core/src/adapters/tools/plan.rs read goals.tasks 6
@@ -561,7 +559,6 @@ core/src/application/evaluation/voice.rs read talk.conversations
 core/src/adapters/wire/before.rs call memory.search
 core/src/adapters/wire/before.rs read talk.conversations
 core/src/adapters/wire/before.rs read talk.messages
-core/src/adapters/wire/before.rs read talk.summaries
 core/src/adapters/wire/before.rs read talk.turns
 core/src/adapters/wire/lines.rs read talk.session_lines 4
 core/src/adapters/wire/lines.rs write talk.messages 2
@@ -594,13 +591,10 @@ storage/postgres/migrations/0292_contested_facts.sql:memory.line_trust_evidence 
 storage/postgres/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.channel_passes
 storage/postgres/migrations/0308_owner_report.sql:talk.settle_mail_report read memory.routine_bindings
 storage/postgres/migrations/0309_goal_handoff.sql:goals.request_change read world.agents
-storage/postgres/migrations/0311_embeddings_2048.sql:memory.put_vector read talk.messages
-storage/postgres/migrations/0311_embeddings_2048.sql:memory.put_vector read talk.summaries
 storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.decisions
 storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.goals
 storage/postgres/migrations/0312_search_width_cast.sql:memory.search read goals.todos
 storage/postgres/migrations/0312_search_width_cast.sql:memory.search read talk.messages
-storage/postgres/migrations/0312_search_width_cast.sql:memory.search read talk.summaries
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.conversations
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.messages
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.turns
@@ -620,16 +614,6 @@ storage/postgres/migrations/0321_forget_source.sql:memory.forget_span read talk.
 storage/postgres/migrations/0321_forget_source.sql:memory.index read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.lock_extraction_message read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade read permissions.decisions
-storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write permissions.decisions
-storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write talk.conversations
-storage/postgres/migrations/0321_forget_source.sql:memory.messages_forgotten_cascade write talk.summaries
-storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.conversations
-storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.summaries
-storage/postgres/migrations/0321_forget_source.sql:memory.store_summary read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.store_summary write talk.summaries
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.forgotten
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.line_sources
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message read memory.lines
@@ -638,6 +622,9 @@ storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write mem
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.line_sources
 storage/postgres/migrations/0321_forget_source.sql:talk.forget_message write memory.sources
 storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read permissions.decisions
+storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade read permissions.decisions
+storage/postgres/migrations/0336_summary_tree.sql:memory.messages_forgotten_cascade write permissions.decisions
+storage/postgres/migrations/0336_summary_tree.sql:memory.put_vector read talk.messages
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.

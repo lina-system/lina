@@ -190,7 +190,7 @@ pub async fn seed(database: &Database) -> Seeded {
     }
     owner
         .execute(
-            "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, grade, text, made_at)
+            "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, grade, text, made_at)
              VALUES ('long', $1, 0, 1, $2, 'agent', 'The person planned the spring release.', '2026-01-02T00:00:00Z')",
             &[&long.conversation, &cut],
         )
