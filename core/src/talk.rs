@@ -1097,6 +1097,46 @@ pub async fn test_assemble_open_prompt(
     reset_reply: bool,
     final_record: bool,
 ) -> Result<String, String> {
+    let (prompt, _) = test_assemble_open_prompt_with_slot(
+        store,
+        world_state,
+        agent,
+        conversation,
+        turn_id,
+        message,
+        routine,
+        stored_prompt,
+        is_goal,
+        owner_talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?;
+    Ok(prompt)
+}
+
+/// Test seam returning both the assembled `open.system_prompt` and the redacted World slot recorded on `Setup`.
+#[cfg(feature = "test-tools")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards the turn eligibility gates straight to talk::run::assemble_open_prompt"
+)]
+pub async fn test_assemble_open_prompt_with_slot(
+    store: &Store,
+    world_state: &dyn crate::world::context::Provider,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    message: &str,
+    routine: bool,
+    stored_prompt: &str,
+    is_goal: bool,
+    owner_talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<(String, Option<String>), String> {
     let turn = Turn {
         agent: agent.clone(),
         conversation,
@@ -1112,6 +1152,52 @@ pub async fn test_assemble_open_prompt(
         world_state,
         &turn,
         stored_prompt,
+        kind,
+        owner_talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await
+    .map_err(|f| f.text)
+}
+
+/// Test seam matching `Conversing::steers` and `Conversing::retry_or_relaunch` slot invalidation checks.
+#[cfg(feature = "test-tools")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "forwards the turn eligibility gates straight to talk::run::world_slot_changed"
+)]
+pub async fn test_world_slot_changed(
+    store: &Store,
+    world_state: &dyn crate::world::context::Provider,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    message: &str,
+    routine: bool,
+    sent: Option<&str>,
+    is_goal: bool,
+    owner_talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<bool, String> {
+    let turn = Turn {
+        agent: agent.clone(),
+        conversation,
+        id: turn_id,
+        message: message.to_owned(),
+        reset_for: None,
+        content: String::new(),
+        routine,
+    };
+    let kind = if is_goal { Kind::Goal } else { Kind::App };
+    run::world_slot_changed(
+        store,
+        world_state,
+        &turn,
+        sent,
         kind,
         owner_talk,
         awaiting,

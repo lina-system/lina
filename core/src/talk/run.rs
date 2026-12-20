@@ -294,8 +294,15 @@ struct Setup {
     reset_reply: bool,
     digest: Option<Value>,
     notes: String,
+    /// Redacted World slot currently loaded into the running engine, if any.
+    world_slot_sent: Option<String>,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
+}
+
+struct Steered {
+    count: u32,
+    reopened: bool,
 }
 
 struct Stream<'a> {
@@ -1046,7 +1053,7 @@ pub(super) async fn assemble_open_prompt(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-) -> Result<String, Failure> {
+) -> Result<(String, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
         store,
@@ -1060,10 +1067,42 @@ pub(super) async fn assemble_open_prompt(
     )
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
-    Ok(crate::world::context::append_slot(
-        &base,
-        redacted_slot.as_deref(),
-    ))
+    let prompt = crate::world::context::append_slot(&base, redacted_slot.as_deref());
+    Ok((prompt, redacted_slot))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the independent eligibility gates evaluated per request"
+)]
+pub(super) async fn world_slot_changed(
+    store: &crate::store::Store,
+    world_state: &dyn crate::world::context::Provider,
+    turn: &Turn,
+    sent: Option<&str>,
+    kind: Kind,
+    talk: bool,
+    awaiting: bool,
+    reset_reply: bool,
+    final_record: bool,
+) -> Result<bool, Failure> {
+    let Some(sent) = sent else {
+        return Ok(false);
+    };
+    let current = world_slot(
+        store,
+        world_state,
+        turn,
+        kind,
+        talk,
+        awaiting,
+        reset_reply,
+        final_record,
+    )
+    .await?
+    .as_deref()
+    .map(crate::permissions::redact::stored);
+    Ok(current.as_deref() != Some(sent))
 }
 
 #[expect(
@@ -1225,7 +1264,7 @@ async fn launch(
     }
     refresh_setup_prompt(services, turn, setup).await?;
     record_prompt_reads(services, turn, setup).await?;
-    open.system_prompt = assemble_open_prompt(
+    let (prompt, slot_sent) = assemble_open_prompt(
         &services.store,
         &*services.world_state,
         turn,
@@ -1237,6 +1276,8 @@ async fn launch(
         setup.final_record,
     )
     .await?;
+    setup.world_slot_sent = slot_sent;
+    open.system_prompt = prompt;
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => {
@@ -1385,6 +1426,7 @@ async fn setup(
         reset_reply: turn.reset_for.is_some(),
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
+        world_slot_sent: None,
         mcp: row.get(10),
         servers: Vec::new(),
     })
@@ -1438,8 +1480,10 @@ impl<'a> Conversing<'a, '_> {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
         let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
-        match self.steers().await {
-            Ok(said) => pending += said,
+        match self.steers(&host.tools).await {
+            Ok(Steered { count, reopened }) => {
+                pending = if reopened { count } else { pending + count };
+            }
             Err(failure) => return Ended::Failed(failure),
         }
         let mut retries = Retries::default();
@@ -1454,10 +1498,10 @@ impl<'a> Conversing<'a, '_> {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
-                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
-                    Ok(said) if said > 0 => {
+                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools).await {
+                    Ok(Steered { count, reopened }) if count > 0 => {
                         self.stream.end_drafts(DraftEnd::Steered);
-                        pending += said;
+                        pending = if reopened { count } else { pending + count };
                         let refused = matches!(length, Length::Refused { .. });
                         if refused { length = Length::Idle; }
                         if again.take().is_some() || refused { retries.tried = 0; }
@@ -1858,7 +1902,20 @@ impl<'a> Conversing<'a, '_> {
         tools: &Tools,
         without_images: bool,
     ) -> Result<u32, Failure> {
-        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await? {
+        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
+            || world_slot_changed(
+                &self.services.store,
+                &*self.services.world_state,
+                self.turn,
+                self.setup.world_slot_sent.as_deref(),
+                self.setup.kind,
+                self.setup.talk,
+                self.setup.awaiting,
+                self.setup.reset_reply,
+                self.setup.final_record,
+            )
+            .await?
+        {
             self.handle.ender().end(End::Reopened);
             while let Some(report) = self.reports.recv().await {
                 if let Report::End(end @ (End::Size | End::Store)) = report {
@@ -1898,17 +1955,57 @@ impl<'a> Conversing<'a, '_> {
         Ok(said)
     }
 
-    async fn steers(&mut self) -> Result<u32, Failure> {
+    async fn steers(&mut self, tools: &Tools) -> Result<Steered, Failure> {
         if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
-            return Ok(0);
+            return Ok(Steered {
+                count: 0,
+                reopened: false,
+            });
         }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
+        if stored.is_empty() {
+            return Ok(Steered {
+                count: 0,
+                reopened: false,
+            });
+        }
+        // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`) or arrive
+        // after World is disabled or a source changes, so reopen without the stale slot before delivery.
+        if world_slot_changed(
+            &self.services.store,
+            &*self.services.world_state,
+            self.turn,
+            self.setup.world_slot_sent.as_deref(),
+            self.setup.kind,
+            self.setup.talk,
+            self.setup.awaiting,
+            self.setup.reset_reply,
+            self.setup.final_record,
+        )
+        .await?
+        {
+            self.steered.extend(stored);
+            self.handle.ender().end(End::Reopened);
+            while let Some(report) = self.reports.recv().await {
+                if let Report::End(end @ (End::Size | End::Store)) = report {
+                    return Err(ended_early(&end));
+                }
+            }
+            let count = self.resume(tools, false).await?;
+            return Ok(Steered {
+                count,
+                reopened: true,
+            });
+        }
         for words in &stored {
             self.handle.say(words.clone(), When::Now, None);
         }
-        let said = u32::try_from(stored.len()).unwrap_or(u32::MAX);
+        let count = u32::try_from(stored.len()).unwrap_or(u32::MAX);
         self.steered.extend(stored);
-        Ok(said)
+        Ok(Steered {
+            count,
+            reopened: false,
+        })
     }
 
     async fn keep_reads(&mut self, host: &Host<'_>, line: &str) {

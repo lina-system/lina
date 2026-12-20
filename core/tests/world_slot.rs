@@ -579,3 +579,178 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
     .unwrap();
     assert_no_world(&after_forget, "after forgetting source");
 }
+
+#[tokio::test]
+async fn steer_and_retry_reevaluate_world_slot_when_turn_becomes_protected_or_invalid() {
+    let db = support::database("world_slot_steer");
+    let own = owner(&db).await;
+    let store = app_store(&db).await;
+    let alpha = AgentId::new("alpha");
+    seed_agent_and_relationship(&own, "alpha").await;
+
+    let app_conv = Uuid::new_v4();
+    own.execute(
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES ($1, 'alpha', 'app', 'BASE')",
+        &[&app_conv],
+    )
+    .await
+    .unwrap();
+    let turn = insert_turn(&own, "alpha", app_conv, "running").await;
+    let (src_id, src_rev) = insert_msg(
+        &own,
+        "alpha",
+        app_conv,
+        turn,
+        "alpha:steer-open",
+        "Hey, quiet morning.",
+        None,
+    )
+    .await;
+    let src = SourceRef {
+        message_id: src_id,
+        revision: src_rev,
+    };
+    let world = FakeWorld::new(Snapshot {
+        agent: "alpha".to_owned(),
+        enabled: true,
+        events: vec![WorldEventRecall {
+            id: "ev-steer".to_owned(),
+            revision: "r1".to_owned(),
+            summary: EVENT.to_owned(),
+            origin: FictionOrigin::World,
+            sources: vec![src.clone()],
+        }],
+        private_feeling: Some(PrivateFeeling {
+            mood: Some(MOOD.to_owned()),
+            held_lines: vec![HELD.to_owned()],
+            inner_text: Some(INNER.to_owned()),
+            sources: vec![src],
+        }),
+    });
+
+    // Opening social turn loads the World slot into the running engine.
+    let (initial_prompt, initial_slot) = talk::test_assemble_open_prompt_with_slot(
+        &store,
+        &world,
+        &alpha,
+        app_conv,
+        turn,
+        "alpha:steer-open",
+        false,
+        "BASE",
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    let sent = initial_slot.as_deref().expect("social turn has World slot");
+    assert!(initial_prompt.contains(MOOD) && initial_prompt.contains(EVENT));
+
+    // A plain social steer keeps the same slot (no unnecessary reopen).
+    insert_msg(
+        &own,
+        "alpha",
+        app_conv,
+        turn,
+        "alpha:steer-social",
+        "By the way, rain stopped.",
+        None,
+    )
+    .await;
+    assert!(
+        !talk::test_world_slot_changed(
+            &store,
+            &world,
+            &alpha,
+            app_conv,
+            turn,
+            "alpha:steer-open",
+            false,
+            Some(sent),
+            false,
+            true,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap()
+    );
+
+    // World turned off mid-turn invalidates the loaded slot.
+    world.set_enabled(false);
+    assert!(
+        talk::test_world_slot_changed(
+            &store,
+            &world,
+            &alpha,
+            app_conv,
+            turn,
+            "alpha:steer-open",
+            false,
+            Some(sent),
+            false,
+            true,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap()
+    );
+    world.set_enabled(true);
+
+    // A protected steer referencing an item triggers reopen and strips the slot completely.
+    insert_msg(
+        &own,
+        "alpha",
+        app_conv,
+        turn,
+        "alpha:steer-work",
+        "Check this item instead.",
+        Some(json!({"ref": {"kind": "item", "id": "todo-9"}})),
+    )
+    .await;
+    assert!(
+        talk::test_world_slot_changed(
+            &store,
+            &world,
+            &alpha,
+            app_conv,
+            turn,
+            "alpha:steer-open",
+            false,
+            Some(sent),
+            false,
+            true,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap()
+    );
+    let (reopened_prompt, reopened_slot) = talk::test_assemble_open_prompt_with_slot(
+        &store,
+        &world,
+        &alpha,
+        app_conv,
+        turn,
+        "alpha:steer-open",
+        false,
+        "BASE",
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(reopened_slot.is_none());
+    assert_no_world(&reopened_prompt, "reopened prompt after protected steer");
+}
