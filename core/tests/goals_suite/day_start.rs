@@ -416,25 +416,35 @@ async fn outgoing_promotion_and_midday_change_respect_day_start_hour() {
 }
 
 #[tokio::test]
-async fn midday_start_hour_change_preserves_consumed_daily_spend_allowance() {
+async fn midday_start_hour_change_preserves_daily_monthly_and_extraction_allowances() {
     let db = support::database("day_start_spend_preserve");
     let s = store(&db, 1).await;
 
-    // Pure boundary test: 0 -> 6 at 12:00Z keeps 00:00Z lower bound; 0 -> 6 -> 12 keeps 00:00Z;
-    // next day at 06:00Z rolls over cleanly to 2026-12-22T06:00Z.
+    // Pure boundary test: 0 -> 6 at 12:00Z keeps both Dec 21 00:00Z daily lower bound and Dec 1 00:00Z monthly lower bound.
     let r1 = (1, utc("2026-12-21T12:00:00Z"), 6);
     assert_eq!(
-        settings::effective_spend_day_start(utc("2026-12-21T13:00:00Z"), Tz::UTC, 6, &[r1]),
-        utc("2026-12-21T00:00:00Z")
+        settings::effective_spend_period_starts(utc("2026-12-21T13:00:00Z"), Tz::UTC, 6, &[r1]),
+        (utc("2026-12-21T00:00:00Z"), utc("2026-12-01T00:00:00Z"))
     );
     let r2 = (2, utc("2026-12-21T14:00:00Z"), 12);
     assert_eq!(
-        settings::effective_spend_day_start(utc("2026-12-21T15:00:00Z"), Tz::UTC, 12, &[r2, r1]),
-        utc("2026-12-21T00:00:00Z")
+        settings::effective_spend_period_starts(
+            utc("2026-12-21T15:00:00Z"),
+            Tz::UTC,
+            12,
+            &[r2, r1]
+        ),
+        (utc("2026-12-21T00:00:00Z"), utc("2026-12-01T00:00:00Z"))
     );
+    // Next day at 06:00Z rolls daily forward to Dec 22 06:00Z while keeping Dec 1 00:00Z for the active month.
     assert_eq!(
-        settings::effective_spend_day_start(utc("2026-12-22T06:00:00Z"), Tz::UTC, 6, &[r1]),
-        utc("2026-12-22T06:00:00Z")
+        settings::effective_spend_period_starts(utc("2026-12-22T06:00:00Z"), Tz::UTC, 6, &[r1]),
+        (utc("2026-12-22T06:00:00Z"), utc("2026-12-01T00:00:00Z"))
+    );
+    // Next month at Jan 1 06:00Z rolls both boundaries cleanly to Jan 1 06:00Z.
+    assert_eq!(
+        settings::effective_spend_period_starts(utc("2027-01-01T06:00:00Z"), Tz::UTC, 6, &[r1]),
+        (utc("2027-01-01T06:00:00Z"), utc("2027-01-01T06:00:00Z"))
     );
 
     // Real DB test against public.settings revision history.
@@ -449,16 +459,63 @@ async fn midday_start_hour_change_preserves_consumed_daily_spend_allowance() {
     })
     .await;
     assert_eq!(day_start, utc("2026-12-21T00:00:00Z"));
-    assert_eq!(month_start, utc("2026-12-01T06:00:00Z"));
+    assert_eq!(month_start, utc("2026-12-01T00:00:00Z"));
 
-    // A settled call from 02:00Z (before the noon change 0 -> 6) remains inside the active daily window.
-    let early_call = utc("2026-12-21T02:00:00Z");
-    assert!(early_call >= day_start);
+    // Settled calls from Dec 1 02:00Z and Dec 21 02:00Z remain inside the active monthly and daily windows.
+    let early_month_call = utc("2026-12-01T02:00:00Z");
+    let early_day_call = utc("2026-12-21T02:00:00Z");
+    assert!(early_month_call >= month_start);
+    assert!(early_day_call >= day_start);
 
-    let (next_day_start, _) = shared(&s, async |tx| {
+    let (next_day_start, next_day_month_start) = shared(&s, async |tx| {
         settings::spend_period_starts(tx, utc("2026-12-22T06:00:00Z"), Tz::UTC).await
     })
     .await;
     assert_eq!(next_day_start, utc("2026-12-22T06:00:00Z"));
-    assert!(early_call < next_day_start);
+    assert_eq!(next_day_month_start, utc("2026-12-01T00:00:00Z"));
+    assert!(early_day_call < next_day_start);
+
+    let (next_month_day, next_month_start) = shared(&s, async |tx| {
+        settings::spend_period_starts(tx, utc("2027-01-01T06:00:00Z"), Tz::UTC).await
+    })
+    .await;
+    assert_eq!(next_month_day, utc("2027-01-01T06:00:00Z"));
+    assert_eq!(next_month_start, utc("2027-01-01T06:00:00Z"));
+
+    // Extraction allowance carryover: 0 -> 6 at 02:00Z keeps 2026-12-21's 2,000 consumed calls in the active window.
+    db.sh("psql --dbname day_start_spend_preserve --command \"UPDATE public.settings SET at = '2026-12-21T02:00:00Z'::timestamptz WHERE rev = 1\"");
+    let (active_day, active_days, _) = shared(&s, async |tx| {
+        settings::extraction_day_window(tx, utc("2026-12-21T02:30:00Z"), Tz::UTC).await
+    })
+    .await;
+    assert_eq!(active_day, "2026-12-20");
+    assert_eq!(active_days, vec!["2026-12-20", "2026-12-21"]);
+    shared(&s, async |tx| {
+        tx.execute(
+            "INSERT INTO memory.extraction_calls (day, calls) VALUES ('2026-12-21'::date, 2000)",
+            &[],
+        )
+        .await?;
+        let exhausted: bool = tx
+            .query_one(
+                "SELECT coalesce(sum(calls), 0) >= 2000 FROM memory.extraction_calls WHERE day = ANY($1::text[]::date[])",
+                &[&active_days],
+            )
+            .await?
+            .get(0);
+        assert!(exhausted);
+        let took = tx
+            .query_opt(
+                "INSERT INTO memory.extraction_calls (day, calls)
+                 SELECT $1::text::date, 1
+                 WHERE (SELECT coalesce(sum(calls), 0) FROM memory.extraction_calls WHERE day = ANY($2::text[]::date[])) < 2000
+                 ON CONFLICT (day) DO UPDATE SET calls = memory.extraction_calls.calls + 1
+                 WHERE memory.extraction_calls.calls < 2000 RETURNING calls",
+                &[&active_day, &active_days],
+            )
+            .await?;
+        assert!(took.is_none());
+        Ok(())
+    })
+    .await;
 }

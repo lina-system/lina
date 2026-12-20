@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -252,16 +252,53 @@ pub async fn day_start_hour_for_person(
 
 /// Computes `(day_start, month_start)` for spending caps, preserving consumed daily allowance
 /// when `day_start_hour` moves later during the active `person_day` (e.g. `00:00 -> 06:00` at noon).
+/// Computes `(day_start, month_start)` for spending caps, preserving consumed daily and monthly
+/// allowance when `day_start_hour` moves later during the active day or month.
 pub async fn spend_period_starts(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
     zone: Tz,
 ) -> Result<(DateTime<Utc>, DateTime<Utc>), StoreError> {
     let current_hour = day_start_hour(tx).await?;
-    let (naive_day_start, _, month_start) = crate::day::period_starts(now, zone, current_hour);
-    let lookback = crate::day::to_sys(naive_day_start - chrono::Duration::days(1));
+    let (_, _, naive_month_start) = crate::day::period_starts(now, zone, current_hour);
+    let revs = day_start_revisions(tx, naive_month_start - chrono::Duration::days(1)).await?;
+    Ok(effective_spend_period_starts(
+        now,
+        zone,
+        current_hour,
+        &revs,
+    ))
+}
+
+/// Returns `(active_day, active_days, next_start)` for memory extraction budgeting, carrying
+/// consumed calls across mid-window `day_start_hour` increases (e.g. `00:00 -> 06:00` at `02:00`).
+pub async fn extraction_day_window(
+    tx: &Transaction<'_>,
+    now: DateTime<Utc>,
+    zone: Tz,
+) -> Result<(String, Vec<String>, SystemTime), StoreError> {
+    let current_hour = day_start_hour(tx).await?;
+    let today = crate::day::person_day(now, zone, current_hour);
+    let (day_start, next_start) = crate::day::day_bounds(today, zone, current_hour);
+    let revs = day_start_revisions(tx, day_start - chrono::Duration::days(1)).await?;
+    let active_days = active_extraction_days(now, zone, current_hour, &revs)
+        .into_iter()
+        .map(|d| d.to_string())
+        .collect();
+    Ok((
+        today.to_string(),
+        active_days,
+        crate::day::to_sys(next_start),
+    ))
+}
+
+async fn day_start_revisions(
+    tx: &Transaction<'_>,
+    since: DateTime<Utc>,
+) -> Result<Vec<(i32, DateTime<Utc>, u8)>, StoreError> {
+    let lookback = crate::day::to_sys(since);
     let rows = tx.query(DAY_START_REVISIONS, &[&lookback]).await?;
-    let revs: Vec<(i32, DateTime<Utc>, u8)> = rows
+    Ok(rows
         .into_iter()
         .map(|row| {
             let rev: i32 = row.get(0);
@@ -273,49 +310,88 @@ pub async fn spend_period_starts(
                 day_start_hour_from(&settings),
             )
         })
-        .collect();
-    let day_start = effective_spend_day_start(now, zone, current_hour, &revs);
-    Ok((day_start, month_start.min(day_start)))
+        .collect())
 }
 
-/// Pure helper pulling the active day's lower bound back across any same-day `day_start_hour`
-/// revisions (newest-first `(rev, at, owner_hour)`) so already-settled spending is never discarded.
-pub fn effective_spend_day_start(
+/// Pure helper pulling the active day and month lower bounds back across any `day_start_hour`
+/// revisions (newest-first `(rev, at, owner_hour)`) so already-settled daily, monthly, and standing
+/// spending is never discarded when the start hour moves later.
+pub fn effective_spend_period_starts(
     now: DateTime<Utc>,
     zone: Tz,
     current_hour: u8,
     revs_desc: &[(i32, DateTime<Utc>, u8)],
-) -> DateTime<Utc> {
+) -> (DateTime<Utc>, DateTime<Utc>) {
     let today = crate::day::person_day(now, zone, current_hour);
-    let mut day_start = crate::day::day_start(today, zone, current_hour);
+    let current_month = (today.year(), today.month());
+    let first_of_month =
+        NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("first of month exists");
+    let (mut day_start, _, mut month_start) = crate::day::period_starts(now, zone, current_hour);
     let revs: Vec<_> = revs_desc
         .iter()
         .copied()
         .filter(|(_, at, _)| *at <= now)
         .collect();
-    for pair in revs.windows(2) {
-        let (_, rev_at, _) = pair[0];
-        let (_, _, prev_hour) = pair[1];
-        if rev_at < day_start {
-            break;
+    let mut apply = |rev_at: DateTime<Utc>, prev_hour: u8| {
+        if rev_at < month_start {
+            return;
         }
-        if crate::day::person_day(rev_at, zone, prev_hour) == today {
+        let prev_day = crate::day::person_day(rev_at, zone, prev_hour);
+        if rev_at >= day_start && prev_day == today {
             let prev_start = crate::day::day_start(today, zone, prev_hour);
             if prev_start < day_start {
                 day_start = prev_start;
             }
         }
-    }
-    if let Some((1, first_at, _)) = revs.last()
-        && *first_at >= day_start
-        && crate::day::person_day(*first_at, zone, crate::day::DEFAULT_DAY_START_HOUR) == today
-    {
-        let r0_start = crate::day::day_start(today, zone, crate::day::DEFAULT_DAY_START_HOUR);
-        if r0_start < day_start {
-            day_start = r0_start;
+        if (prev_day.year(), prev_day.month()) == current_month {
+            let prev_month_start = crate::day::day_start(first_of_month, zone, prev_hour);
+            if prev_month_start < month_start {
+                month_start = prev_month_start;
+            }
         }
+    };
+    for pair in revs.windows(2) {
+        apply(pair[0].1, pair[1].2);
     }
-    day_start
+    if let Some((1, first_at, _)) = revs.last() {
+        apply(*first_at, crate::day::DEFAULT_DAY_START_HOUR);
+    }
+    (day_start, month_start.min(day_start))
+}
+
+/// Returns `today` plus any later calendar date that received extraction calls under an earlier
+/// `day_start_hour` within the active `[day_start, now]` window (for example, changing `0 -> 6` at
+/// `02:00` keeps calls recorded under that calendar date in the active `06:00`-based window).
+pub fn active_extraction_days(
+    now: DateTime<Utc>,
+    zone: Tz,
+    current_hour: u8,
+    revs_desc: &[(i32, DateTime<Utc>, u8)],
+) -> Vec<NaiveDate> {
+    let today = crate::day::person_day(now, zone, current_hour);
+    let day_start = crate::day::day_start(today, zone, current_hour);
+    let revs: Vec<_> = revs_desc
+        .iter()
+        .copied()
+        .filter(|(_, at, _)| *at <= now)
+        .collect();
+    let mut days = vec![today];
+    let mut record = |rev_at: DateTime<Utc>, prev_hour: u8| {
+        if rev_at < day_start {
+            return;
+        }
+        let prev_day = crate::day::person_day(rev_at, zone, prev_hour);
+        if prev_day > today && !days.contains(&prev_day) {
+            days.push(prev_day);
+        }
+    };
+    for pair in revs.windows(2) {
+        record(pair[0].1, pair[1].2);
+    }
+    if let Some((1, first_at, _)) = revs.last() {
+        record(*first_at, crate::day::DEFAULT_DAY_START_HOUR);
+    }
+    days
 }
 
 /// Writes the owner's `day_start_hour` (`0..=23`, or `None` to reset to midnight) to `public.settings`.
