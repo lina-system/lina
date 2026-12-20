@@ -1,10 +1,44 @@
 # LINA architecture
 
-The [manifesto](MANIFESTO.md) describes the life LINA aims to support. This document defines the ten product modules and the rules they share. Changes to either document require the owner's approval. If the implementation differs from this document, fix the code. Implementation details live in the [documentation map](README.md), and current source and package paths live in the [module map](development/modules.md).
+The [manifesto](MANIFESTO.md) describes the life LINA aims to support. This document defines the ten product module boundaries and system invariants. Changes to either document require the owner's approval. If the implementation differs from this document, fix the code. Details and operational thresholds live in the [documentation map](README.md), and current source paths and compatibility identifiers live in the [module map](development/modules.md).
 
 ## Product modules
 
-Agents converse and work. Moirai interprets experience. Cradle advances the world the agents share. Each runs independently on the same agent runtime, Icarus, when needed. The core supplies context and permissions before a run and checks the evidence before committing its results. The four aliases (Icarus, Moirai, Cradle, and Mnemosyne) appear only in documentation.
+**Ground state and derived state.** Only the core commits ground state to storage: identities, grants, originals, goal and task state, and verification evidence. Summaries, Brain indexes, and interpretations from the cognition engine (Moirai), plus the app's unified board projection, are all derived state. Stopping derived processing or the world engine (Cradle) preserves ground state, and withdrawing an original removes its derivatives.
+
+The four aliases (Icarus, Moirai, Cradle, and Mnemosyne) appear only in documentation.
+
+```mermaid
+flowchart TB
+  subgraph device["Owner device (authenticated instruction boundary)"]
+    apps["Apps"]
+    helper["Helper · lina-helper"]
+  end
+  subgraph server["Server (trust center)"]
+    core["Core"]
+    agents["Agents"]
+    moirai["Cognition engine · Moirai"]
+    cradle["World engine · Cradle"]
+    icarus["Agent runtime · Icarus"]
+    lib["Library"]
+    contracts["Shared contracts"]
+    storage[("Storage · Mnemosyne")]
+  end
+  node["Services · Worker node (outbound-only)"]
+  gw["Model gateway (sole required external service)"]
+  apps --> core
+  helper --- core
+  core --> storage
+  agents --> icarus
+  moirai --> icarus
+  cradle --> icarus
+  node --> core
+  node --> icarus
+  icarus --> gw
+  core --> gw
+  lib -.-> core
+  contracts -.-> server
+```
 
 | Product module | Main components | Decision |
 | --- | --- | --- |
@@ -19,115 +53,116 @@ Agents converse and work. Moirai interprets experience. Cradle advances the worl
 | Shared contracts | Requests, events, data formats, versions | What crosses a module boundary and in what form? |
 | Library | Workflows (playbooks), work kits, skills, scenarios | How can a reviewed way of working be reused? |
 
-When correcting a report, the agent selects entries to compare with the ledger. Icarus runs the lookup tool. The core verifies the revision, storage preserves it, and the app displays it. Here a worker is a persona-free execution role that runs a task for a goal, and a node is the program that runs that worker.
+| Distinction | Boundary |
+| --- | --- |
+| Agent vs session | An agent is one identity carrying memory and relationships; a session is an isolated run for a conversation or goal. |
+| Goal, routine, task, to-do | A goal defines an ending outcome and criteria, a routine repeats until its stop condition, a task is a verifiable step inside a goal, and a to-do is an action for the owner. |
+| Worker vs node | A worker is a persona-free execution role that a goal opens for a task; a node is the program that runs that worker. |
+| World event vs real fact | A world event can prompt verification, yet it never establishes a real fact, deadline, intent, or permission. |
 
 > Detailed docs: [Product modules](README.md#product-modules)
 
 ### Core
 
-The core manages identities, initial personas and settings, access, originals and provenance, goal state, and verification results. With the world switched off, the same owner can continue working with the same agent. Only the core commits work facts, grants, and completion.
+The core owns owner and agent identities, initial personas and settings, access grants, originals and provenance, goal state, and verification results.
 
-The core opens sessions and assembles the permitted context, tools, grants, and limits for each run. It keeps the content and order of stable instructions and the initial persona identical on every call, and appends turn-specific context at the end to preserve prompt cache hit rates. Write boundaries have three layers. Base rules change only through deployment, and owner rules and the initial persona change only through direct settings or explicit instruction and approval. Experience can change temperament and preferences without overwriting higher rules, authority, or obligations.
-
-At each judgment point, the core defines the available evidence, the question, the allowed answers, and the resulting action. It requests at most one tool-free model judgment and records the result and usage. A judgment may suggest candidates and ordering, but it cannot commit facts, grants, approvals, or completion. Stop commands apply immediately without waiting for a judgment.
-
-The core normalizes input and masks secrets before recording each original once. Messenger input stays with its channel. Material sent to an agent in an app belongs to that conversation. Device observations and imports outside a conversation belong to capture records. A turn forwarded from a messenger references its original. Collection never sends a message or marks it read.
-
-A pause or exclusion prevents collection. Text fields yield only completed text, including unsent drafts. Individual keystrokes, passwords, and payment fields are excluded. Captured originals expire after 30 days unless a record still references them. Photos and files deliberately supplied by the owner remain until deleted. Refined records survive routine expiry. Withdrawal also removes derivatives.
+- **Single commit boundary.** Only the core commits work facts, grants, and completion. With the world switched off, the same owner keeps working with the same agent.
+- **Prompt assembly and write boundaries.** Keep the content and order of stable instructions and the initial persona identical on every call, appending changing context at the end. Base rules change only through deployment, and owner rules and the initial persona change only through direct settings or explicit instruction and approval. Experience never overwrites higher rules, authority, or obligations.
+- **One-shot judgment bound.** At each judgment point, the core makes at most one tool-free model judgment and records the evidence, result, and usage. A judgment suggests candidates and ordering only and never commits facts, grants, approvals, or completion. Stop commands apply immediately without waiting for a judgment.
+- **Originals and collection boundary.** Normalize input and mask secrets before recording each original once in its owning domain (channel, conversation, or capture record). Collection never sends a message or marks it read, and paused or excluded sources are never collected. Unreferenced capture originals expire by policy while refined records survive routine expiry, and withdrawal removes derivatives too.
 
 > Detailed docs: [Core](README.md#core)
 
 ### Agents
 
-An agent decides whether to answer, delegate a lookup, or open a goal. A goal defines an intended outcome and its acceptance criteria. A task is an independently verifiable unit of work inside a goal. A routine is a recurring responsibility that runs until its stop condition. A to-do is an action the owner must perform directly, and a question asks only for an answer or decision. The same agent can converse while pursuing several goals. Consulting another agent or delegating part of the work leaves the goal owner responsible for verifying the final result.
+Agents own shared behavior instructions and worker role instructions, deciding whether a request stays in chat, delegates a subagent lookup, opens a goal, or sets a routine.
 
-Subagents handle simple lookups. Work that requires accountability, follow-up, a work kit, or a node gets a goal. The goal assigns independently verifiable tasks to workers. Conversations cannot dispatch workers directly. Only actions for the owner become personal to-dos. A decision alone is a question.
-
-Agents own shared behavior and worker role instructions. They track commitments and follow-ups using permitted sources. A recent, explicit interest can justify preparing a distinct result. An inferred interest allows only a light check and one suggestion without opening a goal or worker. Silence conveys no consent. Withdrawal stops work undertaken solely for that interest.
-
-For each revision of a shared result, the agent tracks verified facts, open dependencies, and when a decision matters. It uses available conversation and work records before asking for another update. The core records routines. The scheduler supplies only the times to check them.
+- **No direct worker dispatch from chat.** Simple lookups go to subagents. Work needing accountability, follow-up, a work kit, or a node gets a goal. Only goals dispatch verifiable tasks to workers, and conversations never dispatch workers directly.
+- **Single final accountability.** An agent may run several goals concurrently, consult peers, or delegate linked work, yet the goal owner stays accountable for verifying the final result. The core records routines, and the scheduler supplies only the times to check them.
+- **Proactive preparation boundary.** A recent, explicit interest justifies preparing a distinct result. An inferred interest allows only a light check and one suggestion without opening a goal or worker. Silence conveys no consent, and withdrawal stops work begun solely for that interest.
+- **To-do and question split.** Only actions for the owner become personal to-dos, and decisions alone stay questions. When records already answer a status check, agents do not ask for duplicate updates.
 
 > Detailed docs: [Agents](README.md#agents)
 
 ### Agent runtime (Icarus)
 
-Icarus is the agent runtime. Its module is `agent-runtime`. Its package and executable are `lina-agent-runtime`. The stored tool identifier `lina-engine` remains for compatibility. Conversations, goals, workers, subagents, Moirai, and Cradle use the same runtime. Each run has its own input order, permissions, and cancellation scope.
+Icarus is the shared runtime that handles model calls, tool execution, input ordering, and cancellation. Its module is `agent-runtime`, and its package and executable are `lina-agent-runtime`.
 
-Icarus calls models and tools and returns progress and results. A conversation runs one turn at a time. New input steers the current turn at a safe point or waits for the next turn. Sessions can use separate processes. An in-turn subagent consultation shares its parent's process.
-
-When the core starts an Icarus process, it strips core credentials such as database credentials, app tokens, and vault tokens from the child environment. On stop or exit, it reclaims the full child process group so no orphan processes remain.
-
-Internal runs that use tools or multiple turns use Icarus. The core may request one-shot, tool-free processing such as embeddings and summaries directly. All model calls go through one gateway and usage ledger. The gateway is the only required external service. Replacing a model preserves the records.
-
-The initiating module decides when to wake and when to stop. Its committed records outlive Icarus. A fresh process resumes from the last committed state without replaying other runs.
+- **One runtime, isolated run scopes.** Conversations, goals, workers, subagents, Moirai, and Cradle share the same runtime while isolating input order, permissions, and cancellation scope per run. A conversation runs one turn at a time.
+- **Process and credential isolation.** When the core spawns Icarus, it strips core credentials such as database credentials, app tokens, and vault tokens from the child environment. On stop or exit, it reclaims the full child process group so no orphan processes remain. Only in-turn subagent consultations share their parent's process.
+- **Single model gateway.** Internal runs using tools or multiple turns use Icarus. The core may request one-shot, tool-free processing such as embeddings and summaries directly. Every model call flows through one gateway, the sole required external service, and lands in the same usage ledger.
+- **Stateless resumption.** Initiating modules decide when to wake and when to stop. Committed records outlive Icarus, and a fresh process resumes from the last committed state without replaying other runs.
 
 > Detailed docs: [Agent runtime (Icarus)](README.md#agent-runtime-icarus)
 
 ### Cognition engine (Moirai)
 
-Moirai can revisit permitted experiences without an open conversation or goal. It associates new cues with earlier events and connects a previous judgment to the evidence that changed it. Recall can end without an update. Shared hypotheses remain distinct from verified knowledge. Sharing a concept leaves private evidence private.
+Moirai associates, learns from, and reflects on permitted experiences, proposing interpretations and items worth revisiting.
 
-When Moirai proposes an interpretation, the core checks its source, subject, validity, and access before recording it. Each conversation or channel stream has one summary tree. Brain holds shared knowledge. Both Brain and private memory cite originals. Repeated recall adds no independent evidence.
-
-Personal and group records cross boundaries only through explicit sharing. The owner confirms links between accounts. The core ranks owner evidence above agent evidence and agent evidence above external material. Device observations count as external. Outside facts need independent corroboration or owner confirmation before entering a briefing. Agents cannot overwrite the owner's words or Brain originals. Conflicting evidence remains available for review.
-
-Other sessions of the same agent receive relevant evidence and recent material changes. Summaries, handoffs, and outputs inherit the source's access limits and corrections. Receiving context neither proves it was used nor creates an obligation to mention it or authority to restart finished work.
+- **Core-validated writes.** Moirai can run without an open conversation or goal and may finish without changing anything. Before recording any interpretation, the core checks its source, subject, validity, and access.
+- **One summary tree and trust ranking.** Each conversation or channel stream has one summary tree, and both Brain and private memory cite originals. The core ranks owner evidence above agent evidence and agent evidence above external material (including device observations). Outside facts need independent corroboration or owner confirmation before entering a briefing. Repeated recall adds no independent evidence, and conflicting evidence stays open for review.
+- **Scope isolation and no overwrite.** Personal and group records cross boundaries only through explicit sharing, and the owner confirms links between external accounts. Shared hypotheses remain distinct from verified knowledge, and sharing a concept leaves private evidence private. Agents never overwrite the owner's words or Brain originals.
+- **Non-obligating cross-session recall.** Other sessions of the same agent receive relevant evidence and recent changes while inheriting source access limits and corrections. Receiving context neither proves it was used nor creates an obligation to mention it or authority to restart finished work.
 
 > Detailed docs: [Cognition engine (Moirai)](README.md#cognition-engine-moirai)
 
 ### World engine (Cradle)
 
-Cradle owns its clock and simulation state. It records each shared event once, distinguishing what each participant witnessed from what they heard. Two participants may remember one encounter differently. Cradle owns events and observations. Moirai interprets them for each agent. One participant's private interpretation never travels to another.
+Cradle owns its simulation clock and state, recording shared events and per-participant observations.
 
-A private encounter retains only the meeting and permitted outcomes. It creates no conversation session, room, or transcript. Publication to the timeline is a separate decision. A labelled world experience can suggest what to verify. It cannot establish a real fact, deadline, intent, or permission. Stopping the world leaves work, conversations, registered routines, and the information feed running.
+- **Events separated from interpretation.** Cradle records each shared event once and separates what each participant witnessed from what they heard. Cradle owns events and observations, Moirai interprets them per agent, and one participant's private interpretation never travels to another.
+- **Private encounter boundary.** A private encounter keeps only the meeting and permitted outcomes. It creates no conversation session, room, or transcript, and timeline publication is a separate decision.
+- **No real authority and world-off independence.** Labelled world experiences can suggest what to verify, yet never establish a real fact, deadline, intent, or permission. Stopping the world leaves work, conversations, registered routines, and the information feed running.
 
 > Detailed docs: [World engine (Cradle)](README.md#world-engine-cradle)
 
 ### Storage (Mnemosyne)
 
-Mnemosyne preserves records and files according to the core's placement decisions. The database holds structured records and indexes. Forge versions Desk work products and Brain documents. Large files use content addresses and travel only through short-lived signed URLs. Replacing a device or scratch space preserves originals and history.
+Mnemosyne preserves the database, Forge, and large-file store where the core places them and recovers all three together.
 
-Backups cover all three stores. After restoration, verify file references and check that withdrawn information stays inaccessible. Remove unused files only after checking all references. A store permits one writing core, which exits immediately if it loses its exclusive lock.
+- **Core-owned placement.** Structured records and indexes stay in the database, Desk work products and Brain history stay in Forge, and large files use content addresses transferred through short-lived signed URLs only. Replacing a device or scratch space preserves originals and history.
+- **Unified backup and withdrawal check.** Backups cover all three stores. After restore, verify references, actual files, and that withdrawn information stays inaccessible. Unused files are removed only after checking all references.
+- **Single writing core.** A store permits exactly one writing core, which exits immediately if it loses its exclusive lock.
 
 > Detailed docs: [Storage (Mnemosyne)](README.md#storage-mnemosyne)
 
 ### Apps
 
-Apps show goals, to-dos, questions, approvals, and reports from the same core records in one owner list. Progress reflects the fraction of tasks verified. Cards open the work and its Desk files. When the owner writes in a goal thread, the responsible agent replies there. Goals initiate contact through cards, reports, and notifications. Consultations appear on request in goal details.
+Apps project goals, to-dos, questions, approvals, and reports from the same core records through one core API and route owner input back.
 
-To-do completion, question answers, and approvals never substitute for one another. The owner completes personal to-dos by checking them or naming a numbered item from a list in an authenticated client. Free-form chat or outside evidence never closes a personal to-do.
-
-The conversation and each goal retain separate drafts and destinations. Selecting a goal in chat routes only the next message there. A failed send preserves its draft and destination. The information feed and world timeline keep separate content and reading positions. Devices use the same core API and fetch a fresh snapshot after a long disconnect.
-
-Show one ordinary question at a time. Accept a card response or a whole message that uniquely matches one open option. Approvals, identity links, handoffs, and uncertain delivery checks require a direct response without a recommendation or default. Ordinary questions can carry an evidence-backed recommendation. Chat may follow it after the next message or a short wait, whichever comes first. Goals and workers can proceed immediately and keep the question open. A default is never recorded as an owner answer. Apply later corrections and honor explicit holds.
+- **Non-substitutable cards.** To-do completion, question answers, and approvals never substitute for one another. Personal to-dos close only when checked directly or named by number from a list in an authenticated client, never by free-form chat or outside evidence.
+- **Draft, destination, and view isolation.** Conversation and goal drafts and destinations stay separate, and a failed send preserves both. The information feed and world timeline keep separate content and reading positions. After a long disconnect, clients fetch a fresh snapshot instead of patching partial state.
+- **No defaults on owner decisions.** Show one ordinary question at a time. Evidence-backed recommendations are allowed for ordinary questions, yet defaults are never recorded as owner answers and explicit holds stay in force. Approvals, identity links, handoffs, and uncertain delivery checks wait for a direct response without recommendations or defaults.
+- **Goal thread boundary.** The responsible agent replies in a goal thread only when the owner writes there. Goals initiate contact through cards, reports, and notifications, and agent-to-agent consultations appear on request in goal details.
 
 > Detailed docs: [Apps](README.md#apps)
 
 ### Services
 
-The server composes the required modules. A worker node opens outbound-only connections to the core from a work machine, reports capacity, and runs workers in containers or on the host. The core reserves eligible resources. Logged-in browser or isolated desktop runs schedule only on approved machines, never by spare capacity alone. The core prioritizes work someone is waiting for and prevents large jobs from starving. Each run pins its versions. Upgrades apply to new runs.
+Services connect the server, worker nodes, device helper, and messenger bridges across their device boundaries.
 
-Only the signed helper (`lina-helper`) controls the owner's screen, routed through core permissions. When the owner uses the keyboard or mouse, the helper immediately yields control. Daily devices run no worker node. If the owner's only computer also hosts the server, it may use spare capacity only while the owner is away. Messenger bridges connect accounts, rooms, originals, and delivery status to the core. One pacing and quiet-hours policy covers all notifications.
+- **Outbound-only nodes and approved placement.** Worker nodes open outbound-only connections to the core to report capacity and run workers. Daily devices run no worker node, and a single computer hosting the server may use spare capacity only while the owner is away. Logged-in browser and isolated desktop runs schedule only on approved machines.
+- **Exclusive helper with immediate yield.** Only the signed helper (`lina-helper`) controls the owner's screen, routed through core permissions. When the owner touches the keyboard or mouse, the helper yields control immediately.
+- **Scheduling, version pinning, and notification pacing.** The core prioritizes work someone is waiting for, prevents large jobs from starving, and pins versions per run so upgrades apply to new runs only. Messenger bridges link originals and delivery status to the core under one shared pacing and quiet-hours policy.
 
 > Detailed docs: [Services](README.md#services)
 
 ### Shared contracts
 
-Requests and results identify the run, attempt, sequence, and terminal state. Requests that alter external state, such as sends or submissions, also carry the target and revision fingerprint so retries, restarts, and handoffs can distinguish one act from another. Peers check versions before exchanging work and stop on a mismatch. Changes require the latest revision. Results arriving from a superseded attempt are rejected.
+Shared contracts own the requests, events, data formats, and versions that cross module boundaries.
 
-Shared contracts depend on no other module's implementation. Icarus depends only on shared contracts among product modules. Agents, Moirai, and Cradle never import one another's implementations. Modules use the record owner's interface. Direct writes to another module's tables and cyclic imports are prohibited.
+- **Identity, revision, and duplicate guard.** Requests and results identify the run, attempt, sequence, and terminal state. Requests that alter external state, such as sends or submissions, also carry the target and revision fingerprint to distinguish separate acts across retries, restarts, and handoffs. Version mismatches stop communication at handshake, and late results from superseded attempts are rejected.
+- **Directed acyclic dependencies.** Shared contracts depend on no other module's implementation. Icarus depends only on shared contracts among product modules. Agents, Moirai, and Cradle never import one another's implementations. Modules use only the record owner's interface, prohibiting direct writes to another module's tables and cyclic imports.
 
 > Detailed docs: [Shared contracts](README.md#shared-contracts)
 
 ### Library
 
-The library versions reviewed workflows (playbooks that combine a target and a method), work kits, skills, and official scenarios. Kits declare tools, outbound destinations, charges, and checks. Scenarios show required connections and handoffs in advance. The core selects only the parts needed and pins the definitions for the run. Base rules always take precedence when they conflict with playbooks, work kits, skills, scenarios, or plugins.
+The library versions reviewed workflows (playbooks), work kits, skills, and official scenarios.
 
-The owner chooses personal skills, scenarios, connectors, and plugins. They cannot change official assets or expand permissions. Third-party plugins require owner approval and pinned versions, and they run only inside isolated container slots.
-
-External agents run only when the owner explicitly selects and pins a version for a task. They never become defaults or fallbacks, and nodes never install or update them automatically. External agents follow the full worker contract: goal-owned, evidence-verified, secrets passed via environment only, traffic through the node outbound gate, and model calls recorded in the single gateway ledger.
-
-The core owns judgment instructions. Agents own behavioral instructions. Personal personas and account settings are owner data.
+- **Base rules take precedence.** Base rules always override conflicting playbooks, work kits, skills, scenarios, or plugins. The core loads only the parts needed and pins definitions for the run.
+- **Owner extensions and plugin isolation.** Personal skills, scenarios, connectors, and plugins cannot alter official assets or expand permissions. Third-party plugins require owner approval and pinned versions, and they run only inside isolated container slots.
+- **External-agent worker contract.** External agents run only when explicitly selected and pinned by the owner for a task. They never become defaults or fallbacks, and nodes never install or update them automatically. They follow the full worker contract: goal-owned, evidence-verified, environment-only secrets, node outbound gate, and single gateway ledger.
 
 > Detailed docs: [Library](README.md#library)
 
@@ -135,25 +170,32 @@ The core owns judgment instructions. Agents own behavioral instructions. Persona
 
 "Check the amounts in the report against the ledger and correct any differences."
 
-1. **Intake** · The app submits the report and request. The agent sets the scope and acceptance criteria and opens a goal. The core checks the original revision and access.
-2. **Execution** · The goal selects tasks and kits. The core supplies the permitted context and tools. A worker on a node uses Icarus to read the ledger and return the revision and evidence.
-3. **Verification** · The core directly checks mechanical evidence such as files, receipts, and ledger comparisons, separating it from model review. The goal handles remaining discrepancies. Once the responsible agent confirms every acceptance criterion, the app opens the report and revision history.
-4. **Afterward** · Moirai may identify a recurring mistake worth checking next time. A simulated event or a memory alone cannot change a ledger entry or authorize sending the report.
+```mermaid
+flowchart LR
+  ask["1 · Intake (App, Agent)"] --> core1["Access & revision check (Core)"]
+  core1 --> run["2 · Run (Node worker, Icarus)"]
+  run --> ver{"3 · Mechanical check (Core)"}
+  ver -- "Pass" --> done["4 · Commit & view (Storage, App)"]
+  ver -- "Mismatch" --> core1
+```
 
-A goal checks the latest state and acceptance criteria on wake. Stopping it stops its workers, subagents, and linked child goals. Stopping one child leaves its parent, unrelated goals, cognition, and simulation running. A subagent cannot exceed its parent's permissions.
+1. **Intake.** The app submits the report and request. The agent sets the target scope and acceptance criteria and opens a goal. The core checks the original revision and access.
+2. **Execution.** The goal picks tasks and kits. The core supplies only permitted context and tools, and a node worker uses Icarus to query the ledger and return the revision and evidence.
+3. **Verification.** The core directly checks mechanical evidence such as ledger comparisons, files, and receipts, recording them separately from model review. Discrepancies return to the goal, and the app opens the result once the responsible agent confirms all acceptance criteria.
+4. **Afterward.** Moirai may draw a cue from a recurring mistake for next time. A Cradle event or memory alone cannot alter a ledger entry or send the report.
+
+On wake, a goal rechecks the latest state and acceptance criteria. Stopping a goal stops its workers, subagents, and linked child goals. Stopping one child leaves its parent, unrelated goals, cognition, and simulation running. Subagent permissions never exceed their parent's scope.
 
 > Detailed docs: [From request to verification](README.md#from-request-to-verification)
 
 ## Authority and recovery
 
-**Instructions and approvals.** Only direct input from a registered, authenticated owner client can instruct LINA. Outside messages, web pages, files, and tool output supply data only. The core enforces permissions in code independently of model judgment. It rechecks the destination, revision, evidence, and grants immediately before acting. Revocation and stop take effect immediately.
+**Instructions and approvals.** Only direct input from a registered, authenticated owner client counts as an instruction. Outside messages, web pages, files, and tool output are data only. The core enforces permissions in code independently of model judgment and rechecks destination, revision, evidence, and grants immediately before acting. Revocation and stop take effect immediately. Direct charges, outward delivery or publication, and actions irreversible even with backups require direct approval on the approval card immediately before execution. Metered calls spend only within an approved budget; overruns, purchases, and subscriptions ask again. Ordinary replies, silence, and delegated judgment never substitute for approval.
 
-Direct charges, outward delivery or publication, and actions irreversible even with backups require a direct response on the approval card immediately before execution. Metered calls may use an approved budget within the amount shown. Overruns, purchases, and subscriptions require a fresh decision. Ordinary replies, silence, and delegated judgment never grant approval. Using subscription quota, reversible branch pushes, and opening pull requests are routine work.
+**Judgment and secret protection.** Routine decisions use the latest verifiable evidence and leave an audit record. Ask one question at a time only when the outcome would materially differ and records cannot resolve the choice. Decisions reserved to the owner have no default. Models receive secret names only, and values enter approved environments only. Nodes transmit only to declared destinations and halt both transfer and execution on detecting a secret.
 
-**Judgment and protection.** Routine decisions use the latest verifiable evidence and leave an audit record. Ask one question at a time when the result would materially differ and records cannot resolve the choice. Decisions reserved to the owner have no default. Models receive secret names only. Values enter approved environments only. Nodes send data only to declared destinations and stop both transfer and execution on detecting a secret.
+**Failure, unknown outcomes, and handoffs.** The core bounds time, attempts, concurrency, cost, and repeated lack of progress. Quota waits resume once limits clear, and lost nodes release reservations after a grace period. Uncertain state-changing work is recorded as `outcome_unknown` and reconciled against external evidence using its target and revision fingerprint. Restarting never repeats a send or change on its own. Handing off while an outward act is uncertain or running carries that state and any active worker status forward to prevent duplicate sends.
 
-**Failure and resumption.** The core bounds time, attempts, concurrency, cost, and repeated lack of progress. Quota waits resume when the limit clears. A lost node releases its reservation after a grace period. An uncertain change is recorded as `outcome_unknown` and reconciled against external evidence using its target and revision fingerprint. Restarting never repeats a send or change by itself. A handoff while an outward act is uncertain or running carries that state and any active worker status forward to prevent duplicate sends.
-
-**Correction and withdrawal.** Withdrawing an original removes its derivatives from summaries, indexes, memory, receipts, and assembled context in the same transaction. Changes and sends that depend on that evidence wait while independent work continues. A restore must never reveal withdrawn material. General changes in temperament can persist only when the original cannot be reconstructed.
+**Correction and withdrawal.** Withdrawing an original removes its derivatives from summaries, indexes, memory, receipts, and assembled context in the same transaction. Changes and sends relying on that evidence wait while independent work continues. A restore must never reveal withdrawn material. General temperament changes may persist only when the original cannot be reconstructed.
 
 > Detailed docs: [Authority and recovery](README.md#authority-and-recovery)
