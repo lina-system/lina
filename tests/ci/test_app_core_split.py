@@ -43,14 +43,14 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
 
 @pytest.mark.parametrize(("event", "rust_jobs"), [("pull_request", set()), ("merge_group", {"rust"})])
 def test_an_app_change_adds_only_linux_rust_in_the_queue(event, rust_jobs):
-    assert _started(["app/src/app.tsx", "app/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"} | rust_jobs
-    assert _started(["app/src/glasses/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
+    assert _started(["apps/src/app.tsx", "apps/native/app/src/macos.rs"], event) == {"app", "core-talk-smoke"} | rust_jobs
+    assert _started(["apps/src/glasses/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("path", [
-    "app/src/words.ts", "app/src/data/synthetic-source.ts", "app/src/fixtures/synthetic.ts",
-    "app/src/model/todos.ts", "app/src/screens/talk.tsx", "app/scripts/version.ts",
+    "apps/src/words.ts", "apps/src/data/synthetic-source.ts", "apps/src/fixtures/synthetic.ts",
+    "apps/src/model/todos.ts", "apps/src/screens/talk.tsx", "apps/scripts/version.ts",
 ])
 def test_shared_lens_inputs_run_the_simulator(path: str, event: str) -> None:
     rust_jobs = {"rust"} if event == "merge_group" else set()
@@ -59,7 +59,7 @@ def test_shared_lens_inputs_run_the_simulator(path: str, event: str) -> None:
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_core_change_starts_no_app_job(event):
-    started = _started(["crates/lina-core/src/lib.rs"], event)
+    started = _started(["core/src/lib.rs"], event)
     assert "rust" in started
     assert not started & _APP_JOBS
 
@@ -70,19 +70,19 @@ def test_a_schema_change_starts_both_sides(event):
 
 
 def test_a_failed_detect_skips_neither_required_side():
-    assert {"rust", "app"} <= _started(["app/src/app.tsx"], "pull_request", detect="failure")
+    assert {"rust", "app"} <= _started(["apps/src/app.tsx"], "pull_request", detect="failure")
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_a_talk_route_change_starts_the_real_core_browser_test_and_no_app_job(event):
-    started = _started(["crates/lina-core/src/serve/talk.rs"], event)
+    started = _started(["core/src/serve/talk.rs"], event)
     assert {"rust", "core-talk-smoke"} <= started
     assert not started & _APP_JOBS
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 def test_another_core_change_starts_no_real_core_browser_test(event):
-    assert not _TALK_JOB & _started(["crates/lina-core/src/store.rs"], event)
+    assert not _TALK_JOB & _started(["core/src/store.rs"], event)
 
 
 def test_a_failed_detect_still_runs_the_real_core_browser_test():

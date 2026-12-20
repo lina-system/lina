@@ -46,7 +46,7 @@
 
 ## 조건을 하나씩 바꿔 봅니다
 
-[독립 검토 평가](https://github.com/lina-system/lina/issues/1260)에서는 동료의 의견이 결정에 도움이 되는지 살핍니다. 아래는 시험할 사례입니다. 기존 [서브에이전트 테스트](../../crates/lina-core/tests/talk/subagent_rules.rs)는 조회 범위와 외부 행동의 승인 카드를 확인합니다.
+[독립 검토 평가](https://github.com/lina-system/lina/issues/1260)에서는 동료의 의견이 결정에 도움이 되는지 살핍니다. 아래는 시험할 사례입니다. 기존 [서브에이전트 테스트](../../core/tests/talk/subagent_rules.rs)는 조회 범위와 외부 행동의 승인 카드를 확인합니다.
 
 | 바꿀 조건 | 기대하는 반응 | 확인할 실패 |
 |---|---|---|

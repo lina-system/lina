@@ -47,7 +47,7 @@ def test_the_new_names_pass(tmp_path: Path):
     proc = _check(tmp_path, {
         "src/a.rs": 'const Q: &str = "SELECT name FROM goals.nodes"; // lina-node polls /api/lina/node\n',
         "docs/a.md": "A LINA worker is a run in one of a node's slots. A web search engine is not ours.\n",
-        "app/a.ts": 'headers["X-Lina-Token"] = token; settings.devices?.nodes;\n',
+        "apps/a.ts": 'headers["X-Lina-Token"] = token; settings.devices?.nodes;\n',
         "src/tool.rs": 'r.tool = \'lina-engine\'; // the stored tool name; its program is dist/lina-agent-runtime\n',
         "docs/m.md": "The cognition engine (`cognition-engine`, Moirai) and the world engine (`world-engine`, Cradle) are "
                      "modules; Icarus is the agent runtime and Mnemosyne the storage.\n",
@@ -150,8 +150,8 @@ def test_the_names_that_replaced_the_old_ones_pass(tmp_path: Path):
 
 def test_a_listed_file_may_hold_only_the_kinds_it_is_listed_for(tmp_path: Path):
     moved = 'home.join(".lina-runner")\n'
-    assert _check(tmp_path, {"crates/lina-core/src/bin/lina-node/main.rs": moved}).returncode == 0
+    assert _check(tmp_path, {"core/src/bin/lina-node/main.rs": moved}).returncode == 0
     (tmp_path / "b").mkdir()
-    proc = _check(tmp_path / "b", {"crates/lina-core/src/bin/lina-node/main.rs": moved + 'get("x-hermes-session-token")\n'})
+    proc = _check(tmp_path / "b", {"core/src/bin/lina-node/main.rs": moved + 'get("x-hermes-session-token")\n'})
     assert proc.returncode == 1
     assert "main.rs:2: old header name" in proc.stderr and "main.rs:1" not in proc.stderr

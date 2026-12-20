@@ -16,7 +16,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 RUN = {"event": "push", "head_branch": "main", "head_sha": "merge", "run_number": 20,
        "run_attempt": 1, "conclusion": "failure", "path": ".github/workflows/ci.yml"}
 GREEN = {**RUN, "run_number": 10, "head_sha": "parent", "conclusion": "success"}
-MERGE = Merge("merge", ("parent", "topic"), (42,), ("app/a",))
+MERGE = Merge("merge", ("parent", "topic"), (42,), ("apps/a",))
 
 
 def test_only_the_previous_run_of_the_same_kind_can_clear_the_first_parent():

@@ -2,570 +2,570 @@
 # One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
 # The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
 # An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
-crates/lina-core/src/goals/drive.rs read talk.notices
-crates/lina-core/src/goals/drive.rs read talk.turns 3
-crates/lina-core/src/goals/drive.rs read world.agents
-crates/lina-core/src/goals/drive.rs use crate::talk
-crates/lina-core/src/goals/drive.rs use crate::talk::Opener
-crates/lina-core/src/goals/drive.rs use crate::talk::Said
-crates/lina-core/src/goals/drive.rs use crate::talk::Turn
-crates/lina-core/src/goals/drive.rs use crate::talk::point
-crates/lina-core/src/goals/drive.rs use crate::talk::speech::speech
-crates/lina-core/src/goals/end.rs read talk.messages
-crates/lina-core/src/goals/end.rs read talk.turns 2
-crates/lina-core/src/goals/end.rs use crate::talk
-crates/lina-core/src/goals/end.rs use crate::talk::Opener
-crates/lina-core/src/goals/end.rs use crate::talk::Said
-crates/lina-core/src/goals/end.rs use crate::talk::Turn
-crates/lina-core/src/goals/read.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
-crates/lina-core/src/goals/read.rs read world.agent_list 2
-crates/lina-core/src/goals/read.rs read world.person
-crates/lina-core/src/goals/run.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
-crates/lina-core/src/goals/session.rs read public.nodes 3  # existing read of the node registry table, listed when the check began to cover it (lina#839)
-crates/lina-core/src/goals/session.rs read talk.conversations
-crates/lina-core/src/goals/session.rs read talk.messages 5
-crates/lina-core/src/goals/session.rs read talk.turns 4
-crates/lina-core/src/goals/session.rs read world.agent_list
-crates/lina-core/src/goals/session.rs read world.person
-crates/lina-core/src/goals/session.rs use crate::talk
-crates/lina-core/src/goals/session.rs use crate::talk::Kind
-crates/lina-core/src/goals/session.rs use crate::talk::Opener
-crates/lina-core/src/goals/session.rs use crate::talk::Said
-crates/lina-core/src/goals/session.rs use crate::talk::Turn
-crates/lina-core/src/goals/session.rs use crate::talk::input::Input
-crates/lina-core/src/goals/session.rs write talk.conversations 2
-crates/lina-core/src/goals/session.rs write talk.messages
-crates/lina-core/src/memory/briefing.rs read world.agents 2
-crates/lina-core/src/memory/channel_notice.rs use crate::goals::cards
-crates/lina-core/src/memory/channel_notice.rs use crate::goals::cards::keeper
-crates/lina-core/src/memory/channel_notice.rs use crate::talk
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::Notice
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::affix
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::day_of
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::tool_notice::field
-crates/lina-core/src/memory/people.rs use crate::goals::cards
-crates/lina-core/src/memory/people.rs use crate::goals::cards::identity
-crates/lina-core/src/memory/people.rs use crate::goals::cards::keeper
-crates/lina-core/src/memory/people.rs use crate::goals::cards::open_identity
-crates/lina-core/src/memory/people.rs use crate::goals::cards::update_identity
-crates/lina-core/src/memory/refine.rs read world.agent_list
-crates/lina-core/src/permissions/ask/grant.rs read talk.tool_calls
-crates/lina-core/src/permissions/ask/todo.rs read goals.todos 3
-crates/lina-core/src/permissions/ask/todo.rs read talk.tool_calls 2
-crates/lina-core/src/permissions/ask/todo.rs read talk.turns
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::EndedBy
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::NewTodo
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::OpenedBy
-crates/lina-core/src/permissions/ask/todo.rs use crate::talk::point
-crates/lina-core/src/permissions/ask/todo.rs use crate::talk::shells::Shells
-crates/lina-core/src/permissions/ask/todo.rs write goals.todos
-crates/lina-core/src/permissions/ask/todo.rs write talk.tool_calls
-crates/lina-core/src/permissions/secrets.rs read goals.goals
-crates/lina-core/src/permissions/secrets.rs read goals.runs
-crates/lina-core/src/permissions/secrets.rs read goals.tasks
-crates/lina-core/src/permissions/secrets.rs read talk.tool_calls
-crates/lina-core/src/permissions/secrets.rs use crate::goals::RunId
-crates/lina-core/src/talk.rs read world.agents
-crates/lina-core/src/talk/compact.rs read world.agents
-crates/lina-core/src/talk/notice.rs read goals.goals 2
-crates/lina-core/src/talk/point.rs write goals.report_versions
-crates/lina-core/src/talk/point.rs write goals.reports
-crates/lina-core/src/talk/run.rs read world.agents
-crates/lina-core/src/talk/run.rs read world.person
+core/src/goals/drive.rs read talk.notices
+core/src/goals/drive.rs read talk.turns 3
+core/src/goals/drive.rs read world.agents
+core/src/goals/drive.rs use crate::talk
+core/src/goals/drive.rs use crate::talk::Opener
+core/src/goals/drive.rs use crate::talk::Said
+core/src/goals/drive.rs use crate::talk::Turn
+core/src/goals/drive.rs use crate::talk::point
+core/src/goals/drive.rs use crate::talk::speech::speech
+core/src/goals/end.rs read talk.messages
+core/src/goals/end.rs read talk.turns 2
+core/src/goals/end.rs use crate::talk
+core/src/goals/end.rs use crate::talk::Opener
+core/src/goals/end.rs use crate::talk::Said
+core/src/goals/end.rs use crate::talk::Turn
+core/src/goals/read.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+core/src/goals/read.rs read world.agent_list 2
+core/src/goals/read.rs read world.person
+core/src/goals/run.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+core/src/goals/session.rs read public.nodes 3  # existing read of the node registry table, listed when the check began to cover it (lina#839)
+core/src/goals/session.rs read talk.conversations
+core/src/goals/session.rs read talk.messages 5
+core/src/goals/session.rs read talk.turns 4
+core/src/goals/session.rs read world.agent_list
+core/src/goals/session.rs read world.person
+core/src/goals/session.rs use crate::talk
+core/src/goals/session.rs use crate::talk::Kind
+core/src/goals/session.rs use crate::talk::Opener
+core/src/goals/session.rs use crate::talk::Said
+core/src/goals/session.rs use crate::talk::Turn
+core/src/goals/session.rs use crate::talk::input::Input
+core/src/goals/session.rs write talk.conversations 2
+core/src/goals/session.rs write talk.messages
+core/src/memory/briefing.rs read world.agents 2
+core/src/memory/channel_notice.rs use crate::goals::cards
+core/src/memory/channel_notice.rs use crate::goals::cards::keeper
+core/src/memory/channel_notice.rs use crate::talk
+core/src/memory/channel_notice.rs use crate::talk::Notice
+core/src/memory/channel_notice.rs use crate::talk::tool_notice::affix
+core/src/memory/channel_notice.rs use crate::talk::tool_notice::day_of
+core/src/memory/channel_notice.rs use crate::talk::tool_notice::field
+core/src/memory/people.rs use crate::goals::cards
+core/src/memory/people.rs use crate::goals::cards::identity
+core/src/memory/people.rs use crate::goals::cards::keeper
+core/src/memory/people.rs use crate::goals::cards::open_identity
+core/src/memory/people.rs use crate::goals::cards::update_identity
+core/src/memory/refine.rs read world.agent_list
+core/src/permissions/ask/grant.rs read talk.tool_calls
+core/src/permissions/ask/todo.rs read goals.todos 3
+core/src/permissions/ask/todo.rs read talk.tool_calls 2
+core/src/permissions/ask/todo.rs read talk.turns
+core/src/permissions/ask/todo.rs use crate::goals
+core/src/permissions/ask/todo.rs use crate::goals::EndedBy
+core/src/permissions/ask/todo.rs use crate::goals::NewTodo
+core/src/permissions/ask/todo.rs use crate::goals::OpenedBy
+core/src/permissions/ask/todo.rs use crate::talk::point
+core/src/permissions/ask/todo.rs use crate::talk::shells::Shells
+core/src/permissions/ask/todo.rs write goals.todos
+core/src/permissions/ask/todo.rs write talk.tool_calls
+core/src/permissions/secrets.rs read goals.goals
+core/src/permissions/secrets.rs read goals.runs
+core/src/permissions/secrets.rs read goals.tasks
+core/src/permissions/secrets.rs read talk.tool_calls
+core/src/permissions/secrets.rs use crate::goals::RunId
+core/src/talk.rs read world.agents
+core/src/talk/compact.rs read world.agents
+core/src/talk/notice.rs read goals.goals 2
+core/src/talk/point.rs write goals.report_versions
+core/src/talk/point.rs write goals.reports
+core/src/talk/run.rs read world.agents
+core/src/talk/run.rs read world.person
 
 # Existing crossings found when coverage expanded to all core files, lina-node and SQL definitions (lina#1874).
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Command
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::End
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::File
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Retry
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Source
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Step
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Subagent
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Test
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Text
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Usage
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Line
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Number
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Phase
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Phase::End
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Phase::Start
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::SubagentState
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::activity::SubagentState::Start
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::progress
-crates/lina-core/src/bin/lina-node/activity.rs use lina_core::goals::progress::FILE
-crates/lina-core/src/bin/lina-node/activity/masker.rs use lina_core::goals::activity::privacy
-crates/lina-core/src/bin/lina-node/activity/masker.rs use lina_core::goals::activity::privacy::masked
-crates/lina-core/src/bin/lina-node/activity/masker.rs use lina_core::permissions::redact
-crates/lina-core/src/bin/lina-node/activity/masker.rs use lina_core::permissions::redact::Exact::labelled
-crates/lina-core/src/bin/lina-node/activity/masker.rs use lina_core::permissions::redact::SECRET
-crates/lina-core/src/bin/lina-node/answers.rs use lina_core::goals::RunAnswer
-crates/lina-core/src/bin/lina-node/answers.rs use lina_core::goals::answers_file
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Live
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Pressure
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Pressure::Ok
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Reservation
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::WORKSPACE_MIB
-crates/lina-core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::host_share
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::Command
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::File
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::ForgeChecks
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::NonemptyFiles
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::Url
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation::Command
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation::File
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation::Get
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Reading
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Reading::Missing
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Reading::Unavailable
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Request
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::Submission
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::fingerprint
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::parse_condition
-crates/lina-core/src/bin/lina-node/check.rs use lina_core::goals::check::summarize
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::VERSION
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::kit::steps::verify
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::BASE_URL
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Brief
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Brief::After
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Brief::Stdin
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::ENGINE
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Kind
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Kind::Agent
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::MODEL
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Mode
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Mode::Confined
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Mode::Unconfined
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::SHELL
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Tool
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Authentication
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Limit
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Lost
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::MissingBinary
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Other
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Permission
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Stalled
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::REPEATED_READ
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Authentication
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Exit
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::MissingBinary
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Permission
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Stopped
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Timeout
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::classify
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::resume::Failure
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::resume::Failure::LargeFileMismatch
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::resume::Failure::Snapshot
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::Outcome
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::Outcome::Blocked
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::Outcome::Done
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::RunResult
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::RunResult::parse
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::runtime::Runtime
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::goals::runtime::setup
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::permissions::redact::Exact
-crates/lina-core/src/bin/lina-node/drive.rs use lina_core::permissions::secrets::in_a_file
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::RESULT_MAX
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::ROUND_LIMIT
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::handoff
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::handoff::figures
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::progress
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::progress::FILE
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::progress::LIMIT
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::progress::OVER
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::progress::TOO_LONG
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::Cause
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::Cause::Limit
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::REPEATED_READ
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause::Exit
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause::RoundLimit
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause::Stopped
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::classify
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::run_result::RunResult
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::goals::run_result::RunResult::parse
-crates/lina-core/src/bin/lina-node/engine.rs use lina_core::skills::GATED
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::artifacts
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::artifacts::valid
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::goals::node_tools::SHELL
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::goals::node_tools::Tool
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::goals::resume::Failure
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::goals::run_after
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::goals::run_after::AfterFile
-crates/lina-core/src/bin/lina-node/folder.rs use lina_core::goals::run_after::FOLDER
-crates/lina-core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Job
-crates/lina-core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Request
-crates/lina-core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Request::End
-crates/lina-core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Request::Offer
-crates/lina-core/src/bin/lina-node/forge_check.rs use lina_core::goals::sizing::capacity::Live
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::VERSION
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::node_tools
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::Mode
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::Mode::Unconfined
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::TOOLS
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::found
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::recovery::ReportCause::Exit
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Live
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure::Ok
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::permissions::keep::remote::collect_unused
-crates/lina-core/src/bin/lina-node/main.rs use lina_core::permissions::keep::remote::remove
-crates/lina-core/src/bin/lina-node/measure.rs use lina_core::goals::sizing::class_of
-crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::check::Reading
-crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::check::Request
-crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::delivery::Key
-crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::delivery::Key::open
-crates/lina-core/src/bin/lina-node/outbox.rs use lina_core::goals::resume::hash
-crates/lina-core/src/bin/lina-node/outbox/launch.rs use lina_core::goals::resume::hash
-crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Live
-crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure
-crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
-crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Drain
-crates/lina-core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Ok
-crates/lina-core/src/bin/lina-node/probe.rs use lina_core::goals::node_tools::ENGINE
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::VERSION
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::artifacts
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::artifacts::sha256
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::forge::jobs::Job
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::forge::jobs::Request
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::RunAnswer
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::activity::Line
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::check::Request
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::check::Submission
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::delivery::DIGEST
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::delivery::OUTCOME
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::recovery::ReportCause
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Assignment
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Failure
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Failure::Snapshot
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::REPORT_LIMIT
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Restored
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Save
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::hash
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::run_after::AfterFile
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::run_skills::Skills
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::runtime::ProtectedVersions
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::runtime::Runtime
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::sizing::capacity::Live
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::sizing::capacity::Reservation
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::worker::Engine
-crates/lina-core/src/bin/lina-node/protocol.rs use lina_core::goals::worker::Worker
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Assignment
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Confirmation
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Journal
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::LargeFileMismatch
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::LargeFileUnavailable
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::MissingJournal
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::SessionFiles
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Snapshot
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Workspace
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::MAX_UNENCODED_BYTES
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Pair
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Restored
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Save
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::SavedFile
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::allowed
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::hash
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::resume::local_name
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::goals::run_after::AfterFile
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::permissions::redact
-crates/lina-core/src/bin/lina-node/resume.rs use lina_core::permissions::redact::stored
-crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep
-crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::FOLDER
-crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::store_size
-crates/lina-core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::stored
-crates/lina-core/src/bin/lina-node/secrets.rs use lina_core::permissions::redact::Exact
-crates/lina-core/src/bin/lina-node/secrets.rs use lina_core::permissions::redact::Exact::labelled
-crates/lina-core/src/bin/lina-node/skills.rs use lina_core::artifacts
-crates/lina-core/src/bin/lina-node/skills.rs use lina_core::artifacts::valid
-crates/lina-core/src/bin/lina-node/skills.rs use lina_core::goals::node_tools::TOOLS
-crates/lina-core/src/bin/lina-node/skills.rs use lina_core::goals::node_tools::Tool
-crates/lina-core/src/bin/lina-node/skills.rs use lina_core::goals::run_skills::Skills
-crates/lina-core/src/bin/lina-node/skills.rs use lina_core::goals::worker::Worker
-crates/lina-core/src/bin/lina-node/slot.rs use lina_core::goals::sizing::capacity::Reservation
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Brief
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Brief::After
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Brief::Stdin
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Kind
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Kind::Agent
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Kind::Engine
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Mode
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Mode::Confined
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Mode::Unconfined
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof::Handshake
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof::Run
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof::Version
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::SHELL
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Tool
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::UPDATE
-crates/lina-core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::VERSION
-crates/lina-core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Pressure
-crates/lina-core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Pressure::Ok
-crates/lina-core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Warm
-crates/lina-core/src/forge.rs read goals.artifacts 2
-crates/lina-core/src/forge.rs read goals.commit_failures 2
-crates/lina-core/src/forge.rs read goals.goals 4
-crates/lina-core/src/forge.rs read goals.runs 3
-crates/lina-core/src/forge.rs read goals.tasks 3
-crates/lina-core/src/forge.rs write goals.artifacts
-crates/lina-core/src/forge.rs write goals.commit_failures 2
-crates/lina-core/src/forge/jobs.rs read goals.forge_decisions
-crates/lina-core/src/forge/jobs.rs read goals.forge_jobs 3
-crates/lina-core/src/forge/jobs.rs read goals.goals 2
-crates/lina-core/src/forge/jobs.rs read goals.pull_request_merges
-crates/lina-core/src/forge/jobs.rs read goals.pull_requests
-crates/lina-core/src/forge/jobs.rs read goals.runs 5
-crates/lina-core/src/forge/jobs.rs read goals.tasks 2
-crates/lina-core/src/forge/jobs.rs write goals.forge_jobs 3
-crates/lina-core/src/forge/jobs.rs write goals.forge_offers
-crates/lina-core/src/forge/jobs.rs write goals.todos
-crates/lina-core/src/forge/pulls.rs write goals.forge_jobs
-crates/lina-core/src/forge/pulls/required.rs read goals.forge_jobs 3
-crates/lina-core/src/forge/pulls/required.rs read goals.forge_offers
-crates/lina-core/src/forge/pulls/required.rs read goals.pull_request_checks
-crates/lina-core/src/forge/pulls/required.rs read goals.runs
-crates/lina-core/src/forge/pulls/required.rs read goals.tasks
-crates/lina-core/src/forge/pulls/required.rs write goals.forge_jobs 4
-crates/lina-core/src/goals/drive.rs use crate::talk::NoticeOwed
-crates/lina-core/src/goals/drive.rs use crate::talk::Opener::Note
-crates/lina-core/src/goals/drive.rs use crate::talk::Reference::Title
-crates/lina-core/src/goals/drive.rs use crate::talk::Reference::Words
-crates/lina-core/src/goals/drive.rs use crate::talk::Said::Core
-crates/lina-core/src/goals/drive.rs use crate::talk::agent
-crates/lina-core/src/goals/drive.rs use crate::talk::app_conversation
-crates/lina-core/src/goals/drive.rs use crate::talk::at_known_limit
-crates/lina-core/src/goals/drive.rs use crate::talk::last_limited
-crates/lina-core/src/goals/drive.rs use crate::talk::last_past_limits
-crates/lina-core/src/goals/drive.rs use crate::talk::notice_say
-crates/lina-core/src/goals/drive.rs use crate::talk::notices_owed
-crates/lina-core/src/goals/drive.rs use crate::talk::pending_owner_references
-crates/lina-core/src/goals/drive.rs use crate::talk::point::card
-crates/lina-core/src/goals/drive.rs use crate::talk::queue
-crates/lina-core/src/goals/drive.rs use crate::talk::turn_of_message_complete
-crates/lina-core/src/goals/end.rs use crate::talk::Opener::Goal
-crates/lina-core/src/goals/end.rs use crate::talk::Said::Core
-crates/lina-core/src/goals/end.rs use crate::talk::agent
-crates/lina-core/src/goals/end.rs use crate::talk::app_conversation
-crates/lina-core/src/goals/end.rs use crate::talk::insert_message
-crates/lina-core/src/goals/end.rs use crate::talk::queue_turn
-crates/lina-core/src/goals/session.rs use crate::talk::Carried::default
-crates/lina-core/src/goals/session.rs use crate::talk::Kind::Goal
-crates/lina-core/src/goals/session.rs use crate::talk::Opener::Goal
-crates/lina-core/src/goals/session.rs use crate::talk::Opener::Note
-crates/lina-core/src/goals/session.rs use crate::talk::Said::Core
-crates/lina-core/src/goals/session.rs use crate::talk::Said::Owner
-crates/lina-core/src/goals/session.rs use crate::talk::Said::Relayed
-crates/lina-core/src/goals/session.rs use crate::talk::agent
-crates/lina-core/src/goals/session.rs use crate::talk::app_conversation
-crates/lina-core/src/goals/session.rs use crate::talk::at_known_limit
-crates/lina-core/src/goals/session.rs use crate::talk::carried
-crates/lina-core/src/goals/session.rs use crate::talk::history::entries
-crates/lina-core/src/goals/session.rs use crate::talk::insert_carried
-crates/lina-core/src/goals/session.rs use crate::talk::insert_message
-crates/lina-core/src/goals/session.rs use crate::talk::owner_words
-crates/lina-core/src/goals/session.rs use crate::talk::queue_turn_with_model
-crates/lina-core/src/goals/session.rs use crate::talk::required_agent
-crates/lina-core/src/goals/session.rs use crate::talk::set_prompt_rules
-crates/lina-core/src/goals/session.rs use crate::talk::stalls_quoted
-crates/lina-core/src/goals/session.rs use crate::talk::uid
-crates/lina-core/src/goals/session.rs use crate::talk::words
-crates/lina-core/src/host.rs read talk.tool_calls
-crates/lina-core/src/host.rs write talk.tool_calls 5
-crates/lina-core/src/intake/exchange.rs read goals.goals
-crates/lina-core/src/intake/exchange.rs read talk.conversations 2
-crates/lina-core/src/intake/store.rs read goals.goals 5
-crates/lina-core/src/intake/store.rs read goals.runs
-crates/lina-core/src/intake/store.rs read goals.todos 5
-crates/lina-core/src/intake/store.rs read public.nodes
-crates/lina-core/src/intake/store.rs read talk.notices
-crates/lina-core/src/intake/store.rs read talk.turns
-crates/lina-core/src/intake/store.rs read world.agent_list
-crates/lina-core/src/main.rs read goals.goals
-crates/lina-core/src/main.rs read talk.turns
-crates/lina-core/src/main.rs read world.agent_list
-crates/lina-core/src/main.rs read world.person
-crates/lina-core/src/main.rs write world.person
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelFailing
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelSilent
-crates/lina-core/src/memory/channel_notice.rs use crate::talk::notice_add
-crates/lina-core/src/model.rs read goals.goals
-crates/lina-core/src/model.rs read talk.conversations
-crates/lina-core/src/model.rs read talk.turns
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Core
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Person
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::Ending::Heard
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::OpenedBy::Agent
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::TodoId
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::question_answered_before
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::question_wait
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::todo_approval
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::todo_close
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::todo_default
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::todo_open
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::todo_wait
-crates/lina-core/src/permissions/ask/todo.rs use crate::goals::todos_raised
-crates/lina-core/src/permissions/ask/todo.rs use crate::talk::point::card
-crates/lina-core/src/permissions/ask/todo.rs use crate::talk::point::card_asked_in
-crates/lina-core/src/push.rs read goals.goals
-crates/lina-core/src/push.rs read goals.items
-crates/lina-core/src/push.rs read goals.todos 2
-crates/lina-core/src/push.rs read world.agent_list 2
-crates/lina-core/src/read_back.rs read talk.conversations
-crates/lina-core/src/read_back.rs read talk.messages
-crates/lina-core/src/read_back.rs read talk.session_lines
-crates/lina-core/src/read_back.rs read talk.turns
-crates/lina-core/src/read_back.rs read world.agents
-crates/lina-core/src/serve/device_sign_in.rs read public.node_asks
-crates/lina-core/src/serve/device_sign_in.rs read public.nodes
-crates/lina-core/src/serve/devices.rs read permissions.connections
-crates/lina-core/src/serve/goal_sources.rs read goals.artifacts
-crates/lina-core/src/serve/goal_sources.rs read goals.goals 2
-crates/lina-core/src/serve/goal_sources.rs read goals.runs 3
-crates/lina-core/src/serve/goal_sources.rs read goals.tasks 3
-crates/lina-core/src/serve/goal_sources.rs read public.nodes 2
-crates/lina-core/src/serve/goal_sources.rs read talk.messages 3
-crates/lina-core/src/serve/goal_sources.rs write talk.messages
-crates/lina-core/src/serve/items.rs read goals.goals
-crates/lina-core/src/serve/items.rs read goals.report_item_images
-crates/lina-core/src/serve/items.rs read goals.report_items 2
-crates/lina-core/src/serve/items.rs read goals.todos 2
-crates/lina-core/src/serve/items.rs read permissions.decisions 2
-crates/lina-core/src/serve/items.rs read permissions.mcp_registrations
-crates/lina-core/src/serve/items.rs read permissions.mcp_results
-crates/lina-core/src/serve/items.rs read talk.conversations
-crates/lina-core/src/serve/items.rs read talk.messages
-crates/lina-core/src/serve/items.rs read talk.notices 5
-crates/lina-core/src/serve/items.rs read world.agents
-crates/lina-core/src/serve/items.rs write permissions.mcp_results
-crates/lina-core/src/serve/magpie.rs read talk.conversations
-crates/lina-core/src/serve/magpie.rs read talk.turns
-crates/lina-core/src/serve/mail_period.rs read memory.channel_passes
-crates/lina-core/src/serve/mail_period.rs read memory.channel_rooms
-crates/lina-core/src/serve/mail_period.rs read memory.routine_bindings
-crates/lina-core/src/serve/mail_period.rs read public.fires 2
-crates/lina-core/src/serve/mail_period.rs read talk.messages
-crates/lina-core/src/serve/mail_period.rs read talk.notices
-crates/lina-core/src/serve/mail_recovery.rs read memory.channel_passes
-crates/lina-core/src/serve/mail_recovery.rs read talk.notices
-crates/lina-core/src/serve/mail_recovery.rs write memory.channel_passes
-crates/lina-core/src/serve/node.rs read goals.goals 2
-crates/lina-core/src/serve/node.rs read goals.runs 4
-crates/lina-core/src/serve/node.rs read goals.tasks 3
-crates/lina-core/src/serve/node.rs read memory.reads
-crates/lina-core/src/serve/node.rs write goals.runs
-crates/lina-core/src/serve/node/act.rs read goals.runs
-crates/lina-core/src/serve/node/check.rs read goals.end_reports
-crates/lina-core/src/serve/node/kept.rs read permissions.decisions 2
-crates/lina-core/src/serve/node/kept.rs read public.nodes
-crates/lina-core/src/serve/node/kept.rs write permissions.decisions
-crates/lina-core/src/serve/node/model.rs read goals.runs 2
-crates/lina-core/src/serve/node/usage.rs read goals.goals
-crates/lina-core/src/serve/node/usage.rs read goals.runs
-crates/lina-core/src/serve/node/usage.rs read goals.tasks
-crates/lina-core/src/serve/oauth.rs read world.agents
-crates/lina-core/src/serve/preview.rs read goals.runs 3
-crates/lina-core/src/serve/preview.rs read goals.tasks 2
-crates/lina-core/src/serve/receipt.rs call goals.goal_receipts
-crates/lina-core/src/serve/talk.rs read goals.goals
-crates/lina-core/src/serve/talk.rs read goals.items
-crates/lina-core/src/serve/talk.rs read goals.todos
-crates/lina-core/src/serve/talk.rs read talk.messages
-crates/lina-core/src/serve/talk.rs read talk.turns
-crates/lina-core/src/serve/work_search.rs read goals.artifacts
-crates/lina-core/src/serve/work_search.rs read goals.goals
-crates/lina-core/src/serve/work_search.rs read goals.items
-crates/lina-core/src/serve/work_search.rs read goals.report_items
-crates/lina-core/src/serve/work_search.rs read goals.runs
-crates/lina-core/src/serve/work_search.rs read goals.tasks
-crates/lina-core/src/serve/work_search.rs read goals.todos
-crates/lina-core/src/serve/work_search.rs read memory.pages
-crates/lina-core/src/serve/work_search.rs read world.agent_list
-crates/lina-core/src/services/mcp.rs write permissions.mcp_results
-crates/lina-core/src/skills.rs read talk.messages
-crates/lina-core/src/tools/goal_open.rs read talk.messages
-crates/lina-core/src/tools/goal_open.rs write talk.messages
-crates/lina-core/src/tools/goal_set.rs read goals.goals 2
-crates/lina-core/src/tools/goal_set.rs read goals.runs 2
-crates/lina-core/src/tools/goal_set.rs read goals.tasks 2
-crates/lina-core/src/tools/goal_tell.rs read goals.goals 2
-crates/lina-core/src/tools/goal_tell.rs read talk.messages
-crates/lina-core/src/tools/goal_tell.rs write talk.messages
-crates/lina-core/src/tools/mcp.rs read talk.messages
-crates/lina-core/src/tools/open.rs call memory.line_channel_refs
-crates/lina-core/src/tools/open.rs call memory.open_channel_message
-crates/lina-core/src/tools/open.rs call memory.read_span
-crates/lina-core/src/tools/open.rs call memory.span_readable
-crates/lina-core/src/tools/open.rs read goals.decisions
-crates/lina-core/src/tools/open.rs read goals.goals 2
-crates/lina-core/src/tools/open.rs read goals.todos
-crates/lina-core/src/tools/open.rs read memory.line_sources
-crates/lina-core/src/tools/open.rs read memory.lines 2
-crates/lina-core/src/tools/open.rs read memory.pages
-crates/lina-core/src/tools/open.rs read memory.sources
-crates/lina-core/src/tools/open.rs read memory.spans
-crates/lina-core/src/tools/open.rs read talk.messages 3
-crates/lina-core/src/tools/open.rs read talk.summaries
-crates/lina-core/src/tools/open.rs read talk.turns
-crates/lina-core/src/tools/plan.rs read goals.decisions
-crates/lina-core/src/tools/plan.rs read goals.goals 2
-crates/lina-core/src/tools/plan.rs read goals.tasks 6
-crates/lina-core/src/tools/plan.rs read goals.todos
-crates/lina-core/src/tools/plan.rs read public.nodes
-crates/lina-core/src/tools/plan.rs read talk.messages 2
-crates/lina-core/src/tools/remember.rs call memory.page_of
-crates/lina-core/src/tools/remember.rs call memory.remember_line
-crates/lina-core/src/tools/remember.rs read memory.lines
-crates/lina-core/src/tools/remember.rs read talk.messages
-crates/lina-core/src/tools/remember.rs read world.agents
-crates/lina-core/src/tools/rule.rs call memory.record_standing_rule
-crates/lina-core/src/tools/rule.rs call memory.rule_reason
-crates/lina-core/src/tools/rule.rs read memory.corrections
-crates/lina-core/src/tools/rule.rs read memory.standing_rules 3
-crates/lina-core/src/tools/rule.rs read talk.messages
-crates/lina-core/src/tools/rule.rs write memory.corrections 2
-crates/lina-core/src/tools/run_note.rs read goals.runs
-crates/lina-core/src/tools/search.rs call memory.fold
-crates/lina-core/src/tools/search.rs call memory.search
-crates/lina-core/src/tools/search.rs call memory.search_channels
-crates/lina-core/src/tools/search.rs call memory.term
-crates/lina-core/src/tools/search.rs read memory.line_sources
-crates/lina-core/src/tools/search.rs read memory.lines
-crates/lina-core/src/tools/search.rs read memory.pages
-crates/lina-core/src/tools/search.rs read talk.messages 2
-crates/lina-core/src/tools/todo_close.rs read goals.todo_evidence
-crates/lina-core/src/tools/todo_close.rs read goals.todos 2
-crates/lina-core/src/tools/todo_close.rs read talk.messages
-crates/lina-core/src/tools/todo_open.rs read goals.goals
-crates/lina-core/src/tools/todo_open.rs read goals.todos
-crates/lina-core/src/tools/todo_open.rs read talk.messages
-crates/lina-core/src/tools/verify.rs read goals.runs 3
-crates/lina-core/src/tools/verify.rs read goals.tasks
-crates/lina-core/src/tools/work_list.rs read goals.goals
-crates/lina-core/src/tools/work_list.rs read goals.items 2
-crates/lina-core/src/tools/work_list.rs read goals.tasks
-crates/lina-core/src/tools/work_list.rs read goals.todos
-crates/lina-core/src/tools/work_list.rs read world.agent_list
-crates/lina-core/src/tools/work_list.rs read world.person
-crates/lina-core/src/voice.rs read goals.items
-crates/lina-core/src/voice.rs read goals.todos
-crates/lina-core/src/voice.rs read talk.conversations
-crates/lina-core/src/wire/before.rs call memory.search
-crates/lina-core/src/wire/before.rs read talk.conversations
-crates/lina-core/src/wire/before.rs read talk.messages
-crates/lina-core/src/wire/before.rs read talk.summaries
-crates/lina-core/src/wire/before.rs read talk.turns
-crates/lina-core/src/wire/lines.rs read talk.session_lines 4
-crates/lina-core/src/wire/lines.rs write talk.messages 2
-crates/lina-core/src/wire/lines.rs write talk.session_lines 4
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Command
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::End
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::File
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Retry
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Source
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Step
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Subagent
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Test
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Text
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Activity::Usage
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Line
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Number
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Phase
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Phase::End
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::Phase::Start
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::SubagentState
+core/src/bin/lina-node/activity.rs use lina_core::goals::activity::SubagentState::Start
+core/src/bin/lina-node/activity.rs use lina_core::goals::progress
+core/src/bin/lina-node/activity.rs use lina_core::goals::progress::FILE
+core/src/bin/lina-node/activity/masker.rs use lina_core::goals::activity::privacy
+core/src/bin/lina-node/activity/masker.rs use lina_core::goals::activity::privacy::masked
+core/src/bin/lina-node/activity/masker.rs use lina_core::permissions::redact
+core/src/bin/lina-node/activity/masker.rs use lina_core::permissions::redact::Exact::labelled
+core/src/bin/lina-node/activity/masker.rs use lina_core::permissions::redact::SECRET
+core/src/bin/lina-node/answers.rs use lina_core::goals::RunAnswer
+core/src/bin/lina-node/answers.rs use lina_core::goals::answers_file
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Live
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Pressure
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Pressure::Ok
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::Reservation
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::WORKSPACE_MIB
+core/src/bin/lina-node/capacity.rs use lina_core::goals::sizing::capacity::host_share
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::Command
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::File
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::ForgeChecks
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::NonemptyFiles
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Condition::Url
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation::Command
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation::File
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Observation::Get
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Reading
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Reading::Missing
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Reading::Unavailable
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Request
+core/src/bin/lina-node/check.rs use lina_core::goals::check::Submission
+core/src/bin/lina-node/check.rs use lina_core::goals::check::fingerprint
+core/src/bin/lina-node/check.rs use lina_core::goals::check::parse_condition
+core/src/bin/lina-node/check.rs use lina_core::goals::check::summarize
+core/src/bin/lina-node/drive.rs use lina_core::VERSION
+core/src/bin/lina-node/drive.rs use lina_core::goals::kit::steps::verify
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::BASE_URL
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Brief
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Brief::After
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Brief::Stdin
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::ENGINE
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Kind
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Kind::Agent
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::MODEL
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Mode
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Mode::Confined
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Mode::Unconfined
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::SHELL
+core/src/bin/lina-node/drive.rs use lina_core::goals::node_tools::Tool
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Authentication
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Limit
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Lost
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::MissingBinary
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Other
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Permission
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::Cause::Stalled
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::REPEATED_READ
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Authentication
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Exit
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::MissingBinary
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Permission
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Stopped
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::ReportCause::Timeout
+core/src/bin/lina-node/drive.rs use lina_core::goals::recovery::classify
+core/src/bin/lina-node/drive.rs use lina_core::goals::resume::Failure
+core/src/bin/lina-node/drive.rs use lina_core::goals::resume::Failure::LargeFileMismatch
+core/src/bin/lina-node/drive.rs use lina_core::goals::resume::Failure::Snapshot
+core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::Outcome
+core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::Outcome::Blocked
+core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::Outcome::Done
+core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::RunResult
+core/src/bin/lina-node/drive.rs use lina_core::goals::run_result::RunResult::parse
+core/src/bin/lina-node/drive.rs use lina_core::goals::runtime::Runtime
+core/src/bin/lina-node/drive.rs use lina_core::goals::runtime::setup
+core/src/bin/lina-node/drive.rs use lina_core::permissions::redact::Exact
+core/src/bin/lina-node/drive.rs use lina_core::permissions::secrets::in_a_file
+core/src/bin/lina-node/engine.rs use lina_core::RESULT_MAX
+core/src/bin/lina-node/engine.rs use lina_core::goals::ROUND_LIMIT
+core/src/bin/lina-node/engine.rs use lina_core::goals::handoff
+core/src/bin/lina-node/engine.rs use lina_core::goals::handoff::figures
+core/src/bin/lina-node/engine.rs use lina_core::goals::progress
+core/src/bin/lina-node/engine.rs use lina_core::goals::progress::FILE
+core/src/bin/lina-node/engine.rs use lina_core::goals::progress::LIMIT
+core/src/bin/lina-node/engine.rs use lina_core::goals::progress::OVER
+core/src/bin/lina-node/engine.rs use lina_core::goals::progress::TOO_LONG
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::Cause
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::Cause::Limit
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::REPEATED_READ
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause::Exit
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause::RoundLimit
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::ReportCause::Stopped
+core/src/bin/lina-node/engine.rs use lina_core::goals::recovery::classify
+core/src/bin/lina-node/engine.rs use lina_core::goals::run_result::RunResult
+core/src/bin/lina-node/engine.rs use lina_core::goals::run_result::RunResult::parse
+core/src/bin/lina-node/engine.rs use lina_core::skills::GATED
+core/src/bin/lina-node/folder.rs use lina_core::artifacts
+core/src/bin/lina-node/folder.rs use lina_core::artifacts::valid
+core/src/bin/lina-node/folder.rs use lina_core::goals::node_tools::SHELL
+core/src/bin/lina-node/folder.rs use lina_core::goals::node_tools::Tool
+core/src/bin/lina-node/folder.rs use lina_core::goals::resume::Failure
+core/src/bin/lina-node/folder.rs use lina_core::goals::run_after
+core/src/bin/lina-node/folder.rs use lina_core::goals::run_after::AfterFile
+core/src/bin/lina-node/folder.rs use lina_core::goals::run_after::FOLDER
+core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Job
+core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Request
+core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Request::End
+core/src/bin/lina-node/forge_check.rs use lina_core::forge::jobs::Request::Offer
+core/src/bin/lina-node/forge_check.rs use lina_core::goals::sizing::capacity::Live
+core/src/bin/lina-node/main.rs use lina_core::VERSION
+core/src/bin/lina-node/main.rs use lina_core::goals::node_tools
+core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::Mode
+core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::Mode::Unconfined
+core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::TOOLS
+core/src/bin/lina-node/main.rs use lina_core::goals::node_tools::found
+core/src/bin/lina-node/main.rs use lina_core::goals::recovery::ReportCause::Exit
+core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Live
+core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure
+core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
+core/src/bin/lina-node/main.rs use lina_core::goals::sizing::capacity::Pressure::Ok
+core/src/bin/lina-node/main.rs use lina_core::permissions::keep::remote::collect_unused
+core/src/bin/lina-node/main.rs use lina_core::permissions::keep::remote::remove
+core/src/bin/lina-node/measure.rs use lina_core::goals::sizing::class_of
+core/src/bin/lina-node/outbox.rs use lina_core::goals::check::Reading
+core/src/bin/lina-node/outbox.rs use lina_core::goals::check::Request
+core/src/bin/lina-node/outbox.rs use lina_core::goals::delivery::Key
+core/src/bin/lina-node/outbox.rs use lina_core::goals::delivery::Key::open
+core/src/bin/lina-node/outbox.rs use lina_core::goals::resume::hash
+core/src/bin/lina-node/outbox/launch.rs use lina_core::goals::resume::hash
+core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Live
+core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure
+core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Backpressure
+core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Drain
+core/src/bin/lina-node/pressure.rs use lina_core::goals::sizing::capacity::Pressure::Ok
+core/src/bin/lina-node/probe.rs use lina_core::goals::node_tools::ENGINE
+core/src/bin/lina-node/protocol.rs use lina_core::VERSION
+core/src/bin/lina-node/protocol.rs use lina_core::artifacts
+core/src/bin/lina-node/protocol.rs use lina_core::artifacts::sha256
+core/src/bin/lina-node/protocol.rs use lina_core::forge::jobs::Job
+core/src/bin/lina-node/protocol.rs use lina_core::forge::jobs::Request
+core/src/bin/lina-node/protocol.rs use lina_core::goals::RunAnswer
+core/src/bin/lina-node/protocol.rs use lina_core::goals::activity::Line
+core/src/bin/lina-node/protocol.rs use lina_core::goals::check::Request
+core/src/bin/lina-node/protocol.rs use lina_core::goals::check::Submission
+core/src/bin/lina-node/protocol.rs use lina_core::goals::delivery::DIGEST
+core/src/bin/lina-node/protocol.rs use lina_core::goals::delivery::OUTCOME
+core/src/bin/lina-node/protocol.rs use lina_core::goals::recovery::ReportCause
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Assignment
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Failure
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Failure::Snapshot
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::REPORT_LIMIT
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Restored
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::Save
+core/src/bin/lina-node/protocol.rs use lina_core::goals::resume::hash
+core/src/bin/lina-node/protocol.rs use lina_core::goals::run_after::AfterFile
+core/src/bin/lina-node/protocol.rs use lina_core::goals::run_skills::Skills
+core/src/bin/lina-node/protocol.rs use lina_core::goals::runtime::ProtectedVersions
+core/src/bin/lina-node/protocol.rs use lina_core::goals::runtime::Runtime
+core/src/bin/lina-node/protocol.rs use lina_core::goals::sizing::capacity::Live
+core/src/bin/lina-node/protocol.rs use lina_core::goals::sizing::capacity::Reservation
+core/src/bin/lina-node/protocol.rs use lina_core::goals::worker::Engine
+core/src/bin/lina-node/protocol.rs use lina_core::goals::worker::Worker
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Assignment
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Confirmation
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Journal
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::LargeFileMismatch
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::LargeFileUnavailable
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::MissingJournal
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::SessionFiles
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Snapshot
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Failure::Workspace
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::MAX_UNENCODED_BYTES
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Pair
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Restored
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::Save
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::SavedFile
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::allowed
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::hash
+core/src/bin/lina-node/resume.rs use lina_core::goals::resume::local_name
+core/src/bin/lina-node/resume.rs use lina_core::goals::run_after::AfterFile
+core/src/bin/lina-node/resume.rs use lina_core::permissions::redact
+core/src/bin/lina-node/resume.rs use lina_core::permissions::redact::stored
+core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep
+core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::FOLDER
+core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::store_size
+core/src/bin/lina-node/retention_tests.rs use lina_core::permissions::keep::stored
+core/src/bin/lina-node/secrets.rs use lina_core::permissions::redact::Exact
+core/src/bin/lina-node/secrets.rs use lina_core::permissions::redact::Exact::labelled
+core/src/bin/lina-node/skills.rs use lina_core::artifacts
+core/src/bin/lina-node/skills.rs use lina_core::artifacts::valid
+core/src/bin/lina-node/skills.rs use lina_core::goals::node_tools::TOOLS
+core/src/bin/lina-node/skills.rs use lina_core::goals::node_tools::Tool
+core/src/bin/lina-node/skills.rs use lina_core::goals::run_skills::Skills
+core/src/bin/lina-node/skills.rs use lina_core::goals::worker::Worker
+core/src/bin/lina-node/slot.rs use lina_core::goals::sizing::capacity::Reservation
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Brief
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Brief::After
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Brief::Stdin
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Kind
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Kind::Agent
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Kind::Engine
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Mode
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Mode::Confined
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Mode::Unconfined
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof::Handshake
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof::Run
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Proof::Version
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::SHELL
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::Tool
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::UPDATE
+core/src/bin/lina-node/upkeep.rs use lina_core::goals::node_tools::VERSION
+core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Pressure
+core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Pressure::Ok
+core/src/bin/lina-node/warm.rs use lina_core::goals::sizing::capacity::Warm
+core/src/forge.rs read goals.artifacts 2
+core/src/forge.rs read goals.commit_failures 2
+core/src/forge.rs read goals.goals 4
+core/src/forge.rs read goals.runs 3
+core/src/forge.rs read goals.tasks 3
+core/src/forge.rs write goals.artifacts
+core/src/forge.rs write goals.commit_failures 2
+core/src/forge/jobs.rs read goals.forge_decisions
+core/src/forge/jobs.rs read goals.forge_jobs 3
+core/src/forge/jobs.rs read goals.goals 2
+core/src/forge/jobs.rs read goals.pull_request_merges
+core/src/forge/jobs.rs read goals.pull_requests
+core/src/forge/jobs.rs read goals.runs 5
+core/src/forge/jobs.rs read goals.tasks 2
+core/src/forge/jobs.rs write goals.forge_jobs 3
+core/src/forge/jobs.rs write goals.forge_offers
+core/src/forge/jobs.rs write goals.todos
+core/src/forge/pulls.rs write goals.forge_jobs
+core/src/forge/pulls/required.rs read goals.forge_jobs 3
+core/src/forge/pulls/required.rs read goals.forge_offers
+core/src/forge/pulls/required.rs read goals.pull_request_checks
+core/src/forge/pulls/required.rs read goals.runs
+core/src/forge/pulls/required.rs read goals.tasks
+core/src/forge/pulls/required.rs write goals.forge_jobs 4
+core/src/goals/drive.rs use crate::talk::NoticeOwed
+core/src/goals/drive.rs use crate::talk::Opener::Note
+core/src/goals/drive.rs use crate::talk::Reference::Title
+core/src/goals/drive.rs use crate::talk::Reference::Words
+core/src/goals/drive.rs use crate::talk::Said::Core
+core/src/goals/drive.rs use crate::talk::agent
+core/src/goals/drive.rs use crate::talk::app_conversation
+core/src/goals/drive.rs use crate::talk::at_known_limit
+core/src/goals/drive.rs use crate::talk::last_limited
+core/src/goals/drive.rs use crate::talk::last_past_limits
+core/src/goals/drive.rs use crate::talk::notice_say
+core/src/goals/drive.rs use crate::talk::notices_owed
+core/src/goals/drive.rs use crate::talk::pending_owner_references
+core/src/goals/drive.rs use crate::talk::point::card
+core/src/goals/drive.rs use crate::talk::queue
+core/src/goals/drive.rs use crate::talk::turn_of_message_complete
+core/src/goals/end.rs use crate::talk::Opener::Goal
+core/src/goals/end.rs use crate::talk::Said::Core
+core/src/goals/end.rs use crate::talk::agent
+core/src/goals/end.rs use crate::talk::app_conversation
+core/src/goals/end.rs use crate::talk::insert_message
+core/src/goals/end.rs use crate::talk::queue_turn
+core/src/goals/session.rs use crate::talk::Carried::default
+core/src/goals/session.rs use crate::talk::Kind::Goal
+core/src/goals/session.rs use crate::talk::Opener::Goal
+core/src/goals/session.rs use crate::talk::Opener::Note
+core/src/goals/session.rs use crate::talk::Said::Core
+core/src/goals/session.rs use crate::talk::Said::Owner
+core/src/goals/session.rs use crate::talk::Said::Relayed
+core/src/goals/session.rs use crate::talk::agent
+core/src/goals/session.rs use crate::talk::app_conversation
+core/src/goals/session.rs use crate::talk::at_known_limit
+core/src/goals/session.rs use crate::talk::carried
+core/src/goals/session.rs use crate::talk::history::entries
+core/src/goals/session.rs use crate::talk::insert_carried
+core/src/goals/session.rs use crate::talk::insert_message
+core/src/goals/session.rs use crate::talk::owner_words
+core/src/goals/session.rs use crate::talk::queue_turn_with_model
+core/src/goals/session.rs use crate::talk::required_agent
+core/src/goals/session.rs use crate::talk::set_prompt_rules
+core/src/goals/session.rs use crate::talk::stalls_quoted
+core/src/goals/session.rs use crate::talk::uid
+core/src/goals/session.rs use crate::talk::words
+core/src/host.rs read talk.tool_calls
+core/src/host.rs write talk.tool_calls 5
+core/src/intake/exchange.rs read goals.goals
+core/src/intake/exchange.rs read talk.conversations 2
+core/src/intake/store.rs read goals.goals 5
+core/src/intake/store.rs read goals.runs
+core/src/intake/store.rs read goals.todos 5
+core/src/intake/store.rs read public.nodes
+core/src/intake/store.rs read talk.notices
+core/src/intake/store.rs read talk.turns
+core/src/intake/store.rs read world.agent_list
+core/src/main.rs read goals.goals
+core/src/main.rs read talk.turns
+core/src/main.rs read world.agent_list
+core/src/main.rs read world.person
+core/src/main.rs write world.person
+core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelFailing
+core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelSilent
+core/src/memory/channel_notice.rs use crate::talk::notice_add
+core/src/model.rs read goals.goals
+core/src/model.rs read talk.conversations
+core/src/model.rs read talk.turns
+core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Core
+core/src/permissions/ask/todo.rs use crate::goals::EndedBy::Person
+core/src/permissions/ask/todo.rs use crate::goals::Ending::Heard
+core/src/permissions/ask/todo.rs use crate::goals::OpenedBy::Agent
+core/src/permissions/ask/todo.rs use crate::goals::TodoId
+core/src/permissions/ask/todo.rs use crate::goals::question_answered_before
+core/src/permissions/ask/todo.rs use crate::goals::question_wait
+core/src/permissions/ask/todo.rs use crate::goals::todo_approval
+core/src/permissions/ask/todo.rs use crate::goals::todo_close
+core/src/permissions/ask/todo.rs use crate::goals::todo_default
+core/src/permissions/ask/todo.rs use crate::goals::todo_open
+core/src/permissions/ask/todo.rs use crate::goals::todo_wait
+core/src/permissions/ask/todo.rs use crate::goals::todos_raised
+core/src/permissions/ask/todo.rs use crate::talk::point::card
+core/src/permissions/ask/todo.rs use crate::talk::point::card_asked_in
+core/src/push.rs read goals.goals
+core/src/push.rs read goals.items
+core/src/push.rs read goals.todos 2
+core/src/push.rs read world.agent_list 2
+core/src/read_back.rs read talk.conversations
+core/src/read_back.rs read talk.messages
+core/src/read_back.rs read talk.session_lines
+core/src/read_back.rs read talk.turns
+core/src/read_back.rs read world.agents
+core/src/serve/device_sign_in.rs read public.node_asks
+core/src/serve/device_sign_in.rs read public.nodes
+core/src/serve/devices.rs read permissions.connections
+core/src/serve/goal_sources.rs read goals.artifacts
+core/src/serve/goal_sources.rs read goals.goals 2
+core/src/serve/goal_sources.rs read goals.runs 3
+core/src/serve/goal_sources.rs read goals.tasks 3
+core/src/serve/goal_sources.rs read public.nodes 2
+core/src/serve/goal_sources.rs read talk.messages 3
+core/src/serve/goal_sources.rs write talk.messages
+core/src/serve/items.rs read goals.goals
+core/src/serve/items.rs read goals.report_item_images
+core/src/serve/items.rs read goals.report_items 2
+core/src/serve/items.rs read goals.todos 2
+core/src/serve/items.rs read permissions.decisions 2
+core/src/serve/items.rs read permissions.mcp_registrations
+core/src/serve/items.rs read permissions.mcp_results
+core/src/serve/items.rs read talk.conversations
+core/src/serve/items.rs read talk.messages
+core/src/serve/items.rs read talk.notices 5
+core/src/serve/items.rs read world.agents
+core/src/serve/items.rs write permissions.mcp_results
+core/src/serve/magpie.rs read talk.conversations
+core/src/serve/magpie.rs read talk.turns
+core/src/serve/mail_period.rs read memory.channel_passes
+core/src/serve/mail_period.rs read memory.channel_rooms
+core/src/serve/mail_period.rs read memory.routine_bindings
+core/src/serve/mail_period.rs read public.fires 2
+core/src/serve/mail_period.rs read talk.messages
+core/src/serve/mail_period.rs read talk.notices
+core/src/serve/mail_recovery.rs read memory.channel_passes
+core/src/serve/mail_recovery.rs read talk.notices
+core/src/serve/mail_recovery.rs write memory.channel_passes
+core/src/serve/node.rs read goals.goals 2
+core/src/serve/node.rs read goals.runs 4
+core/src/serve/node.rs read goals.tasks 3
+core/src/serve/node.rs read memory.reads
+core/src/serve/node.rs write goals.runs
+core/src/serve/node/act.rs read goals.runs
+core/src/serve/node/check.rs read goals.end_reports
+core/src/serve/node/kept.rs read permissions.decisions 2
+core/src/serve/node/kept.rs read public.nodes
+core/src/serve/node/kept.rs write permissions.decisions
+core/src/serve/node/model.rs read goals.runs 2
+core/src/serve/node/usage.rs read goals.goals
+core/src/serve/node/usage.rs read goals.runs
+core/src/serve/node/usage.rs read goals.tasks
+core/src/serve/oauth.rs read world.agents
+core/src/serve/preview.rs read goals.runs 3
+core/src/serve/preview.rs read goals.tasks 2
+core/src/serve/receipt.rs call goals.goal_receipts
+core/src/serve/talk.rs read goals.goals
+core/src/serve/talk.rs read goals.items
+core/src/serve/talk.rs read goals.todos
+core/src/serve/talk.rs read talk.messages
+core/src/serve/talk.rs read talk.turns
+core/src/serve/work_search.rs read goals.artifacts
+core/src/serve/work_search.rs read goals.goals
+core/src/serve/work_search.rs read goals.items
+core/src/serve/work_search.rs read goals.report_items
+core/src/serve/work_search.rs read goals.runs
+core/src/serve/work_search.rs read goals.tasks
+core/src/serve/work_search.rs read goals.todos
+core/src/serve/work_search.rs read memory.pages
+core/src/serve/work_search.rs read world.agent_list
+core/src/services/mcp.rs write permissions.mcp_results
+core/src/skills.rs read talk.messages
+core/src/tools/goal_open.rs read talk.messages
+core/src/tools/goal_open.rs write talk.messages
+core/src/tools/goal_set.rs read goals.goals 2
+core/src/tools/goal_set.rs read goals.runs 2
+core/src/tools/goal_set.rs read goals.tasks 2
+core/src/tools/goal_tell.rs read goals.goals 2
+core/src/tools/goal_tell.rs read talk.messages
+core/src/tools/goal_tell.rs write talk.messages
+core/src/tools/mcp.rs read talk.messages
+core/src/tools/open.rs call memory.line_channel_refs
+core/src/tools/open.rs call memory.open_channel_message
+core/src/tools/open.rs call memory.read_span
+core/src/tools/open.rs call memory.span_readable
+core/src/tools/open.rs read goals.decisions
+core/src/tools/open.rs read goals.goals 2
+core/src/tools/open.rs read goals.todos
+core/src/tools/open.rs read memory.line_sources
+core/src/tools/open.rs read memory.lines 2
+core/src/tools/open.rs read memory.pages
+core/src/tools/open.rs read memory.sources
+core/src/tools/open.rs read memory.spans
+core/src/tools/open.rs read talk.messages 3
+core/src/tools/open.rs read talk.summaries
+core/src/tools/open.rs read talk.turns
+core/src/tools/plan.rs read goals.decisions
+core/src/tools/plan.rs read goals.goals 2
+core/src/tools/plan.rs read goals.tasks 6
+core/src/tools/plan.rs read goals.todos
+core/src/tools/plan.rs read public.nodes
+core/src/tools/plan.rs read talk.messages 2
+core/src/tools/remember.rs call memory.page_of
+core/src/tools/remember.rs call memory.remember_line
+core/src/tools/remember.rs read memory.lines
+core/src/tools/remember.rs read talk.messages
+core/src/tools/remember.rs read world.agents
+core/src/tools/rule.rs call memory.record_standing_rule
+core/src/tools/rule.rs call memory.rule_reason
+core/src/tools/rule.rs read memory.corrections
+core/src/tools/rule.rs read memory.standing_rules 3
+core/src/tools/rule.rs read talk.messages
+core/src/tools/rule.rs write memory.corrections 2
+core/src/tools/run_note.rs read goals.runs
+core/src/tools/search.rs call memory.fold
+core/src/tools/search.rs call memory.search
+core/src/tools/search.rs call memory.search_channels
+core/src/tools/search.rs call memory.term
+core/src/tools/search.rs read memory.line_sources
+core/src/tools/search.rs read memory.lines
+core/src/tools/search.rs read memory.pages
+core/src/tools/search.rs read talk.messages 2
+core/src/tools/todo_close.rs read goals.todo_evidence
+core/src/tools/todo_close.rs read goals.todos 2
+core/src/tools/todo_close.rs read talk.messages
+core/src/tools/todo_open.rs read goals.goals
+core/src/tools/todo_open.rs read goals.todos
+core/src/tools/todo_open.rs read talk.messages
+core/src/tools/verify.rs read goals.runs 3
+core/src/tools/verify.rs read goals.tasks
+core/src/tools/work_list.rs read goals.goals
+core/src/tools/work_list.rs read goals.items 2
+core/src/tools/work_list.rs read goals.tasks
+core/src/tools/work_list.rs read goals.todos
+core/src/tools/work_list.rs read world.agent_list
+core/src/tools/work_list.rs read world.person
+core/src/voice.rs read goals.items
+core/src/voice.rs read goals.todos
+core/src/voice.rs read talk.conversations
+core/src/wire/before.rs call memory.search
+core/src/wire/before.rs read talk.conversations
+core/src/wire/before.rs read talk.messages
+core/src/wire/before.rs read talk.summaries
+core/src/wire/before.rs read talk.turns
+core/src/wire/lines.rs read talk.session_lines 4
+core/src/wire/lines.rs write talk.messages 2
+core/src/wire/lines.rs write talk.session_lines 4
 storage/postgres/migrations/0206_domain_schemas.sql:memory.check_sources read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:memory.record_standing_rule read talk.messages
 storage/postgres/migrations/0206_domain_schemas.sql:world.taste_check_evidence read talk.messages
@@ -641,24 +641,24 @@ storage/postgres/migrations/0323_rule_feedback.sql:memory.check_decline read per
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.
-crates/lina-core/src/main.rs read talk.conversations  # permanent: data lines restores missing session lines
-crates/lina-core/src/main.rs read talk.session_lines  # permanent: data lines restores missing session lines
-crates/lina-core/src/removal.rs call talk.stored_files  # permanent: removal checks stored references before deleting files
-crates/lina-core/src/removal.rs read goals.artifacts 2  # permanent: removal checks stored references before deleting files
-crates/lina-core/src/removal.rs read goals.runs 2  # permanent: removal checks stored references before deleting files
-crates/lina-core/src/storage_check.rs call talk.stored_files  # permanent: storage checks verify references across schemas
-crates/lina-core/src/storage_check.rs read goals.artifacts  # permanent: storage checks verify references across schemas
-crates/lina-core/src/storage_check.rs read goals.pull_request_checks  # permanent: storage checks verify references across schemas
-crates/lina-core/src/storage_check.rs read goals.pull_requests  # permanent: storage checks verify references across schemas
-crates/lina-core/src/storage_check.rs read goals.runs 2  # permanent: storage checks verify references across schemas
-crates/lina-core/src/store.rs call talk.recover_turns  # permanent: startup settles interrupted turns under the core lock
-crates/lina-core/src/voice.rs write goals.todos  # permanent: voice check prepares and retires fixtures
-crates/lina-core/src/voice.rs write memory.lines  # permanent: voice check prepares and retires fixtures
-crates/lina-core/src/voice.rs write memory.pages  # permanent: voice check prepares and retires fixtures
-crates/lina-core/src/voice.rs write talk.conversations  # permanent: voice check prepares and retires fixtures
-crates/lina-core/src/voice.rs write talk.messages 2  # permanent: voice check prepares and retires fixtures
-crates/lina-core/src/voice.rs write talk.turns  # permanent: voice check prepares and retires fixtures
-crates/lina-core/src/voice.rs write world.agents 3  # permanent: voice check prepares and retires fixtures
+core/src/main.rs read talk.conversations  # permanent: data lines restores missing session lines
+core/src/main.rs read talk.session_lines  # permanent: data lines restores missing session lines
+core/src/removal.rs call talk.stored_files  # permanent: removal checks stored references before deleting files
+core/src/removal.rs read goals.artifacts 2  # permanent: removal checks stored references before deleting files
+core/src/removal.rs read goals.runs 2  # permanent: removal checks stored references before deleting files
+core/src/storage_check.rs call talk.stored_files  # permanent: storage checks verify references across schemas
+core/src/storage_check.rs read goals.artifacts  # permanent: storage checks verify references across schemas
+core/src/storage_check.rs read goals.pull_request_checks  # permanent: storage checks verify references across schemas
+core/src/storage_check.rs read goals.pull_requests  # permanent: storage checks verify references across schemas
+core/src/storage_check.rs read goals.runs 2  # permanent: storage checks verify references across schemas
+core/src/store.rs call talk.recover_turns  # permanent: startup settles interrupted turns under the core lock
+core/src/voice.rs write goals.todos  # permanent: voice check prepares and retires fixtures
+core/src/voice.rs write memory.lines  # permanent: voice check prepares and retires fixtures
+core/src/voice.rs write memory.pages  # permanent: voice check prepares and retires fixtures
+core/src/voice.rs write talk.conversations  # permanent: voice check prepares and retires fixtures
+core/src/voice.rs write talk.messages 2  # permanent: voice check prepares and retires fixtures
+core/src/voice.rs write talk.turns  # permanent: voice check prepares and retires fixtures
+core/src/voice.rs write world.agents 3  # permanent: voice check prepares and retires fixtures
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.channel_messages  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.lines  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key

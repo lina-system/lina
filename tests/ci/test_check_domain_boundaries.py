@@ -32,8 +32,8 @@ def run(repo: Path, *args: str) -> tuple[int, str]:
     return proc.returncode, proc.stdout + proc.stderr
 
 
-GOALS = "crates/lina-core/src/goals.rs"
-TALK = "crates/lina-core/src/talk/run.rs"
+GOALS = "core/src/goals.rs"
+TALK = "core/src/talk/run.rs"
 
 
 def test_arrows_own_schema_tests_and_prose_pass(tmp_path: Path) -> None:
@@ -46,16 +46,16 @@ def test_arrows_own_schema_tests_and_prose_pass(tmp_path: Path) -> None:
             "#[cfg(test)]\nmod tests {\n    use crate::talk::run;\n"
             '    const Q: &str = "INSERT INTO talk.messages VALUES (1)";\n}\n'
         ),
-        "crates/lina-core/src/goals/tests.rs": "use crate::talk;\n",
+        "core/src/goals/tests.rs": "use crate::talk;\n",
     })
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
 
 def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> None:
-    channels = "crates/lina-core/src/channels/mod.rs"
+    channels = "core/src/channels/mod.rs"
     repo = tree(tmp_path, {
         TALK: 'use crate::channels;\nconst Q: &str = "SELECT id FROM channels.messages";\n',
-        "crates/lina-core/src/memory.rs": "use crate::channels;\n",
+        "core/src/memory.rs": "use crate::channels;\n",
         channels: "use crate::{talk::forget, memory::forget, permissions, world};\n",
         GOALS: "use crate::channels;\n",
     }, migrations={"0001_a.sql": "CREATE SCHEMA channels; CREATE TABLE channels.messages (id bigint);"})
@@ -69,7 +69,7 @@ def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> 
 
 
 def test_memory_reaches_only_talk_records_and_never_the_table(tmp_path: Path) -> None:
-    memory = "crates/lina-core/src/memory/refine.rs"
+    memory = "core/src/memory/refine.rs"
     repo = tree(tmp_path, {memory: (
         "use crate::talk::{self, records::{self, Turn}, records_old, run};\n"
         "fn f() { crate::talk::records::forget(); }\n"
@@ -181,13 +181,13 @@ def crossings(out: str) -> list[str]:
     ("bin/lina-node/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
 ])
 def test_crossings_outside_domain_folders_fail(tmp_path: Path, file: str, source: str, finding: str) -> None:
-    path = f"crates/lina-core/src/{file}"
+    path = f"core/src/{file}"
     sql = MIGRATION + "CREATE TABLE goals.goals (id int); CREATE TABLE channels.rooms (id int);"
     code, out = run(tree(tmp_path, {path: f"fn f() {{ {source}; }}"}, migrations={"0001_a.sql": sql}))
     assert code == 1 and crossings(out) == [f"{path} {finding}"], out
 
 
-NODE_MAIN = "crates/lina-core/src/bin/lina-node/main.rs"
+NODE_MAIN = "core/src/bin/lina-node/main.rs"
 
 
 @pytest.mark.parametrize(("source", "targets"), [
@@ -234,7 +234,7 @@ def test_node_macro_arguments_check_paths_and_sql_but_ignore_rust_in_strings(tmp
 
 
 def test_node_relative_paths_follow_reexports_across_files(tmp_path: Path) -> None:
-    worker = "crates/lina-core/src/bin/lina-node/worker.rs"
+    worker = "core/src/bin/lina-node/worker.rs"
     repo = tree(tmp_path, {
         NODE_MAIN: "pub use lina_core as api; mod worker;",
         worker: "use super::api as root; fn f() { root::goals::drive(); crate::api::memory::read(); }",
@@ -248,13 +248,13 @@ def test_node_relative_paths_follow_reexports_across_files(tmp_path: Path) -> No
 def test_rust_paths_stop_at_the_other_domains_public_name(tmp_path: Path) -> None:
     repo = tree(tmp_path, {
         GOALS: "use crate as root; use root::talk as chat; fn f() { chat::notice(); }",
-        "crates/lina-core/src/talk.rs": "pub use internal::notice;",
+        "core/src/talk.rs": "pub use internal::notice;",
     })
     assert crossings(run(repo)[1]) == [f"{GOALS} use crate::talk", f"{GOALS} use crate::talk::notice"]
 
 
 def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:
-    repo = tree(tmp_path, {"crates/lina-core/src/bin/lina-node/main.rs": """
+    repo = tree(tmp_path, {"core/src/bin/lina-node/main.rs": """
         use lina_core::{goals::contract::Job, nodes, wire, large_files, permissions::keep::remote::{Inventory, Retention}};
         use lina_core as api;
         use api::goals::contract as jobs;
@@ -587,7 +587,7 @@ def test_moved_and_renamed_definitions_use_the_live_owner_and_name(tmp_path: Pat
 
 
 def test_shrink_preserves_unused_permanent_allowances(tmp_path: Path) -> None:
-    permanent = "crates/lina-core/src/store.rs call talk.recover_turns  # permanent: startup recovery\n"
+    permanent = "core/src/store.rs call talk.recover_turns  # permanent: startup recovery\n"
     repo = tree(tmp_path, {}, allowlist=permanent + f"{GOALS} read talk.messages\n")
     assert run(repo, "--shrink")[0] == 0
     assert (repo / ".github/domain-boundary-allowlist.txt").read_text() == permanent
@@ -606,13 +606,13 @@ def test_shrink_preserves_unused_permanent_allowances(tmp_path: Path) -> None:
 ])
 def test_sql_names_any_object_a_migration_gave_a_domain_schema(tmp_path: Path, migration: str, query: str,
                                                                 expected: list[str]) -> None:
-    memory = "crates/lina-core/src/memory.rs"
+    memory = "core/src/memory.rs"
     repo = tree(tmp_path, {memory: f'const Q: &str = "{query}";\n'},
                 migrations={"0001_a.sql": MIGRATION, "0002_b.sql": migration})
     assert crossings(run(repo)[1]) == [f"{memory} {line}" for line in expected]
 
 
-SCHEDULER = "crates/lina-core/src/scheduler/tick.rs"
+SCHEDULER = "core/src/scheduler/tick.rs"
 
 
 def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> None:
@@ -622,14 +622,14 @@ def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> N
             'const A: &str = "INSERT INTO public.fires (id) VALUES (1)";\n'
             'const B: &str = "UPDATE public.routines SET id = 2 FROM public.events";\n'
         ),
-        "crates/lina-core/src/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
+        "core/src/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
     })
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
 
 @pytest.mark.parametrize(("path", "code", "found"), [
     (SCHEDULER, 'const Q: &str = "SELECT id FROM talk.messages";', "read talk.messages"),
-    ("crates/lina-core/src/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
+    ("core/src/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
     (GOALS, 'const Q: &str = "UPDATE public.routines SET id = 1";', "write public.routines"),
     (TALK, 'const Q: &str = "SELECT id FROM public.fires";', "read public.fires"),
     (GOALS, "use crate::talk::Turn;", "use crate::talk::Turn"),
@@ -639,7 +639,7 @@ def test_direct_access_across_the_scheduler_fails(tmp_path: Path, path: str, cod
     assert code_ == 1 and f"new crossing: {path} {found}" in out, out
 
 
-NODES = "crates/lina-core/src/nodes.rs"
+NODES = "core/src/nodes.rs"
 
 
 def test_the_node_registry_calls_any_domain_and_alone_writes_its_tables(tmp_path: Path) -> None:

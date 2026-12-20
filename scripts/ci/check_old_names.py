@@ -102,10 +102,10 @@ ALLOWED = {
     "agent-runtime/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
     "docs/core/engine.md": {"engine state", "runtime variable"},
     # Launchers also pass the runtime's variables under their names before the rename, and the runtime reads them.
-    "crates/lina-core/src/wire/pump.rs": {"runtime variable"},
-    "crates/lina-core/src/permissions/policy.rs": {"runtime variable"},
-    "crates/lina-core/src/skills.rs": {"runtime variable"},
-    "crates/lina-core/tests/engine_local/wire.rs": {"runtime variable"},
+    "core/src/wire/pump.rs": {"runtime variable"},
+    "core/src/permissions/policy.rs": {"runtime variable"},
+    "core/src/skills.rs": {"runtime variable"},
+    "core/tests/engine_local/wire.rs": {"runtime variable"},
     "services/browser/src/agent.ts": {"runtime variable"},
     "services/browser/test/agent.test.ts": {"runtime variable"},
     "agent-runtime/packages/utils/src/env.ts": {"runtime variable"},
@@ -122,19 +122,19 @@ ALLOWED = {
     "agent-runtime/packages/coding-agent/test/fixtures/before-compaction.jsonl": {"engine package"},
     "agent-runtime/packages/coding-agent/test/fixtures/large-session.jsonl": {"engine package"},
     # The node program moves the folder and the marker the earlier program wrote.
-    "crates/lina-core/src/bin/lina-node/main.rs": {"program"},
-    "crates/lina-core/src/bin/lina-node/skills.rs": {"program"},
-    "crates/lina-core/tests/node_suite.rs": {"program"},
+    "core/src/bin/lina-node/main.rs": {"program"},
+    "core/src/bin/lina-node/skills.rs": {"program"},
+    "core/tests/node_suite.rs": {"program"},
     "docs/core/nodes.md": {"program"},
     # The core refuses the earlier header.
-    "crates/lina-core/tests/goals_suite/cors.rs": {"header"},
+    "core/tests/goals_suite/cors.rs": {"header"},
     # `migrate` moves its ledger from the old schema, and the tests write stores and reports of before the move.
-    "crates/lina-core/src/main.rs": {"store"},
-    "crates/lina-core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
-    "crates/lina-core/tests/memory_suite/data_report.rs": {"store", "events source"},
+    "core/src/main.rs": {"store"},
+    "core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
+    "core/tests/memory_suite/data_report.rs": {"store", "events source"},
     # The core moves each agent's folder once, and the notes say where it was.
-    "crates/lina-core/src/world/folders.rs": {"agent folder"},
-    "crates/lina-core/src/serve.rs": {"agent folder"},
+    "core/src/world/folders.rs": {"agent folder"},
+    "core/src/serve.rs": {"agent folder"},
     "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
     "storage/postgres/migrations/0212_events_source_goals.sql": {"events source"},

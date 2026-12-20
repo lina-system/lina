@@ -51,13 +51,13 @@ def test_empty_queue_diff_fails_open():
 
 
 @pytest.mark.parametrize("path", [
-    "crates/lina-core/src/bin/lina-node/probe.rs",
-    "crates/lina-core/src/goals/check.rs",
-    "crates/lina-core/src/serve/oauth.rs",
-    "crates/lina-core/src/wire/worker.rs",
-    "crates/lina-core/tests/engine_local/precheck.rs",
-    "crates/lina-core/src/locale.rs",
-    "crates/lina-core/src/platform/linux.rs",
+    "core/src/bin/lina-node/probe.rs",
+    "core/src/goals/check.rs",
+    "core/src/serve/oauth.rs",
+    "core/src/wire/worker.rs",
+    "core/tests/engine_local/precheck.rs",
+    "core/src/locale.rs",
+    "core/src/platform/linux.rs",
     "rust-toolchain.toml",
     "Cargo.lock",
     "agent-runtime/crates/natives/src/rawproc.rs",
@@ -71,5 +71,5 @@ def test_one_platform_risk_selects_both_rust_jobs(path):
 
 
 def test_ordinary_changes_leave_both_platform_jobs_off():
-    lanes = _lanes(_output(["docs/core/pages.md", "agent-runtime/lina/entry.ts", "app/native/app/src/macos.rs"]))
+    lanes = _lanes(_output(["docs/core/pages.md", "agent-runtime/lina/entry.ts", "apps/native/app/src/macos.rs"]))
     assert not lanes["macos"] and not lanes["arm64"]

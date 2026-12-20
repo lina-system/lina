@@ -5,7 +5,7 @@
     python3 scripts/ci/test_image.py <cache dir>   # load or pull the image, then name it for the tests
 
 The image is the db service's line of storage/postgres/compose.yaml, pinned by digest, as the tests read it
-(crates/lina-core/tests/support/mod.rs). With a cache dir the Actions cache restored, the image is loaded from it and
+(core/tests/support/mod.rs). With a cache dir the Actions cache restored, the image is loaded from it and
 kept only when its id is the one recorded when it was pulled by its digest. Otherwise it is pulled by its digest, with
 a wait between attempts, and saved into the cache dir with its id. Either way it gets a local name the tests run
 (`LINA_TEST_IMAGE`, written to $GITHUB_ENV): a saved and loaded image may lose the digest it was pulled by, and the

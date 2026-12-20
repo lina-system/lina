@@ -65,12 +65,12 @@ jobs:
       # Pull request or queue entry carries the dev-red-fix or main-red-fix label.
       dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
-      # Rust tests (Linux): any change outside app/.
+      # Rust tests (Linux): any change outside apps/.
       core: ${{ steps.classify.outputs.core }}
-      # The app's jobs: app/ and the schema files its types are generated from.
+      # The app's jobs: apps/ and the schema files its types are generated from.
       app: ${{ steps.classify.outputs.app }}
       glasses: ${{ steps.classify.outputs.glasses }}
-      # The Engine contract jobs: any change outside app/ and plain docs.
+      # The Engine contract jobs: any change outside apps/ and plain docs.
       contract: ${{ steps.classify.outputs.contract }}
       # The Engine build, check and test jobs: agent-runtime/ and tests/mock-gateway/.
       engine: ${{ steps.classify.outputs.engine }}
@@ -117,7 +117,7 @@ jobs:
 
       - name: Check the canonical web app design
         run: |
-          node app/scripts/design-tokens.mjs --check
+          node apps/scripts/design-tokens.mjs --check
           node docs/design/prototype/check-canon.mjs
 
       - name: Store migration numbers
@@ -136,6 +136,9 @@ jobs:
 
       - name: Agent-facing text is short and names files that exist
         run: bash scripts/ci/check_agent_text.sh
+
+      - name: Product module graph is acyclic and respected
+        run: python3 scripts/ci/check_module_graph.py
 
       - name: Architecture sections and detailed docs stay linked
         run: python3 scripts/ci/check_arch_doc_links.py
@@ -737,7 +740,7 @@ jobs:
         run: make -C services/helper app
 
   app:
-    # The web client in app/: its personal-data check, its API types against contracts/openapi, its tests,
+    # The web client in apps/: its personal-data check, its API types against contracts/openapi, its tests,
     # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
     # committed). Runs on the `app` lane and when detect failed (fail open); skipped (which passes)
     # otherwise.
@@ -748,7 +751,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: app
+        working-directory: apps
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -758,7 +761,7 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: apps/package-lock.json
 
       - name: Install
         run: npm ci
@@ -773,11 +776,11 @@ jobs:
         run: npm run check:personal
 
       - name: The committed API types match contracts/openapi
-        # app/src/api/*.generated.ts are generated from the core's schema files in this checkout.
+        # apps/src/api/*.generated.ts are generated from the core's schema files in this checkout.
         run: |
           npm run generate
           git diff --exit-code -- src/api || {
-            echo "::error::app/src/api differs from contracts/openapi: run 'npm run generate' in app/ and commit the result"
+            echo "::error::apps/src/api differs from contracts/openapi: run 'npm run generate' in apps/ and commit the result"
             exit 1
           }
 
@@ -810,7 +813,7 @@ jobs:
         if: always()
         with:
           name: captures
-          path: app/captures/
+          path: apps/captures/
           if-no-files-found: error
 
       # What a failed Playwright test left: its screenshot and its attachments.
@@ -818,11 +821,11 @@ jobs:
         if: failure()
         with:
           name: playwright-failures
-          path: app/test-results/
+          path: apps/test-results/
           if-no-files-found: ignore
 
   core-talk:
-    # The app's browser test against a real core and the real engine, with a scripted model (app/tests/core-talk.spec.ts,
+    # The app's browser test against a real core and the real engine, with a scripted model (apps/tests/core-talk.spec.ts,
     # scripts/mock-core.sh, docs/core/mock.md). Each script starts its own core.
     name: Core talk (browser)
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -889,15 +892,15 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: apps/package-lock.json
       - name: Install the app and Chromium
-        working-directory: app
+        working-directory: apps
         run: |
           npm ci
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
           npx playwright install --with-deps chromium
       - name: Build the app
-        working-directory: app
+        working-directory: apps
         run: npm run build
       - name: Run core-talk.spec.ts against a core per script
         env:
@@ -909,7 +912,7 @@ jobs:
           talk() {
             local script=$1 title=$2 json
             json="$RUNNER_TEMP/talk-${script##*/}-$title.json"
-            PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "app/tests/$script" -- \
+            PLAYWRIGHT_JSON_OUTPUT_NAME=$json scripts/mock-core.sh "apps/tests/$script" -- \
               sh -c 'cd app && npx playwright test core-talk --project=wide --workers=1 --reporter=line,json -g "$0"' "$title"
             jq -e '.stats.skipped == 0 and .stats.expected > 0' "$json" >/dev/null
           }
@@ -929,7 +932,7 @@ jobs:
         if: failure()
         with:
           name: core-talk-failures
-          path: app/test-results/
+          path: apps/test-results/
           if-no-files-found: ignore
 
   # A green smoke check can only be reused for smoke on the identical queue tree.
@@ -951,7 +954,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: app
+        working-directory: apps
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -961,7 +964,7 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: app/package-lock.json
+          cache-dependency-path: apps/package-lock.json
 
       - name: Install
         run: npm ci
@@ -983,7 +986,7 @@ jobs:
         if: always()
         with:
           name: glasses-lens
-          path: app/captures/glasses-lens.png
+          path: apps/captures/glasses-lens.png
           if-no-files-found: error
 
   binaries-x64:

@@ -2,7 +2,7 @@
 
 > Architecture: [Core](../ARCHITECTURE.md#core) · [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
 
-`crates/lina-core/src/permissions/` decides, before each call of the engine's own tools, whether it runs, is blocked, or waits for the person's answer on an approval card (`host.rs` asks `policy::rule`). This page covers what it does around a terminal command that deletes or writes over files.
+`core/src/permissions/` decides, before each call of the engine's own tools, whether it runs, is blocked, or waits for the person's answer on an approval card (`host.rs` asks `policy::rule`). This page covers what it does around a terminal command that deletes or writes over files.
 
 ## Rules for a terminal command
 

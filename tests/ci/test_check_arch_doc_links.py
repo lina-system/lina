@@ -17,7 +17,7 @@ def _write(base: Path, rel: str, text: str) -> None:
 
 def _make_valid_repo(tmp: Path) -> None:
     components = []
-    for folder in ("agents", "app", "app/native", "contracts", "agent-runtime", "library", "services", "services/helper", "storage"):
+    for folder in ("agents", "apps", "apps/native", "contracts", "core", "agent-runtime", "library", "services", "services/helper", "storage"):
         doc = f"{folder}/README.md"
         root = "../" * len(Path(folder).parts)
         _write(tmp, doc, f"# Component\n\n> Architecture: [Core domains]({root}docs/ARCHITECTURE.md#core-domains)\n")
@@ -226,8 +226,8 @@ def test_translation_must_keep_heading_positions(tmp_path: Path) -> None:
 def test_unlisted_component_cannot_disappear_from_the_map(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
     index = tmp_path / "docs/README.md"
-    index.write_text(index.read_text().replace(", [app/native/README.md](../app/native/README.md)", ""))
-    assert any("app/native/README.md" in e and "Primary" in e for e in mod.check_repo(tmp_path))
+    index.write_text(index.read_text().replace(", [apps/native/README.md](../apps/native/README.md)", ""))
+    assert any("apps/native/README.md" in e and "Primary" in e for e in mod.check_repo(tmp_path))
 
 
 def test_mapped_doc_body_links_resolve(tmp_path: Path) -> None:

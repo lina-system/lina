@@ -12,8 +12,8 @@ Shared behavior rules and worker role prompts owned by the `agents` product modu
 
 ## Physical entry points
 
-- `prompts/base/`: `how-lina-works.md`, `talking-to-the-person.md`, `cards-and-questions.md` (compiled into `lina-core` via `crates/lina-core/src/prompt.rs`).
-- `prompts/workers/`: `lead.md`, `result.md`, `research.md`, `browser.md` (compiled into `lina-core` via `crates/lina-core/src/goals/assign.rs`).
+- `prompts/base/`: `how-lina-works.md`, `talking-to-the-person.md`, `cards-and-questions.md` (compiled into `lina-core` via `core/src/prompt.rs`).
+- `prompts/workers/`: `lead.md`, `result.md`, `research.md`, `browser.md` (compiled into `lina-core` via `core/src/goals/assign.rs`).
 
 ## Verification
 

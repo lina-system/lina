@@ -19,11 +19,11 @@ Any method combines with any target without a pairing table or pair-specific fil
 
 Each key has one Markdown part file beside the table: [`library/workflows/how/`](../../library/workflows/how/) (`how/<key>.md`) and [`library/workflows/what/`](../../library/workflows/what/) (`what/<key>.md`). Every part file starts with YAML front matter between `---` lines holding `sources:`, which lists the `library/skills/` folders it was translated from (or `[]` when written fresh), and `goal:`, the numbers of the body's list items that a goal plans and checks by, counted from 1. Leave out of `goal:` the steps only a conversation turn takes, such as when to open a goal. Source attribution and licences live in [`library/NOTICES.md`](../../library/NOTICES.md) and [`docs/licenses.md`](../licenses.md).
 
-`crates/lina-core/src/playbook.rs` embeds `library/workflows/index.yaml` at compile time, and `crates/lina-core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, every part body after front matter is non-empty and at most 1,500 characters, and every part gives a goal at least one criterion.
+`core/src/playbook.rs` embeds `library/workflows/index.yaml` at compile time, and `core/build.rs` compiles every `how/*.md` and `what/*.md` file into the binary. Nothing under `LINA_HOME` is read for methods, targets, or playbooks, so a file written at runtime cannot add or alter one. Unit tests enforce that `how` and `what` keys are unique and disjoint, every key has a matching file and every file has a key, every entry carries `en` and `ko` labels, every part body after front matter is non-empty and at most 1,500 characters, and every part gives a goal at least one criterion.
 
 ## Naming a pair and the turn playbook
 
-The agent's own model sorts the request inside its turn with the `kind` tool (`crates/lina-core/src/tools/kind.rs`). There is no separate sorter and no model call before the turn's first one.
+The agent's own model sorts the request inside its turn with the `kind` tool (`core/src/tools/kind.rs`). There is no separate sorter and no model call before the turn's first one.
 
 - **Offered to.** Every conversation turn. Goal sessions do not have `kind`. It is one of the conversation's essential tools ([engine.md](engine.md#tool-discovery)): its schema is in every request, because the agent sorts a message by reading the tool's description before its first step.
 - **Arguments.** `how` (required, enum of the ten method keys), `what` (optional, enum of the eight target keys), `reading` (optional one-line statement when the request has two readings that lead to different work and the agent takes the likelier one without asking), and `corrects` (optional boolean, true when the message corrects how the previous request was sorted or handled). Any key outside the table is refused by name.
@@ -54,14 +54,14 @@ The core stores the composed string as `native.kind_label` on the reply or card 
 
 Sorting and permissions are separate ([permissions.md](permissions.md)).
 
-- An act on the approval floor opens its card at once on the permission decision alone (`crates/lina-core/src/host.rs`). Naming a pair never grants an act, never skips a card, and never delays a card.
+- An act on the approval floor opens its card at once on the permission decision alone (`core/src/host.rs`). Naming a pair never grants an act, never skips a card, and never delays a card.
 - If the turn already named a pair with `kind`, the approval-floor card carries that pair's label. If the turn named nothing, or the person did not open the turn (such as a routine), the approval-floor card opens with no label.
 - Naming a pair after a card is open grants nothing.
 - Cards off the approval floor (non-floor permission cards and `clarify` questions) carry no kind label.
 
 ## Goals
 
-`goal_open` (`crates/lina-core/src/tools/goal_open.rs`) requires `how` and accepts optional `what`, validated against `library/workflows/index.yaml`. A call without a valid `how` opens no goal and no card.
+`goal_open` (`core/src/tools/goal_open.rs`) requires `how` and accepts optional `what`, validated against `library/workflows/index.yaml`. A call without a valid `how` opens no goal and no card.
 
 Each method file under `library/workflows/how/` defines when to hand work to a goal (such as work that needs a node or kit, or spans more than the conversation turn) and instructs the agent to pass what to reach, what done looks like, the proof to bring, and the allowed outward steps in the existing `direction` field of `goal_open`. `goal_open` uses `how` and `what` to compose and store the card's label, and stores the pair on the goal. The goal session reads the pair's `goal:` items in its digest, the target's before the method's, and corrects the pair with `plan` ([goals.md](goals.md#task-handoff-and-proof)).
 
@@ -86,7 +86,7 @@ Every change to the table or part files is a normal pull request; nothing change
 
 ## Sizes
 
-Character counts of part text after YAML front matter (trimmed, matching `crates/lina-core/src/playbook.rs`; test ceiling is 1,500 characters per part and `kind` tool result budget is 4,000 characters):
+Character counts of part text after YAML front matter (trimmed, matching `core/src/playbook.rs`; test ceiling is 1,500 characters per part and `kind` tool result budget is 4,000 characters):
 
 | Group | Count | Smallest | Largest |
 | --- | --- | --- | --- |

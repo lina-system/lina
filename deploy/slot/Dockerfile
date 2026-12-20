@@ -1,5 +1,5 @@
 # A slot for building and testing LINA: the toolchains the repository pins and a local PostgreSQL with pgvector, so
-# the core's tests start their stores inside the slot and leave with it (crates/lina-core/tests/support). Build it
+# the core's tests start their stores inside the slot and leave with it (core/tests/support). Build it
 # from the repository root, so the toolchain files come from the commit being built:
 #
 #   docker build -f deploy/slot/Dockerfile --build-arg LINA_SOURCE="deploy/slot/Dockerfile@$(git rev-parse HEAD)" \

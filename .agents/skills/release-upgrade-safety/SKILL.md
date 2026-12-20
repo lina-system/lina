@@ -49,18 +49,18 @@ Confirm before tagging:
 
 ### 3. Version, pinned toolchains, dependencies, and public text
 
-Verify `Cargo.toml`, `app/package.json`, `Cargo.lock`, and `app/package-lock.json` agree on the
+Verify `Cargo.toml`, `apps/package.json`, `Cargo.lock`, and `apps/package-lock.json` agree on the
 release version, `changelog.d/` fragments are folded into `CHANGELOG.md` via
 `scripts/release/fold_changelog.py`, toolchains stay pinned (`rust-toolchain.toml`,
-`agent-runtime/rust-toolchain.toml`, `app/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
+`agent-runtime/rust-toolchain.toml`, `apps/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
 `.github/workflows/cargo-deny.yml`) and inherited-source notices are clean, and public text leaks
 no personal data:
 
 ```sh
-node --input-type=module -e 'import { readBuildVersion } from "./app/scripts/version.ts"; console.log(readBuildVersion())'
+node --input-type=module -e 'import { readBuildVersion } from "./apps/scripts/version.ts"; console.log(readBuildVersion())'
 bash scripts/ci/check_rust_toolchain_pin.sh
 python3 scripts/ci/check_ported_notices.py
-node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md
+node apps/scripts/check-personal-data.ts --files README.md CHANGELOG.md
 ```
 
 ### 4. Tag discipline

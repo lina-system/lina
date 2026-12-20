@@ -29,7 +29,9 @@ def binaries(messages: Iterable[str]) -> list[Binary]:
         msg = json.loads(line)
         if msg["reason"] == "compiler-artifact" and msg["executable"] and msg["profile"]["test"]:
             folder = Path(msg["manifest_path"]).parent
-            out.append((f"{folder.name} {msg['target']['name']}", msg["executable"], str(folder)))
+            # The lina-core crate lives in core/, while nextest and engine_only() key by package name.
+            package = "lina-core" if folder.name == "core" else folder.name
+            out.append((f"{package} {msg['target']['name']}", msg["executable"], str(folder)))
     return out
 
 def schedule(built: list[Binary]) -> tuple[list[Run], list[Run]]:
@@ -113,7 +115,7 @@ def engine_targets(core: Path) -> list[str]:
     return sorted(gated - full)
 
 def engine_only() -> list[Run]:
-    targets = engine_targets(Path(__file__).resolve().parents[2] / "crates/lina-core")
+    targets = engine_targets(Path(__file__).resolve().parents[2] / "core")
     if not targets:
         sys.exit("::error::No engine-only targets")
     # List before rebuilding: the feature build can replace the package's executables.

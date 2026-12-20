@@ -11,7 +11,7 @@ PostgreSQL schema, migrations, bootstrap scripts, and object-rename metadata own
 - `postgres/initdb/`: first-start initialization scripts creating the roles and database extensions.
 - `postgres/renames.tsv`: map of pre-`0206` store object names to their current domain-scoped names for `data report --before`.
 
-The `store`, `storage backup`, and `storage check` commands currently live in `crates/lina-core` (`docs/development/modules.md`). Operational rules live in [docs/store.md](../docs/store.md) and [docs/core/storage.md](../docs/core/storage.md).
+The `store`, `storage backup`, and `storage check` commands currently live in `core` (`docs/development/modules.md`). Operational rules live in [docs/store.md](../docs/store.md) and [docs/core/storage.md](../docs/core/storage.md).
 
 ## Verification
 

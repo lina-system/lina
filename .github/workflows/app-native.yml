@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 name: App native
 
-# Build, test and lint the app's Rust workspace in app/native/ (lina-app#76) on macOS, for a
-# change to it. The toolchain comes from app/native/rust-toolchain.toml. Not a required check.
+# Build, test and lint the app's Rust workspace in apps/native/ (lina-app#76) on macOS, for a
+# change to it. The toolchain comes from apps/native/rust-toolchain.toml. Not a required check.
 
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["app/native/**", ".github/workflows/app-native.yml"]
+    paths: ["apps/native/**", ".github/workflows/app-native.yml"]
   push:
     branches: [dev, main]
-    paths: ["app/native/**", ".github/workflows/app-native.yml"]
+    paths: ["apps/native/**", ".github/workflows/app-native.yml"]
   workflow_dispatch:
 
 permissions:
@@ -22,12 +22,12 @@ concurrency:
 
 jobs:
   native:
-    name: Build, test and lint app/native/
+    name: Build, test and lint apps/native/
     runs-on: macos-15
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: app/native
+        working-directory: apps/native
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:

@@ -24,9 +24,10 @@ EXEMPT_SECTIONS = frozenset({
 
 COMPONENT_DOCS = frozenset({
     "agents/README.md",
-    "app/README.md",
-    "app/native/README.md",
+    "apps/README.md",
+    "apps/native/README.md",
     "contracts/README.md",
+    "core/README.md",
     "agent-runtime/README.md",
     "library/README.md",
     "services/README.md",

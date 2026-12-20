@@ -2,7 +2,7 @@
 
 > Architecture: [Core](../ARCHITECTURE.md#core) · [Apps](../ARCHITECTURE.md#apps)
 
-A view is a small tool an agent builds for the person from a fixed toolkit and keeps in the Desk: a list to fill in, a choice among files, notes on them, a status filter (`crates/lina-core/src/views.rs`, lina#26). The person opens it in the app and the agent with its `view` tool, and both read and change the same records.
+A view is a small tool an agent builds for the person from a fixed toolkit and keeps in the Desk: a list to fill in, a choice among files, notes on them, a status filter (`core/src/views.rs`, lina#26). The person opens it in the app and the agent with its `view` tool, and both read and change the same records.
 
 ## What is kept, and where
 
@@ -30,7 +30,7 @@ The definition holds no access rule, so putting back an older definition gives n
 - **Another agent** has what the owner allowed it, file by file, until the owner takes it back. Allowed a source, it opens the view as a part: that source, the components that work on it alone, and its actions. The part says what the source's records take and names its files, and it says neither where the source is kept in the Desk nor the name of a source one of its fields points into. It gets neither the definition nor anything of the other sources, and it does not revise, remove or reuse the view. An allowance for the definition's own file lets it read the whole view; it still does not revise it.
 - **An agent allowed nothing of a view** is told the view does not exist, whatever it asks.
 
-`permissions.desk_grants` keeps what an agent is allowed on one Desk file (`crates/lina-core/src/permissions/desk.rs`). A row is one allowance: it names the commit that put the file at its path, so it holds for that file while its content moves on, and not for another file that takes the path, for a moved file, or for a view made from another. Taking it back stamps the row with who and when, and a later allowance is a new row, so the table is also the record of every allowance. The core adds a row for each file it makes for an agent's view. Besides its rows, an agent reads the files of the goals it keeps. `crates/lina-core/src/views/access.rs` puts the two together on every call: the ledger answers for what was allowed, the goals domain answers for who keeps a goal, and the world domain answers whether an agent exists.
+`permissions.desk_grants` keeps what an agent is allowed on one Desk file (`core/src/permissions/desk.rs`). A row is one allowance: it names the commit that put the file at its path, so it holds for that file while its content moves on, and not for another file that takes the path, for a moved file, or for a view made from another. Taking it back stamps the row with who and when, and a later allowance is a new row, so the table is also the record of every allowance. The core adds a row for each file it makes for an agent's view. Besides its rows, an agent reads the files of the goals it keeps. `core/src/views/access.rs` puts the two together on every call: the ledger answers for what was allowed, the goals domain answers for who keeps a goal, and the world domain answers whether an agent exists.
 
 ### The owner allows a file
 

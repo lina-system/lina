@@ -27,16 +27,16 @@ outputs:
     description: Run CI's own script tests (tests/ci).
     value: ${{ steps.classify.outputs.ci_scripts }}
   core:
-    description: Run the Rust tests on Linux (a change outside app/).
+    description: Run the Rust tests on Linux (a change outside apps/).
     value: ${{ steps.classify.outputs.core }}
   app:
-    description: Run the app's jobs (app/ or contracts/openapi/ schema changes).
+    description: Run the app's jobs (apps/ or contracts/openapi/ schema changes).
     value: ${{ steps.classify.outputs.app }}
   glasses:
     description: Run the glasses simulator for lens and simulator input changes.
     value: ${{ steps.classify.outputs.glasses }}
   contract:
-    description: Run the Engine contract job (any change outside app/).
+    description: Run the Engine contract job (any change outside apps/).
     value: ${{ steps.classify.outputs.contract }}
   engine:
     description: Run the Engine build, check, and test jobs (agent-runtime/ or tests/mock-gateway/ changes).

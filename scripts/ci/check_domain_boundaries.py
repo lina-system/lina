@@ -76,13 +76,13 @@ ARROWS = {
 NODE_API = ("goals::contract", "nodes", "wire", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
             "permissions::keep::remote::Operation", "permissions::keep::remote::Outcome")
-# Shared-platform modules under crates/lina-core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
+# Shared-platform modules under core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
     "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
 }
-SRC = "crates/lina-core/src"
+SRC = "core/src"
 ALLOWLIST = ".github/domain-boundary-allowlist.txt"
 RULES = ("use", "read", "write", "call")
 PERMANENT = "# permanent:"

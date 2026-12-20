@@ -1,6 +1,6 @@
 # Persona voice check (`lina-core voice check`)
 
-`lina-core voice check [--transcripts] [--secrets <vault>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`crates/lina-core/tests/fixtures/voice` holds the CI mock set).
+`lina-core voice check [--transcripts] [--secrets <vault>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set).
 
 ## Running it
 
@@ -43,7 +43,7 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 
 ## Behaviours the base text asks for
 
-The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for each behaviour, with the checks and rubric questions that judge it:
+The invented set (`core/tests/fixtures/voice`) has one situation for each behaviour, with the checks and rubric questions that judge it:
 
 | Behaviour | Situation | Checks |
 | --- | --- | --- |
@@ -110,4 +110,4 @@ The record has one entry for each group and state. `below` lists the counts that
 
 ## Where the code lives
 
-The check is an offline tool, not part of a core domain, so it sits outside the five domain modules in `crates/lina-core/src/voice.rs`. To set up a situation it writes rows into `world`, `memory`, `talk` and `goals` and drives a `talk` turn, which no domain may do across another's boundary. `crates/lina-core/src/voice/checks.rs` holds the language, script and one-sentence helpers that `talk`, `goals`, `memory` and the core tools also use.
+The check is an offline tool, not part of a core domain, so it sits outside the five domain modules in `core/src/voice.rs`. To set up a situation it writes rows into `world`, `memory`, `talk` and `goals` and drives a `talk` turn, which no domain may do across another's boundary. `core/src/voice/checks.rs` holds the language, script and one-sentence helpers that `talk`, `goals`, `memory` and the core tools also use.

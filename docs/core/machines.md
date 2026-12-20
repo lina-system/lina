@@ -35,7 +35,7 @@ One installation cleaned up its machines by hand over one day ([#1018](https://g
 | An identity bundle for reinstall was assembled by hand. Its file modes broke remote login. | The bundle had no check before use. |
 | An external GPU hung on attach, and a service opened screen capture before the display was on. | Start order lived in nobody's records. |
 | A large data area had only a mirror on the same machine, with no history and no copy elsewhere. | No rule required an off-machine copy and history. |
-| A node's token appeared in another session's tool output. No command removed the node, so its row was changed directly in the database. | `nodes::machine_remove` (`crates/lina-core/src/nodes.rs`) has no caller outside tests ([#1019](https://github.com/lina-system/lina/issues/1019)). |
+| A node's token appeared in another session's tool output. No command removed the node, so its row was changed directly in the database. | `nodes::machine_remove` (`core/src/nodes.rs`) has no caller outside tests ([#1019](https://github.com/lina-system/lina/issues/1019)). |
 
 ## Roles
 

@@ -3,7 +3,7 @@
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
 Layout and rendering rules for an agent's chat in `lina-app`, at every window size. Card contents and controls are in
-[cards.md](cards.md). The styles are in `app/src/chat.css`; `app/tests/chat-layout.spec.ts` checks the rules on the
+[cards.md](cards.md). The styles are in `apps/src/chat.css`; `apps/tests/chat-layout.spec.ts` checks the rules on the
 drawn page.
 
 ## Column
@@ -110,7 +110,7 @@ Code and tables keep their own spacing.
 - The tint keeps words behind a pane at most 1.5:1 against it, also where a browser draws no blur, and under half of
   the contrast of the composer's progress row, its faintest own words. Text behind never competes with the pane's own.
 - Reduced transparency and more contrast turn both panes into the solid surface: no blur, no rim, an opaque fill.
-- `app/scripts/scroll-bench.mjs` measures what the glass costs while the thread scrolls under it (lina#669).
+- `apps/scripts/scroll-bench.mjs` measures what the glass costs while the thread scrolls under it (lina#669).
 
 ## Approval card
 
@@ -171,7 +171,7 @@ Code and tables keep their own spacing.
 
 ## Parts
 
-The code of these parts is in `app/src/kit/`; where it comes from is recorded in [../licenses.md](../licenses.md).
+The code of these parts is in `apps/src/kit/`; where it comes from is recorded in [../licenses.md](../licenses.md).
 
 - **Tool steps.** The tools an agent used before a reply sit above that reply. The core keeps them in the conversation
   history (`tools` on a history message: step, input, done or failed, time), so a reopened chat draws them as the live

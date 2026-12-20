@@ -13,4 +13,4 @@ Use the OpenAPI schema for paths, parameters, and response fields. The core refe
 | Read settings or list automations | [platform.yaml](../../contracts/openapi/platform.yaml) | [Shared core platform](../core/README.md#shared-core-platform) |
 | Join a node or poll for work | [platform-node.yaml](../../contracts/openapi/platform-node.yaml) | [Joining and polling](../core/nodes.md#joining-and-polling) |
 
-For a schema change, follow the [API contract procedure](../../.agents/skills/api-contract/SKILL.md). It covers [generated client types](../../app/src/api/) and contract tests.
+For a schema change, follow the [API contract procedure](../../.agents/skills/api-contract/SKILL.md). It covers [generated client types](../../apps/src/api/) and contract tests.

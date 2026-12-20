@@ -4,7 +4,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-src="$repo/crates/lina-core/src"
+src="$repo/core/src"
 # Module paths under src/, without ".rs".
 modules=(
     turn round steer compress serve/questions hooks mcp web
@@ -13,14 +13,14 @@ modules=(
 )
 
 if [[ ! -f "$src/lib.rs" ]]; then
-    echo "crates/lina-core/src/lib.rs is not there: this check reads the core's sources" >&2
+    echo "core/src/lib.rs is not there: this check reads the core's sources" >&2
     exit 1
 fi
 
 found=()
 for module in "${modules[@]}"; do
     if [[ -e "$src/$module.rs" || -e "$src/$module" ]]; then
-        found+=("crates/lina-core/src/$module is back")
+        found+=("core/src/$module is back")
     fi
     name="${module##*/}"
     if [[ "$module" == */* ]]; then

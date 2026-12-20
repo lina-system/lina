@@ -7,29 +7,29 @@ import os
 import subprocess
 import sys
 
-_APP, _ENGINE, _BROWSER = "app/", "agent-runtime/", "tests/browser/"
+_APP, _ENGINE, _BROWSER = "apps/", "agent-runtime/", "tests/browser/"
 _BROWSER_SETUP = "scripts/ci/browser-apt.sh"
 # The lens reads shared talk text and models. Its simulator uses SyntheticSource and the app fixtures.
-_GLASSES_PATHS = ("app/src/glasses/", "app/src/api/", "app/src/data/", "app/src/model/", "app/src/fixtures/")
+_GLASSES_PATHS = ("apps/src/glasses/", "apps/src/api/", "apps/src/data/", "apps/src/model/", "apps/src/fixtures/")
 _GLASSES_FILES = {
-    "app/src/words.ts", "app/src/screens/talk.tsx", "app/src/push.ts", "app/src/activity/lines.ts",
-    "app/src/views/access-model.ts", "app/src/views/view-model.ts",
-    "app/vite.glasses.config.ts", "app/vitest.glasses.config.ts", "app/tsconfig.json",
-    "app/scripts/generate-client.mjs", "app/scripts/version.ts", "Cargo.toml",
-    "app/package.json", "app/package-lock.json", _BROWSER_SETUP,
+    "apps/src/words.ts", "apps/src/screens/talk.tsx", "apps/src/push.ts", "apps/src/activity/lines.ts",
+    "apps/src/views/access-model.ts", "apps/src/views/view-model.ts",
+    "apps/vite.glasses.config.ts", "apps/vitest.glasses.config.ts", "apps/tsconfig.json",
+    "apps/scripts/generate-client.mjs", "apps/scripts/version.ts", "Cargo.toml",
+    "apps/package.json", "apps/package-lock.json", _BROWSER_SETUP,
 }
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
-_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "crates/lina-core/tests/", "crates/lina-core/Cargo.toml")
-# The talk routes of the core and what the real-core browser test starts them with (app/tests/core-talk.spec.ts).
-_TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
+_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml")
+# The talk routes of the core and what the real-core browser test starts them with (apps/tests/core-talk.spec.ts).
+_TALK_PATHS = ("core/src/talk", "core/src/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
 _ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _PLATFORM_PREFIXES = (
     *_WIDE_PATHS, "services/helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
-    "crates/lina-core/Cargo.toml", "crates/lina-core/build.rs", "scripts/release/pack_server.sh",
+    "core/Cargo.toml", "core/build.rs", "scripts/release/pack_server.sh",
     # Native add-on inputs and the worker package are shared by the platform builds.
     "agent-runtime/Cargo.toml", "agent-runtime/Cargo.lock", "agent-runtime/rust-toolchain.toml", "agent-runtime/.cargo/",
     "agent-runtime/crates/", "agent-runtime/packages/natives/", "agent-runtime/scripts/bazel-natives.ts",
@@ -41,32 +41,32 @@ _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
 # macOS: #1843 passed on Linux and turned the trunk's macOS run red only after it merged (lina#1947).
 _PLATFORM_CORE_PATHS = (
-    "crates/lina-core/src/bin/lina-node/",
-    "crates/lina-core/src/goals",
-    "crates/lina-core/src/serve/node",
-    "crates/lina-core/src/nodes",
-    "crates/lina-core/tests/node_suite",
-    "crates/lina-core/tests/goals_suite",
-    "crates/lina-core/tests/goal_suite",
-    "crates/lina-core/tests/lina_node/",
-    "crates/lina-core/src/serve/goal_",
-    "crates/lina-core/src/tools/goal_",
-    "crates/lina-core/src/wire/landlock.rs",
-    "crates/lina-core/src/wire/worker.rs",
-    "crates/lina-core/tests/worker_",
-    "crates/lina-core/src/judge/check.rs",
-    "crates/lina-core/src/judge/tests.rs",
-    "crates/lina-core/src/scheduler/script",
-    "crates/lina-core/tests/engine_local/goal.rs",
-    "crates/lina-core/tests/engine_local/precheck.rs",
+    "core/src/bin/lina-node/",
+    "core/src/goals",
+    "core/src/serve/node",
+    "core/src/nodes",
+    "core/tests/node_suite",
+    "core/tests/goals_suite",
+    "core/tests/goal_suite",
+    "core/tests/lina_node/",
+    "core/src/serve/goal_",
+    "core/src/tools/goal_",
+    "core/src/wire/landlock.rs",
+    "core/src/wire/worker.rs",
+    "core/tests/worker_",
+    "core/src/judge/check.rs",
+    "core/src/judge/tests.rs",
+    "core/src/scheduler/script",
+    "core/tests/engine_local/goal.rs",
+    "core/tests/engine_local/precheck.rs",
     # Keep the other inputs from skipped entries narrow, especially under tests/talk/ (#2071).
-    "crates/lina-core/src/memory/pages/history.rs",
-    "crates/lina-core/src/memory/reembed.rs",
-    "crates/lina-core/src/model/parts.rs",
-    "crates/lina-core/src/serve/oauth.rs",
-    "crates/lina-core/src/tools/skill_view.rs",
-    "crates/lina-core/tests/engine_local/reembed.rs",
-    "crates/lina-core/tests/talk/secrets",
+    "core/src/memory/pages/history.rs",
+    "core/src/memory/reembed.rs",
+    "core/src/model/parts.rs",
+    "core/src/serve/oauth.rs",
+    "core/src/tools/skill_view.rs",
+    "core/tests/engine_local/reembed.rs",
+    "core/tests/talk/secrets",
 )
 
 
@@ -122,7 +122,7 @@ def _platform_path(path: str) -> bool:
         return False
     name = path.lower()
     return any(t in name for t in _MACOS_NAME_TOKENS) or (
-        path.startswith("crates/") and any(t in name for t in _RUST_PLATFORM_TOKENS)
+        path.startswith("core/") and any(t in name for t in _RUST_PLATFORM_TOKENS)
     )
 
 

@@ -6,7 +6,7 @@ version: 2
 updates:
   - package-ecosystem: npm
     directories:
-      - /app
+      - /apps
       - /services/browser/test/desktop-apps/lib/ledger
     labels: [dependencies, javascript, no-issue]
     ignore:

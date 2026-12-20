@@ -20,27 +20,27 @@ _spec.loader.exec_module(_mod)
 
 @pytest.mark.parametrize("changed", [
     "services/helper/unlock/Makefile",
-    "crates/lina-core/src/macos.rs",
+    "core/src/macos.rs",
     ".github/workflows/ci.yml",
     ".github/actions/pinned-ripgrep/action.yml",
     "rust-toolchain.toml",
-    "crates/lina-core/src/darwin_path.rs",
-    "crates/lina-core/src/launchd_agent.rs",
-    "crates/lina-core/src/keychain_store.rs",
+    "core/src/darwin_path.rs",
+    "core/src/launchd_agent.rs",
+    "core/src/keychain_store.rs",
 ])
 def test_a_macos_specific_change_runs_the_lane(changed):
     assert _mod.platform_lane([changed])
 
 
 @pytest.mark.parametrize("changed", [
-    "crates/lina-core/src/lib.rs",
+    "core/src/lib.rs",
     "README.md",
     "storage/postgres/migrations/0001_memory_messages.sql",
     # A workflow the macOS job is not part of cannot change its result.
     ".github/workflows/codex-review-gate.yml",
     ".github/blob-size-allowlist.txt",
     # The app is its own: its names do not start the Rust tests on macOS.
-    "app/native/app/src/macos.rs",
+    "apps/native/app/src/macos.rs",
 ])
 def test_other_changes_skip_the_lane(changed):
     assert not _mod.platform_lane([changed])
@@ -49,36 +49,36 @@ def test_other_changes_skip_the_lane(changed):
 # The node, goals and placement code passes on Linux and can still fail on macOS (#1843), so a pull request that touches
 # it runs the lane before it merges, not only the trunk's push after.
 @pytest.mark.parametrize("changed", [
-    "crates/lina-core/src/goals/run/placement.rs",
-    "crates/lina-core/src/goals.rs",
-    "crates/lina-core/src/bin/lina-node/upkeep.rs",
-    "crates/lina-core/src/serve/node.rs",
-    "crates/lina-core/src/nodes/live.rs",
-    "crates/lina-core/tests/node_suite/live.rs",
-    "crates/lina-core/tests/goals_suite/goals.rs",
-    "crates/lina-core/tests/lina_node/mod.rs",
+    "core/src/goals/run/placement.rs",
+    "core/src/goals.rs",
+    "core/src/bin/lina-node/upkeep.rs",
+    "core/src/serve/node.rs",
+    "core/src/nodes/live.rs",
+    "core/tests/node_suite/live.rs",
+    "core/tests/goals_suite/goals.rs",
+    "core/tests/lina_node/mod.rs",
 ])
 def test_a_node_or_goals_change_runs_the_lane(changed):
     assert _mod.platform_lane([changed])
 
 
 @pytest.mark.parametrize("changed", [
-    "crates/lina-core/tests/talk/secrets_file.rs",
-    "crates/lina-core/tests/talk/secrets.rs",
-    "crates/lina-core/src/model/parts.rs",
-    "crates/lina-core/src/tools/skill_view.rs",
-    "crates/lina-core/src/memory/pages/history.rs",
-    "crates/lina-core/src/serve/oauth.rs",
-    "crates/lina-core/src/memory/reembed.rs",
-    "crates/lina-core/tests/engine_local/reembed.rs",
+    "core/tests/talk/secrets_file.rs",
+    "core/tests/talk/secrets.rs",
+    "core/src/model/parts.rs",
+    "core/src/tools/skill_view.rs",
+    "core/src/memory/pages/history.rs",
+    "core/src/serve/oauth.rs",
+    "core/src/memory/reembed.rs",
+    "core/tests/engine_local/reembed.rs",
 ])
 def test_a_single_path_from_a_missed_queue_entry_runs_macos(changed):
     assert _mod.platform_lane([changed])
 
 
 @pytest.mark.parametrize("changed", [
-    "crates/lina-core/tests/talk/compact.rs",
-    "crates/lina-core/src/memory/pages/page.rs",
+    "core/tests/talk/compact.rs",
+    "core/src/memory/pages/page.rs",
     "scripts/ci/codex_review_gate.py",
 ])
 def test_other_talk_memory_and_review_changes_still_skip_macos(changed):

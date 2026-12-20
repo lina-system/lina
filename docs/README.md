@@ -29,7 +29,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Core
 
-- **Primary:** [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [External messages](core/channels.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
+- **Primary:** [Core module](../core/README.md) · [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [External messages](core/channels.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
 - [Architecture](ARCHITECTURE.md#core) · [Goal API](../contracts/openapi/goals.yaml) · [Conversation API](../contracts/openapi/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
 
 ### Agents
@@ -59,7 +59,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Apps
 
-- **Primary:** [Web client](../app/README.md) · [Native clients](../app/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [Views](core/views.md)
+- **Primary:** [Web client](../apps/README.md) · [Native clients](../apps/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [Views](core/views.md)
 - [Architecture](ARCHITECTURE.md#apps) · [Pending questions](core/goals.md#questions-nobody-answers) · [Sending to a goal](core/talk.md#message-destinations)
 
 ### Services

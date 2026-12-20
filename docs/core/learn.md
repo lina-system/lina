@@ -11,7 +11,7 @@ The learning review gate prevents LINA from generalizing from a single case. Wha
 Candidate evidence is recorded in `learning.evidence` (scoped per agent via `lina_agent_rows`) from two triggers:
 
 - **Goal end (`goal_end`):** when an open goal in `goals.goals` transitions to `done` or `stopped`, the `learning.on_goal_end` trigger collects the canonical sources cited in that goal's session (`memory.sources` and `memory.reads`) and its normalized subjects (referenced page slugs, goal area, or goal title).
-- **Extraction page change (`page_change`):** when background extraction (`crates/lina-core/src/memory/refine/extract.rs` and `reads.rs`) writes lines to a Brain page, it records the source session, canonical source key, changed page slug, and extracted fact summary.
+- **Extraction page change (`page_change`):** when background extraction (`core/src/memory/refine/extract.rs` and `reads.rs`) writes lines to a Brain page, it records the source session, canonical source key, changed page slug, and extracted fact summary.
 
 A review is queued in `learning.review_queue` (at most one unsettled review per agent) **only** when unshown evidence (`shown_in_review_id IS NULL`) contains two entries that satisfy all three independence conditions:
 

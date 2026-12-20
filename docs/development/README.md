@@ -28,12 +28,12 @@
 
 ## Add a talk test
 
-Create `crates/lina-core/tests/talk/<name>.rs` with a valid Rust module name.
+Create `core/tests/talk/<name>.rs` with a valid Rust module name.
 Use `use super::*;` for the shared harness. The `engine_talk` target picks up the
 file as a top-level module on the next build. Put new helpers and child modules
 in a subdirectory and declare them from their parent.
 
-Format the file directly with `rustfmt --edition 2024 crates/lina-core/tests/talk/<name>.rs`.
+Format the file directly with `rustfmt --edition 2024 core/tests/talk/<name>.rs`.
 `cargo fmt` may miss modules declared through the generated include.
 
 ## Check the documentation map

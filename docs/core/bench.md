@@ -1,6 +1,6 @@
 # Turn-path benchmark
 
-`crates/lina-core/benches/turn_path.rs` times what a turn costs apart from the model. It runs `lina-core serve` on the real `lina-agent-runtime` against a throwaway test store and the mock gateway ([mock.md](mock.md)), so it reaches no live service and no paid model. Use it to measure a change before and after.
+`core/benches/turn_path.rs` times what a turn costs apart from the model. It runs `lina-core serve` on the real `lina-agent-runtime` against a throwaway test store and the mock gateway ([mock.md](mock.md)), so it reaches no live service and no paid model. Use it to measure a change before and after.
 
 ## Run it
 

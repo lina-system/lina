@@ -1,0 +1,393 @@
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use aes_gcm::aead::{Aead as _, Nonce};
+use aes_gcm::{Aes128Gcm, Key, KeyInit as _};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hkdf::Hkdf;
+use lina_core::goals::{self, EndedBy, NewTodo, Revision, TodoId};
+use lina_core::push;
+use lina_core::store::{AgentId, Store};
+use p256::ecdsa::signature::Verifier as _;
+use p256::ecdsa::{Signature, VerifyingKey};
+use p256::elliptic_curve::Generate as _;
+use p256::elliptic_curve::sec1::ToSec1Point as _;
+use p256::{PublicKey, SecretKey};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use tokio::net::TcpListener;
+
+use crate::magpie::Magpie;
+use crate::server::Core;
+use crate::support::{self, Database};
+use crate::{api_get, close_todo, new_todo, open_todo, store};
+
+const WAIT: Duration = Duration::from_secs(20);
+const IDLE: Duration = Duration::from_millis(3500);
+
+#[derive(Clone)]
+struct Pushed {
+    device: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+type Taken = Arc<Mutex<Vec<Pushed>>>;
+struct PushService {
+    origin: String,
+    taken: Taken,
+}
+
+async fn take(
+    State(taken): State<Taken>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let st = match device.as_str() {
+        "gone" => StatusCode::GONE,
+        "missing" => StatusCode::NOT_FOUND,
+        _ => StatusCode::CREATED,
+    };
+    taken.lock().unwrap().push(Pushed {
+        device,
+        headers,
+        body,
+    });
+    st
+}
+
+impl PushService {
+    async fn start() -> Self {
+        let taken = Taken::default();
+        let app = Router::new()
+            .route("/{device}", post(take))
+            .with_state(Arc::clone(&taken));
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        Self { origin, taken }
+    }
+    fn taken(&self) -> Vec<Pushed> {
+        self.taken.lock().unwrap().clone()
+    }
+    async fn after(&self, n: usize) -> Vec<Pushed> {
+        until(&format!("the push service took {n}"), async || {
+            self.taken().len() >= n
+        })
+        .await;
+        let t = self.taken();
+        eq! { t.len(), n, "a push was sent twice" };
+        t
+    }
+}
+
+async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !check().await {
+        ok! { Instant::now() < deadline, "not in time: {what}" };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn validator() -> &'static jsonschema::Validator {
+    static V: OnceLock<jsonschema::Validator> = OnceLock::new();
+    V.get_or_init(|| {
+        let c: Value = serde_norway::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../contracts/openapi/platform.yaml"
+        )))
+        .unwrap();
+        jsonschema::draft7::new(
+            &json!({"$ref": "#/components/schemas/PushMessage", "components": c["components"]}),
+        )
+        .unwrap()
+    })
+}
+
+struct Device {
+    name: &'static str,
+    key: SecretKey,
+    auth: [u8; 16],
+}
+impl Device {
+    fn new(name: &'static str) -> Self {
+        let mut auth = [0u8; 16];
+        getrandom::fill(&mut auth).unwrap();
+        Self {
+            name,
+            key: SecretKey::generate(),
+            auth,
+        }
+    }
+    async fn sub(&self, s: &Store, svc: &PushService) {
+        let (ep, pk) = (
+            format!("{}/{}", svc.origin, self.name),
+            self.key.public_key().to_sec1_point(false),
+        );
+        sh! { s, |tx| push::push_subscribe(tx, &ep, pk.as_bytes(), &self.auth, None, None).await };
+    }
+    fn read(&self, pushed: &Pushed) -> Value {
+        eq! { pushed.device, self.name };
+        let (salt, rest) = pushed.body.split_at(16);
+        let (rsz, rest) = rest.split_at(4);
+        eq! { rsz, 4096u32.to_be_bytes() };
+        let (len, rest) = rest.split_first().unwrap();
+        let (sender, sealed) = rest.split_at(usize::from(*len));
+        let dev = self.key.public_key().to_sec1_point(false);
+        let info = [b"WebPush: info\0".as_slice(), dev.as_bytes(), sender].concat();
+        let mut ikm = [0u8; 32];
+        self.key
+            .diffie_hellman(&PublicKey::from_sec1_bytes(sender).unwrap())
+            .extract::<Sha256>(Some(&self.auth))
+            .expand(&info, &mut ikm)
+            .unwrap();
+        let keys = Hkdf::<Sha256>::new(Some(salt), &ikm);
+        let (mut cek, mut nonce) = (Key::<Aes128Gcm>::default(), Nonce::<Aes128Gcm>::default());
+        keys.expand(b"Content-Encoding: aes128gcm\0", &mut cek)
+            .unwrap();
+        keys.expand(b"Content-Encoding: nonce\0", &mut nonce)
+            .unwrap();
+        let rec = Aes128Gcm::new(&cek).decrypt(&nonce, sealed).unwrap();
+        let (delim, text) = rec.split_last().unwrap();
+        eq! { *delim, 2, "one record, the last" };
+        let msg: Value = serde_json::from_slice(text).unwrap();
+        if let Err(err) = validator().validate(&msg) {
+            panic!("{msg} is not a PushMessage: {err}");
+        }
+        msg
+    }
+    fn read_shown(&self, p: &Pushed) -> Value {
+        shown(self.read(p))
+    }
+}
+
+fn assert_signed(pushed: &Pushed, public: &str, svc: &PushService) {
+    eq! { pushed.headers["content-encoding"], "aes128gcm" };
+    ok! { pushed.headers.contains_key("topic") };
+    let (tok, key) = pushed.headers["authorization"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("vapid t=")
+        .and_then(|v| v.split_once(", k="))
+        .unwrap();
+    eq! { key, public };
+    let (signed, sig) = tok.rsplit_once('.').unwrap();
+    let sig = Signature::from_slice(&URL_SAFE_NO_PAD.decode(sig).unwrap()).unwrap();
+    VerifyingKey::from_sec1_bytes(&URL_SAFE_NO_PAD.decode(public).unwrap())
+        .unwrap()
+        .verify(signed.as_bytes(), &sig)
+        .unwrap();
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(signed.split_once('.').unwrap().1)
+            .unwrap(),
+    )
+    .unwrap();
+    eq! { claims["aud"], svc.origin };
+}
+
+struct Setup {
+    db: Database,
+    magpie: Magpie,
+    s: Store,
+    key: String,
+    svc: PushService,
+}
+impl Setup {
+    async fn start(name: &str, devs: &[&'static str]) -> (Self, Vec<Device>, Core) {
+        let db = support::database(name);
+        db.lina_core(&[
+            "agent",
+            "set",
+            "alpha",
+            "--model",
+            "test-model",
+            "--display-name",
+            "Alpha",
+        ]);
+        let st = Self {
+            s: store(&db, 1).await,
+            db,
+            magpie: Magpie::start(Vec::new()),
+            key: URL_SAFE_NO_PAD.encode(SecretKey::generate().to_bytes()),
+            svc: PushService::start().await,
+        };
+        let ds: Vec<_> = devs.iter().map(|n| Device::new(n)).collect();
+        for d in &ds {
+            d.sub(&st.s, &st.svc).await;
+        }
+        let core = st.core();
+        (st, ds, core)
+    }
+    fn core(&self) -> Core {
+        Core::start_with(
+            &self.db,
+            &self.magpie,
+            &[("LINA_PUSH_VAPID_PRIVATE_KEY", self.key.as_str())],
+        )
+    }
+    async fn open(&self, w: &str) -> TodoId {
+        open_todo(&self.s, "alpha", new_todo(None, None, w))
+            .await
+            .unwrap()
+    }
+    async fn answer(&self, todo: TodoId) {
+        ok! { close_todo(&self.s, todo, Some("yes"), EndedBy::Person).await };
+    }
+}
+
+fn shown(mut msg: Value) -> Value {
+    ok! { msg["at"].is_i64(), "{msg}" };
+    msg.as_object_mut().unwrap().remove("at");
+    msg
+}
+/// Each push names the card in its agent's chat, the address the app opens it at (lina#33).
+fn show(todo: TodoId, title: &str) -> Value {
+    json!({"v": 1, "type": "show", "tag": format!("todo:{}", todo.0), "kind": "ask", "target": todo.0.to_string(), "title": title, "body": "Alpha",
+        "navigate": format!("#/talk/alpha?card={}", todo.0)})
+}
+fn close(todo: TodoId) -> Value {
+    json!({"v": 1, "type": "close", "tag": format!("todo:{}", todo.0)})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_shown_once_shown_again_when_it_changes_and_closed_when_answered() {
+    let (st, ds, core) = Setup::start("push_one_wait", &["phone"]).await;
+    let phone = &ds[0];
+    let pub_key = api_get(&core, "/push/key")
+        .await
+        .json::<Value>()
+        .await
+        .unwrap()["publicKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let todo = st.open("Pick the venue").await;
+    eq! { phone.read_shown(&st.svc.after(1).await[0]), show(todo, "Pick the venue") };
+    let rev = Revision {
+        what: "Pick the venue by Friday",
+        why: "",
+        recommend: "",
+        material: "",
+        options: &[],
+    };
+    ok! { sh! { &st.s, |tx| goals::todo_revise(tx, todo, rev).await } };
+    eq! { phone.read_shown(&st.svc.after(2).await[1]), show(todo, "Pick the venue by Friday") };
+    st.answer(todo).await;
+    let answered = st.svc.after(3).await;
+    eq! { phone.read(&answered[2]), close(todo) };
+    tokio::time::sleep(IDLE).await;
+    eq! { st.svc.taken().len(), 3, "a push was sent twice" };
+    for pushed in &answered {
+        assert_signed(pushed, &pub_key, &st.svc);
+    }
+    drop(core);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_whose_service_answers_404_or_410_is_removed_and_the_other_still_gets_its_push() {
+    let (st, ds, _core) = Setup::start("push_gone", &["gone", "missing", "phone"]).await;
+    let todo = st.open("Pick the venue").await;
+    let taken = st.svc.after(3).await;
+    let names: BTreeSet<_> = taken.iter().map(|p| p.device.as_str()).collect();
+    eq! { names, BTreeSet::from(["gone", "missing", "phone"]) };
+    let to_phone = taken.iter().find(|p| p.device == "phone").unwrap();
+    eq! { ds[2].read_shown(to_phone), show(todo, "Pick the venue") };
+    let phone_ep = format!("{}/phone", st.svc.origin);
+    until("the gone devices are removed", async || {
+        let got: Vec<String> = sh! { &st.s, |tx| Ok(tx.query("SELECT endpoint FROM public.push_subscriptions", &[]).await?.iter().map(|r| r.get(0)).collect()) };
+        got == [phone_ep.clone()]
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_nothing_twice() {
+    let (st, ds, core) = Setup::start("push_restart", &["phone"]).await;
+    let phone = &ds[0];
+    let first = st.open("Pick the venue").await;
+    eq! { phone.read_shown(&st.svc.after(1).await[0]), show(first, "Pick the venue") };
+    until("core recorded first push", async || {
+        let n: i64 = q1! { &st.s, "SELECT count(*) FROM public.pushes" };
+        n == 1
+    })
+    .await;
+    drop(core);
+    let second = st.open("Book the band").await;
+    st.answer(first).await;
+    let _core = st.core();
+    let after = st.svc.after(3).await;
+    tokio::time::sleep(IDLE).await;
+    eq! { st.svc.taken().len(), 3, "a push was sent twice" };
+    let got: Vec<Value> = after[1..]
+        .iter()
+        .map(|p| {
+            let m = phone.read(p);
+            if m["type"] == "show" { shown(m) } else { m }
+        })
+        .collect();
+    let mut want = vec![close(first), show(second, "Book the band")];
+    want.sort_by_key(|m| m["tag"].as_str().unwrap().to_owned());
+    eq! { got, want };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recommended_option() {
+    let (st, ds, core) = Setup::start("push_words", &["phone"]).await;
+    let fixtures: Value =
+        serde_json::from_str(include_str!("../../../apps/src/fixtures/approvals.json")).unwrap();
+    let share = &fixtures["secret-share"];
+    let decide: Vec<String> = vec!["approve".into(), "reject".into()];
+    let approval = json!({"target": share["target"], "code": share["code"], "data": share["data"]});
+    let asked = sh! { &st.s, |tx| {
+        let todo = goals::todo_open(tx, &AgentId::new("alpha"), NewTodo { options: &decide, ..new_todo(None, None, "secret_share") }).await?.unwrap();
+        goals::todo_approval(tx, todo, &approval).await?;
+        Ok(todo)
+    } };
+    let keep: Vec<String> = vec!["30일".into(), "90일".into()];
+    let question = open_todo(
+        &st.s,
+        "alpha",
+        NewTodo {
+            options: &keep,
+            recommend: "90일",
+            ..new_todo(None, None, "오래된 스냅숏은 얼마나 남길까요?")
+        },
+    )
+    .await
+    .unwrap();
+    let pushed: Vec<Value> = st
+        .svc
+        .after(2)
+        .await
+        .iter()
+        .map(|p| ds[0].read_shown(p))
+        .collect();
+    let of = |todo: TodoId| {
+        pushed
+            .iter()
+            .find(|m| m["target"] == todo.0.to_string())
+            .cloned()
+            .unwrap_or_else(|| panic!("{pushed:?}"))
+    };
+    // The title is the same line the to-do read and the app's fixtures hold (lina#323), with no rule code.
+    let mut want = show(asked, share["words"]["text"].as_str().unwrap());
+    want["worded"] = json!(true);
+    eq! { of(asked), want };
+    ok! { !of(asked).to_string().contains("secret_share") };
+    let read = api_get(&core, &format!("/goals/items/{}", asked.0))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    eq! { read["todo"]["approval"]["words"], share["words"] };
+    let mut want = show(question, "오래된 스냅숏은 얼마나 남길까요?");
+    want["recommend"] = json!("90일");
+    eq! { of(question), want };
+}

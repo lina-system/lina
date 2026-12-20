@@ -61,7 +61,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | --- | --- |
 | `env` | The settings the service reads. Keep it private: it holds the app token, the store passwords, and the gateway key. |
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime` | The binaries of the archive. |
-| `app/` | The web app's build, which `lina-core` serves. |
+| `apps/` | The web app's build, which `lina-core` serves. |
 | `skills/`, `store/`, `licenses/` | The library skills, the store's Compose file and first-start script, and the licence files. |
 | `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional and the core does not make it: run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on. |
 
@@ -119,7 +119,7 @@ upgrade command with automated rollback is tracked in #554.
 
    If an earlier `dev` install kept its bare repositories in `~/lina-server/forge` with `LINA_HOME=~/lina-server/home`,
    pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
-   binaries (`lina-core`, `lina-node`, `lina-telegram`, and `lina-agent-runtime`, named `lina-engine` before the rename), `skills/`, and `app/` aside before unpacking
+   binaries (`lina-core`, `lina-node`, `lina-telegram`, and `lina-agent-runtime`, named `lina-engine` before the rename), `skills/`, and `apps/` aside before unpacking
    so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
    persistent state (`agents/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
    `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
@@ -179,7 +179,7 @@ upgrade command with automated rollback is tracked in #554.
    ```
 
    Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
-   release binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
+   release binaries, `skills/`, and `apps/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-agent-runtime` on each
    node. Then [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
@@ -204,7 +204,7 @@ new install sets the same line before its first start: without it, memory search
 3. It is done when it prints `0 rows left` and the index search now uses. No restart is needed.
 
 To go back to the previous release after this migration, stop `lina-server`, put back the previous binaries, `skills/`
-and `app/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
+and `apps/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
 those of sources deleted or changed since, and the name of their model, which the previous release reads. The previous
 release embeds the rows added since in the background. Until it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
 before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).

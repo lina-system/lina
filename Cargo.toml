@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "tests/mock-gateway"]
+members = ["core", "tests/mock-gateway"]
 resolver = "3"
 
 # The one version of everything this repository ships (docs/development/versioning.md).

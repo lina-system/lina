@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "check_core_calls.py"
-SRC = "crates/lina-core/src"
+SRC = "core/src"
 GATE = """
 pub async fn complete(&self, request: Request<'_>) -> Result<Completion, ModelError> {
     let body = json!({

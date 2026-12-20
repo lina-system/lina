@@ -6,7 +6,7 @@ Run the grader by hand on finished runs. Set `MAGPIE_API_KEY` and `MAGPIE_BASE_U
 
 If a write fails before the store can commit it, the grader retries the write once using the same response. This does not send another model request. If the grader cannot confirm the write, it exits with an error before writing `grades.json` or `table.md`. It never repeats a write whose commit is uncertain.
 
-The grader is optional. Keep the runs and output folders outside every Git checkout because real runs hold real values. `crates/lina-core/tests/fixtures/grade` holds an invented set of three goals that the tests grade against a mock reviewer and a local web server.
+The grader is optional. Keep the runs and output folders outside every Git checkout because real runs hold real values. `core/tests/fixtures/grade` holds an invented set of three goals that the tests grade against a mock reviewer and a local web server.
 
 ## Collect a live run
 
@@ -20,7 +20,7 @@ Prepare local bare `brain.git` and `inbox.git`. For the feature, commit a copy o
 
 Give the agent a single sentence naming the repository by its absolute `file://` URL, base, checks and permission to push a task branch to the local Forge. Request one test proof and a matching `command` check. Check that the worker can use the test runtime. A successful baseline outside the worker does not establish this. Repeat with only the instruction to name `follow-playbook/playbooks/feature.md` in the brief changed. For the report, supply two readable document URLs and require the research kit, report, captures and source index. Check the actual task brief, `tools.jsonl`, `activity` and `memos.jsonl` against the [adapter](../../library/kits/code/adapter.md). Match `task` and `read` calls by run, call ID and path. Mark a step without a matching call or permitted skip as missing. A requested route is not evidence it ran.
 
-Retain the run IDs, goal states, model calls and Git bundles. Use the stored result and proof order when preparing `run.json` below. Compare the worker's tests against the untouched base and the pushed head. Supply the diff or report alone as the review result. Run the same tasks with a reference tool, keeping the same inputs and criteria. Grade all variants together with the [built-in reviewer prompt](../../crates/lina-core/src/grade.rs) before revealing their mapping. A zero script exit records a finished goal and worker outcome only. Keep missing artifacts and failed checks in the table even when no result can be reviewed.
+Retain the run IDs, goal states, model calls and Git bundles. Use the stored result and proof order when preparing `run.json` below. Compare the worker's tests against the untouched base and the pushed head. Supply the diff or report alone as the review result. Run the same tasks with a reference tool, keeping the same inputs and criteria. Grade all variants together with the [built-in reviewer prompt](../../core/src/grade.rs) before revealing their mapping. A zero script exit records a finished goal and worker outcome only. Keep missing artifacts and failed checks in the table even when no result can be reviewed.
 
 ## The set
 

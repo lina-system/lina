@@ -101,7 +101,7 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
         ),
     ),
     "app": (
-        CheckSpec(id="app-test", lane="app", command=("npm", "test"), cwd="app", safe=True),
+        CheckSpec(id="app-test", lane="app", command=("npm", "test"), cwd="apps", safe=True),
     ),
     "core": (
         CheckSpec(id="core-fmt", lane="core", command=("cargo", "fmt", "--check"), cwd=".", safe=True),
