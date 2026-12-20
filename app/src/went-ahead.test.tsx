@@ -9,7 +9,10 @@ import { openTodos } from "./model/todos";
 import { openApp } from "./test/helpers";
 import { SEP, W } from "./words";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 // A question nobody answered went ahead on its recommendation (lina#112); its card says so and stays answerable, and
 // another option is the person's correction (lina#709).
@@ -106,7 +109,13 @@ describe("a card that went ahead on its recommendation", () => {
 
   // The core no longer counts a goal's question that went ahead among what waits on the person: it reads on_person false
   // while it is still open. It leaves the list of what waits and its count, and its card in the chat is as before.
-  test("gone ahead in its goal's session, it leaves what waits on the person, and its card in the chat still takes the correction", async () => {
+  // The sample personal to-do T3 falls due today only on Sunday. The four questions count on either day.
+  test.each([
+    { day: "Wednesday", date: 16, count: "4" },
+    { day: "Sunday", date: 20, count: "5" },
+  ])("a question that went ahead stays off both $day badges and still takes a correction", async ({ date, count }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, date, 12));
     const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const waiting = openTodos(src.scene.rows).length;
     const row = question({ id: "q-went", goal_id: "G1", on_person: false, todo: { went_ahead: true } });
@@ -116,8 +125,8 @@ describe("a card that went ahead on its recommendation", () => {
     vi.spyOn(src, "agentTalkHistory").mockResolvedValue({ kind: "data", data: history, at: 1 });
     const answer = vi.spyOn(src, "answer");
     const v = await openApp("#/talk/ag-1", { source: src });
-    expect(v.getByTestId("home-todos").querySelector("small")?.textContent).toBe("4");
-    expect(v.getByTestId("home-count").textContent).toBe("4");
+    expect(v.getByTestId("home-todos").querySelector("small")?.textContent).toBe(count);
+    expect(v.getByTestId("home-count").textContent).toBe(count);
     const card = await waitFor(() => within(v.getByTestId("agent-talk")).getByTestId("item-card"));
     expect(card.classList.contains("is-folded")).toBe(false);
     expect(card.querySelector(".item-card-status .one-line")?.textContent).toBe(`${W.byDefault}${SEP}금요일`);
