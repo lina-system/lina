@@ -20,7 +20,7 @@ on:
     tags: ["v*"]
   # A change to the release itself builds the archives on its pull request, so a tag never runs it first.
   pull_request:
-    branches: [dev]
+    branches: [dev, main]
     paths:
       - .github/workflows/release.yml
       - scripts/release/**
@@ -276,7 +276,7 @@ jobs:
 
   engine-macos:
     # A pull request builds no macOS engine: macOS runners are few and the merge queue waits on them. The nightly run on
-    # dev, a tag and a manual run build it here (lina#2055).
+    # the trunk, a tag and a manual run build it here (lina#2055).
     name: Engine (${{ matrix.target }})
     if: github.event_name != 'pull_request'
     needs: version

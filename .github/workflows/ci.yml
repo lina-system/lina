@@ -7,16 +7,16 @@ name: CI
 # tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
 # (simulator), Core talk (browser) smoke and Browser task suite on affected paths.
 # Every queue entry needs Linux Rust. Platform risk also selects Rust on macOS and Linux arm64.
-# A push to dev warms the Linux engine and Postgres caches. Manual runs start every suite in full.
+# A push to the trunk warms the Linux engine and Postgres caches. Manual runs start every suite in full.
 # Nightly runs include the full talk suite, Linux binaries and macOS jobs, skipping the browser package self-tests.
 # A red nightly run opens an issue
 # (nightly-ci.yml) and blocks a release tag (scripts/release/ci_passed.py). A skipped job passes its check.
 #
-# Rust caches (Swatinem/rust-cache) are saved only on a push to dev, which every pull request and queue entry can
+# Rust caches (Swatinem/rust-cache) are saved only on a push to the trunk, which every pull request and queue entry can
 # read; Rust cache (Linux) and Rust cache (engine contract) build there for the keys of the jobs that skip the push.
 #
-# The macOS jobs skip on a pull request (unless it carries dev-red-fix) and run in its merge-queue entry, the gate
-# before dev: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
+# The macOS jobs skip on a pull request (unless it carries a red-fix label) and run in its merge-queue entry, the gate
+# before the trunk: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
 #
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
@@ -26,7 +26,7 @@ on:
   push:
     branches: [dev, main]
   # The merge queue: required checks must report on the queue's merge commit too, or a queued
-  # pull request never merges. A queue run is the last gate before dev. Its lanes follow the
+  # pull request never merges. A queue run is the last gate before the trunk. Its lanes follow the
   # entry's diff, as on a pull request. A skip passes a check.
   # An entry with the tree of its pull request head skips the jobs that head already passed
   # (scripts/ci/queue_tested.py).
@@ -34,7 +34,7 @@ on:
     types: [checks_requested]
     branches: [dev, main]
   workflow_dispatch:
-  # Every night on dev (02:17 KST), including macOS and the full talk suite.
+  # Every night on the default branch, the trunk (02:17 KST), including macOS and the full talk suite.
   schedule:
     - cron: "17 17 * * *"
 
@@ -43,7 +43,7 @@ permissions:
 
 concurrency:
   # One group per pull request, per queue entry (merge_group head_ref) and per pushed ref, and one for the nightly run,
-  # which a push to dev must not replace while it waits.
+  # which a push to the trunk must not replace while it waits.
   group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event.merge_group.head_ref || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -62,7 +62,7 @@ jobs:
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
       arm64: ${{ steps.classify.outputs.arm64 }}
-      # Pull request or queue entry carries the dev-red-fix label.
+      # Pull request or queue entry carries the dev-red-fix or main-red-fix label.
       dev_red_fix: ${{ steps.classify.outputs.dev_red_fix }}
       ci_scripts: ${{ steps.classify.outputs.ci_scripts }}
       # Rust tests (Linux): any change outside app/.
@@ -105,7 +105,7 @@ jobs:
 
   lint:
     # Required check. Runs on every pull request, merge-queue entry and manual run (never waits on
-    # detect). Skipped on push to dev because merge_group just ran it on the exact same commit.
+    # detect). Skipped on push to the trunk because merge_group just ran it on the exact same commit.
     name: Lint
     if: ${{ github.event_name != 'push' }}
     runs-on: ubuntu-24.04
@@ -436,7 +436,7 @@ jobs:
         run: test "$RESULT" = success
 
   test-image:
-    # Saves the core tests' Postgres image into dev's Actions cache on a push to dev (lina#708), where Rust tests
+    # Saves the core tests' Postgres image into the trunk's Actions cache on a push to it (lina#708), where Rust tests
     # (Linux) and the engine contract jobs of pull requests and queue entries read it.
     # Rust tests (Linux arm64) saves the arm64 copy nightly.
     name: Test image cache (x64)
@@ -449,7 +449,7 @@ jobs:
         uses: ./.github/actions/test-image
 
   rust-cache-linux:
-    # Builds what Rust tests (Linux) builds, with its environment, on a push to dev, so dev's cache under that key exists
+    # Builds what Rust tests (Linux) builds, with its environment, on a push to the trunk, so the trunk's cache under that key exists
     # and pull requests and queue entries start warm (lina#2003: they found no cache). Not a check of anything.
     name: Rust cache (Linux)
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
@@ -669,7 +669,7 @@ jobs:
         run: npm test
 
   rust-macos:
-    # Required check: the core's Rust tests on macOS. Runs every night on dev and on a manual run,
+    # Required check: the core's Rust tests on macOS. Runs every night on the trunk and on a manual run,
     # on repair pull requests and on queue entries when the macos lane is on or detect failed.
     name: Rust tests (macOS)
     needs: detect
@@ -685,7 +685,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-macos
-          # A push to dev runs no macOS job (lina#2003): the nightly run of dev saves this cache instead.
+          # A push to the trunk runs no macOS job (lina#2003): its nightly run saves this cache instead.
           save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
 
       - name: Put the pinned ripgrep on PATH
@@ -1073,7 +1073,7 @@ jobs:
 
   engine-native-linux-x64:
     # Static job name (not a matrix) so a skipped run still reports this exact name for required
-    # checks. Also runs on push to dev when the engine lane is on, warming the dev add-on cache.
+    # checks. Also runs on push to the trunk when the engine lane is on, warming the trunk's add-on cache.
     name: Engine add-on and binary (linux-x64)
     needs: detect
     if: ${{ !cancelled() && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (linux-x64)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}

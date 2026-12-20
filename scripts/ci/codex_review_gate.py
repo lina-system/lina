@@ -21,6 +21,9 @@ LINKED_CONTEXT = "Linked issue"
 BLOCKING = frozenset({0, 1})
 NO_ISSUE_LABEL = "no-issue"
 TRUNK_CONTEXTS = ("dev green", "main green")
+# The trunk's name before the switch to main. Its push runs keep that name after the rename.
+FORMER_TRUNK = "dev"
+CI_WORKFLOW = ".github/workflows/ci.yml"
 FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 APPROVED_LABELS = frozenset({"dev-red-approved", "main-red-approved"})
 FREEZE_CONTEXT = "Manifesto freeze"
@@ -198,7 +201,7 @@ def _latest_posted(repo: str, sha: str) -> dict[str, Status]:
     }
 
 def post_status(repo: str, sha: str, context: str, status: Status, target_url: str) -> None:
-    # One try: a retry would overwrite after dev may have changed.
+    # One try: a retry would overwrite after the trunk may have changed.
     _call_gh("api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", f"state={status.state}",
              "-f", f"context={context}", "-f", f"description={status.description}", "-f", f"target_url={target_url}")
 
@@ -210,8 +213,36 @@ def pick_dev_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
             return run
     return None
 
+def former_trunk_run(repo: str) -> dict[str, Any] | None:
+    """The passed push run of the former dev on the exact head of main, or None.
+
+    Right after dev is renamed to main, main has no push run, so its gate would wait for a merge that the gate itself
+    blocks. Its head is then the commit dev's last push ran on. Only a finished, passed CI push run of this
+    repository's ci.yml on dev at that same commit stands in; anything else, or any doubt, waits.
+    """
+    if gh_json(f"repos/{repo}").get("default_branch") != "main":
+        return None
+    ref = gh_json(f"repos/{repo}/git/ref/heads/main").get("object") or {}
+    head = ref.get("sha")
+    if ref.get("type") != "commit" or not isinstance(head, str) or len(head) != 40:
+        return None
+    runs = gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch={FORMER_TRUNK}&event=push&head_sha={head}"
+                   "&per_page=100")["workflow_runs"]
+    same = [run for run in runs
+            if run.get("head_sha") == head and run.get("head_branch") == FORMER_TRUNK and run.get("event") == "push"
+            and run.get("path") == CI_WORKFLOW and (run.get("repository") or {}).get("full_name") == repo
+            and (run.get("head_repository") or {}).get("full_name") == repo]
+    if not same or len(same) != len(runs):
+        return None
+    if any(run.get("status") != "completed" or run.get("conclusion") != "success" for run in same):
+        return None
+    return max(same, key=lambda run: int(run.get("run_number") or 0))
+
 def latest_dev_run(repo: str, trunk: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
-    run = pick_dev_run(gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event=push&per_page=20")["workflow_runs"])
+    pushes = gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event=push&per_page=20")
+    if trunk == "main" and not pushes["workflow_runs"] and pushes.get("total_count") == 0:
+        return former_trunk_run(repo), frozenset()
+    run = pick_dev_run(pushes["workflow_runs"])
     if run is None or run.get("conclusion") == "success":
         return run, frozenset()
     attempt = int(run.get("run_attempt") or 1)
@@ -372,7 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True)
     # Optional: the gate workflow runs this script from the default branch but its own YAML from a merge group, so a
     # new argument must be accepted here before the workflow passes it.
-    parser.add_argument("--trunk", default="dev", choices=("dev", "main"), help="The trunk the gates judge (default dev).")
+    parser.add_argument("--trunk", default="main", choices=("dev", "main"),
+                        help="The trunk the gates judge: the repository's default branch (default main).")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--pr", type=int)
     which.add_argument("--all", action="store_true", help="Refresh both trunk statuses on open PRs and pending queue entries.")

@@ -1,4 +1,4 @@
-"""scripts/ci/nightly_issue.py: one issue stays open while dev's nightly run is red, and the next green run closes it."""
+"""scripts/ci/nightly_issue.py: one issue stays open while the trunk's nightly run is red, and the next green run closes it."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ class Repo:
         self.issues: list[dict] = []
         self.comments: list[tuple[int, str]] = []
 
-    def run(self, run_id, conclusion, failed=(), event="schedule", workflow="CI"):
+    def run(self, run_id, conclusion, failed=(), event="schedule", workflow="CI", branch="main"):
         self.runs[run_id] = {"id": run_id, "name": workflow, "event": event, "conclusion": conclusion, "run_attempt": 1,
+                             "head_branch": branch,
                              "head_sha": "abcdef1234", "html_url": f"https://ci/{run_id}",
                              "jobs": [{"name": n, "conclusion": "failure"} for n in failed] + [{"name": "Lint", "conclusion": "success"}]}
 
@@ -44,7 +45,7 @@ def test_red_nights_keep_one_issue_and_a_green_night_closes_it():
     repo.run(1, "failure", failed=["Rust tests (macOS)"])
     assert report(repo, "o/r", 1) == "opened #500"
     [issue] = repo.issues
-    assert issue["title"] == "CI: the nightly CI run on dev is red" and issue["milestone"] == 9 and "`Rust tests (macOS)`" in issue["body"]
+    assert issue["title"] == "CI: the nightly CI run on main is red" and issue["milestone"] == 9 and "`Rust tests (macOS)`" in issue["body"]
     repo.run(2, "failure", failed=["Engine add-on and binary (darwin-arm64)"])
     assert report(repo, "o/r", 2) == "commented on #500"
     assert len(repo.issues) == 1
@@ -68,6 +69,18 @@ def test_a_green_night_of_one_workflow_leaves_the_other_workflows_issue_open():
     assert report(repo, "o/r", 1) == "opened #500"
     repo.run(2, "success", workflow="CI")
     assert report(repo, "o/r", 2) == "green, no issue open"
-    assert repo.issues[0]["state"] == "open" and repo.issues[0]["title"] == "CI: the nightly Release run on dev is red"
+    assert repo.issues[0]["state"] == "open" and repo.issues[0]["title"] == "CI: the nightly Release run on main is red"
     repo.run(3, "success", workflow="Release")
+    assert report(repo, "o/r", 3) == "closed #500"
+
+
+def test_an_issue_opened_before_the_rename_stays_the_one_issue_until_main_is_green():
+    repo = Repo()
+    repo.run(1, "failure", failed=["Lint"], branch="dev")
+    assert report(repo, "o/r", 1) == "opened #500"
+    assert repo.issues[0]["title"] == "CI: the nightly CI run on dev is red"
+    repo.run(2, "failure", failed=["Lint"])
+    assert report(repo, "o/r", 2) == "commented on #500"
+    assert len(repo.issues) == 1
+    repo.run(3, "success")
     assert report(repo, "o/r", 3) == "closed #500"

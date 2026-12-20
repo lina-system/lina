@@ -1,5 +1,6 @@
-"""A red dev run needs a unique merge and a second failure on that merge."""
+"""A red run of the trunk needs a unique merge and a second failure on that merge."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from tests.ci._gha_expr import condition
 from tests.ci.test_nightly_issue import Repo
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
-RUN = {"event": "push", "head_branch": "dev", "head_sha": "merge", "run_number": 20,
+RUN = {"event": "push", "head_branch": "main", "head_sha": "merge", "run_number": 20,
        "run_attempt": 1, "conclusion": "failure", "path": ".github/workflows/ci.yml"}
 GREEN = {**RUN, "run_number": 10, "head_sha": "parent", "conclusion": "success"}
 MERGE = Merge("merge", ("parent", "topic"), (42,), ("app/a",))
@@ -24,7 +25,7 @@ def test_only_the_previous_run_of_the_same_kind_can_clear_the_first_parent():
     assert blocker(nightly, [GREEN], MERGE)
     assert blocker(nightly, [{**GREEN, "event": "schedule"}], MERGE) is None
     for change in ({"head_sha": "older"}, {"head_sha": "topic"}, {"conclusion": "failure"},
-                   {"conclusion": None}, {"head_branch": "main"}):
+                   {"conclusion": None}, {"head_branch": "dev"}):
         assert blocker(RUN, [{**GREEN, **change}], MERGE)
     assert blocker(RUN, [GREEN, {**RUN, "run_number": 16}], MERGE)
 
@@ -52,24 +53,32 @@ def test_reproduction_needs_the_same_failed_jobs_on_attempt_two():
 @pytest.mark.parametrize(("change", "starts"), [
     ({}, True), ({"event": "schedule"}, True), ({"event": "pull_request"}, False),
     ({"event": "workflow_dispatch"}, False), ({"event": "merge_group"}, False),
-    ({"head_branch": "main"}, False), ({"conclusion": "success"}, False),
+    ({"head_branch": "dev"}, False), ({"head_branch": "feature/1-x"}, False), ({"conclusion": "success"}, False),
     ({"run_attempt": 2}, False), ({"path": ".github/workflows/other.yml"}, False),
 ])
-def test_only_the_initial_dev_failure_can_request_a_retry(change, starts):
+@pytest.mark.parametrize("default", ["main", "dev"])
+def test_only_the_initial_trunk_failure_can_request_a_retry(change, starts, default):
+    """The trunk is the default branch: dev until the rename, main after it. Both names start the workflow."""
     workflow = YAML(typ="safe").load((WORKFLOWS / "auto-revert.yml").read_text())
     trigger = workflow["on"]["workflow_run"]
     assert trigger["workflows"] == ["CI"] and trigger["types"] == ["completed"]
-    ctx = {"github": {"event": {"workflow_run": {**RUN, **change}}}}
+    assert set(trigger["branches"]) == {"dev", "main"}
+    swap = {"main": default, "dev": "main" if default == "dev" else "dev"}
+    run = {**RUN, **change}
+    run["head_branch"] = swap.get(run["head_branch"], run["head_branch"])
+    ctx = {"github": {"event": {"workflow_run": run, "repository": {"default_branch": default}}}}
     assert condition(workflow["jobs"]["investigate"]["if"], ctx) is starts
 
 
 @pytest.mark.parametrize(("changes", "reports"), [
     ({}, False), ({"run_attempt": 2}, True), ({"conclusion": "success"}, True),
     ({"path": ".github/workflows/release.yml"}, True), ({"event": "push"}, False),
+    ({"head_branch": "dev"}, True),
 ])
 def test_nightly_report_leaves_only_the_first_ci_failure_to_auto_revert(changes, reports):
     workflow = YAML(typ="safe").load((WORKFLOWS / "nightly-ci.yml").read_text())
-    ctx = {"github": {"event": {"workflow_run": {**RUN, "event": "schedule", **changes}}}}
+    ctx = {"github": {"event": {"workflow_run": {**RUN, "event": "schedule", **changes},
+                                "repository": {"default_branch": "main"}}}}
     assert condition(workflow["jobs"]["report"]["if"], ctx) is reports
 
 
@@ -110,7 +119,7 @@ def test_rerun_cannot_authorize_a_different_commit_or_a_later_attempt(monkeypatc
 def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     git = revert_run.git
-    git("init", "-b", "dev")
+    git("init", "-b", "main")
     git("config", "user.name", "test")
     git("config", "user.email", "test@example.org")
     git("commit", "--allow-empty", "-m", "base")
@@ -119,7 +128,7 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
     Path("change").write_text("content")
     git("add", "change")
     git("commit", "-m", "change")
-    git("switch", "dev")
+    git("switch", "main")
     git("merge", "--no-ff", "topic", "-m", "merge")
     sha = git("rev-parse", "HEAD").strip()
     run = {**RUN, "head_sha": sha, "html_url": "https://ci/7"}
@@ -132,9 +141,10 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
             if route == "pulls":
                 return {"number": 43, "base": {"sha": sha}, "head": {"sha": "inverse"}}
             return {"sha": "inverse"}
-        if route == "git/ref/heads/dev":
+        if route == "git/ref/heads/main":
             return {"object": {"sha": sha}}
-        return [{"number": 42, "merged_at": "today", "base": {"ref": "dev"}, "merge_commit_sha": sha}]
+        return [{"number": 42, "merged_at": "today", "base": {"ref": "main"}, "merge_commit_sha": sha},
+                {"number": 41, "merged_at": "today", "base": {"ref": "dev"}, "merge_commit_sha": sha}]
 
     merge = revert_run.candidate(api, "o/r", run)
     assert merge.paths == ("change",) and merge.pulls == (42,)
@@ -143,7 +153,25 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
     revert_run.publish(api, "o/r", run)
     commit = writes["git/commits"]
     assert commit["tree"] == original and commit["parents"] == [sha]
-    assert writes["git/refs"] == {"ref": f"refs/heads/revert/dev-{sha}", "sha": "inverse"}
-    assert writes["pulls"]["draft"] and writes["pulls"]["base"] == "dev"
+    assert writes["git/refs"] == {"ref": f"refs/heads/revert/main-{sha}", "sha": "inverse"}
+    assert writes["pulls"]["draft"] and writes["pulls"]["base"] == "main"
     assert "Closes #9" in writes["pulls"]["body"]
+    assert writes["issues/43/labels"] == {"labels": ["main-red-fix"]}
     assert set(writes) == {"git/commits", "git/refs", "pulls", "issues/43/labels"}
+
+
+@pytest.mark.parametrize(("repository", "branch", "acts"), [
+    ({"default_branch": "main"}, "main", True), ({"default_branch": "dev"}, "dev", True), ({}, "main", True),
+    ({"default_branch": "main"}, "dev", False), ({"default_branch": "dev"}, "main", False), ({}, "dev", False),
+])
+def test_only_a_run_of_the_default_branch_is_investigated(tmp_path, monkeypatch, repository, branch, acts):
+    """A run of the former or a future trunk name is never reverted: only the default branch is (main without one)."""
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"repository": repository, "workflow_run": {**RUN, "head_branch": branch}}))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setattr(revert_run.sys, "argv", ["revert_run", "publish"])
+    published = []
+    monkeypatch.setattr(revert_run, "publish", lambda api, repo, run: published.append(run["head_branch"]))
+    revert_run.main()
+    assert published == ([branch] if acts else [])

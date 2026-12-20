@@ -47,7 +47,7 @@ def test_other_changes_skip_the_lane(changed):
 
 
 # The node, goals and placement code passes on Linux and can still fail on macOS (#1843), so a pull request that touches
-# it runs the lane before it merges, not only dev's push after.
+# it runs the lane before it merges, not only the trunk's push after.
 @pytest.mark.parametrize("changed", [
     "crates/lina-core/src/goals/run/placement.rs",
     "crates/lina-core/src/goals.rs",

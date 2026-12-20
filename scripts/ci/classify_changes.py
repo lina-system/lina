@@ -39,7 +39,7 @@ _PLATFORM_PREFIXES = (
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
-# macOS: #1843 passed on Linux and turned dev's macOS run red only after it merged (lina#1947).
+# macOS: #1843 passed on Linux and turned the trunk's macOS run red only after it merged (lina#1947).
 _PLATFORM_CORE_PATHS = (
     "crates/lina-core/src/bin/lina-node/",
     "crates/lina-core/src/goals",
