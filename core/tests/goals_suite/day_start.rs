@@ -482,39 +482,124 @@ async fn midday_start_hour_change_preserves_daily_monthly_and_extraction_allowan
     assert_eq!(next_month_day, utc("2027-01-01T06:00:00Z"));
     assert_eq!(next_month_start, utc("2027-01-01T06:00:00Z"));
 
-    // Extraction allowance carryover: 0 -> 6 at 02:00Z keeps 2026-12-21's 2,000 consumed calls in the active window.
+    // Extraction allowance carryover: 0 -> 6 at 02:00Z keeps 2,000 calls from 00:00..02:00Z inside
+    // the active window until 06:00Z, then separates them so the 06:00Z rollover gets a fresh allowance.
     db.sh("psql --dbname day_start_spend_preserve --command \"UPDATE public.settings SET at = '2026-12-21T02:00:00Z'::timestamptz WHERE rev = 1\"");
-    let (active_day, active_days, _) = shared(&s, async |tx| {
-        settings::extraction_day_window(tx, utc("2026-12-21T02:30:00Z"), Tz::UTC).await
-    })
-    .await;
-    assert_eq!(active_day, "2026-12-20");
-    assert_eq!(active_days, vec!["2026-12-20", "2026-12-21"]);
     shared(&s, async |tx| {
         tx.execute(
             "INSERT INTO memory.extraction_calls (day, calls) VALUES ('2026-12-21'::date, 2000)",
             &[],
         )
         .await?;
+        tx.execute(
+            "INSERT INTO memory.extraction_call_events (at)
+             SELECT '2026-12-21T01:00:00Z'::timestamptz FROM generate_series(1, 2000)",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let take_sql = "WITH used AS (
+            SELECT CASE
+                WHEN $4::bool THEN (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz)
+                ELSE greatest(
+                    (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz),
+                    coalesce((SELECT calls FROM memory.extraction_calls WHERE day = $1::text::date), 0)
+                )
+            END AS n
+        ),
+        ev AS (
+            INSERT INTO memory.extraction_call_events (at)
+            SELECT $5::timestamptz FROM used WHERE used.n < 2000
+            RETURNING call_id
+        )
+        INSERT INTO memory.extraction_calls (day, calls)
+        SELECT $1::text::date, 1 FROM ev
+        ON CONFLICT (day) DO UPDATE SET calls = least(2000, memory.extraction_calls.calls + 1)
+        RETURNING calls";
+    let exhausted_sql = "SELECT CASE
+            WHEN $4::bool THEN (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz)
+            ELSE greatest(
+                (SELECT count(*) FROM memory.extraction_call_events WHERE at >= $2::timestamptz AND at < $3::timestamptz),
+                coalesce((SELECT calls FROM memory.extraction_calls WHERE day = $1::text::date), 0)
+            )
+        END >= 2000";
+
+    // At 02:30Z, carried calls exhaust the active 2026-12-20 window until 06:00Z.
+    let before = shared(&s, async |tx| {
+        settings::extraction_day_window(tx, utc("2026-12-21T02:30:00Z"), Tz::UTC).await
+    })
+    .await;
+    assert_eq!(before.day, "2026-12-20");
+    assert!(!before.legacy_carried);
+    let at_0230 = lina_core::day::to_sys(utc("2026-12-21T02:30:00Z"));
+    shared(&s, async |tx| {
         let exhausted: bool = tx
             .query_one(
-                "SELECT coalesce(sum(calls), 0) >= 2000 FROM memory.extraction_calls WHERE day = ANY($1::text[]::date[])",
-                &[&active_days],
+                exhausted_sql,
+                &[
+                    &before.day,
+                    &before.window_start,
+                    &before.next_start,
+                    &before.legacy_carried,
+                ],
             )
             .await?
             .get(0);
         assert!(exhausted);
         let took = tx
             .query_opt(
-                "INSERT INTO memory.extraction_calls (day, calls)
-                 SELECT $1::text::date, 1
-                 WHERE (SELECT coalesce(sum(calls), 0) FROM memory.extraction_calls WHERE day = ANY($2::text[]::date[])) < 2000
-                 ON CONFLICT (day) DO UPDATE SET calls = memory.extraction_calls.calls + 1
-                 WHERE memory.extraction_calls.calls < 2000 RETURNING calls",
-                &[&active_day, &active_days],
+                take_sql,
+                &[
+                    &before.day,
+                    &before.window_start,
+                    &before.next_start,
+                    &before.legacy_carried,
+                    &at_0230,
+                ],
             )
             .await?;
         assert!(took.is_none());
+        Ok(())
+    })
+    .await;
+
+    // At 06:00Z, carried usage is separated from the new window so the rollover receives a fresh allowance.
+    let after = shared(&s, async |tx| {
+        settings::extraction_day_window(tx, utc("2026-12-21T06:00:00Z"), Tz::UTC).await
+    })
+    .await;
+    assert_eq!(after.day, "2026-12-21");
+    assert!(after.legacy_carried);
+    let at_0600 = lina_core::day::to_sys(utc("2026-12-21T06:00:00Z"));
+    shared(&s, async |tx| {
+        let exhausted: bool = tx
+            .query_one(
+                exhausted_sql,
+                &[
+                    &after.day,
+                    &after.window_start,
+                    &after.next_start,
+                    &after.legacy_carried,
+                ],
+            )
+            .await?
+            .get(0);
+        assert!(!exhausted);
+        let took = tx
+            .query_opt(
+                take_sql,
+                &[
+                    &after.day,
+                    &after.window_start,
+                    &after.next_start,
+                    &after.legacy_carried,
+                    &at_0600,
+                ],
+            )
+            .await?;
+        assert!(took.is_some());
         Ok(())
     })
     .await;

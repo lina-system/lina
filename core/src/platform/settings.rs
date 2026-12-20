@@ -270,26 +270,34 @@ pub async fn spend_period_starts(
     ))
 }
 
-/// Returns `(active_day, active_days, next_start)` for memory extraction budgeting, carrying
-/// consumed calls across mid-window `day_start_hour` increases (e.g. `00:00 -> 06:00` at `02:00`).
+/// Active accounting window for memory extraction calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtractionDayWindow {
+    pub day: String,
+    pub window_start: SystemTime,
+    pub next_start: SystemTime,
+    pub legacy_carried: bool,
+}
+
+/// Computes the active memory extraction window, carrying consumed calls across mid-window
+/// `day_start_hour` changes while keeping the next rollover's counter separate from carried usage.
 pub async fn extraction_day_window(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
     zone: Tz,
-) -> Result<(String, Vec<String>, SystemTime), StoreError> {
+) -> Result<ExtractionDayWindow, StoreError> {
     let current_hour = day_start_hour(tx).await?;
     let today = crate::day::person_day(now, zone, current_hour);
-    let (day_start, next_start) = crate::day::day_bounds(today, zone, current_hour);
-    let revs = day_start_revisions(tx, day_start - chrono::Duration::days(1)).await?;
-    let active_days = active_extraction_days(now, zone, current_hour, &revs)
-        .into_iter()
-        .map(|d| d.to_string())
-        .collect();
-    Ok((
-        today.to_string(),
-        active_days,
-        crate::day::to_sys(next_start),
-    ))
+    let (naive_day_start, next_start) = crate::day::day_bounds(today, zone, current_hour);
+    let revs = day_start_revisions(tx, naive_day_start - chrono::Duration::days(1)).await?;
+    let (window_start, legacy_carried) =
+        effective_extraction_window(now, zone, current_hour, &revs);
+    Ok(ExtractionDayWindow {
+        day: today.to_string(),
+        window_start: crate::day::to_sys(window_start),
+        next_start: crate::day::to_sys(next_start),
+        legacy_carried,
+    })
 }
 
 async fn day_start_revisions(
@@ -359,39 +367,38 @@ pub fn effective_spend_period_starts(
     (day_start, month_start.min(day_start))
 }
 
-/// Returns `today` plus any later calendar date that received extraction calls under an earlier
-/// `day_start_hour` within the active `[day_start, now]` window (for example, changing `0 -> 6` at
-/// `02:00` keeps calls recorded under that calendar date in the active `06:00`-based window).
-pub fn active_extraction_days(
+/// Computes `(window_start, legacy_carried)` for memory extraction calls.
+/// `window_start` pulls back across any same-day `day_start_hour` increase so calls already made
+/// stay counted in the active window; `legacy_carried` is true when an earlier revision on the
+/// same `today` date already ran before `day_start` (e.g. `0 -> 6` at `02:00` once `06:00` arrives),
+/// so `memory.extraction_calls` rows from the prior window never block the new rollover.
+pub fn effective_extraction_window(
     now: DateTime<Utc>,
     zone: Tz,
     current_hour: u8,
     revs_desc: &[(i32, DateTime<Utc>, u8)],
-) -> Vec<NaiveDate> {
+) -> (DateTime<Utc>, bool) {
     let today = crate::day::person_day(now, zone, current_hour);
-    let day_start = crate::day::day_start(today, zone, current_hour);
+    let naive_day_start = crate::day::day_start(today, zone, current_hour);
+    let (window_start, _) = effective_spend_period_starts(now, zone, current_hour, revs_desc);
     let revs: Vec<_> = revs_desc
         .iter()
         .copied()
         .filter(|(_, at, _)| *at <= now)
         .collect();
-    let mut days = vec![today];
-    let mut record = |rev_at: DateTime<Utc>, prev_hour: u8| {
-        if rev_at < day_start {
-            return;
-        }
-        let prev_day = crate::day::person_day(rev_at, zone, prev_hour);
-        if prev_day > today && !days.contains(&prev_day) {
-            days.push(prev_day);
+    let mut legacy_carried = false;
+    let mut check = |rev_at: DateTime<Utc>, prev_hour: u8| {
+        if rev_at < naive_day_start && crate::day::person_day(rev_at, zone, prev_hour) == today {
+            legacy_carried = true;
         }
     };
     for pair in revs.windows(2) {
-        record(pair[0].1, pair[1].2);
+        check(pair[0].1, pair[1].2);
     }
     if let Some((1, first_at, _)) = revs.last() {
-        record(*first_at, crate::day::DEFAULT_DAY_START_HOUR);
+        check(*first_at, crate::day::DEFAULT_DAY_START_HOUR);
     }
-    days
+    (window_start, legacy_carried)
 }
 
 /// Writes the owner's `day_start_hour` (`0..=23`, or `None` to reset to midnight) to `public.settings`.
