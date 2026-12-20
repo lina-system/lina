@@ -1281,3 +1281,111 @@ def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other
     assert verdict() == "success"
     pull["changed_files"] = 2
     assert verdict() == "failure"
+
+
+def _large_pr_judge(monkeypatch, *, file_count: int, changed_files: int, base_docs: list[dict[str, Any]],
+                    head_docs: list[dict[str, Any]], base_root: list[dict[str, Any]] | None = None,
+                    head_root: list[dict[str, Any]] | None = None, root_truncated: bool = False,
+                    docs_truncated: bool = False, merge_base: str = "1" * 40,
+                    labels: list[str] | None = None, events: list[dict[str, Any]] | None = None,
+                    comments: list[dict[str, Any]] | None = None) -> tuple[gate.Status, list[str]]:
+    base_sha = "2" * 40
+    base_docs_sha = "3" * 40
+    head_docs_sha = "4" * 40
+    pull = {"number": 2206, "state": "open", "merged": False, "base": {"sha": base_sha},
+            "head": {"sha": HEAD, "ref": "refactor/2206-layout"},
+            "labels": [{"name": name} for name in (labels or [])],
+            "changed_files": changed_files}
+    files = [_file(f"src/f{i}.rs") for i in range(file_count)]
+    reads: list[str] = []
+    trees = {
+        merge_base: {"truncated": root_truncated, "tree": base_root if base_root is not None else [
+            {"path": "docs", "type": "tree", "mode": "040000", "sha": base_docs_sha},
+        ]},
+        HEAD: {"truncated": False, "tree": head_root if head_root is not None else [
+            {"path": "docs", "type": "tree", "mode": "040000", "sha": head_docs_sha},
+        ]},
+        base_docs_sha: {"truncated": docs_truncated, "tree": base_docs},
+        head_docs_sha: {"truncated": False, "tree": head_docs},
+    }
+
+    def get(path: str) -> Any:
+        reads.append(path)
+        if path.endswith("/pulls/2206"):
+            return pull
+        if path == f"repos/{REPO}/compare/{base_sha}...{HEAD}":
+            return {"merge_base_commit": {"sha": merge_base} if merge_base else {}}
+        if "/git/trees/" in path:
+            return trees[path.split("/trees/")[1]]
+        if path.endswith("/collaborators/owner/permission"):
+            return {"permission": "admin"}
+        raise AssertionError(path)
+
+    def listing(path: str) -> list[dict[str, Any]]:
+        reads.append(path)
+        key = path.split("?", 1)[0].removeprefix(f"repos/{REPO}/")
+        return {
+            "pulls/2206/files": files,
+            "issues/2206/events": events or [],
+            "issues/2206/comments": comments or [],
+            "pulls/2206/comments": [],
+            "pulls/2206/reviews": [],
+        }[key]
+
+    monkeypatch.setattr(gate, "gh_json", get)
+    monkeypatch.setattr(gate, "_gh_list", listing)
+    monkeypatch.setattr(gate, "_head_check_runs", lambda *_: [])
+    monkeypatch.setattr(gate, "_gh_graphql", lambda *_a, **_k: {"pullRequest": {"closingIssuesReferences": {"nodes": []}}})
+    dev = ({"conclusion": "success", "head_sha": OLD}, frozenset())
+    _, statuses, _ = gate.judge(REPO, 2206, dev, trunk="main")
+    return statuses[gate.FREEZE_CONTEXT], reads
+
+
+def test_large_pr_with_unchanged_frozen_trees_passes_freeze(monkeypatch):
+    docs = [
+        {"path": "MANIFESTO.md", "type": "blob", "mode": "100644", "sha": "a" * 40},
+        {"path": "ARCHITECTURE.md", "type": "blob", "mode": "100644", "sha": "b" * 40},
+    ]
+    status, reads = _large_pr_judge(monkeypatch, file_count=3000, changed_files=8890, base_docs=docs, head_docs=docs,
+                                    labels=["manifesto-approved"])
+    assert status == gate.Status("success", "Manifesto and architecture files unchanged")
+    assert not any("/events" in r or "/collaborators/" in r for r in reads)
+
+
+@pytest.mark.parametrize("change", ["modified", "added", "deleted"])
+def test_large_pr_with_changed_frozen_tree_requires_owner_approval(monkeypatch, change):
+    orig = {"path": "MANIFESTO.md", "type": "blob", "mode": "100644", "sha": "a" * 40}
+    edited = {"path": "MANIFESTO.md", "type": "blob", "mode": "100644", "sha": "f" * 40}
+    base_docs, head_docs = {
+        "modified": ([orig], [edited]),
+        "added": ([], [orig]),
+        "deleted": ([orig], []),
+    }[change]
+    status, _ = _large_pr_judge(monkeypatch, file_count=3000, changed_files=8890, base_docs=base_docs, head_docs=head_docs)
+    assert status.state == "failure"
+    assert "manifesto-approved" in status.description
+
+    when = "2026-01-01T00:00:00Z"
+    events = [dict(_label_event("labeled", "manifesto-approved", "owner"), id=10, created_at=when)]
+    comments = [_record(2206, "manifesto-approved", 10, 20)]
+    status, _ = _large_pr_judge(monkeypatch, file_count=3000, changed_files=8890, base_docs=base_docs, head_docs=head_docs,
+                                labels=["manifesto-approved"], events=events, comments=comments)
+    assert status.state == "success"
+
+
+@pytest.mark.parametrize("case", [
+    {"root_truncated": True},
+    {"docs_truncated": True},
+    {"merge_base": ""},
+], ids=["root truncated", "docs truncated", "missing merge base"])
+def test_large_pr_tree_fallback_fails_closed_on_incomplete_tree(monkeypatch, case):
+    docs = [{"path": "MANIFESTO.md", "type": "blob", "mode": "100644", "sha": "a" * 40}]
+    status, _ = _large_pr_judge(monkeypatch, file_count=3000, changed_files=8890, base_docs=docs, head_docs=docs, **case)
+    assert status == gate.Status("failure", "Incomplete pull request file list")
+
+
+def test_partial_file_list_below_cap_fails_closed_without_tree_reads(monkeypatch):
+    docs = [{"path": "MANIFESTO.md", "type": "blob", "mode": "100644", "sha": "a" * 40}]
+    status, reads = _large_pr_judge(monkeypatch, file_count=1, changed_files=2, base_docs=docs, head_docs=docs)
+    assert status == gate.Status("failure", "Incomplete pull request file list")
+    assert not any("/compare/" in r or "/git/trees/" in r for r in reads)
