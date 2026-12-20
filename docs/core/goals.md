@@ -1,6 +1,6 @@
 # Goals, driver loop, and run verification
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Core](../ARCHITECTURE.md#core) · [From request to verification](../ARCHITECTURE.md#from-request-to-verification)
 
 Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals.yaml](../api/goals.yaml) and [docs/api/platform.yaml](../api/platform.yaml)). Every committed state change appends an event to `public.events`.
 
@@ -247,7 +247,7 @@ An `end` row can carry a branch, files, pictures and numbers with their sources.
 
 ## The judge and its switch table
 
-A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same engine](../ARCHITECTURE.md#sessions-and-execution-flow). The five [core domains](../ARCHITECTURE.md#core-domains) retain their decisions.
+A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same runtime](../ARCHITECTURE.md#agent-runtime-icarus). The five [core domains](../ARCHITECTURE.md#core) retain their decisions.
 
 ### Current interface
 

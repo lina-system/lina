@@ -1,6 +1,6 @@
 # Conversation (`talk`)
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Concurrency and failure recovery](../ARCHITECTURE.md#concurrency-and-failure-recovery)
+> Architecture: [Core](../ARCHITECTURE.md#core) · [From request to verification](../ARCHITECTURE.md#from-request-to-verification)
 
 The `talk` domain (`crates/lina-core/src/talk.rs` and `crates/lina-core/src/talk/`) owns conversation turns, session lifecycle, owner input normalization, mid-turn steering and stop, context compaction, and request routing. Wire frames exchanged with `lina-agent-runtime` live in [engine.md](engine.md); client HTTP/SSE schemas live in [docs/api/talk.yaml](../api/talk.yaml).
 
@@ -45,7 +45,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 
 ## Two-axis request routing and kind labels
 
-`talk` sorts a request that needs steps of its own by two independent parts, the execution method (`how`) and the work target (`what`, left out when none is named), as [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) and [ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library) define. The agent names the pair with the `kind` tool inside its turn, the matching playbook parts of `library/workflows/` are composed onto that turn as the tool's result, and the core emits a `kind_label` only on commitments ([kinds.md](kinds.md), [cards.md](../design/cards.md#kind-label), `docs/api/talk.yaml`). Sorting never decides an approval: an act on the approval floor opens its card on the permission decision alone. The certified library of worker kits on the same two parts is tracked in #524.
+`talk` sorts a request that needs steps of its own by two independent parts, the execution method (`how`) and the work target (`what`, left out when none is named), as [ARCHITECTURE.md](../ARCHITECTURE.md#agents) and [ARCHITECTURE.md](../ARCHITECTURE.md#library) define. The agent names the pair with the `kind` tool inside its turn, the matching playbook parts of `library/workflows/` are composed onto that turn as the tool's result, and the core emits a `kind_label` only on commitments ([kinds.md](kinds.md), [cards.md](../design/cards.md#kind-label), `docs/api/talk.yaml`). Sorting never decides an approval: an act on the approval floor opens its card on the permission decision alone. The certified library of worker kits on the same two parts is tracked in #524.
 
 [Intake](goals.md#unified-intake) decides where a message goes. Talk selects guidance for the requested outcome. A goal assigns work to a worker separately. Ordinary conversation can finish with an answer. When only the method is clear, leave the target open. Preparing guidance for editing cannot turn a request for review into permission to edit.
 

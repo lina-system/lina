@@ -7,6 +7,7 @@
 | Task | Reference |
 | --- | --- |
 | Open an issue or submit a change | [Delivery](delivery.md) and [verification examples](delivery.md#verification) |
+| Edit top-level docs or the docs map | [Top-level documentation](../../.agents/skills/top-level-docs/SKILL.md) |
 | Compare documentation revisions | [Local documentation viewer](docs-viewer.md) |
 | Find a required check or investigate a failure | [CI checks](ci.md) and [lint rules](ci.md#anti-slop-lint-rules) |
 | Change a screen | [Web app design](../design/web-app.md) and [prototype checks](../design/prototype/README.md#check-a-change) |

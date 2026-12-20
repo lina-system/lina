@@ -1,6 +1,6 @@
 # LINA native apps
 
-> Architecture: [Runtime layout](../../docs/ARCHITECTURE.md#runtime-layout)
+> Architecture: [Apps](../../docs/ARCHITECTURE.md#apps)
 
 Skeleton workspace for the native desktop and mobile apps.
 

@@ -1,6 +1,6 @@
 # Core server (`lina-core`)
 
-> Architecture: [Runtime layout](../ARCHITECTURE.md#runtime-layout), [Concurrency and failure recovery](../ARCHITECTURE.md#concurrency-and-failure-recovery)
+> Architecture: [Product modules](../ARCHITECTURE.md#product-modules) · [Shared contracts](../ARCHITECTURE.md#shared-contracts) · [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
 
 `crates/lina-core` is the core process of `lina-server` ([ARCHITECTURE.md](../ARCHITECTURE.md)). Agent-scoped queries run inside `Store::scoped` (`SET LOCAL lina.agent_id`); cross-agent goal and dispatch queries run inside `Store::shared`, where PostgreSQL RLS hides agent-private rows ([docs/store.md](../store.md)). Only one `lina-core` instance attaches to a database at a time under an exclusive session advisory lock.
 

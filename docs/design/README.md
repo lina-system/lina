@@ -1,6 +1,6 @@
 # Design notes
 
-[Documentation map](../README.md) · [Client-core UX contract](../README.md#client-core-ux-contract) · [API schemas](../api/README.md)
+[Documentation map](../README.md) · [Apps](../README.md#apps) · [API schemas](../api/README.md)
 
 ## Current notes
 

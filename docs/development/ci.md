@@ -168,7 +168,7 @@ The following checks stay in effect throughout the switch.
 
 ## Domain boundaries
 
-`scripts/ci/check_domain_boundaries.py` holds the core domain rules of [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) in `lina-core`:
+`scripts/ci/check_domain_boundaries.py` holds the core domain rules of [ARCHITECTURE.md](../ARCHITECTURE.md#shared-contracts) in `lina-core`:
 
 - **Directions.** Production code under `crates/lina-core/src/<domain>` names another domain (`crate::<domain>::…`) only along an arrow: `talk` uses `goals`, `memory`, `world` and `permissions`; `goals` uses `memory`, `world` and `permissions`; `memory` and `world` use `permissions`. `world → permissions` has no arrow in the diagram; it is allowed because every risky call passes `permissions` first.
 - **Schemas.** An SQL string in a domain's production code names tables, views and functions of its own schema and `public` only, also along an arrow, and the check tells reads, writes and function calls apart.

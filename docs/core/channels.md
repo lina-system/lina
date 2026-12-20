@@ -1,6 +1,6 @@
 # Spool ingest, external channels, and roster
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Core domain rules](../ARCHITECTURE.md#core-domain-rules)
+> Architecture: [Core](../ARCHITECTURE.md#core) · [Services](../ARCHITECTURE.md#services)
 
 The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `crates/lina-core/src/channels`. The `channels` schema and [channels.yaml](../api/channels.yaml) are empty. [platform.yaml](../api/platform.yaml) still defines the intake and coverage routes.
 

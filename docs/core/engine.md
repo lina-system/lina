@@ -1,6 +1,6 @@
 # Agent runtime (`lina-agent-runtime`)
 
-> Architecture: [Sessions and execution flow](../ARCHITECTURE.md#sessions-and-execution-flow)
+> Architecture: [Agent runtime (Icarus)](../ARCHITECTURE.md#agent-runtime-icarus) · [Shared contracts](../ARCHITECTURE.md#shared-contracts)
 
 `engine/` contains LINA’s agent runtime, an independent fork of [oh-my-pi](https://github.com/can1357/oh-my-pi) (forked at commit `e8c09171198f8efaff4aefd54c8ce892a529b742`, version `19.4.6`), MIT-licensed (`engine/LICENSE`), maintained directly for LINA with its own bun workspace (`engine/package.json`) and Cargo workspace (`engine/Cargo.toml`).
 

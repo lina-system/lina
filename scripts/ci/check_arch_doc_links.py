@@ -43,6 +43,31 @@ MAP_EXTRA_SECTIONS = frozenset({
     "operations-and-delivery",
 })
 
+TOP_LEVEL_PAIRS = ("MANIFESTO", "AGENT-ROLES", "WORKFLOWS")
+TOP_LEVEL_DOCS = (
+    "docs/MANIFESTO.md",
+    "docs/MANIFESTO.ko.md",
+    "docs/ARCHITECTURE.md",
+    "docs/ARCHITECTURE.ko.md",
+    "docs/AGENT-ROLES.md",
+    "docs/AGENT-ROLES.ko.md",
+    "docs/WORKFLOWS.md",
+    "docs/WORKFLOWS.ko.md",
+)
+EXTRA_LINK_CHECKED_DOCS = (
+    "docs/api/README.md",
+    "docs/design/README.md",
+    "docs/MANIFESTO.md",
+    "docs/MANIFESTO.ko.md",
+)
+_ARCH_FORBIDDEN_RE = re.compile(r"\bnot yet\b|아직 구현|아직 없", re.IGNORECASE)
+_TOP_LEVEL_HYGIENE_RULES = (
+    (re.compile(r"하위 에이전트"), "use `서브에이전트` instead of `하위 에이전트`"),
+    (re.compile(r"상시 업무"), "use `루틴` instead of `상시 업무`"),
+    (re.compile(r"\bLINA Worker\b"), "use `worker` instead of `LINA Worker`"),
+    (re.compile(r"[—–]"), "avoid em/en dashes"),
+)
+
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 _INLINE_CODE_RE = re.compile(r"(`+).+?\1")
@@ -199,6 +224,41 @@ def parse_arch_header(
     return slugs, errors
 
 
+def check_top_level_docs(root: Path) -> list[str]:
+    errors: list[str] = []
+    for name in TOP_LEVEL_PAIRS:
+        en_path = root / f"docs/{name}.md"
+        ko_path = root / f"docs/{name}.ko.md"
+        if not (en_path.is_file() and ko_path.is_file()):
+            continue
+        en_levels = [h.level for h in extract_headings(en_path.read_text(encoding="utf-8"))]
+        ko_levels = [h.level for h in extract_headings(ko_path.read_text(encoding="utf-8"))]
+        if en_levels != ko_levels:
+            errors.append(
+                f"docs/{name}.md and docs/{name}.ko.md heading levels differ: EN={en_levels} vs KO={ko_levels}"
+            )
+
+    for rel in TOP_LEVEL_DOCS:
+        doc_path = root / rel
+        if not doc_path.is_file():
+            continue
+        in_fence = False
+        is_arch = rel in ("docs/ARCHITECTURE.md", "docs/ARCHITECTURE.ko.md")
+        for line_no, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if is_arch and (m := _ARCH_FORBIDDEN_RE.search(line)):
+                errors.append(f"{rel}:{line_no}: forbidden architecture phrasing `{m.group(0)}` (track gaps as issues)")
+            for pattern, message in _TOP_LEVEL_HYGIENE_RULES:
+                if pattern.search(line):
+                    errors.append(f"{rel}:{line_no}: {message}")
+    return errors
+
+
 def check_repo(root: Path) -> list[str]:
     errors: list[str] = []
     heading_cache: dict[str, set[str]] = {}
@@ -333,6 +393,11 @@ def check_repo(root: Path) -> list[str]:
     for pattern in ("docs/WORKFLOWS*.md", "library/LIBRARY-GUIDE*.md", "docs/development/*.md", "docs/operations/*.md"):
         for path in sorted(root.glob(pattern)):
             check_links(path, "body", relative_links(path.read_text(encoding="utf-8").splitlines()))
+    for rel in EXTRA_LINK_CHECKED_DOCS:
+        doc_path = root / rel
+        if doc_path.is_file():
+            check_links(doc_path, "body", relative_links(doc_path.read_text(encoding="utf-8").splitlines()))
+    errors.extend(check_top_level_docs(root))
 
     doc_backlinks: dict[str, set[str]] = {slug: set() for slug in mapped_slugs}
     for rel in sorted(scanned_docs):
