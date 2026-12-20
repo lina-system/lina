@@ -1,10 +1,10 @@
 # LINA Helper (`lina-helper`)
 
-> Architecture: [Services](../../docs/ARCHITECTURE.md#services)
+> Architecture: [Services](../../../docs/ARCHITECTURE.md#services)
 
 A signed macOS companion app (`app.lina-os.helper`, installed at `/Applications/LINA Helper.app`) that holds macOS privacy grants (Accessibility, Screen Recording, and Full Disk Access for local channel stores) and performs bounded screen, accessibility, and read-only channel store actions instead of granting TCC permissions to individual tools.
 
-> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../../docs/ARCHITECTURE.md#services) defines `lina-helper` as an owner-device companion connected directly to `lina-core` through the `permissions` domain, while whole-device macOS nodes manage their own OS permissions inside `lina-node`. Today, `lina-helper` listens only on a local Unix socket (`lina-helperctl`), and macOS `lina-node` still probes `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` to report macOS grants.
+> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../../../docs/ARCHITECTURE.md#services) defines `lina-helper` as an owner-device companion connected directly to `lina-core` through the `permissions` domain, while whole-device macOS nodes manage their own OS permissions inside `lina-node`. Today, `lina-helper` listens only on a local Unix socket (`lina-helperctl`), and macOS `lina-node` still probes `/Applications/LINA Helper.app/Contents/Helpers/cua-driver permissions status --json` to report macOS grants.
 
 ## Layout
 

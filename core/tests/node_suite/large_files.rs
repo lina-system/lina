@@ -281,7 +281,8 @@ async fn a_large_file_is_fetched_once_for_the_machine_and_linked_read_only_into_
     let sha256 = hex(&Sha256::digest(&film));
     let fake = Fake::start().await;
     fake.put("files", &sha256, &film);
-    let runner_bin = env!("CARGO_BIN_EXE_lina-node");
+    let runner_bin = crate::support::sibling_bin("lina-node");
+    let runner_bin = runner_bin.display();
     let brief = |before: &str, target: &str| {
         format!(
             "{before}mkdir -p sub && cd sub\nif '{runner_bin}' fetch {target} 2> ../said; then said=fetched; else said=$(cat ../said); fi\nprintf 'result: done\\nstands: It is fetched.\\nnext: none\\n\\n%s\\n' \"$said\" > ../RESULT.md\n"

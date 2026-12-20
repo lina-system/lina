@@ -2,13 +2,13 @@
 
 #[allow(dead_code)]
 mod lina_node;
-#[path = "../src/bin/lina-node/mac_slot.rs"]
+#[path = "../../services/node/src/mac_slot.rs"]
 pub mod mac_slot;
-#[path = "../src/bin/lina-node/owner.rs"]
+#[path = "../../services/node/src/owner.rs"]
 pub mod owner;
-#[path = "../src/bin/lina-node/protocol.rs"]
+#[path = "../../services/node/src/protocol.rs"]
 pub mod protocol;
-#[path = "../src/bin/lina-node/slot.rs"]
+#[path = "../../services/node/src/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
 mod runner;
@@ -565,7 +565,7 @@ fn spawn_node(h: &Harness, args: &[&str], home: &Path, extra: &[&str]) -> Joined
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     JoinedChild(
-        Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        Command::new(support::sibling_bin("lina-node"))
             .args(args)
             .args(extra)
             .env("HOME", home)
@@ -599,7 +599,7 @@ async fn a_machine_joined_as_lina_runner_runs_from_its_folder_under_the_new_name
     let path =
         std_env::join_paths([h.bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let _node = JoinedChild(
-        Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        Command::new(support::sibling_bin("lina-node"))
             .arg("run")
             .env("HOME", &home)
             .env("PATH", path)

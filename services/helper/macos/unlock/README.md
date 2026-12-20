@@ -1,6 +1,6 @@
 # macOS unlock (experimental)
 
-An experimental, unintegrated macOS screen-unlock package (`AuthorizationPlugin`, root helper, per-user GUI agent, and installer) kept under `services/helper/unlock/`.
+An experimental, unintegrated macOS screen-unlock package (`AuthorizationPlugin`, root helper, per-user GUI agent, and installer) kept under `services/helper/macos/unlock/`.
 
 - **Status:** Not integrated into `lina-helper` or `lina-core`, and not verified against a live locked `loginwindow`. Only the portable unit tests and macOS native build/IPC checks run in CI.
 - **Naming note:** Code and plists in this folder still carry `local.hermes.unlock.*` identifiers from before repository cleanup.

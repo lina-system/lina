@@ -629,7 +629,7 @@ async fn fetch_case(case: &str) {
         )
         .unwrap();
     }
-    let fetched = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+    let fetched = tokio::process::Command::new(crate::support::sibling_bin("lina-node"))
         .current_dir(&work)
         .args(["fetch", under])
         .output()
@@ -647,7 +647,7 @@ async fn fetch_case(case: &str) {
         .get(0);
     if case == "shared" {
         assert!(
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+            tokio::process::Command::new(crate::support::sibling_bin("lina-node"))
                 .current_dir(&work)
                 .args(["fetch", &digest])
                 .status()

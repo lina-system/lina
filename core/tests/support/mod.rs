@@ -529,6 +529,13 @@ impl Unmigrated {
     }
 }
 
+/// Path to a sibling workspace binary (`lina-node`, `lina-telegram`) built alongside `lina-core`.
+#[allow(dead_code)]
+pub fn sibling_bin(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_lina-core"))
+        .with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
 /// A fresh database holding the migrated store, with nothing written to it.
 pub struct Database {
     store: &'static Store,

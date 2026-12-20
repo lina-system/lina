@@ -150,8 +150,8 @@ def test_the_names_that_replaced_the_old_ones_pass(tmp_path: Path):
 
 def test_a_listed_file_may_hold_only_the_kinds_it_is_listed_for(tmp_path: Path):
     moved = 'home.join(".lina-runner")\n'
-    assert _check(tmp_path, {"core/src/bin/lina-node/main.rs": moved}).returncode == 0
+    assert _check(tmp_path, {"services/node/src/main.rs": moved}).returncode == 0
     (tmp_path / "b").mkdir()
-    proc = _check(tmp_path / "b", {"core/src/bin/lina-node/main.rs": moved + 'get("x-hermes-session-token")\n'})
+    proc = _check(tmp_path / "b", {"services/node/src/main.rs": moved + 'get("x-hermes-session-token")\n'})
     assert proc.returncode == 1
     assert "main.rs:2: old header name" in proc.stderr and "main.rs:1" not in proc.stderr

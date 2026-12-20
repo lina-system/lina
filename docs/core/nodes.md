@@ -320,7 +320,7 @@ The package's `edit` table picks the file edit tool by model (`goals::worker::ED
 
 ## Worker outbound gate
 
-Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate owned by `lina-node` (`core/src/nodes/outbound.rs`, `core/src/bin/lina-node/outbound.rs`).
+Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate owned by `lina-node` (`core/src/nodes/outbound.rs`, `services/node/src/outbound.rs`).
 
 - **Container slots.** Every container slot starts with `--network none`, so direct external connections from inside the container fail. The host runs the gate over a per-run Unix domain socket bind-mounted at `/run/lina-outbound.sock` and bind-mounts the run's ephemeral CA certificate read-only at `/run/lina-outbound-ca.pem`. Inside the container, a POSIX shell wrapper runs `lina-node outbound-bridge` when the mounted binary is runnable in the image, falls back to an inline `python3` or `node` loopback-to-Unix-socket bridge on incompatible libc images, and runs the command directly under `--network none` on minimal offline images.
 - **Whole-device nodes and macOS account slots.** macOS account slots and whole-device runs use the same gate on a per-run host loopback TCP port and pass the proxy and ephemeral CA environment variables (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`) to the worker process, backed by OS-level egress confinement:

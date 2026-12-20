@@ -31,7 +31,7 @@ COMPONENT_DOCS = frozenset({
     "agent-runtime/README.md",
     "library/README.md",
     "services/README.md",
-    "services/helper/README.md",
+    "services/helper/macos/README.md",
     "storage/README.md",
 })
 

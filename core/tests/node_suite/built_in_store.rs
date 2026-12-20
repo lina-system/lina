@@ -494,7 +494,8 @@ async fn lina_node_sends_a_runs_large_file_to_the_built_in_store_and_fetches_it_
     assert_eq!(fetched.headers()["content-type"], "video/mp4");
     assert_eq!(fetched.bytes().await.unwrap(), big);
 
-    let runner_bin = env!("CARGO_BIN_EXE_lina-node");
+    let runner_bin = crate::support::sibling_bin("lina-node");
+    let runner_bin = runner_bin.display();
     let brief = format!(
         "if '{runner_bin}' fetch {big_hex} 2> said; then said=fetched; else said=$(cat said); fi\nprintf 'result: done\\nstands: It is fetched.\\nnext: none\\n\\n%s\\n' \"$said\" > RESULT.md\n"
     );

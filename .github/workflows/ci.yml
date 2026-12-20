@@ -334,12 +334,16 @@ jobs:
         env:
           LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
         # Engine contract (goal) runs the other six engine-required targets in parallel.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
+        run: |
+          cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
+          python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_talk
       - name: Run engine-only cases from the default test targets
         if: github.job == 'engine_only'
         env:
           LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
+        run: |
+          cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
+          python3 scripts/ci/cargo_test_parallel.py --jobs 1 --engine-only
 
   engine_only:
     name: Engine contract (engine-only)
@@ -423,7 +427,9 @@ jobs:
           LINA_AGENT_RUNTIME: ${{ github.workspace }}/agent-runtime/packages/coding-agent/dist/lina-agent-runtime
         # The `engine` feature builds the tests that start the engine. Through the script, so a
         # test reported as ignored fails the job here as in the Rust lane.
-        run: python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
+        run: |
+          cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
+          python3 scripts/ci/cargo_test_parallel.py --jobs 1 --package lina-core --features engine --test engine_contract --test contract --test engine_api --test goal_suite --test todo_suite --test voice
 
   engine_contract_goal:
     name: Engine contract (goal)
@@ -716,10 +722,10 @@ jobs:
         timeout-minutes: 35
         run: |
           env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
-            cargo test --locked --package lina-core
+            cargo test --locked --workspace --features lina-node/test-tools
 
   helper-macos:
-    # Required check. LINA Helper (services/helper): Swift tests, the unlock package's native checks
+    # Required check. LINA Helper (services/helper/macos): Swift tests, the unlock package's native checks
     # and an ad-hoc app build, on the `helper` lane (helper/ changes); skipped (which passes)
     # otherwise.
     name: LINA Helper (macOS)
@@ -731,13 +737,13 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
 
       - name: Swift tests
-        run: make -C services/helper swift-test
+        run: make -C services/helper/macos swift-test
 
       - name: Unlock package native checks
-        run: make -C services/helper/unlock native-check
+        run: make -C services/helper/macos/unlock native-check
 
       - name: Build the app (ad-hoc signature)
-        run: make -C services/helper app
+        run: make -C services/helper/macos app
 
   app:
     # The web client in apps/: its personal-data check, its API types against contracts/openapi, its tests,

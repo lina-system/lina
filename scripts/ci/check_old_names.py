@@ -122,8 +122,8 @@ ALLOWED = {
     "agent-runtime/packages/coding-agent/test/fixtures/before-compaction.jsonl": {"engine package"},
     "agent-runtime/packages/coding-agent/test/fixtures/large-session.jsonl": {"engine package"},
     # The node program moves the folder and the marker the earlier program wrote.
-    "core/src/bin/lina-node/main.rs": {"program"},
-    "core/src/bin/lina-node/skills.rs": {"program"},
+    "services/node/src/main.rs": {"program"},
+    "services/node/src/skills.rs": {"program"},
     "core/tests/node_suite.rs": {"program"},
     "docs/core/nodes.md": {"program"},
     # The core refuses the earlier header.

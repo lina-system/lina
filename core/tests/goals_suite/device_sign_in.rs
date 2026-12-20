@@ -325,7 +325,7 @@ echo '{"method":"account/login/completed","params":{"loginId":"00000000-0000-000
 "#,
     ).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut node = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+    let mut node = tokio::process::Command::new(crate::support::sibling_bin("lina-node"))
         .arg("run")
         .arg(&dir)
         .env_clear()

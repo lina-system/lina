@@ -64,7 +64,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Services
 
-- **Primary:** [Services module](../services/README.md) · [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../services/helper/README.md) · [Bridges](core/channels.md)
+- **Primary:** [Services module](../services/README.md) · [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../services/helper/macos/README.md) · [Bridges](core/channels.md)
 - [Architecture](ARCHITECTURE.md#services) · [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram) · [Screen access](core/README.md#owner-client-gate)
 
 ### Shared contracts

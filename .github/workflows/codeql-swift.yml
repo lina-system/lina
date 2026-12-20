@@ -3,10 +3,10 @@ name: Swift static analysis
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["services/helper/**"]
+    paths: ["services/helper/macos/**"]
   push:
     branches: [dev, main]
-    paths: ["services/helper/**"]
+    paths: ["services/helper/macos/**"]
   schedule:
     - cron: "0 7 * * 1"
 

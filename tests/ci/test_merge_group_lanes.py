@@ -39,7 +39,7 @@ def test_an_engine_doc_entry_runs_core_and_contract():
 
 
 def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
-    lanes = _lanes(_output(["services/helper/Makefile"]))
+    lanes = _lanes(_output(["services/helper/macos/Makefile"]))
     assert lanes["helper"] and lanes["macos"]
     assert not lanes["ci_scripts"] and not lanes["app"]
 
@@ -51,7 +51,7 @@ def test_empty_queue_diff_fails_open():
 
 
 @pytest.mark.parametrize("path", [
-    "core/src/bin/lina-node/probe.rs",
+    "services/node/src/probe.rs",
     "core/src/goals/check.rs",
     "core/src/serve/oauth.rs",
     "core/src/wire/worker.rs",

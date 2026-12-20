@@ -213,7 +213,7 @@ fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
         .create(true)
         .open(&log)
         .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_lina-telegram"))
+    let child = Command::new(crate::support::sibling_bin("lina-telegram"))
         .args([
             "--core",
             &api(core),

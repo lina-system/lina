@@ -543,7 +543,8 @@ async fn container_slot_fetches_uncached_large_file_via_host_for_external_and_en
         super::server::Core::launch(d, m, &[("LINA_HOME", &home_str)], &["--lease", LEASE])
     })
     .await;
-    let runner_bin = env!("CARGO_BIN_EXE_lina-node");
+    let runner_bin = crate::support::sibling_bin("lina-node");
+    let runner_bin = runner_bin.display();
     let engine_script = format!(
         r#"#!/bin/sh
 set -eu

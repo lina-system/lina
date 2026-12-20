@@ -49,7 +49,7 @@ fn start_node(node: &std::path::Path, limit: u64) -> tokio::process::Child {
 
 fn start_with_days(node: &Path, limit: u64, days: &str) -> tokio::process::Child {
     let folder = node.join(".lina-node");
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+    tokio::process::Command::new(crate::support::sibling_bin("lina-node"))
         .arg("run")
         .arg(&folder)
         .arg("--os-only")

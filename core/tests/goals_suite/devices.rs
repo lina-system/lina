@@ -355,7 +355,7 @@ exit {exit}
             .unwrap();
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut node = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        let mut node = tokio::process::Command::new(crate::support::sibling_bin("lina-node"))
             .arg("run")
             .arg(&folder)
             .env_clear()
@@ -623,7 +623,7 @@ async fn missing_runner_keeps_its_failed_request_until_the_owner_retries() {
     )
     .unwrap();
     let launch = || {
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        tokio::process::Command::new(crate::support::sibling_bin("lina-node"))
             .arg("run")
             .arg(&folder)
             .env_clear()

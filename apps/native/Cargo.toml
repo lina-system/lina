@@ -3,7 +3,7 @@
 
 [workspace]
 resolver = "3"
-members = ["core", "app"]
+members = ["client", "app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,4 +13,4 @@ publish = false
 rust-version = "1.99.1"
 
 [workspace.dependencies]
-lina-native-client = { path = "core" }
+lina-native-client = { path = "client" }

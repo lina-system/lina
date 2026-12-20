@@ -515,7 +515,7 @@ impl Runner {
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
         let home = home(folder);
         fs::create_dir_all(&home).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        let mut child = Command::new(crate::support::sibling_bin("lina-node"))
             .arg("run")
             .arg(folder)
             .args(flags)

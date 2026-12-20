@@ -48,7 +48,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | `crates/` | Two crates: `lina-core` builds three binaries (the core, `lina-node`, `lina-telegram`); `lina-mock-magpie` is the mock gateway |
 | `agent-runtime/` | Agent execution engine (`lina-agent-runtime`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
 | `apps/` | Web app and glasses client |
-| `services/helper/` | macOS helper (`lina-helper`) and screen/accessibility driver |
+| `services/helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `deploy/` | Server and node install scripts, systemd unit, AppArmor profile, and slot container image |
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
 | `agents/` | [Shared behavior rules and worker prompts](agents/README.md) in [`prompts/base/`](agents/prompts/base/) and [`prompts/workers/`](agents/prompts/workers/) |
@@ -70,7 +70,7 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 
 `main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
 repository: the Rust core (`core/`), the agent engine (`agent-runtime/`), database migrations (`storage/postgres/`), the install command (`deploy/server/`), the web
-and glasses client (`apps/`), macOS helper (`services/helper/`), the built-in library (`library/`), and docs (`docs/`).
+and glasses client (`apps/`), macOS helper (`services/helper/macos/`), the built-in library (`library/`), and docs (`docs/`).
 
 ## License and contributions
 

@@ -41,7 +41,8 @@ _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
 # macOS: #1843 passed on Linux and turned the trunk's macOS run red only after it merged (lina#1947).
 _PLATFORM_CORE_PATHS = (
-    "core/src/bin/lina-node/",
+    "services/node/",
+    "services/telegram/",
     "core/src/goals",
     "core/src/serve/node",
     "core/src/nodes",

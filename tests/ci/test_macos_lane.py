@@ -19,7 +19,7 @@ _spec.loader.exec_module(_mod)
 
 
 @pytest.mark.parametrize("changed", [
-    "services/helper/unlock/Makefile",
+    "services/helper/macos/unlock/Makefile",
     "core/src/macos.rs",
     ".github/workflows/ci.yml",
     ".github/actions/pinned-ripgrep/action.yml",
@@ -51,7 +51,7 @@ def test_other_changes_skip_the_lane(changed):
 @pytest.mark.parametrize("changed", [
     "core/src/goals/run/placement.rs",
     "core/src/goals.rs",
-    "core/src/bin/lina-node/upkeep.rs",
+    "services/node/src/upkeep.rs",
     "core/src/serve/node.rs",
     "core/src/nodes/live.rs",
     "core/tests/node_suite/live.rs",

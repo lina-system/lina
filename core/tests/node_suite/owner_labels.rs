@@ -770,7 +770,7 @@ async fn relative_node_folder_resolves_absolute_temp_dir_for_child() {
     .unwrap();
     let path_env =
         std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+    let mut child = std::process::Command::new(crate::support::sibling_bin("lina-node"))
         .current_dir(&scratch.0)
         .args(["run", "rel-node"])
         .env("PATH", path_env)

@@ -174,20 +174,19 @@ def crossings(out: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("file", "source", "finding"), [
-    ("serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
-    ("tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
-    ("other/new.rs", '"SELECT id FROM channels.rooms"', "read channels.rooms"),
-    ("bin/lina-node/main.rs", "lina_core::goals::drive()", "use lina_core::goals::drive"),
-    ("bin/lina-node/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
+    ("core/src/serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
+    ("core/src/tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
+    ("core/src/other/new.rs", '"SELECT id FROM channels.rooms"', "read channels.rooms"),
+    ("services/node/src/main.rs", "lina_core::goals::drive()", "use lina_core::goals::drive"),
+    ("services/node/src/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
 ])
 def test_crossings_outside_domain_folders_fail(tmp_path: Path, file: str, source: str, finding: str) -> None:
-    path = f"core/src/{file}"
     sql = MIGRATION + "CREATE TABLE goals.goals (id int); CREATE TABLE channels.rooms (id int);"
-    code, out = run(tree(tmp_path, {path: f"fn f() {{ {source}; }}"}, migrations={"0001_a.sql": sql}))
-    assert code == 1 and crossings(out) == [f"{path} {finding}"], out
+    code, out = run(tree(tmp_path, {file: f"fn f() {{ {source}; }}"}, migrations={"0001_a.sql": sql}))
+    assert code == 1 and crossings(out) == [f"{file} {finding}"], out
 
 
-NODE_MAIN = "core/src/bin/lina-node/main.rs"
+NODE_MAIN = "services/node/src/main.rs"
 
 
 @pytest.mark.parametrize(("source", "targets"), [
@@ -234,7 +233,7 @@ def test_node_macro_arguments_check_paths_and_sql_but_ignore_rust_in_strings(tmp
 
 
 def test_node_relative_paths_follow_reexports_across_files(tmp_path: Path) -> None:
-    worker = "core/src/bin/lina-node/worker.rs"
+    worker = "services/node/src/worker.rs"
     repo = tree(tmp_path, {
         NODE_MAIN: "pub use lina_core as api; mod worker;",
         worker: "use super::api as root; fn f() { root::goals::drive(); crate::api::memory::read(); }",
@@ -254,7 +253,7 @@ def test_rust_paths_stop_at_the_other_domains_public_name(tmp_path: Path) -> Non
 
 
 def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:
-    repo = tree(tmp_path, {"core/src/bin/lina-node/main.rs": """
+    repo = tree(tmp_path, {"services/node/src/main.rs": """
         use lina_core::{goals::contract::Job, nodes, wire, large_files, permissions::keep::remote::{Inventory, Retention}};
         use lina_core as api;
         use api::goals::contract as jobs;

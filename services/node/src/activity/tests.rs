@@ -919,7 +919,7 @@ fn a_reassigned_parts_retry_precedes_its_start_and_survives_the_next_batch() {
     );
     sent.extend(rows(&r.take(now, 100)));
     let expected: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/activity/routing.json"
+        "../../../../core/tests/fixtures/activity/routing.json"
     ))
     .unwrap();
     assert_eq!(Value::Array(sent), expected);

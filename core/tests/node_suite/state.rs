@@ -13,12 +13,8 @@ use super::lina_node::Scratch;
 fn node() -> Command {
     let mut command = Command::new("sh");
     command
-        .args([
-            "-c",
-            "umask 000; exec \"$@\"",
-            "sh",
-            env!("CARGO_BIN_EXE_lina-node"),
-        ])
+        .args(["-c", "umask 000; exec \"$@\"", "sh"])
+        .arg(crate::support::sibling_bin("lina-node"))
         .kill_on_drop(true)
         .stderr(Stdio::piped());
     command

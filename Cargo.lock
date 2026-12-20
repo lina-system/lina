@@ -1292,6 +1292,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "lina-node"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "axum",
+ "base16ct",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "httparse",
+ "libc",
+ "lina-core",
+ "p256",
+ "regex",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shlex",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "uuid",
+ "webpki-roots",
+]
+
+[[package]]
+name = "lina-telegram"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "base16ct",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "lina-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
