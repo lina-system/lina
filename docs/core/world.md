@@ -67,7 +67,7 @@ Eligibility is decided by request and reader, never by surface.
 - **Eligible social requests:** receive permitted labelled World event recall plus the agent's private feeling state (`## Private state`: mood, held lines, and inner text) when World is enabled, the reader owns the snapshot, and every cited `talk.messages` source is still live and matches its recorded `message_id:xmin` revision.
 - **Same-agent goal requests:** receive only labelled World event recall (`## World recall (fictional)`), never mood, held lines, or inner text.
 - **Excluded requests:** protected work turns (`native` containing `ref`, `answers`, or `kind`), routines, quiet reset replies, unanswered-carry wakes, handoff reviews, goal final records, worker briefs, worker runs, and other agents receive neither.
-- **Withdrawal and restart:** because nothing is persisted in the conversation, a correction (changed revision), a forgotten source (`forgotten_at` set), World being turned off, compaction, or a restart removes the state from the next request immediately. Mid-turn steers and retries re-evaluate the loaded slot and reopen the runtime without it if eligibility or source state changes.
+- **Withdrawal and restart:** because nothing is persisted in the conversation, a correction (changed revision), a forgotten source (`forgotten_at` set), World being turned off, compaction, or a restart removes the state from the next request immediately. Mid-turn steers, tool continuations, and retries re-evaluate the loaded slot and reopen the runtime without it if eligibility or source state changes.
 
 ### Originals, correction, forgetting, and excluded rooms
 

@@ -243,13 +243,13 @@ impl Retries {
 enum Answer {
     Result {
         hold: bool,
-        recheck_world: bool,
         id: String,
         text: String,
         is_error: bool,
         note: Option<String>,
     },
     Verdict {
+        hold: bool,
         id: String,
         call: String,
         verdict: frame::Verdict,
@@ -1541,38 +1541,23 @@ impl<'a> Conversing<'a, '_> {
                     }
                 }
                 Some((mut answer, heard)) = answers.next() => {
+                    // Recheck the loaded World slot before any tool result or verdict continuation so
+                    // classification, World-off, or source withdrawal takes effect before the next request.
+                    let stale_world = match self.recheck_world_for_answer(&mut answer).await {
+                        Ok(changed) => changed,
+                        Err(failure) => return Ended::Failed(failure),
+                    };
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
-                            self.handle.say(note.clone(), When::Now, None);
+                            if !stale_world {
+                                self.handle.say(note.clone(), When::Now, None);
+                                pending += 1;
+                            }
                             self.steered.push(note);
-                            pending += 1;
                         }
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
-                    }
-                    // The `kind` tool writes `native.kind` during the turn; hold before delivering its
-                    // result so the next model request reopens without private World state.
-                    if let Answer::Result { hold, recheck_world: true, .. } = &mut answer
-                        && self.setup.world_slot_sent.is_some()
-                    {
-                        match world_slot_changed(
-                            &self.services.store,
-                            &*self.services.world_state,
-                            self.turn,
-                            self.setup.world_slot_sent.as_deref(),
-                            self.setup.kind,
-                            self.setup.talk,
-                            self.setup.awaiting,
-                            self.setup.reset_reply,
-                            self.setup.final_record,
-                        )
-                        .await
-                        {
-                            Ok(true) => *hold = true,
-                            Ok(false) => {}
-                            Err(failure) => return Ended::Failed(failure),
-                        }
                     }
                     self.deliver(answer, &mut length);
                 }
@@ -1583,15 +1568,21 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.deliver(Answer::Result { hold: false, recheck_world: false, id: call.id, text, is_error: true, note: None }, &mut length);
+                                let mut answer = Answer::Result { hold: false, id: call.id, text, is_error: true, note: None };
+                                if let Err(failure) = self.recheck_world_for_answer(&mut answer).await {
+                                    return Ended::Failed(failure);
+                                }
+                                self.deliver(answer, &mut length);
                             }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { hold: call.tool == "forget", recheck_world: call.tool == "kind", id: call.id, text, is_error, note }
+                                Answer::Result { hold: call.tool == "forget", id: call.id, text, is_error, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { hold: false, recheck_world: false, id: call.id, text: reason, is_error: true, note: None };
-                                self.shut(answer, ends, &mut length, &mut course);
+                                let answer = Answer::Result { hold: false, id: call.id, text: reason, is_error: true, note: None };
+                                if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
+                                    return Ended::Failed(failure);
+                                }
                             }
                         }
                     }
@@ -1614,11 +1605,13 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { id: ask.id, call: ask.call, verdict, note }
+                                Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
-                                self.shut(answer, ends, &mut length, &mut course);
+                                let answer = Answer::Verdict { hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                                if let Err(failure) = self.shut(answer, ends, &mut length, &mut course).await {
+                                    return Ended::Failed(failure);
+                                }
                             }
                         }
                     }
@@ -1792,14 +1785,46 @@ impl<'a> Conversing<'a, '_> {
     /// A turn the repeats end gets `hold` first, then the refusal, then `stop`. The refusal goes before the stop,
     /// which would cancel the engine's wait for it, and the engine may start its next model request once it has
     /// the refusal, before it reads the stop: the hold is what that request waits at.
-    fn shut(&mut self, answer: Answer, ends: bool, length: &mut Length<'_>, course: &mut Course) {
+    async fn recheck_world_for_answer(&mut self, answer: &mut Answer) -> Result<bool, Failure> {
+        if self.setup.world_slot_sent.is_none() {
+            return Ok(false);
+        }
+        let changed = world_slot_changed(
+            &self.services.store,
+            &*self.services.world_state,
+            self.turn,
+            self.setup.world_slot_sent.as_deref(),
+            self.setup.kind,
+            self.setup.talk,
+            self.setup.awaiting,
+            self.setup.reset_reply,
+            self.setup.final_record,
+        )
+        .await?;
+        if changed {
+            match answer {
+                Answer::Result { hold, .. } | Answer::Verdict { hold, .. } => *hold = true,
+            }
+        }
+        Ok(changed)
+    }
+
+    async fn shut(
+        &mut self,
+        mut answer: Answer,
+        ends: bool,
+        length: &mut Length<'_>,
+        course: &mut Course,
+    ) -> Result<(), Failure> {
         if ends {
             self.handle.hold();
             self.answer(answer);
             self.stop_turn(length, course);
         } else {
+            self.recheck_world_for_answer(&mut answer).await?;
             self.deliver(answer, length);
         }
+        Ok(())
     }
 
     fn push_answer(
@@ -1855,25 +1880,28 @@ impl<'a> Conversing<'a, '_> {
         match answer {
             Answer::Result {
                 hold,
-                recheck_world: _,
                 id,
                 text,
                 is_error,
                 note,
             } => {
                 // Hold before the result unblocks the next request (after a committed forget or
-                // World-slot invalidation from `kind`), then reopen from the saved tool result.
+                // World-slot invalidation before a tool continuation), then reopen from the saved result.
                 if hold {
                     self.handle.hold();
                 }
                 self.handle.tool_result(id, text, is_error, note);
             }
             Answer::Verdict {
+                hold,
                 id,
                 call,
                 verdict,
                 note,
             } => {
+                if hold {
+                    self.handle.hold();
+                }
                 self.stream
                     .verdict(&call, matches!(verdict, frame::Verdict::Allow));
                 self.handle.verdict(id, verdict, note);
