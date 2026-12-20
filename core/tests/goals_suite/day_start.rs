@@ -1,0 +1,419 @@
+use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
+use chrono_tz::Tz;
+use lina_core::day::{day_bounds, period_starts, person_day};
+use lina_core::model::cache::{self, Call, Picodollars, Report};
+use lina_core::outgoing::{
+    self, Class, ClassifyInput, DndState, Kind, NewOutgoing, Purpose, classify, dispatch,
+    dnd_allows,
+};
+use lina_core::settings::{self, SettingsEdit, SettingsWrite};
+use serde_json::json;
+
+use crate::support;
+use crate::{shared, store};
+
+fn utc(s: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+}
+
+fn d(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+fn by_owner() -> serde_json::Value {
+    json!({"kind": "app", "principal": "owner", "device": "test"})
+}
+
+#[test]
+fn consistency_at_0130_and_turnover_at_0600_with_clock_times_unchanged() {
+    let zone = Tz::UTC;
+    let start_hour = 6;
+
+    let at_0130 = utc("2026-12-21T01:30:00Z");
+    let at_0559 = utc("2026-12-21T05:59:59Z");
+    let at_0600 = utc("2026-12-21T06:00:00Z");
+
+    // Due 2026-12-20 end-of-day (yesterday's calendar date), and due 2026-12-21 07:00 (after 06:00 turnover).
+    let due_prev = Some(utc("2026-12-20T23:59:59Z"));
+    let due_next = Some(utc("2026-12-21T07:00:00Z"));
+
+    // Cache break call recorded at 2026-12-21T01:30:00Z.
+    let call = |id: &str, turn: &str, at: &str| Call {
+        id: id.into(),
+        agent: "a".into(),
+        conversation: "c".into(),
+        purpose: "turn".into(),
+        turn: turn.into(),
+        started_at: utc(at).timestamp_millis(),
+        failed: false,
+        model: "m".into(),
+        cache_read: Some(0),
+        cache_write: Some(8192),
+        report: Report {
+            eligible_prefix: Some(8192),
+            new_suffix_write: Some(0),
+            write_micro_usd_per_mtok: Some(2_000_000),
+            ..Report::default()
+        },
+        instance: None,
+    };
+    let calls = [
+        call("0", "t0", "2026-12-20T12:00:00Z"),
+        call("1", "t1", "2026-12-21T01:30:00Z"),
+        call("2", "t2", "2026-12-21T06:00:00Z"),
+    ];
+    let found = cache::ledger(
+        &calls,
+        &[],
+        zone,
+        start_hour,
+        &[d("2026-12-20"), d("2026-12-21")],
+    );
+    let threshold = Picodollars::of_micro(16_000);
+
+    for (now, expected_day, expected_prev_class, expected_next_class, expected_crossed) in [
+        (
+            at_0130,
+            d("2026-12-20"),
+            Class::Now,
+            Class::Later,
+            Some("1"),
+        ),
+        (
+            at_0559,
+            d("2026-12-20"),
+            Class::Now,
+            Class::Later,
+            Some("1"),
+        ),
+        (at_0600, d("2026-12-21"), Class::Now, Class::Now, Some("2")),
+    ] {
+        // Canonical day agrees with cache::local_day and period_starts.
+        let p_day = person_day(now, zone, start_hour);
+        assert_eq!(p_day, expected_day);
+        assert_eq!(
+            cache::local_day(zone, start_hour, now.timestamp_millis()),
+            p_day
+        );
+        let (day_start, _, _) = period_starts(now, zone, start_hour);
+        assert_eq!(day_start, day_bounds(expected_day, zone, start_hour).0);
+
+        // Outgoing classification and DND allow rules agree at every timestamp.
+        let cls = |due_at| {
+            classify(&ClassifyInput {
+                kind: Kind::Question,
+                blocking: true,
+                due_at,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+                now,
+                zone,
+                day_start_hour: start_hour,
+            })
+        };
+        assert_eq!(cls(due_prev), expected_prev_class);
+        assert_eq!(cls(due_next), expected_next_class);
+        assert_eq!(
+            dnd_allows(Kind::Question, true, due_next, now, zone, start_hour),
+            expected_next_class == Class::Now
+        );
+
+        // Daily alert crossing agrees with canonical day.
+        assert_eq!(
+            cache::crossing(&found.breaks, zone, start_hour, p_day, threshold)
+                .map(|c| c.call.as_str()),
+            expected_crossed
+        );
+
+        // Goals overdue check: something due 2026-12-20 is NOT overdue at 01:30 or 05:59, and IS overdue at 06:00.
+        assert_eq!(d("2026-12-20") < p_day, now >= at_0600);
+    }
+
+    // Clock times stay clock times regardless of day_start_hour: quiet hours and todos.times do not move.
+    let dnd = DndState {
+        enabled: false,
+        until: None,
+        daily_start: Some("23:00".to_owned()),
+        daily_end: Some("07:00".to_owned()),
+        zone: Some("UTC".to_owned()),
+        override_until_next_window: None,
+    };
+    assert!(dnd.is_active(at_0130, "UTC"));
+    assert_eq!(
+        dnd.ends_at(at_0130, "UTC"),
+        Some(utc("2026-12-21T07:00:00Z"))
+    );
+    let settings_default = json!({"todos": {"times": ["09:00", "18:00"]}});
+    let settings_six = json!({"day_start_hour": 6, "todos": {"times": ["09:00", "18:00"]}});
+    let at_10 = utc("2026-12-21T10:00:00Z");
+    assert_eq!(
+        dispatch::latest_todo_slot(&settings_default, at_10, zone),
+        dispatch::latest_todo_slot(&settings_six, at_10, zone)
+    );
+    assert_eq!(
+        dispatch::latest_todo_slot(&settings_six, at_10, zone),
+        Some(utc("2026-12-21T09:00:00Z"))
+    );
+}
+
+#[tokio::test]
+async fn settings_validate_day_start_hours_and_isolate_people_not_agents() {
+    let db = support::database("day_start_people");
+    let s = store(&db, 1).await;
+
+    // Default unset is midnight (0) for owner and any other person.
+    let (owner_default, alice_default) = shared(&s, async |tx| {
+        Ok((
+            settings::day_start_hour(tx).await?,
+            settings::day_start_hour_for_person(tx, "alice").await?,
+        ))
+    })
+    .await;
+    assert_eq!((owner_default, alice_default), (0, 0));
+
+    // Invalid values are refused.
+    for bad in [
+        json!({"day_start_hour": -1}),
+        json!({"day_start_hour": 24}),
+        json!({"day_start_hour": "06:00"}),
+        json!({"day_start_hour": 6.5}),
+        json!({"day_start_hours": {"alice": 24}}),
+        json!({"day_start_hours": {"   ": 6}}),
+    ] {
+        let written = shared(&s, async |tx| {
+            let cur = settings::settings_revision(tx, None).await?.unwrap();
+            let person = lina_core::goals::person(tx).await?;
+            let etag = cur.etag_with(&person, false);
+            settings::settings_write(tx, &etag, SettingsEdit::Patch(&bad), &by_owner(), false).await
+        })
+        .await;
+        assert!(
+            matches!(written, SettingsWrite::Invalid(_)),
+            "expected invalid for {bad}"
+        );
+    }
+
+    // Set owner=0 (unset), alice=6, bob=2.
+    shared(&s, async |tx| {
+        assert!(matches!(
+            settings::write_day_start_hour_for(tx, "alice", Some(6), &by_owner()).await?,
+            SettingsWrite::Written { .. }
+        ));
+        assert!(matches!(
+            settings::write_day_start_hour_for(tx, "bob", Some(2), &by_owner()).await?,
+            SettingsWrite::Written { .. }
+        ));
+        Ok(())
+    })
+    .await;
+
+    let (owner_h, alice_h, bob_h) = shared(&s, async |tx| {
+        Ok((
+            settings::day_start_hour(tx).await?,
+            settings::day_start_hour_for_person(tx, "alice").await?,
+            settings::day_start_hour_for_person(tx, "bob").await?,
+        ))
+    })
+    .await;
+    assert_eq!((owner_h, alice_h, bob_h), (0, 6, 2));
+
+    // At 01:30, alice and bob are still on 2026-12-20; owner is on 2026-12-21.
+    let at_0130 = utc("2026-12-21T01:30:00Z");
+    assert_eq!(person_day(at_0130, Tz::UTC, owner_h), d("2026-12-21"));
+    assert_eq!(person_day(at_0130, Tz::UTC, alice_h), d("2026-12-20"));
+    assert_eq!(person_day(at_0130, Tz::UTC, bob_h), d("2026-12-20"));
+
+    // At 03:00, bob turned over to 2026-12-21 while alice is still on 2026-12-20.
+    let at_0300 = utc("2026-12-21T03:00:00Z");
+    assert_eq!(person_day(at_0300, Tz::UTC, alice_h), d("2026-12-20"));
+    assert_eq!(person_day(at_0300, Tz::UTC, bob_h), d("2026-12-21"));
+
+    // Setting owner to 9 does not change alice or bob.
+    shared(&s, async |tx| {
+        assert!(matches!(
+            settings::write_day_start_hour(tx, Some(9), &by_owner()).await?,
+            SettingsWrite::Written { .. }
+        ));
+        Ok(())
+    })
+    .await;
+    let (owner_h2, alice_h2, bob_h2) = shared(&s, async |tx| {
+        Ok((
+            settings::day_start_hour(tx).await?,
+            settings::day_start_hour_for_person(tx, "alice").await?,
+            settings::day_start_hour_for_person(tx, "bob").await?,
+        ))
+    })
+    .await;
+    assert_eq!((owner_h2, alice_h2, bob_h2), (9, 6, 2));
+
+    // Resetting owner to None returns owner to midnight (0).
+    shared(&s, async |tx| {
+        assert!(matches!(
+            settings::write_day_start_hour(tx, None, &by_owner()).await?,
+            SettingsWrite::Written { .. }
+        ));
+        Ok(())
+    })
+    .await;
+    let owner_reset = shared(&s, async |tx| settings::day_start_hour(tx).await).await;
+    assert_eq!(owner_reset, 0);
+}
+
+#[tokio::test]
+async fn outgoing_promotion_and_midday_change_respect_day_start_hour() {
+    let db = support::database("day_start_outgoing");
+    let s = store(&db, 1).await;
+
+    shared(&s, async |tx| {
+        settings::write_day_start_hour(tx, Some(6), &by_owner()).await?;
+        Ok(())
+    })
+    .await;
+
+    let at_0130 = utc("2026-12-21T01:30:00Z");
+    let at_0559 = utc("2026-12-21T05:59:59Z");
+    let at_0600 = utc("2026-12-21T06:00:00Z");
+
+    // Blocking question due at 2026-12-21 07:00 is Later at 01:30 and 05:59, and promotes to Now at 06:00.
+    let id = shared(&s, async |tx| {
+        Ok(outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::Question,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("todo"),
+                item_id: Some("later-0700"),
+                title: "Later question",
+                body: "Due after 06:00",
+                attention: None,
+                due_at: Some(utc("2026-12-21T07:00:00Z")),
+                deliver_after: None,
+                once_key: Some("day-start-test:later-0700"),
+                blocking: true,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            at_0130,
+            "UTC",
+        )
+        .await
+        .unwrap()
+        .unwrap())
+    })
+    .await;
+    // Blocking question due 2026-12-20 23:59:59 is immediately Now at 01:30.
+    let prev_id = shared(&s, async |tx| {
+        Ok(outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::Question,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("todo"),
+                item_id: Some("prev-eod"),
+                title: "Yesterday question",
+                body: "Due on current person day",
+                attention: None,
+                due_at: Some(utc("2026-12-20T23:59:59Z")),
+                deliver_after: None,
+                once_key: Some("day-start-test:prev-eod"),
+                blocking: true,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            at_0130,
+            "UTC",
+        )
+        .await
+        .unwrap()
+        .unwrap())
+    })
+    .await;
+
+    let (later_class, prev_class): (String, String) = shared(&s, async |tx| {
+        Ok((
+            tx.query_one("SELECT class FROM public.outgoing WHERE id = $1", &[&id.0])
+                .await?
+                .get(0),
+            tx.query_one(
+                "SELECT class FROM public.outgoing WHERE id = $1",
+                &[&prev_id.0],
+            )
+            .await?
+            .get(0),
+        ))
+    })
+    .await;
+    assert_eq!(later_class, "later");
+    assert_eq!(prev_class, "now");
+
+    let before_06 = shared(&s, async |tx| {
+        outgoing::promote_due_today(tx, at_0559, "UTC").await
+    })
+    .await;
+    assert!(before_06.is_empty());
+
+    let at_06 = shared(&s, async |tx| {
+        outgoing::promote_due_today(tx, at_0600, "UTC").await
+    })
+    .await;
+    assert_eq!(at_06, vec![id]);
+
+    // Mid-day change in extraction_calls: 0 -> 6 at 02:00 neither skips a day nor resets or double-counts 2026-12-21.
+    let take_for = |at: DateTime<Utc>, hour: u8| {
+        let day = person_day(at, Tz::UTC, hour).to_string();
+        day
+    };
+    let d1 = take_for(utc("2026-12-21T01:00:00Z"), 0);
+    let d2 = take_for(utc("2026-12-21T02:00:00Z"), 6);
+    let d3 = take_for(utc("2026-12-21T06:00:00Z"), 6);
+    assert_eq!(
+        (d1.as_str(), d2.as_str(), d3.as_str()),
+        ("2026-12-21", "2026-12-20", "2026-12-21")
+    );
+    shared(&s, async |tx| {
+        let sql = "INSERT INTO memory.extraction_calls (day, calls) VALUES ($1::text::date, 1)
+            ON CONFLICT (day) DO UPDATE SET calls = memory.extraction_calls.calls + 1";
+        for day in [&d1, &d2, &d3] {
+            tx.execute(sql, &[day]).await?;
+        }
+        Ok(())
+    })
+    .await;
+    let rows: Vec<(String, i32)> = shared(&s, async |tx| {
+        Ok(tx
+            .query(
+                "SELECT day::text, calls FROM memory.extraction_calls ORDER BY day",
+                &[],
+            )
+            .await?
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect())
+    })
+    .await;
+    assert_eq!(
+        rows,
+        vec![("2026-12-20".to_owned(), 1), ("2026-12-21".to_owned(), 2)]
+    );
+
+    // Reverse mid-day change 6 -> 0 at 02:00: DST spring-forward boundary also never skips or double-counts.
+    let ny: Tz = "America/New_York".parse().unwrap();
+    let dst_before = ny
+        .with_ymd_and_hms(2026, 3, 8, 1, 30, 0)
+        .single()
+        .unwrap()
+        .with_timezone(&Utc);
+    let dst_after = ny
+        .with_ymd_and_hms(2026, 3, 8, 3, 30, 0)
+        .single()
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(person_day(dst_before, ny, 6), d("2026-03-07"));
+    assert_eq!(person_day(dst_after, ny, 0), d("2026-03-08"));
+}

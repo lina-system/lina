@@ -14,13 +14,18 @@ use crate::settings;
 use crate::store::{AgentId, Store, StoreError};
 
 /// Every agent's breaks of the turns with a request on `day`, each read in that agent's own scope.
-async fn owner_day(store: &Store, zone: Tz, day: NaiveDate) -> Result<Ledger, StoreError> {
+async fn owner_day(
+    store: &Store,
+    zone: Tz,
+    day_start_hour: u8,
+    day: NaiveDate,
+) -> Result<Ledger, StoreError> {
     let agents = store.shared(async |tx| goals::agents(tx).await).await?;
     let mut all = Ledger::default();
     for agent in agents {
         let one = store
             .scoped(&AgentId::new(agent.id), async |tx| {
-                cache::day_of(tx, zone, day).await
+                cache::day_of(tx, zone, day_start_hour, day).await
             })
             .await?;
         all.breaks.extend(one.breaks);
@@ -61,11 +66,17 @@ fn view(b: &Break) -> Value {
 pub(super) async fn cache_breaks(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
     let store = &app.services.store;
     let zone = zone(store).await.map_err(Refusal::store)?;
-    let date = cache::asked_day(zone, query(&uri, "date").as_deref())
+    let start_hour = store
+        .shared(async |tx| settings::day_start_hour(tx).await)
+        .await
+        .map_err(Refusal::store)?;
+    let date = cache::asked_day(zone, start_hour, query(&uri, "date").as_deref())
         .map_err(|e| Refusal::bad_request("invalid_date", e))?;
     let day = Day::of(
         date,
-        owner_day(store, zone, date).await.map_err(Refusal::store)?,
+        owner_day(store, zone, start_hour, date)
+            .await
+            .map_err(Refusal::store)?,
     );
     Ok(tagged_stamped(
         &headers,
@@ -94,15 +105,20 @@ fn dollars(micro: u64) -> String {
 /// Sends the day's one alert when it is on and the known rewrite cost of the person's local day has passed the
 /// threshold. The `once_key` holds it to one a day whatever runs it: a replay, a restart, two checks at once.
 pub(in crate::adapters::serve) async fn alert(store: &Store) -> Result<bool, StoreError> {
-    let wanted = store
-        .shared(async |tx| settings::cache_break_alert(tx).await)
+    let (wanted, start_hour) = store
+        .shared(async |tx| {
+            Ok((
+                settings::cache_break_alert(tx).await?,
+                settings::day_start_hour(tx).await?,
+            ))
+        })
         .await?;
     if !wanted.enabled {
         return Ok(false);
     }
     let zone = zone(store).await?;
     let now = outgoing::now_utc();
-    let day = cache::local_day(zone, now.timestamp_millis());
+    let day = cache::local_day(zone, start_hour, now.timestamp_millis());
     let once_key = format!("cache-break:owner:{day}");
     let sent = store
         .shared(async |tx| {
@@ -118,9 +134,9 @@ pub(in crate::adapters::serve) async fn alert(store: &Store) -> Result<bool, Sto
     if sent {
         return Ok(false);
     }
-    let ledger = owner_day(store, zone, day).await?;
+    let ledger = owner_day(store, zone, start_hour, day).await?;
     let threshold = Picodollars::of_micro(wanted.threshold_micro_usd);
-    let Some(crossed) = cache::crossing(&ledger.breaks, zone, day, threshold) else {
+    let Some(crossed) = cache::crossing(&ledger.breaks, zone, start_hour, day, threshold) else {
         return Ok(false);
     };
     let at = ledger

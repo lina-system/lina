@@ -194,6 +194,83 @@ pub async fn cache_break_alert(tx: &Transaction<'_>) -> Result<CacheBreakAlert, 
     Ok(serde_json::from_value(current.settings["cache_break_alert"].clone()).unwrap_or_default())
 }
 
+/// Reads the owner's day-start hour (`0..=23`) from a settings JSON object, defaulting to midnight (`0`).
+pub fn day_start_hour_from(settings: &Value) -> u8 {
+    day_start_hour_for(settings, crate::day::OWNER_PERSON)
+}
+
+/// Reads a specific person's day-start hour (`0..=23`) from a settings JSON object.
+/// Only `"owner"` falls back to top-level `day_start_hour`; other people default to midnight (`0`)
+/// so one person's hour never changes another's day.
+pub fn day_start_hour_for(settings: &Value, person_id: &str) -> u8 {
+    let valid = |v: &Value| {
+        v.as_u64()
+            .filter(|&h| h < 24)
+            .and_then(|h| u8::try_from(h).ok())
+    };
+    if let Some(hour) = settings
+        .get("day_start_hours")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(person_id))
+        .and_then(valid)
+    {
+        return hour;
+    }
+    if person_id == crate::day::OWNER_PERSON
+        && let Some(hour) = settings.get("day_start_hour").and_then(valid)
+    {
+        return hour;
+    }
+    crate::day::DEFAULT_DAY_START_HOUR
+}
+
+/// Local hour (`0..=23`) when the owner's day begins; midnight (`0`) when unset.
+pub async fn day_start_hour(tx: &Transaction<'_>) -> Result<u8, StoreError> {
+    day_start_hour_for_person(tx, crate::day::OWNER_PERSON).await
+}
+
+/// Local hour (`0..=23`) when `person_id`'s day begins; midnight (`0`) when unset.
+pub async fn day_start_hour_for_person(
+    tx: &Transaction<'_>,
+    person_id: &str,
+) -> Result<u8, StoreError> {
+    let current = newest(tx).await?;
+    Ok(day_start_hour_for(&current.settings, person_id))
+}
+
+/// Writes the owner's `day_start_hour` (`0..=23`, or `None` to reset to midnight) to `public.settings`.
+pub async fn write_day_start_hour(
+    tx: &Transaction<'_>,
+    hour: Option<u8>,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    write_day_start_hour_for(tx, crate::day::OWNER_PERSON, hour, by).await
+}
+
+/// Writes `person_id`'s day-start hour (`0..=23`, or `None` to reset to midnight) to `public.settings`.
+pub async fn write_day_start_hour_for(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    hour: Option<u8>,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    let current = newest(tx).await?;
+    let current_person = person(tx).await?;
+    let expect = current.etag_with(&current_person, false);
+    let value = hour.map_or(Value::Null, |h| json!(h));
+    let patch = if person_id == crate::day::OWNER_PERSON {
+        // Clear any redundant per-person owner entry so top-level `day_start_hour` is the single value for owner.
+        if current.settings.pointer("/day_start_hours/owner").is_some() {
+            json!({ "day_start_hour": value, "day_start_hours": { "owner": Value::Null } })
+        } else {
+            json!({ "day_start_hour": value })
+        }
+    } else {
+        json!({ "day_start_hours": { person_id: value } })
+    };
+    settings_write(tx, &expect, SettingsEdit::Patch(&patch), by, false).await
+}
+
 pub async fn channel_readers(
     tx: &Transaction<'_>,
 ) -> Result<(i32, BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {

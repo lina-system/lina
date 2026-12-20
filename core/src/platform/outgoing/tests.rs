@@ -30,6 +30,7 @@ fn classification_table_covers_every_kind_and_rule() {
         failed_or_stopped_run: false,
         now,
         zone: seoul,
+        day_start_hour: 0,
     };
 
     assert_eq!(classify(&base(Kind::Risk)), Class::Now);
@@ -136,22 +137,30 @@ fn dnd_auto_expires_after_one_hour_and_enforces_single_exception_policy() {
     let due_today = Some(utc("2026-12-14T14:00:00Z"));
     let due_tomorrow = Some(utc("2026-12-15T14:00:00Z"));
 
-    assert!(dnd_allows(Kind::Risk, false, None, start, seoul));
-    assert!(dnd_allows(Kind::Approval, true, due_today, start, seoul));
-    assert!(dnd_allows(Kind::Question, true, due_today, start, seoul));
-    assert!(dnd_allows(Kind::HandOver, true, due_today, start, seoul));
+    assert!(dnd_allows(Kind::Risk, false, None, start, seoul, 0));
+    assert!(dnd_allows(Kind::Approval, true, due_today, start, seoul, 0));
+    assert!(dnd_allows(Kind::Question, true, due_today, start, seoul, 0));
+    assert!(dnd_allows(Kind::HandOver, true, due_today, start, seoul, 0));
 
     assert!(!dnd_allows(
         Kind::Approval,
         true,
         due_tomorrow,
         start,
-        seoul
+        seoul,
+        0
     ));
-    assert!(!dnd_allows(Kind::Approval, false, due_today, start, seoul));
-    assert!(!dnd_allows(Kind::ReachOut, false, None, start, seoul));
-    assert!(!dnd_allows(Kind::GoalEnd, false, None, start, seoul));
-    assert!(!dnd_allows(Kind::Report, false, None, start, seoul));
+    assert!(!dnd_allows(
+        Kind::Approval,
+        false,
+        due_today,
+        start,
+        seoul,
+        0
+    ));
+    assert!(!dnd_allows(Kind::ReachOut, false, None, start, seoul, 0));
+    assert!(!dnd_allows(Kind::GoalEnd, false, None, start, seoul, 0));
+    assert!(!dnd_allows(Kind::Report, false, None, start, seoul, 0));
 }
 
 #[test]
@@ -393,11 +402,12 @@ fn labeled_pacing_test_set() {
             failed_or_stopped_run: c.failed_run,
             now,
             zone: seoul,
+            day_start_hour: 0,
         });
         assert_eq!(got_class, c.expected_class, "case {}", c.label);
         if c.dnd_active {
             assert_eq!(
-                dnd_allows(c.kind, c.blocking, due_at, now, seoul),
+                dnd_allows(c.kind, c.blocking, due_at, now, seoul, 0),
                 c.expected_immediate_under_dnd,
                 "dnd case {}",
                 c.label

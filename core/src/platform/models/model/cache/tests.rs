@@ -118,7 +118,7 @@ fn answer(case: &Value) -> Value {
         .iter()
         .map(event)
         .collect();
-    let ledger = ledger(&calls, &events, zone, &days);
+    let ledger = ledger(&calls, &events, zone, 0, &days);
     let breaks: Vec<Value> = ledger
         .breaks
         .iter()
@@ -151,7 +151,7 @@ fn answer(case: &Value) -> Value {
         .iter()
         .filter(|d| s["alerts_enabled"] == true && !alerted.contains(&d.to_string().as_str()))
         .filter_map(|d| {
-            crossing(&ledger.breaks, zone, *d, threshold)
+            crossing(&ledger.breaks, zone, 0, *d, threshold)
                 .map(|c| json!({"day": d.to_string(), "at_call": c.call}))
         })
         .collect();
@@ -226,10 +226,10 @@ fn a_fixed_point_price_sums_without_rounding() {
 fn a_skipped_midnight_still_bounds_a_day() {
     // Midnight did not exist in Santiago on 2032-09-05: the clocks went from 00:00 to 01:00.
     let zone: Tz = "America/Santiago".parse().unwrap();
-    let (start, end) = day_bounds(zone, day("2032-09-05"));
-    assert_eq!(local_day(zone, start), day("2032-09-05"));
-    assert_eq!(local_day(zone, start - 1), day("2032-09-04"));
-    assert_eq!(local_day(zone, end), day("2032-09-06"));
+    let (start, end) = day_bounds(zone, 0, day("2032-09-05"));
+    assert_eq!(local_day(zone, 0, start), day("2032-09-05"));
+    assert_eq!(local_day(zone, 0, start - 1), day("2032-09-04"));
+    assert_eq!(local_day(zone, 0, end), day("2032-09-06"));
     assert_eq!(end - start, 23 * 3_600_000);
 }
 
@@ -237,10 +237,10 @@ fn a_skipped_midnight_still_bounds_a_day() {
 fn an_asked_day_is_a_date_of_a_four_digit_year() {
     let seoul: Tz = "Asia/Seoul".parse().unwrap();
     for text in ["0001-01-01", "2026-12-15", "9999-12-31"] {
-        let asked = asked_day(seoul, Some(text)).unwrap();
-        let (start, end) = day_bounds(seoul, asked);
+        let asked = asked_day(seoul, 0, Some(text)).unwrap();
+        let (start, end) = day_bounds(seoul, 0, asked);
         assert_eq!(
-            (local_day(seoul, start), local_day(seoul, end - 1)),
+            (local_day(seoul, 0, start), local_day(seoul, 0, end - 1)),
             (asked, asked)
         );
     }
@@ -252,7 +252,7 @@ fn an_asked_day_is_a_date_of_a_four_digit_year() {
         "+262142-12-31",
         "-262143-01-01",
     ] {
-        assert_eq!(asked_day(seoul, Some(text)), Err(DATE_WRITTEN), "{text}");
+        assert_eq!(asked_day(seoul, 0, Some(text)), Err(DATE_WRITTEN), "{text}");
     }
 }
 
@@ -418,22 +418,22 @@ fn a_turn_across_midnight_is_one_break_and_each_rewrite_costs_on_its_own_day() {
         request("2", "t1", "2032-01-02T15:01:00Z"),
     ];
     let (first, next) = (day("2032-01-02"), day("2032-01-03"));
-    let found = ledger(&calls, &[], zone, &[first, next]);
+    let found = ledger(&calls, &[], zone, 0, &[first, next]);
     assert_eq!(found.breaks.len(), 1);
     let only = &found.breaks[0];
     assert_eq!((only.day, only.tokens()), (first, 16_384));
     // 8,192 tokens at one micro-dollar each fall on either side of midnight.
     let over = Picodollars::of_micro(8_191);
     assert_eq!(
-        crossing(&found.breaks, zone, first, over).map(|c| c.call.as_str()),
+        crossing(&found.breaks, zone, 0, first, over).map(|c| c.call.as_str()),
         Some("1")
     );
     assert_eq!(
-        crossing(&found.breaks, zone, next, over).map(|c| c.call.as_str()),
+        crossing(&found.breaks, zone, 0, next, over).map(|c| c.call.as_str()),
         Some("2")
     );
     let exactly_one = Picodollars::of_micro(8_192);
-    assert_eq!(crossing(&found.breaks, zone, next, exactly_one), None);
+    assert_eq!(crossing(&found.breaks, zone, 0, next, exactly_one), None);
 }
 
 #[test]
@@ -465,13 +465,13 @@ fn a_day_keeps_its_rewrites_of_a_turn_that_began_breaking_days_before() {
         request("2", "t1", "2032-01-03T03:00:00Z"),
     ];
     let today = day("2032-01-03");
-    let found = ledger(&calls, &[], zone, &[today]);
+    let found = ledger(&calls, &[], zone, 0, &[today]);
     assert_eq!(found.breaks.len(), 1);
     assert_eq!(found.breaks[0].day, day("2032-01-01"));
     // Today's rewrite alone costs 16,384 micro-dollars, past a threshold of 16,000.
     let threshold = Picodollars::of_micro(16_000);
     assert_eq!(
-        crossing(&found.breaks, zone, today, threshold).map(|c| c.call.as_str()),
+        crossing(&found.breaks, zone, 0, today, threshold).map(|c| c.call.as_str()),
         Some("2")
     );
 }

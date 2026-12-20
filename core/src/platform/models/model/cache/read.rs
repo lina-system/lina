@@ -113,8 +113,13 @@ fn event(agent: &str, conversation: &str, row: &Value) -> Option<Event> {
 /// The breaks among the requests this transaction can see (one agent's, in its scope) of the turns with a request on
 /// `day` in `zone`. A break belongs to the day of its first rewrite, so the ledger also holds the breaks of turns that
 /// began breaking on an earlier day: they are not that day's, but their rewrites on it count in its cost.
-pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Ledger, StoreError> {
-    let (start, end) = day_bounds(zone, day);
+pub async fn day_of(
+    tx: &Transaction<'_>,
+    zone: Tz,
+    day_start_hour: u8,
+    day: NaiveDate,
+) -> Result<Ledger, StoreError> {
+    let (start, end) = day_bounds(zone, day_start_hour, day);
     let at = |ms: i64| {
         SystemTime::from(DateTime::<Utc>::from_timestamp_millis(ms).expect("a day is in range"))
     };
@@ -179,5 +184,5 @@ pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Le
             kind: EventKind::CompactionCommitted,
         }));
     }
-    Ok(ledger(&calls, &events, zone, &[day]))
+    Ok(ledger(&calls, &events, zone, day_start_hour, &[day]))
 }

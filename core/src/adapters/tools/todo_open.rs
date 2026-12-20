@@ -22,7 +22,7 @@ use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::{self, Kind};
 
 const BUDGET: usize = 1_000;
-const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > (now() AT TIME ZONE $3)::date)
+const MAY_HOLD: &str = "SELECT ($2::text::date IS NULL OR $2::text::date > $3::text::date)
     AND NOT EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner')
     AND NOT EXISTS (SELECT FROM talk.messages
         WHERE agent_id = $4 AND native ->> 'told' = $1::text AND role = 'user' AND speaker = 'owner')";
@@ -228,8 +228,11 @@ async fn open(
     let held = match (goal, hold) {
         (Some(g), Some((turn_id, zone))) => {
             let due_s = due.map(|d| d.to_string());
+            let start_hour = crate::settings::day_start_hour(tx).await?;
+            let today_s =
+                crate::day::person_day_in(crate::outgoing::now_utc(), zone, start_hour).to_string();
             let row = tx
-                .query_one(MAY_HOLD, &[turn_id, &due_s, zone, &agent.as_str()])
+                .query_one(MAY_HOLD, &[turn_id, &due_s, &today_s, &agent.as_str()])
                 .await?;
             row.get::<_, bool>(0) && goals::goal_busy(tx, g, task).await?
         }

@@ -356,6 +356,7 @@ mod tests {
     /// (`open`, `search`, `plan`, `verify`, `report`) are left out, since skills use those words for other things.
     const NOT_IN_A_CODE_RUN: &[&str] = &[
         "cache_breaks",
+        "day_start",
         "skill_view",
         "skills_list",
         "clarify",

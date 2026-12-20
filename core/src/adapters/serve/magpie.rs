@@ -43,10 +43,10 @@ const REMOVED_RUNNER: &str = "omo";
 /// A call's tokens by purpose from `public.model_calls`, falling back to ended turns without call rows; and, per
 /// window, the calls the tokens leave out: those that answered with no token count, and those that failed.
 const AGENT_USAGE_SUMS: &str = "WITH edge AS (
-        SELECT now() AS at,
-            date_trunc('day', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS day,
-            date_trunc('week', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS week,
-            date_trunc('month', now() AT TIME ZONE $1::text) AT TIME ZONE $1::text AS month
+        SELECT $1::timestamptz AS at,
+            $2::timestamptz AS day,
+            $3::timestamptz AS week,
+            $4::timestamptz AS month
     ), spent AS (
         SELECT started_at AS happened, purpose, usage, failed FROM public.model_calls
         UNION ALL
@@ -770,10 +770,13 @@ impl Sums {
 
 async fn by_purpose(
     tx: &Transaction<'_>,
-    zone: &str,
+    now: std::time::SystemTime,
+    day: std::time::SystemTime,
+    week: std::time::SystemTime,
+    month: std::time::SystemTime,
 ) -> Result<BTreeMap<String, Sums>, StoreError> {
     Ok(tx
-        .query(AGENT_USAGE_SUMS, &[&zone])
+        .query(AGENT_USAGE_SUMS, &[&now, &day, &week, &month])
         .await?
         .iter()
         .map(|r| {
@@ -793,6 +796,18 @@ async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
     let zone = person_zone(&app.services.store)
         .await
         .map_err(Refusal::store)?;
+    let start_hour = app
+        .shared(async |tx| settings::day_start_hour(tx).await)
+        .await?;
+    let now = crate::outgoing::now_utc();
+    let tz = crate::day::parse_zone(&zone);
+    let (day, week, month) = crate::day::period_starts(now, tz, start_hour);
+    let (at_sys, day_sys, week_sys, month_sys) = (
+        crate::day::to_sys(now),
+        crate::day::to_sys(day),
+        crate::day::to_sys(week),
+        crate::day::to_sys(month),
+    );
     let ids = app.shared(async |tx| goals::agents(tx).await).await?;
     let (mut rows, mut total, mut purposes) = (
         Vec::with_capacity(ids.len()),
@@ -811,12 +826,15 @@ async fn agent_usage(State(app): AppState, headers: HeaderMap) -> Res {
     for agent in &ids {
         let spent = app
             .scoped(&AgentId::new(agent.id.clone()), async |tx| {
-                by_purpose(tx, &zone).await
+                by_purpose(tx, at_sys, day_sys, week_sys, month_sys).await
             })
             .await?;
         rows.push(merge(spent).view(Some(("agent", &agent.id))));
     }
-    let no_agent = merge(app.shared(async |tx| by_purpose(tx, &zone).await).await?);
+    let no_agent = merge(
+        app.shared(async |tx| by_purpose(tx, at_sys, day_sys, week_sys, month_sys).await)
+            .await?,
+    );
     let purposes: Vec<_> = purposes
         .into_iter()
         .filter(|(_, s)| s.any())
