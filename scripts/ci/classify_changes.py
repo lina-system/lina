@@ -43,7 +43,6 @@ _MODULE_READMES = frozenset({
     "contracts/README.md",
     "core/README.md",
     "library/README.md",
-    "library/kits/README.md",
     "services/README.md",
     "services/helper/macos/README.md",
     "services/helper/macos/unlock/README.md",

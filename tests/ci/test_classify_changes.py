@@ -54,6 +54,7 @@ CASES = {
         "apps/README.md", "agent-runtime/README.md", "services/helper/macos/README.md",
         "library/README.md", "storage/README.md", "cognition-engine/README.md", "core/README.md",
     ], _only()),
+    "embedded kits readme → library + core + contract": (["library/kits/README.md"], _lanes("library")),
     "engine wire doc → core + contract": (["docs/core/engine.md"], _lanes()),
     "embedded base prompt → core + contract": (["agents/prompts/base/how-lina-works.md"], _lanes()),
     "embedded core doc → core + contract": (["core/src/goals/session.md"], _lanes()),
