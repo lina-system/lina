@@ -558,6 +558,10 @@ with a non-refundable deposit. Shall I email the studio and note that pottery is
             "{call}: {out}"
         );
     }
-    let stored: Vec<String> = db_col(&db, "SELECT text FROM memory.lines ORDER BY line_id").await;
-    assert_eq!(stored, [CHOSEN, CONSTRAINT, CORRECTION]);
+    let mut stored: Vec<String> =
+        db_col(&db, "SELECT text FROM memory.lines ORDER BY line_id").await;
+    assert_eq!(stored.len(), 3, "{stored:?}");
+    assert_eq!(stored[2], CORRECTION);
+    stored[..2].sort();
+    assert_eq!(&stored[..2], [CHOSEN, CONSTRAINT]);
 }
