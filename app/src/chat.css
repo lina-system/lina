@@ -32,6 +32,8 @@
 
 .talk-day::before, .talk-day::after { content: ""; flex: 1; height: var(--line); background: var(--separator); }
 .talk > .talk-day + li { margin-top: 16px; }
+/* Tablet cards already have a bottom inset. Use the smaller gap before the next date, leaving turns alone. */
+.stack[data-rail] .talk > .talk-card + .talk-day { margin-top: var(--chat-related); }
 .talk-group { min-width: 0; }
 /* Agent words sit flat on the page at the column's left edge. The face stands at the start of the name row; where a
    wide window's pane leaves 48 px beside a full column, it hangs in the gutter and the name takes the edge: the thread
