@@ -80,9 +80,9 @@ fn claim_sql() -> &'static str {
         line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN '{working}' ELSE r.line END,
         gpu = {gpu_for}, reservation = $8, requeue_reason = NULL, delivered_rules = NULL,
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END
-    FROM goals.tasks task, public.nodes m, (SELECT clock_timestamp() AS claimed_at) stamp
+    FROM goals.tasks task, {nodes} m, (SELECT clock_timestamp() AS claimed_at) stamp
     WHERE r.run_id = (
-        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
+        SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), {nodes} f
         WHERE {where_queued}
         ORDER BY q.state_at FOR UPDATE OF q SKIP LOCKED LIMIT 1)
       AND task.task_id = r.task_id AND m.node_id = $1
@@ -91,6 +91,7 @@ fn claim_sql() -> &'static str {
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.resume_revision IS NULL OR r.tool IS DISTINCT FROM 'lina-engine',
         task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END",
+            nodes = nodes::REGISTRY_FACTS,
             working = super::activity::run_line!(working)
         )
     });
@@ -190,7 +191,7 @@ fn open_sql() -> &'static str {
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($5::uuid[], $6::timestamptz[], $7::boolean[]) AS n(node_id, seen_at, reported) ON n.node_id = r.node_id,
-        public.nodes m
+        {nodes} m
     WHERE m.node_id = $3 AND r.state = 'running'
       AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
@@ -201,7 +202,8 @@ fn open_sql() -> &'static str {
            OR n.reported AND (n.seen_at IS NULL OR n.seen_at > r.lease_until)
                AND r.lease_until < now() - least(greatest(make_interval(secs => $2),
                    r.lease_until - r.state_at), interval '12 hours'))
-    ORDER BY r.lease_until FOR UPDATE OF r SKIP LOCKED LIMIT 1"
+    ORDER BY r.lease_until FOR UPDATE OF r SKIP LOCKED LIMIT 1",
+            nodes = nodes::REGISTRY_FACTS
         )
     });
     SQL.as_str()

@@ -17,11 +17,8 @@ core/src/goals/end.rs use crate::talk
 core/src/goals/end.rs use crate::talk::Opener
 core/src/goals/end.rs use crate::talk::Said
 core/src/goals/end.rs use crate::talk::Turn
-core/src/goals/read.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
 core/src/goals/read.rs read world.agent_list 2
 core/src/goals/read.rs read world.person
-core/src/goals/run.rs read public.nodes 2  # existing read of the node registry table, listed when the check began to cover it (lina#839)
-core/src/goals/session.rs read public.nodes 3  # existing read of the node registry table, listed when the check began to cover it (lina#839)
 core/src/goals/session.rs read talk.conversations
 core/src/goals/session.rs read talk.messages 5
 core/src/goals/session.rs read talk.turns 4
