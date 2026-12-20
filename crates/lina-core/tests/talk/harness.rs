@@ -323,9 +323,9 @@ pub fn alpha_db(name: &str) -> Database {
 
 pub fn base() -> String {
     [
-        include_str!("../../../../library/base/how-lina-works.md"),
-        include_str!("../../../../library/base/talking-to-the-person.md"),
-        include_str!("../../../../library/base/cards-and-questions.md"),
+        include_str!("../../../../agents/prompts/base/how-lina-works.md"),
+        include_str!("../../../../agents/prompts/base/talking-to-the-person.md"),
+        include_str!("../../../../agents/prompts/base/cards-and-questions.md"),
     ]
     .map(str::trim)
     .join("\n\n")

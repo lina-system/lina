@@ -51,7 +51,7 @@ GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
     "engine wire doc → core + contract": (["docs/core/engine.md"], _lanes()),
-    "embedded base prompt → core + contract + library": (["library/base/how-lina-works.md"], _lanes("library")),
+    "embedded base prompt → core + contract": (["agents/prompts/base/how-lina-works.md"], _lanes()),
     "embedded core doc → core + contract": (["crates/lina-core/src/goals/session.md"], _lanes()),
     "rust core → core + contract": (["crates/lina-core/src/lib.rs"], _lanes()),
     "core tests → check engine coverage": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes("ci_scripts")),

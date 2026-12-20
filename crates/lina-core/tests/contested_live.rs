@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use tokio_postgres::NoTls;
 
 const BASE_FILES: [&str; 3] = [
-    include_str!("../../../library/base/how-lina-works.md"),
-    include_str!("../../../library/base/talking-to-the-person.md"),
-    include_str!("../../../library/base/cards-and-questions.md"),
+    include_str!("../../../agents/prompts/base/how-lina-works.md"),
+    include_str!("../../../agents/prompts/base/talking-to-the-person.md"),
+    include_str!("../../../agents/prompts/base/cards-and-questions.md"),
 ];
 
 #[tokio::test]

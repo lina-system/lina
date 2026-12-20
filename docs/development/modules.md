@@ -7,7 +7,7 @@ The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modul
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |
 | `core` | | Identity, access, source records, work state and verification | `crates/lina-core`. The server still keeps identity in `world` and source-backed memory in `memory`. `channels/mod.rs` is a placeholder. See [record ownership](#record-ownership). | Cargo `lina-core` | `lina-core` | `lina-server` archive |
-| `agents` | | General agent behaviour: the shared rules and the worker roles | No folder yet. The shared rules are in `library/base` and the worker roles in `library/workers` until lina#2187 moves them | None | None | `skills/` of the `lina-server` archive, with the library |
+| `agents` | | General agent behaviour: the shared rules and the worker roles | `agents/prompts/base`, `agents/prompts/workers` (#2187) | None | None | Compiled into `lina-core` |
 | `agent-runtime` | Icarus | Runs sessions, model calls and tools | `engine/` | `lina-agent-runtime`, `@lina-agent-runtime/*` and `lina-agent-runtime-<role>` for Rust | `lina-agent-runtime` | `lina-server` archive (Linux), `lina-agent-runtime` archive (macOS arm64) |
 | `cognition-engine` | Moirai | Cognition | No folder or package. Related code and proposals: the server’s `memory` code, [learning](../core/learn.md) and the [ontology proposal](../core/ontology.md) | None | None | None |
 | `world-engine` | Cradle | World simulation | No folder or package. The server’s `world` code (`crates/lina-core/src/world`) keeps identity access when simulation is off ([world](../core/world.md)) | None | None | None |

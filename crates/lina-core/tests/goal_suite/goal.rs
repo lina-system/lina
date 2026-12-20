@@ -159,9 +159,9 @@ async fn a_goal_sessions_prompt_is_a_conversations_then_goal_md() {
     let msg = "Find me five office chair vendors.";
     let (_db, _s, m, _core) = boot_talk("goal_prompt", replies, msg, "goal", 1).await;
     let base = [
-        include_str!("../../../../library/base/how-lina-works.md"),
-        include_str!("../../../../library/base/talking-to-the-person.md"),
-        include_str!("../../../../library/base/cards-and-questions.md"),
+        include_str!("../../../../agents/prompts/base/how-lina-works.md"),
+        include_str!("../../../../agents/prompts/base/talking-to-the-person.md"),
+        include_str!("../../../../agents/prompts/base/cards-and-questions.md"),
     ]
     .map(str::trim)
     .join("\n\n");

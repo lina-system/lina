@@ -8,12 +8,12 @@ use crate::memory::briefing::Briefing;
 use crate::world::others::Other;
 
 const BASE: [&str; 3] = [
-    include_str!("../../../library/base/how-lina-works.md"),
-    include_str!("../../../library/base/talking-to-the-person.md"),
-    include_str!("../../../library/base/cards-and-questions.md"),
+    include_str!("../../../agents/prompts/base/how-lina-works.md"),
+    include_str!("../../../agents/prompts/base/talking-to-the-person.md"),
+    include_str!("../../../agents/prompts/base/cards-and-questions.md"),
 ];
 
-/// Ceiling on the combined length of library/base/*.md.
+/// Ceiling on the combined length of agents/prompts/base/*.md.
 #[cfg(test)]
 const BASE_CHARS: usize = 19_950;
 

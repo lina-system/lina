@@ -90,8 +90,8 @@ fn a_manifest_reaches_its_kit_and_the_one_that_lists_the_rest() {
 fn a_change_whose_readers_cannot_be_told_reaches_everything() {
     let library = library();
     for path in [
-        "library/base/how-lina-works.md",
-        "library/workers/lead.md",
+        "agents/prompts/base/how-lina-works.md",
+        "agents/prompts/workers/lead.md",
         "library/scenarios/new.yaml",
         "library/skills",
     ] {

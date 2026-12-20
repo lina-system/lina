@@ -8,13 +8,13 @@ use crate::skills::frontmatter_yaml;
 use crate::wire::frame::{Agent, Route};
 
 /// The rules of a run whose lead gives parts to workers, for the lead's prompt.
-pub const LEAD: &str = include_str!("../../../../library/workers/lead.md");
+pub const LEAD: &str = include_str!("../../../../agents/prompts/workers/lead.md");
 
-const RESULT: &str = include_str!("../../../../library/workers/result.md");
+const RESULT: &str = include_str!("../../../../agents/prompts/workers/result.md");
 
 const DEFINITIONS: [&str; 2] = [
-    include_str!("../../../../library/workers/research.md"),
-    include_str!("../../../../library/workers/browser.md"),
+    include_str!("../../../../agents/prompts/workers/research.md"),
+    include_str!("../../../../agents/prompts/workers/browser.md"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

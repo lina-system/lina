@@ -67,7 +67,7 @@ If the person tells `a` that agent `b` handles deliveries, the person refiner ca
 Every conversation and goal session keeps a fixed leading prompt for prompt-cache hit rates:
 1. **Per-turn head** (`crates/lina-core/src/prompt.rs`, dynamic): calendar date, model, effort, owner name, and the Desk inbox folder when `--forge` is set.
 2. **Stored system prompt** (`talk.conversations.system_prompt`, rendered at session creation and refreshed on compaction, after 1 hour of idle in an app conversation, or when fixed rules change in a goal session):
-   - Base rules (`library/base/*.md`)
+   - Base rules (`agents/prompts/base/*.md`)
    - Active `conduct` rows in `memory.standing_rules` except `harmful` and `encoded` versions (`<= 4,000` chars)
    - Owner card (`person:owner`, compiled from marked Brain `person` file + newest lines, `<= 6,000` chars)
    - Relationship card (`person:owner@<agent>`, `<= 2,000` chars)

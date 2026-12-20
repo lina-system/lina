@@ -435,7 +435,7 @@ When the node receives a stop, it sends a `stop` frame. It waits for the engine 
 
 ## Parts of a worker run, by kind of work
 
-A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `agents/prompts/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
 
 The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. A part whose model is not served, or keeps failing for a moment, moves to its kind's fallback once; a quota, a refused sign-in or a refusal of the content moves it nowhere ([Parts](engine.md#parts)).
 

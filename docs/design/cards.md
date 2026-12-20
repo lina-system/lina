@@ -2,7 +2,7 @@
 
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
-Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [library/base/cards-and-questions.md](../../library/base/cards-and-questions.md); this document covers layout and controls handled by the client.
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [agents/prompts/base/cards-and-questions.md](../../agents/prompts/base/cards-and-questions.md); this document covers layout and controls handled by the client.
 
 ## Card layout
 
