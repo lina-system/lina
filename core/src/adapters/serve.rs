@@ -120,6 +120,8 @@ pub struct Core {
 struct App {
     prompts: device_sign_in::Prompts,
     engine: Engine,
+    /// Random id made in memory at each core start so event cursors from before a restart resync.
+    events_boot: String,
     hold: Duration,
     large_files: LargeFiles,
     lease: Duration,
@@ -309,6 +311,7 @@ pub async fn serve_with_routine_clock(
             program: core.engine,
             home,
         },
+        events_boot: Uuid::new_v4().simple().to_string(),
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
@@ -711,7 +714,14 @@ async fn changes(
     let since = query(&uri, "since");
     let revoked = app.revocation(caller);
     upgrade.on_upgrade(async move |socket| {
-        events::stream(socket, &app.services.store, since, revoked).await
+        events::stream(
+            socket,
+            &app.services.store,
+            &app.events_boot,
+            since,
+            revoked,
+        )
+        .await
     })
 }
 

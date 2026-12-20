@@ -77,6 +77,7 @@ pub async fn append(tx: &Transaction<'_>, agent: &AgentId) -> Result<(), StoreEr
 pub async fn stream(
     mut socket: WebSocket,
     store: &Store,
+    boot: &str,
     since: Option<String>,
     mut revoked: Option<Revocation>,
 ) {
@@ -86,7 +87,7 @@ pub async fn stream(
     }
     // Subscribe before the first read so changes between that read and the wait still wake this socket.
     let mut wake = store.subscribe();
-    let Some(mut cursor) = first(&mut socket, store, since, revoked.as_ref()).await else {
+    let Some(mut cursor) = first(&mut socket, store, boot, since, revoked.as_ref()).await else {
         return;
     };
     let mut sent = Instant::now();
@@ -113,7 +114,8 @@ pub async fn stream(
             }
             () = time::sleep_until(sent + GAP) => {}
         }
-        let Some(after) = send_after(&mut socket, store, cursor, revoked.as_ref()).await else {
+        let Some(after) = send_after(&mut socket, store, boot, cursor, revoked.as_ref()).await
+        else {
             return;
         };
         cursor = after;
@@ -121,24 +123,39 @@ pub async fn stream(
     }
 }
 
+fn format_cursor(boot: &str, seq: i64) -> String {
+    format!("{boot}.{seq}")
+}
+
+fn parse_cursor(since: &str, boot: &str) -> Option<i64> {
+    let (given, seq) = since.split_once('.')?;
+    if given != boot || !seq.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    seq.parse().ok()
+}
+
 async fn first(
     socket: &mut WebSocket,
     store: &Store,
+    boot: &str,
     since: Option<String>,
     revoked: Option<&Revocation>,
 ) -> Option<i64> {
     let last = ok(store.last_event().await)?;
-    let msg = match since.map(|s| s.parse::<i64>()) {
-        Some(Ok(s)) if (0..=last).contains(&s) && last - s <= BACKLOG => {
-            return send_after(socket, store, s, revoked).await;
-        }
-        None => ChangeMessage::Batch {
-            cursor: last.to_string(),
-            events: &[],
+    let msg = match since.as_deref() {
+        Some(since) => match parse_cursor(since, boot) {
+            Some(s) if (0..=last).contains(&s) && last - s <= BACKLOG => {
+                return send_after(socket, store, boot, s, revoked).await;
+            }
+            _ => ChangeMessage::Resync {
+                cursor: format_cursor(boot, last),
+                resync: true,
+            },
         },
-        Some(_) => ChangeMessage::Resync {
-            cursor: last.to_string(),
-            resync: true,
+        None => ChangeMessage::Batch {
+            cursor: format_cursor(boot, last),
+            events: &[],
         },
     };
     send(socket, &msg, revoked).await?;
@@ -148,6 +165,7 @@ async fn first(
 async fn send_after(
     socket: &mut WebSocket,
     store: &Store,
+    boot: &str,
     cursor: i64,
     revoked: Option<&Revocation>,
 ) -> Option<i64> {
@@ -156,7 +174,7 @@ async fn send_after(
     send(
         socket,
         &ChangeMessage::Batch {
-            cursor: cursor.to_string(),
+            cursor: format_cursor(boot, cursor),
             events: &events,
         },
         revoked,
@@ -189,4 +207,29 @@ async fn send(
     }
     let text = serde_json::to_string(message).expect("a change message serializes");
     socket.send(Message::text(text)).await.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cursor_accepts_only_current_boot_and_decimal_seq() {
+        assert_eq!(parse_cursor("boot1.0", "boot1"), Some(0));
+        assert_eq!(parse_cursor("boot1.42", "boot1"), Some(42));
+        for rejected in [
+            "boot2.42",
+            "42",
+            "0",
+            "abc",
+            "boot1.",
+            "boot1.+1",
+            "boot1.-1",
+            "boot1.1.2",
+            "boot1.99999999999999999999999999",
+            ".42",
+        ] {
+            assert_eq!(parse_cursor(rejected, "boot1"), None, "{rejected}");
+        }
+    }
 }

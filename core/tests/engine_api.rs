@@ -854,12 +854,17 @@ async fn a_socket_gets_each_ended_turn_and_a_reconnect_gets_what_it_missed() {
 async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
     let rep = (0..3).map(|_| says("Done.")).collect();
     let e = Env::alpha("events_resync", rep, &[]);
+    let mut boot = None;
     for (round, since) in ["abc", "99", PYTHON_CURSOR].into_iter().enumerate() {
         // Each round adds one intake decision and one talk change.
         let before = 2 * round + 1;
         let mut socket = e.ws(Some(since)).await;
-        let want = json!({"cursor": before.to_string(), "resync": true});
-        assert!(next_ws(&mut socket).await == want);
+        let resync = next_ws(&mut socket).await;
+        let (seen, seq) = resync["cursor"].as_str().unwrap().split_once('.').unwrap();
+        assert!(!seen.is_empty() && seq == before.to_string());
+        let expected_boot = boot.get_or_insert_with(|| seen.to_owned()).clone();
+        let want = json!({"cursor": format!("{expected_boot}.{before}"), "resync": true});
+        assert!(resync == want);
         e.talk_raw("Finish this.").await;
         let (evs, cursor) = changes_through_talk(&mut socket).await;
         let decision = e.decision_changes().await[round].clone();
@@ -867,7 +872,7 @@ async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
             changed(&evs),
             [decision, json!(["talk", "message", "alpha"])]
         );
-        assert!(cursor == json!((before + 2).to_string()));
+        assert!(cursor == json!(format!("{expected_boot}.{}", before + 2)));
     }
 }
 
@@ -882,13 +887,22 @@ async fn a_cursor_more_than_500_events_behind_gets_a_resync_not_the_backlog() {
     });
     r.await.unwrap();
     let last: i64 = scalar(&store, "SELECT max(seq) FROM public.events").await;
+    let mut tail = e.ws(None).await;
+    let tail_msg = next_ws(&mut tail).await;
+    let (boot, _) = tail_msg["cursor"]
+        .as_str()
+        .unwrap()
+        .split_once('.')
+        .unwrap();
 
-    let mut behind = e.ws(Some(&(last - 501).to_string())).await;
-    assert!(next_ws(&mut behind).await == json!({"cursor": last.to_string(), "resync": true}));
-    let mut within = e.ws(Some(&(last - 500).to_string())).await;
+    let mut behind = e.ws(Some(&format!("{boot}.{}", last - 501))).await;
+    assert!(
+        next_ws(&mut behind).await == json!({"cursor": format!("{boot}.{last}"), "resync": true})
+    );
+    let mut within = e.ws(Some(&format!("{boot}.{}", last - 500))).await;
     let batch = next_ws(&mut within).await;
     assert!(
-        batch["cursor"] == json!(last.to_string())
+        batch["cursor"] == json!(format!("{boot}.{last}"))
             && batch["events"].as_array().unwrap().len() == 500
     );
 }

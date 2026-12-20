@@ -791,9 +791,15 @@ async fn an_added_item_and_its_answer_each_reach_an_open_socket_once_and_a_recon
 async fn one_added_item_is_one_new_event_that_a_socket_at_the_old_cursor_gets_and_the_person_s_list_shows()
  {
     let (_db, store, _m, core) = setup_core("contract_write_cursor", vec![]).await;
+    let mut before = connect(&core, None).await;
+    let old_cursor = next(&mut before).await["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(before);
     let cursor = store.last_event().await.unwrap();
     let added = add(&core, "Buy milk").await;
-    let mut socket = connect(&core, Some(&cursor.to_string())).await;
+    let mut socket = connect(&core, Some(&old_cursor)).await;
     seq! { eq! { store.events_after(cursor).await.unwrap().len() => 1; mapv(&items(&core, "?on_person=true").await, id_s) => [id_s(&added)]; } expect_todos(&mut socket, &[id_s(&added)]).await; }
 }
 
