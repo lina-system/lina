@@ -165,6 +165,12 @@ fn take_heard(heard: &mut Vec<String>, text: &str) -> bool {
     }
 }
 
+/// Matches the text `agent-runtime` persists for the turn opener (`say.notes` + `\n\n` + `say.text`).
+fn opener_missing(notes: &str, text: &str, heard: &mut Vec<String>) -> bool {
+    let full = format!("{notes}\n\n{text}");
+    !take_heard(heard, &full)
+}
+
 fn preview(command: &str) -> String {
     let masked = redact::file_content(command, true);
     let line = masked.lines().next().unwrap_or_default();
@@ -236,7 +242,8 @@ impl Retries {
 
 enum Answer {
     Result {
-        forget: bool,
+        hold: bool,
+        recheck_world: bool,
         id: String,
         text: String,
         is_error: bool,
@@ -1533,7 +1540,7 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((answer, heard)) = answers.next() => {
+                Some((mut answer, heard)) = answers.next() => {
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
@@ -1544,6 +1551,29 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
+                    // The `kind` tool writes `native.kind` during the turn; hold before delivering its
+                    // result so the next model request reopens without private World state.
+                    if let Answer::Result { hold, recheck_world: true, .. } = &mut answer
+                        && self.setup.world_slot_sent.is_some()
+                    {
+                        match world_slot_changed(
+                            &self.services.store,
+                            &*self.services.world_state,
+                            self.turn,
+                            self.setup.world_slot_sent.as_deref(),
+                            self.setup.kind,
+                            self.setup.talk,
+                            self.setup.awaiting,
+                            self.setup.reset_reply,
+                            self.setup.final_record,
+                        )
+                        .await
+                        {
+                            Ok(true) => *hold = true,
+                            Ok(false) => {}
+                            Err(failure) => return Ended::Failed(failure),
+                        }
+                    }
                     self.deliver(answer, &mut length);
                 }
                 report = self.reports.recv() => match report {
@@ -1553,14 +1583,14 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.deliver(Answer::Result { forget: false, id: call.id, text, is_error: true, note: None }, &mut length);
+                                self.deliver(Answer::Result { hold: false, recheck_world: false, id: call.id, text, is_error: true, note: None }, &mut length);
                             }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
-                                Answer::Result { forget: call.tool == "forget", id: call.id, text, is_error, note }
+                                Answer::Result { hold: call.tool == "forget", recheck_world: call.tool == "kind", id: call.id, text, is_error, note }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Result { forget: false, id: call.id, text: reason, is_error: true, note: None };
+                                let answer = Answer::Result { hold: false, recheck_world: false, id: call.id, text: reason, is_error: true, note: None };
                                 self.shut(answer, ends, &mut length, &mut course);
                             }
                         }
@@ -1824,15 +1854,16 @@ impl<'a> Conversing<'a, '_> {
     fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Result {
-                forget,
+                hold,
+                recheck_world: _,
                 id,
                 text,
                 is_error,
                 note,
             } => {
-                // A repository error can follow a committed withdrawal. Hold before the
-                // result unblocks the next request, then reopen from the saved tool result.
-                if forget {
+                // Hold before the result unblocks the next request (after a committed forget or
+                // World-slot invalidation from `kind`), then reopen from the saved tool result.
+                if hold {
                     self.handle.hold();
                 }
                 self.handle.tool_result(id, text, is_error, note);
@@ -1936,6 +1967,8 @@ impl<'a> Conversing<'a, '_> {
                 .await
                 .map_err(Failure::store)?
         };
+        let opening_missing = self.setup.kind == Kind::App
+            && opener_missing(&self.setup.notes, &self.setup.said.text, &mut heard);
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,
@@ -1944,7 +1977,19 @@ impl<'a> Conversing<'a, '_> {
             tools,
         )
         .await?;
-        self.retry(stripped);
+        if opening_missing {
+            if self.setup.awaiting || self.turn.routine {
+                self.handle.may_end_empty();
+            }
+            let mut said = self.setup.said.clone();
+            if stripped {
+                said.images.clear();
+            }
+            self.handle
+                .say(said, When::Now, Some(self.setup.notes.clone()));
+        } else {
+            self.retry(stripped);
+        }
         let mut said = 1;
         for steer in &self.steered {
             if !take_heard(&mut heard, &steer.text) {
@@ -2417,5 +2462,20 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
             crate::store::report(&error);
             turn.message.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opener_missing;
+
+    #[test]
+    fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {
+        let mut persisted = vec!["head".to_owned(), "head\n\nhello".to_owned()];
+        assert!(!opener_missing("head", "hello", &mut persisted));
+        // Once consumed, a steer with the same body cannot pass as the opener.
+        assert!(opener_missing("head", "hello", &mut persisted));
+        let mut unpersisted = vec!["other".to_owned()];
+        assert!(opener_missing("head", "hello", &mut unpersisted));
     }
 }
