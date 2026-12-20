@@ -2,7 +2,7 @@
 //! distinct sources on non-overlapping subjects, enforces rate limits, bounds input with fixed
 //! rules first, deduplicates shown evidence, and records every outcome in `learning.reviews`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ const MAYBE_QUEUE: &str = "SELECT learning.maybe_queue_review()";
 const SOURCE_SESSION: &str = "SELECT session_id, source_key FROM learning.source_session($1)";
 const MESSAGE_SESSION: &str = "SELECT session_id, source_key FROM learning.message_session($1)";
 
-const PENDING_QUEUE: &str = "SELECT queue_id, claim, due_at
+const PENDING_QUEUE: &str = "SELECT queue_id, claim, due_at, attempt_review_id
     FROM learning.review_queue
     WHERE settled_at IS NULL
     FOR UPDATE SKIP LOCKED";
@@ -60,25 +60,36 @@ const UNSHOWN_EVIDENCE: &str =
     ORDER BY evidence_id";
 
 const CLAIM_QUEUE: &str = "UPDATE learning.review_queue
-    SET claim = $2, due_at = $3
+    SET claim = $2, attempt_review_id = $3, due_at = $4
     WHERE queue_id = $1";
 
 const DEFER_QUEUE: &str = "UPDATE learning.review_queue
     SET claim = NULL, due_at = $2
     WHERE queue_id = $1";
 
+const DEFER_PENDING_QUEUE: &str = "UPDATE learning.review_queue
+    SET claim = NULL, due_at = $1
+    WHERE settled_at IS NULL AND claim IS NULL AND attempt_review_id IS NULL";
+
 const HOLD_QUEUE: &str = "SELECT queue_id
     FROM learning.review_queue
-    WHERE queue_id = $1 AND claim = $2 AND settled_at IS NULL
+    WHERE queue_id = $1 AND claim = $2 AND attempt_review_id = $3 AND settled_at IS NULL
     FOR UPDATE";
 
 const LOCK_EVIDENCE: &str = "SELECT evidence_id FROM learning.evidence
     WHERE evidence_id = ANY($1) AND shown_in_review_id IS NULL
     ORDER BY evidence_id FOR UPDATE";
 
+const LOCK_RESERVED_EVIDENCE: &str = "SELECT evidence_id FROM learning.evidence
+    WHERE evidence_id = ANY($1) AND shown_in_review_id = $2
+    ORDER BY evidence_id FOR UPDATE";
+
 const INSERT_REVIEW: &str = "INSERT INTO learning.reviews
         (review_id, status, reason_code, evidence, rationale, reached_model, rules_digest, finding, started_at, finished_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+
+const FINISH_REVIEW: &str = "SELECT status, reason_code, evidence, rationale, finding, started_at
+    FROM learning.finish_review($1, $2, $3, $4, $5, $6, $7, $8, $9)";
 
 const MARK_SHOWN: &str = "UPDATE learning.evidence
     SET shown_in_review_id = $1
@@ -149,6 +160,15 @@ impl ReviewStatus {
             Self::Refined => "refined",
             Self::Deferred => "deferred",
             Self::Failed => "failed",
+        }
+    }
+
+    fn from_db(value: &str) -> Self {
+        match value {
+            "kept" => Self::Kept,
+            "refined" => Self::Refined,
+            "deferred" => Self::Deferred,
+            _ => Self::Failed,
         }
     }
 }
@@ -321,29 +341,62 @@ pub(crate) async fn record_channel_page_change(
     .await
 }
 
-/// Finds the first pair of unshown evidence rows from two different sessions where each cites a
-/// source the other never cited and their subjects do not overlap.
+struct SessionCitations<'a> {
+    indices: Vec<usize>,
+    sources: HashSet<&'a str>,
+    subjects: HashSet<&'a str>,
+}
+
+/// Aggregates sources and subjects across all rows of each session, then returns the first pair
+/// of representative rows from two sessions where each session cites a source the other never
+/// cited and their combined subjects do not overlap. Selected rows carry each session's exclusive
+/// source so truncation cannot collapse the pair to a shared source.
 pub fn independent_pair(rows: &[EvidenceRow]) -> Option<(usize, usize)> {
-    for (i, left) in rows.iter().enumerate() {
-        for (j, right) in rows.iter().enumerate().skip(i + 1) {
-            if is_independent(left, right) {
-                return Some((i, j));
+    let mut by_session: HashMap<&str, usize> = HashMap::new();
+    let mut sessions: Vec<SessionCitations<'_>> = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let slot = *by_session
+            .entry(row.session_id.as_str())
+            .or_insert_with(|| {
+                let next = sessions.len();
+                sessions.push(SessionCitations {
+                    indices: Vec::new(),
+                    sources: HashSet::new(),
+                    subjects: HashSet::new(),
+                });
+                next
+            });
+        let agg = &mut sessions[slot];
+        agg.indices.push(idx);
+        agg.sources.extend(row.sources.iter().map(String::as_str));
+        agg.subjects.extend(row.subjects.iter().map(String::as_str));
+    }
+
+    for (i, left) in sessions.iter().enumerate() {
+        for right in sessions.iter().skip(i + 1) {
+            if left.subjects.iter().any(|s| right.subjects.contains(s)) {
+                continue;
             }
+            let Some(&left_idx) = left.indices.iter().find(|&&idx| {
+                rows[idx]
+                    .sources
+                    .iter()
+                    .any(|s| !right.sources.contains(s.as_str()))
+            }) else {
+                continue;
+            };
+            let Some(&right_idx) = right.indices.iter().find(|&&idx| {
+                rows[idx]
+                    .sources
+                    .iter()
+                    .any(|s| !left.sources.contains(s.as_str()))
+            }) else {
+                continue;
+            };
+            return Some((left_idx.min(right_idx), left_idx.max(right_idx)));
         }
     }
     None
-}
-
-fn is_independent(left: &EvidenceRow, right: &EvidenceRow) -> bool {
-    if left.session_id == right.session_id {
-        return false;
-    }
-    let left_only = left.sources.iter().any(|s| !right.sources.contains(s));
-    let right_only = right.sources.iter().any(|s| !left.sources.contains(s));
-    if !left_only || !right_only {
-        return false;
-    }
-    !left.subjects.iter().any(|s| right.subjects.contains(s))
 }
 
 /// Returns the next time a model-backed review may start, or `None` when allowed at `now`.
@@ -375,7 +428,9 @@ pub fn next_allowed_at(recent_model_starts: &[SystemTime], now: SystemTime) -> O
 }
 
 /// Builds the bounded review input (at most `MAX_INPUT_CHARS` characters) with the person's fixed
-/// rules first. `candidates` must begin with the two independent evidence rows.
+/// rules first. `candidates` must begin with the two independent evidence rows. Reserves space for
+/// both required rows and bounds their metadata; if both sides cannot fit, returns an empty `shown`
+/// list so the caller defers without calling the model.
 pub fn build_input(fixed_rules: &str, candidates: &[EvidenceRow]) -> (String, Vec<EvidenceRow>) {
     let rules_block = if fixed_rules.trim().is_empty() {
         FIXED_RULES_EMPTY.to_owned()
@@ -383,35 +438,57 @@ pub fn build_input(fixed_rules: &str, candidates: &[EvidenceRow]) -> (String, Ve
         fixed_rules.trim().to_owned()
     };
     let mut out = format!("{rules_block}\n\n{EVIDENCE_HEADING}");
-    if out.chars().count() > MAX_INPUT_CHARS {
+    let header_len = out.chars().count();
+    if header_len > MAX_INPUT_CHARS {
         out = truncate_chars(&out, MAX_INPUT_CHARS);
         return (out, Vec::new());
     }
+    if candidates.len() < 2 {
+        return (out, Vec::new());
+    }
+    // Two newline separators, one before each required independent-pair row.
+    let Some(pair_budget) = MAX_INPUT_CHARS.checked_sub(header_len + 2) else {
+        return (out, Vec::new());
+    };
 
-    let mut shown = Vec::new();
-    for (idx, row) in candidates.iter().enumerate() {
+    let first = &candidates[0];
+    let second = &candidates[1];
+    let full0 = format_evidence_line(first, &first.summary);
+    let full1 = format_evidence_line(second, &second.summary);
+    let len0 = full0.chars().count();
+    let len1 = full1.chars().count();
+    let half0 = pair_budget / 2;
+    let half1 = pair_budget - half0;
+    let (room0, room1) = if len0 + len1 <= pair_budget {
+        (len0, len1)
+    } else if len0 <= half0 {
+        (len0, pair_budget - len0)
+    } else if len1 <= half1 {
+        (pair_budget - len1, len1)
+    } else {
+        (half0, half1)
+    };
+
+    let (Some(line0), Some(line1)) = (
+        format_required_line(first, second, room0, full0),
+        format_required_line(second, first, room1, full1),
+    ) else {
+        return (out, Vec::new());
+    };
+
+    out.push('\n');
+    out.push_str(&line0);
+    out.push('\n');
+    out.push_str(&line1);
+    let mut shown = vec![first.clone(), second.clone()];
+
+    for row in candidates.iter().skip(2) {
         let full = format_evidence_line(row, &row.summary);
         let used = out.chars().count();
-        let line_len = 1 + full.chars().count();
-        if used + line_len <= MAX_INPUT_CHARS {
+        if used + 1 + full.chars().count() <= MAX_INPUT_CHARS {
             out.push('\n');
             out.push_str(&full);
             shown.push(row.clone());
-            continue;
-        }
-        if idx < 2 {
-            // Keep both halves of the required independent pair within the cap.
-            let remaining = MAX_INPUT_CHARS.saturating_sub(used + 1);
-            let share = if idx == 0 { remaining / 2 } else { remaining };
-            let prefix = format_evidence_line(row, "");
-            let summary_room = share.saturating_sub(prefix.chars().count());
-            let clipped = truncate_chars(&row.summary, summary_room);
-            let line = format_evidence_line(row, &clipped);
-            if used + 1 + line.chars().count() <= MAX_INPUT_CHARS {
-                out.push('\n');
-                out.push_str(&line);
-                shown.push(row.clone());
-            }
         } else {
             break;
         }
@@ -420,10 +497,100 @@ pub fn build_input(fixed_rules: &str, candidates: &[EvidenceRow]) -> (String, Ve
     (out, shown)
 }
 
+fn format_required_line(
+    row: &EvidenceRow,
+    peer: &EvidenceRow,
+    room: usize,
+    full: String,
+) -> Option<String> {
+    if row.session_id == peer.session_id || row.subjects.iter().any(|s| peer.subjects.contains(s)) {
+        return None;
+    }
+    let first_subject = row.subjects.first()?.as_str();
+    let unique_source = row
+        .sources
+        .iter()
+        .find(|s| !peer.sources.contains(s))?
+        .as_str();
+    if full.chars().count() <= room {
+        return Some(full);
+    }
+
+    let min_len = format_line_parts(row, first_subject, unique_source, "")
+        .chars()
+        .count();
+    let remaining = room.checked_sub(min_len)?;
+    let clean_summary = row.summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Keep up to half the row's room for the summary so long metadata cannot erase it.
+    let summary_target = clean_summary.chars().count().min(remaining.min(room / 2));
+    let extra_meta_budget = remaining - summary_target;
+
+    let (packed_subjects, subj_used) =
+        pack_metadata(&row.subjects, first_subject, extra_meta_budget / 2);
+    let (packed_sources, _) = pack_metadata(
+        &row.sources,
+        unique_source,
+        extra_meta_budget.saturating_sub(subj_used),
+    );
+    let prefix_len = format_line_parts(row, &packed_subjects, &packed_sources, "")
+        .chars()
+        .count();
+    let summary_room = room.checked_sub(prefix_len)?;
+    let clipped = truncate_chars(&clean_summary, summary_room);
+    Some(format_line_parts(
+        row,
+        &packed_subjects,
+        &packed_sources,
+        &clipped,
+    ))
+}
+
+fn pack_metadata(items: &[String], first: &str, extra_budget: usize) -> (String, usize) {
+    let total = items.len();
+    let mut out = first.to_owned();
+    let mut shown = 1usize;
+    let mut used = 0usize;
+    let mut skipped_first = false;
+    for item in items {
+        if !skipped_first && item == first {
+            skipped_first = true;
+            continue;
+        }
+        let add = 1 + item.chars().count();
+        let left_after = total - (shown + 1);
+        let suffix_len = if left_after > 0 {
+            format!(",+{left_after}").chars().count()
+        } else {
+            0
+        };
+        if used + add + suffix_len <= extra_budget {
+            out.push(',');
+            out.push_str(item);
+            used += add;
+            shown += 1;
+        } else {
+            break;
+        }
+    }
+    if shown < total {
+        let suffix = format!(",+{}", total - shown);
+        let suffix_len = suffix.chars().count();
+        if used + suffix_len <= extra_budget {
+            out.push_str(&suffix);
+            used += suffix_len;
+        }
+    }
+    (out, used)
+}
+
 fn format_evidence_line(row: &EvidenceRow, summary: &str) -> String {
     let subjects = row.subjects.join(",");
     let sources = row.sources.join(",");
     let clean = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    format_line_parts(row, &subjects, &sources, &clean)
+}
+
+fn format_line_parts(row: &EvidenceRow, subjects: &str, sources: &str, clean: &str) -> String {
     format!(
         "- [evidence:{}] kind={} session={} subjects={} sources={}: {}",
         row.evidence_id, row.kind, row.session_id, subjects, sources, clean
@@ -502,8 +669,30 @@ async fn claim_review(
     let queue_id: i64 = queue.get(0);
     let existing_claim: Option<Uuid> = queue.get(1);
     let existing_due: SystemTime = queue.get(2);
+    let attempt_review_id: Option<Uuid> = queue.get(3);
     if existing_claim.is_some() && existing_due > now {
         return Ok(ClaimState::Idle);
+    }
+
+    if let Some(attempt_id) = attempt_review_id {
+        let Some(record) = finish_review_row(
+            tx,
+            queue_id,
+            existing_claim,
+            attempt_id,
+            ReviewStatus::Failed,
+            "interrupted",
+            None,
+            "learning review was interrupted before completing",
+            None,
+            now,
+        )
+        .await?
+        else {
+            return Ok(ClaimState::Idle);
+        };
+        queue_next_and_defer(tx, now).await?;
+        return Ok(ClaimState::Settled(record));
     }
 
     let day_ago = now
@@ -578,16 +767,76 @@ async fn claim_review(
     let fixed_rules = briefing::rules(tx, agent).await?;
     let rules_digest = rules_hash(&fixed_rules);
     let (input, shown) = build_input(&fixed_rules, &ordered);
+    if shown.len() < 2 || independent_pair(&shown).is_none() {
+        let review_id = Uuid::new_v4();
+        let empty = Value::Array(Vec::new());
+        let rationale = "independent evidence pair could not fit within the input budget";
+        tx.execute(
+            INSERT_REVIEW,
+            &[
+                &review_id,
+                &ReviewStatus::Deferred.as_str(),
+                &"input_budget_exceeded",
+                &empty,
+                &rationale,
+                &false,
+                &Some(rules_digest.as_str()),
+                &Option::<Value>::None,
+                &now,
+                &Some(now),
+            ],
+        )
+        .await?;
+        tx.execute(SETTLE_QUEUE, &[&queue_id, &review_id, &now])
+            .await?;
+        return Ok(ClaimState::Settled(ReviewRecord {
+            review_id,
+            status: ReviewStatus::Deferred,
+            reason_code: "input_budget_exceeded".to_owned(),
+            rationale: rationale.to_owned(),
+            reached_model: false,
+            evidence_ids: Vec::new(),
+            finding: None,
+            started_at: now,
+        }));
+    }
 
+    let ids: Vec<i64> = shown.iter().map(|row| row.evidence_id).collect();
+    let live_count = tx.query(LOCK_EVIDENCE, &[&ids]).await?.len();
+    if live_count != ids.len() {
+        return Ok(ClaimState::Idle);
+    }
+
+    // Persist the model attempt and reserve shown evidence before releasing the claim transaction,
+    // so a crash after claim or mid-call still enforces cooldown, daily cap, and single-use evidence.
+    let review_id = Uuid::new_v4();
     let claim = Uuid::new_v4();
     let lease_until = now + CLAIM_LEASE;
-    tx.execute(CLAIM_QUEUE, &[&queue_id, &claim, &lease_until])
+    let evidence_json = serde_json::to_value(&shown).unwrap_or_else(|_| Value::Array(Vec::new()));
+    tx.execute(
+        INSERT_REVIEW,
+        &[
+            &review_id,
+            &ReviewStatus::Failed.as_str(),
+            &"in_progress",
+            &evidence_json,
+            &"",
+            &true,
+            &Some(rules_digest.as_str()),
+            &Option::<Value>::None,
+            &now,
+            &Option::<SystemTime>::None,
+        ],
+    )
+    .await?;
+    tx.execute(MARK_SHOWN, &[&review_id, &ids]).await?;
+    tx.execute(CLAIM_QUEUE, &[&queue_id, &claim, &review_id, &lease_until])
         .await?;
 
     Ok(ClaimState::Ready(PreparedReview {
         queue_id,
         claim,
-        review_id: Uuid::new_v4(),
+        review_id,
         model_name: spec.name,
         model_effort: spec.effort,
         rules_digest,
@@ -604,7 +853,10 @@ async fn settle_review(
     now: SystemTime,
 ) -> Result<Option<ReviewRecord>, StoreError> {
     if tx
-        .query_opt(HOLD_QUEUE, &[&prepared.queue_id, &prepared.claim])
+        .query_opt(
+            HOLD_QUEUE,
+            &[&prepared.queue_id, &prepared.claim, &prepared.review_id],
+        )
         .await?
         .is_none()
     {
@@ -614,10 +866,11 @@ async fn settle_review(
     let current_rules = briefing::rules(tx, agent).await?;
     let current_digest = rules_hash(&current_rules);
 
-    // Deletion either wins here or sees the committed review when it withdraws this evidence.
+    // Reserved rows already carry shown_in_review_id; deletion either won before claim or rewrote
+    // this attempt via learning.withdraw_reviews.
     let ids: Vec<i64> = prepared.shown.iter().map(|row| row.evidence_id).collect();
     let live: HashSet<i64> = tx
-        .query(LOCK_EVIDENCE, &[&ids])
+        .query(LOCK_RESERVED_EVIDENCE, &[&ids, &prepared.review_id])
         .await?
         .iter()
         .map(|row| row.get(0))
@@ -654,50 +907,106 @@ async fn settle_review(
     };
 
     let evidence_json = serde_json::to_value(&shown).unwrap_or_else(|_| Value::Array(Vec::new()));
-    let evidence_ids: Vec<i64> = shown.iter().map(|e| e.evidence_id).collect();
-
-    tx.execute(
-        INSERT_REVIEW,
-        &[
-            &prepared.review_id,
-            &status.as_str(),
-            &reason_code,
-            &evidence_json,
-            &rationale,
-            &true,
-            &Some(prepared.rules_digest.as_str()),
-            &finding,
-            &now,
-            &Some(now),
-        ],
-    )
-    .await?;
-
-    if !evidence_ids.is_empty() {
-        tx.execute(MARK_SHOWN, &[&prepared.review_id, &evidence_ids])
-            .await?;
-    }
-
-    tx.execute(
-        SETTLE_QUEUE,
-        &[&prepared.queue_id, &prepared.review_id, &now],
-    )
-    .await?;
-
-    // If enough unshown evidence remains for another independent pair, queue the next review
-    // (which will still wait for the 6-hour cooldown and 4-per-day cap).
-    let _ = tx.query_one(MAYBE_QUEUE, &[]).await?;
-
-    Ok(Some(ReviewRecord {
-        review_id: prepared.review_id,
+    let Some(record) = finish_review_row(
+        tx,
+        prepared.queue_id,
+        Some(prepared.claim),
+        prepared.review_id,
         status,
-        reason_code,
-        rationale,
+        &reason_code,
+        Some(&evidence_json),
+        &rationale,
+        finding.as_ref(),
+        now,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    queue_next_and_defer(tx, now).await?;
+    Ok(Some(record))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_review_row(
+    tx: &Transaction<'_>,
+    queue_id: i64,
+    claim: Option<Uuid>,
+    review_id: Uuid,
+    status: ReviewStatus,
+    reason_code: &str,
+    evidence: Option<&Value>,
+    rationale: &str,
+    finding: Option<&Value>,
+    finished_at: SystemTime,
+) -> Result<Option<ReviewRecord>, StoreError> {
+    let Some(row) = tx
+        .query_opt(
+            FINISH_REVIEW,
+            &[
+                &queue_id,
+                &claim,
+                &review_id,
+                &status.as_str(),
+                &reason_code,
+                &evidence,
+                &rationale,
+                &finding,
+                &finished_at,
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let persisted_status: String = row.get(0);
+    let persisted_reason: String = row.get(1);
+    let persisted_evidence: Value = row.get(2);
+    let persisted_rationale: String = row.get(3);
+    let persisted_finding: Option<Value> = row.get(4);
+    let started_at: SystemTime = row.get(5);
+    let evidence_ids = persisted_evidence
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("evidence_id").and_then(Value::as_i64))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Some(ReviewRecord {
+        review_id,
+        status: ReviewStatus::from_db(&persisted_status),
+        reason_code: persisted_reason,
+        rationale: persisted_rationale,
         reached_model: true,
         evidence_ids,
-        finding,
-        started_at: now,
+        finding: persisted_finding,
+        started_at,
     }))
+}
+
+async fn queue_next_and_defer(tx: &Transaction<'_>, now: SystemTime) -> Result<(), StoreError> {
+    // If enough unshown evidence remains for another independent pair, queue the next review
+    // and immediately park it until the cooldown or rolling day cap clears.
+    let queued: bool = tx.query_one(MAYBE_QUEUE, &[]).await?.get(0);
+    if !queued {
+        return Ok(());
+    }
+    let day_ago = now
+        .checked_sub(ROLLING_DAY)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let recent: Vec<SystemTime> = tx
+        .query(RECENT_MODEL_REVIEWS, &[&day_ago])
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    if let Some(next_due) = next_allowed_at(&recent, now) {
+        tx.execute(DEFER_PENDING_QUEUE, &[&next_due]).await?;
+    }
+    Ok(())
 }
 
 fn parse_answer(text: &str) -> (ReviewStatus, String, String, Option<Value>) {
