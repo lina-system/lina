@@ -14,6 +14,7 @@ const TOO_LONG: &str = "too long for the model";
 
 const DUE: &str = "WITH raw AS (
         {records}
+        UNION ALL SELECT 'sum', summary_id, text, made_at FROM memory.summaries
         UNION ALL SELECT 'line', l.line_id, l.text, l.made_at FROM memory.lines AS l
         UNION ALL SELECT 'page', p.page_id, p.title || ' ' || p.compiled_truth, p.compiled_at FROM memory.pages AS p
     ), newest AS (

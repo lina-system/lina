@@ -28,7 +28,7 @@ async fn seed(db: &Database, m: &Magpie) -> Core {
     assert_eq!(lines(m, "first"), ["line:7", "line:8", "line:9"]);
     db_batch(
         db,
-        "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
         SELECT agent_id, conversation_id, 0, seq, seq, 'See [line:8] and line:70.' FROM talk.turns",
     )
     .await;

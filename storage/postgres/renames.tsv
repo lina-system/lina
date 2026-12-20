@@ -46,7 +46,7 @@ function	memory.messages_speaker_by_rule	talk.messages_speaker_by_rule
 function	memory.messages_trust_grade	talk.messages_trust_grade
 function	memory.recover_turns	talk.recover_turns
 function	memory.speaker_by_rule	talk.speaker_by_rule
-function	memory.summaries_grade	talk.summaries_grade
+function	talk.summaries_grade	memory.summaries_grade
 function	memory.taste_check_evidence	world.taste_check_evidence
 function	memory.taste_keep_history	world.taste_keep_history
 function	memory.taste_write	world.taste_write
@@ -120,9 +120,9 @@ index	memory.model_calls_turn	public.model_calls_turn
 index	memory.rule_offer_journal	talk.rule_offer_journal
 index	memory.schema_migrations_pkey	public.schema_migrations_pkey
 index	memory.session_lines_pkey	talk.session_lines_pkey
-index	memory.summaries_conversation_id_depth_int8range_excl	talk.summaries_conversation_id_depth_int8range_excl
-index	memory.summaries_grams	talk.summaries_grams
-index	memory.summaries_pkey	talk.summaries_pkey
+index	talk.summaries_conversation_id_depth_int8range_excl	memory.summaries_conversation_id_depth_int8range_excl
+index	talk.summaries_grams	memory.summaries_grams
+index	talk.summaries_pkey	memory.summaries_pkey
 index	memory.taste_events_pkey	world.taste_events_pkey
 index	memory.taste_evidence_pkey	world.taste_evidence_pkey
 index	memory.taste_voice_measurements_pkey	world.taste_voice_measurements_pkey
@@ -205,7 +205,7 @@ sequence	memory.events_seq_seq	public.events_seq_seq
 sequence	memory.message_parts_part_id_seq	talk.message_parts_part_id_seq
 sequence	memory.messages_message_id_seq	talk.messages_message_id_seq
 sequence	memory.model_calls_call_id_seq	public.model_calls_call_id_seq
-sequence	memory.summaries_summary_id_seq	talk.summaries_summary_id_seq
+sequence	talk.summaries_summary_id_seq	memory.summaries_summary_id_seq
 sequence	memory.taste_events_event_id_seq	world.taste_events_event_id_seq
 sequence	memory.tastes_id_seq	world.tastes_id_seq
 sequence	memory.turns_seq_seq	talk.turns_seq_seq
@@ -240,7 +240,7 @@ table	memory.messages	talk.messages
 table	memory.model_calls	public.model_calls
 table	memory.schema_migrations	public.schema_migrations
 table	memory.session_lines	talk.session_lines
-table	memory.summaries	talk.summaries
+table	talk.summaries	memory.summaries
 table	memory.taste_events	world.taste_events
 table	memory.taste_evidence	world.taste_evidence
 table	memory.taste_voice_measurements	world.taste_voice_measurements

@@ -23,20 +23,13 @@ const TRIGGER: &str = "SELECT agents.context_window, conversations.stale,
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
 const CONVERSATION: &str = "SELECT c.after_turn, c.stale,
-        (SELECT max(s.to_turn) FROM talk.summaries AS s WHERE s.conversation_id = c.conversation_id AND s.depth = 0),
+        ({cut}),
         turns.seq
     FROM talk.turns JOIN talk.conversations AS c USING (conversation_id)
     WHERE turns.turn_id = $1";
-const NODES: &str = "SELECT s.summary_id, s.depth, s.text,
-        (SELECT to_char(min(t.created_at), 'YYYY-MM-DD') || ' to ' || to_char(max(t.created_at), 'YYYY-MM-DD')
-         FROM talk.turns AS t
-         WHERE t.conversation_id = s.conversation_id AND t.seq BETWEEN s.from_turn AND s.to_turn)
-    FROM talk.summaries AS s
-    WHERE s.conversation_id = $1
-        AND NOT EXISTS (SELECT FROM talk.summaries AS up
-                        WHERE up.conversation_id = s.conversation_id AND up.depth > s.depth
-                            AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn)
-    ORDER BY s.from_turn";
+fn conversation() -> String {
+    CONVERSATION.replace("{cut}", crate::memory::summaries::CUT)
+}
 const PLACE: &str =
     "UPDATE talk.conversations SET system_prompt = $2, summary = $3, after_turn = $4, stale = false, prompt_rules = $5
     WHERE conversation_id = $1";
@@ -97,7 +90,7 @@ pub(super) async fn cover(services: &Services, turn: &Turn, window: i64) -> Resu
 
 pub(super) async fn due(services: &Services, turn: &Turn) -> Result<bool, StoreError> {
     turn.scoped(&services.store, async |tx| {
-        let row = tx.query_one(CONVERSATION, &[&turn.id]).await?;
+        let row = tx.query_one(&conversation(), &[&turn.id]).await?;
         Ok(changes(row.get(0), row.get(1), row.get(2)))
     })
     .await
@@ -198,7 +191,7 @@ async fn place(
     running: bool,
 ) -> Result<Option<(String, Vec<RuleReceipt>, Image)>, StoreError> {
     let row = tx
-        .query_one(&format!("{CONVERSATION} FOR UPDATE OF c"), &[&turn.id])
+        .query_one(&format!("{} FOR UPDATE OF c", conversation()), &[&turn.id])
         .await?;
     let (after, stale, cut, seq): (Option<i64>, bool, Option<i64>, i64) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
@@ -210,7 +203,9 @@ async fn place(
     };
     let (system, rules) = talk::system(tx, &turn.agent, &agent_row).await?;
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
-    let nodes = tx.query(NODES, &[&turn.conversation]).await?;
+    let nodes = tx
+        .query(&crate::memory::summaries::roots(), &[&turn.conversation])
+        .await?;
     let block = (!nodes.is_empty()).then(|| {
         nodes.iter().fold(PREAMBLE.to_owned(), |mut b, n| {
             let (id, depth, text, dates): (i64, i32, &str, &str) =

@@ -31,7 +31,7 @@ async fn a_deleted_or_changed_message_summary_and_line_each_lose_their_vector() 
         message(&owner, "a:kept", Some("a"), "agent").await,
         message(&owner, "a:source", Some("a"), "agent").await,
     );
-    let summary: i64 = one(&owner, "WITH c AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'a', 'app', 'x') RETURNING conversation_id) INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) SELECT 'a', conversation_id, 0, 1, 1, 'the parcel is at the neighbour' FROM c RETURNING summary_id", &[]).await;
+    let summary: i64 = one(&owner, "WITH c AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'a', 'app', 'x') RETURNING conversation_id) INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) SELECT 'a', conversation_id, 0, 1, 1, 'the parcel is at the neighbour' FROM c RETURNING summary_id", &[]).await;
     let a = agent(&db, "a").await;
     let add_sql = "SELECT memory.add_line(NULL, '미나', current_date, 'the parcel is at the neighbour', ARRAY[$1::bigint])";
     let line: i64 = one(&a, add_sql, &[&source]).await;
@@ -40,16 +40,16 @@ async fn a_deleted_or_changed_message_summary_and_line_each_lose_their_vector() 
 
     seq! {
         run(&a, "DELETE FROM talk.messages WHERE message_id = ANY ($1)", &[&vec![gone, source]]).await;
-        run(&a, "DELETE FROM talk.summaries WHERE summary_id = $1", &[&summary]).await;
+        run(&a, "DELETE FROM memory.summaries WHERE summary_id = $1", &[&summary]).await;
         assert_eq!(stored(&owner).await, [("msg".to_owned(), kept, "a".to_owned())]);
         exec(&owner, &format!("UPDATE talk.messages SET grade = grade WHERE message_id = {kept}")).await;
         assert_eq!(stored(&owner).await.len(), 1);
     }
     let line: i64 = one(&a, add_sql, &[&kept]).await;
-    let summary: i64 = one(&owner, "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) SELECT 'a', conversation_id, 0, 2, 2, 'the parcel is at the neighbour' FROM talk.conversations RETURNING summary_id", &[]).await;
+    let summary: i64 = one(&owner, "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) SELECT 'a', conversation_id, 0, 2, 2, 'the parcel is at the neighbour' FROM talk.conversations RETURNING summary_id", &[]).await;
     table! { |(k, i)| { run(&a, PUT, &[&k, &i]).await; }; ("sum", summary); ("line", line); }
     check! { stored(&owner).await.len() => 3; }
-    exec(&owner, &format!("UPDATE talk.messages SET content = 'the parcel is back' WHERE message_id = {kept}; UPDATE talk.summaries SET text = 'the parcel is back' WHERE summary_id = {summary}; UPDATE memory.lines SET text = 'the parcel is back' WHERE line_id = {line};")).await;
+    exec(&owner, &format!("UPDATE talk.messages SET content = 'the parcel is back' WHERE message_id = {kept}; UPDATE memory.summaries SET text = 'the parcel is back' WHERE summary_id = {summary}; UPDATE memory.lines SET text = 'the parcel is back' WHERE line_id = {line};")).await;
     check! { stored(&owner).await => []; }
 }
 
