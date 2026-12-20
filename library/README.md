@@ -4,7 +4,7 @@
 
 See the [library authoring guide](LIBRARY-GUIDE.md) ([한국어](LIBRARY-GUIDE.ko.md)) to decide what to add, combine, or test.
 
-`library/` holds LINA's four layers of certified built-in assets admitted through repository review and checks: base rules, playbooks, work kits, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#library)). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
+`library/` holds LINA's certified built-in playbooks, work kits, skills, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#library)); base rules live in [`../agents/prompts/base/`](../agents/prompts/base/). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
 ## Certified workflows
 

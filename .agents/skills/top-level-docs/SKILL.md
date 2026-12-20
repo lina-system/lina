@@ -1,6 +1,6 @@
 ---
 name: top-level-docs
-description: "Write, review, and keep in sync LINA's four top-level document pairs (MANIFESTO, ARCHITECTURE, AGENT-ROLES, WORKFLOWS), docs/README.md, and docs/development/modules.md."
+description: "Write, review, and keep in sync LINA's four top-level document pairs (MANIFESTO, ARCHITECTURE, AGENT-ROLES, WORKFLOWS), docs/README.md, docs/development/modules.md, root README.md, and module README.md files."
 ---
 
 # Top-level documentation
@@ -8,7 +8,7 @@ description: "Write, review, and keep in sync LINA's four top-level document pai
 Use this procedure whenever you edit `docs/MANIFESTO.md`, `docs/MANIFESTO.ko.md`,
 `docs/ARCHITECTURE.md`, `docs/ARCHITECTURE.ko.md`, `docs/AGENT-ROLES.md`,
 `docs/AGENT-ROLES.ko.md`, `docs/WORKFLOWS.md`, `docs/WORKFLOWS.ko.md`,
-`docs/README.md`, or `docs/development/modules.md`.
+`docs/README.md`, `docs/development/modules.md`, `README.md`, or a module `README.md`.
 
 ## Ownership boundaries
 
@@ -18,7 +18,7 @@ Keep one source of truth per concept. Link to the owning document instead of res
 - **`docs/ARCHITECTURE.md` and `docs/ARCHITECTURE.ko.md`.** Define the ten product modules, system invariants, authority, recovery, and isolation guarantees. Separate ground state from derived state, express each module's rules as explicit invariants (focusing on deliberate absences and boundaries), and keep volatile numbers, UI matching mechanics, and migration compatibility in lower docs or `docs/development/modules.md`. Keep security, control, and isolation invariants in these protected documents. Treat the four aliases (Icarus, Moirai, Cradle, and Mnemosyne) as documentation-only names, and never claim an unbuilt folder exists.
 - **`docs/AGENT-ROLES.md` and `docs/AGENT-ROLES.ko.md`.** Separate identity, assignment, and session. Own consultation rules, the canonical handoff record (including `outcome_unknown` state, target and revision fingerprints, and active worker status), and the split between verified checks and proposed behavior.
 - **`docs/WORKFLOWS.md` and `docs/WORKFLOWS.ko.md`.** Cover transitions from conversation to subagent, goal, or routine, explicit versus inferred interest, task, to-do, and question splits, resilience under interruption, handoff, and revocation, and evidence and feedback. Delegate reusable asset authoring and kit-splitting rules to `library/LIBRARY-GUIDE.md` and `library/LIBRARY-GUIDE.ko.md`.
-- **Module specs.** Do not add per-module specification files at the top level under `docs/`. Put each module's one-page entry specification in that module's `README.md`.
+- **Module specs and root README.** Do not add per-module specification files at the top level under `docs/`. Put each module's one-page entry specification in that module's `README.md`, and keep root `README.md` (`## Architecture` table and `## Repository`) synchronized with `contracts/module-graph.json` and `docs/development/modules.md` so every listed directory exists on disk.
 
 ## Deduplication and end-to-end check
 

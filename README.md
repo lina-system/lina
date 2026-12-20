@@ -41,22 +41,26 @@ Personal agents that carry conversation, experience, and work through to verifie
 
 ## Architecture
 
-The [documentation map](docs/README.md) connects the product design to implementation guides and tests. Changes to the manifesto and architecture require the owner's approval.
+The [documentation map](docs/README.md) connects the product design to implementation guides and tests. The [module map](docs/development/modules.md) and [`contracts/module-graph.json`](contracts/module-graph.json) define the ten product modules and allowed dependencies. Changes to the manifesto and architecture require the owner's approval.
 
 | Path | What lives here |
 | --- | --- |
-| `crates/` | Two crates: `lina-core` builds three binaries (the core, `lina-node`, `lina-telegram`); `lina-mock-magpie` is the mock gateway |
-| `agent-runtime/` | Agent execution engine (`lina-agent-runtime`), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
-| `apps/` | Web app and glasses client |
-| `services/helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
-| `deploy/` | Server and node install scripts, systemd unit, AppArmor profile, and slot container image |
-| `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
+| `core/` | [Central Rust server](core/README.md) (`lina-core`): core domains (`talk`, `goals`, `memory`, `world`, `permissions`, `channels` placeholder) and internal layers (`platform/`, `adapters/`, `application/`, `cli/`) |
 | `agents/` | [Shared behavior rules and worker prompts](agents/README.md) in [`prompts/base/`](agents/prompts/base/) and [`prompts/workers/`](agents/prompts/workers/) |
-| `library/` | [Built-in library](library/README.md) with playbooks, kit skills, and code in [`skills/`](library/skills/), and kit manifests and sample configs in [`kits/`](library/kits/) |
-| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/operations/install.md), OpenAPI schemas (`contracts/openapi/`), and [delivery rules](docs/development/delivery.md) |
-| `scripts/` | CI and tooling scripts |
-| `tests/` | CI script tests |
+| `agent-runtime/` | [Agent runtime (`lina-agent-runtime`, Icarus)](agent-runtime/README.md), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `cognition-engine/` | [Cognition engine (`lina-cognition`, Moirai)](cognition-engine/README.md): ontology, trust ranking, and recall packing |
+| `storage/` | [Storage (`lina-storage`, Mnemosyne)](storage/README.md): PostgreSQL pool, RLS scoping, large-file blob store (`src/`), and immutable migrations (`postgres/`) |
+| `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
+| `services/` | [Runtime services and device hosts](services/README.md): `node/` (`lina-node`), `telegram/` (`lina-telegram`), [`helper/macos/`](services/helper/macos/README.md) (`lina-helper`), and `browser/` (`lina-browser-host`) |
+| `contracts/` | [Shared contracts](contracts/README.md): OpenAPI HTTP/WebSocket schemas (`openapi/`), `module-graph.json` DAG, and model effort constants (`models/`) |
+| `library/` | [Built-in library](library/README.md): workflows (`workflows/`), skills (`skills/`), and work kit manifests (`kits/`) |
+| `deploy/` | Server and node install scripts, systemd unit, AppArmor profile (`server/`), and slot container image (`slot/`) |
+| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [module map](docs/development/modules.md), [install and upgrade guide](docs/operations/install.md), and [delivery rules](docs/development/delivery.md) |
+| `scripts/` | CI, release, and tooling scripts |
+| `tests/` | CI script tests (`ci/`), browser task suite (`browser/`), and mock model gateway (`mock-gateway/`, `lina-mock-magpie`) |
 | `.agents/` | Skills for agents developing this repository |
+
+The tenth product module, `world-engine` (Cradle), is specified in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#world-engine-cradle); identity access currently lives in `core/src/world/`.
 
 ## Install
 
@@ -69,8 +73,7 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 ## Repository
 
 `main` is the default branch and the one trunk; a release is a `v*` tag on it. Every component of `lina-server` and its clients lives in this
-repository: the Rust core (`core/`), the agent engine (`agent-runtime/`), database migrations (`storage/postgres/`), the install command (`deploy/server/`), the web
-and glasses client (`apps/`), macOS helper (`services/helper/macos/`), the built-in library (`library/`), and docs (`docs/`).
+repository: the Rust core (`core/`), storage crate and PostgreSQL migrations (`storage/`), cognition engine (`cognition-engine/`), agent runtime (`agent-runtime/`), shared prompts (`agents/`), shared contracts (`contracts/`), web, glasses, and native clients (`apps/`), runtime services and macOS helper (`services/`), deploy recipes (`deploy/`), built-in library (`library/`), docs (`docs/`), and test suites (`tests/`).
 
 ## License and contributions
 
