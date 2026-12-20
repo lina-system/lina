@@ -36,6 +36,7 @@ FROZEN_PATHS = {
 RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure"})
 GATE_JOB = "Set merge gate statuses"
 DESCRIPTION_LIMIT = 140  # GitHub rejects longer commit status descriptions
+PULL_FILES_CAP = 3000  # GitHub REST pulls/<n>/files stops listing at 3,000 files
 GH_TIMEOUT_S = 120
 _READ_ATTEMPTS = 3
 _READ_WAIT_S = 2
@@ -284,6 +285,40 @@ def _recorded_documents(repo: str, pr: int, head: str, owner_labels: dict[str, d
                 break
     return frozenset(recorded)
 
+def _frozen_tree(repo: str, sha: str) -> dict[str, tuple[str, str, str]] | None:
+    """Read only root and docs/ non-recursive trees so large PRs bypass the 3,000-file REST cap."""
+    root = gh_json(f"repos/{repo}/git/trees/{sha}")
+    if root.get("truncated"):
+        return None
+    found: dict[str, tuple[str, str, str]] = {}
+    for row in root["tree"]:
+        path = row["path"]
+        kind = row.get("type") or ""
+        if path in FROZEN_PATHS:
+            found[path] = (kind, row["mode"], row["sha"])
+        elif path == "docs" and kind == "tree":
+            docs = gh_json(f"repos/{repo}/git/trees/{row['sha']}")
+            if docs.get("truncated"):
+                return None
+            for child in docs["tree"]:
+                full = f"docs/{child['path']}"
+                if full in FROZEN_PATHS:
+                    found[full] = (child.get("type") or "", child["mode"], child["sha"])
+    return found
+
+
+def _frozen_touched_from_trees(repo: str, base_sha: str, head_sha: str) -> list[str] | None:
+    compare = gh_json(f"repos/{repo}/compare/{base_sha}...{head_sha}")
+    merge_base = (compare.get("merge_base_commit") or {}).get("sha") or ""
+    if not merge_base:
+        return None
+    base_tree = _frozen_tree(repo, merge_base)
+    head_tree = _frozen_tree(repo, head_sha)
+    if base_tree is None or head_tree is None:
+        return None
+    return sorted(path for path in FROZEN_PATHS if base_tree.get(path) != head_tree.get(path))
+
+
 def _queue_matches(repo: str, head: str, queued: str, documents: frozenset[str]) -> bool:
     """The queue can merge newer base text into a document after the owner read it."""
     parents = gh_json(f"repos/{repo}/git/commits/{queued}")["parents"]
@@ -334,15 +369,23 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]],
     labels = frozenset(label["name"] for label in pull["labels"])
     checks = _head_check_runs(repo, head_sha)
     files = _gh_list(f"repos/{repo}/pulls/{pr}/files?per_page=100")
-    owner_labels = _owner_labels(repo, pr, labels & {*APPROVED_LABELS, *(FROZEN_PATHS[name] for name in frozen_touched(files))})
+    changed_files = pull.get("changed_files", len(files))
+    incomplete = len(files) != changed_files
+    freeze_files = files
+    if incomplete and len(files) >= PULL_FILES_CAP and changed_files > PULL_FILES_CAP:
+        base_sha = (pull.get("base") or {}).get("sha") or ""
+        if base_sha and (touched := _frozen_touched_from_trees(repo, base_sha, head_sha)) is not None:
+            freeze_files = [{"filename": name} for name in touched]
+            incomplete = False
+    owner_labels = _owner_labels(repo, pr, labels & {*APPROVED_LABELS, *(FROZEN_PATHS[name] for name in frozen_touched(freeze_files))})
     comments = _gh_list(f"repos/{repo}/issues/{pr}/comments?per_page=100")
     recorded = _recorded_documents(repo, pr, head_sha, owner_labels, comments)
     approved = not APPROVED_LABELS.isdisjoint(owner_labels)
     details = _gh_graphql(repo, _CLOSING_QUERY, number=pr)["pullRequest"]
     closing = details["closingIssuesReferences"]["nodes"]
     queued = ((details.get("mergeQueueEntry") or {}).get("headCommit") or {}).get("oid", "")
-    freeze = freeze_status(files, labels, frozenset(owner_labels), recorded)
-    if len(files) != pull.get("changed_files", len(files)):
+    freeze = freeze_status(freeze_files, labels, frozenset(owner_labels), recorded)
+    if incomplete:
         freeze = Status("failure", "Incomplete pull request file list")
     elif queue_sha and recorded and freeze.state == "success" and not _queue_matches(repo, head_sha, queue_sha, recorded):
         freeze = Status("failure", "Queued document differs from the reviewed revision. Update the branch and review it again.")
