@@ -1265,7 +1265,12 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							}
 							const scratchPath = path.join(scratch, `${projectedMatches.size}.txt`);
 							await writeFile(scratchPath, text);
-							armScanTimer(remainingMs);
+							const projectionRemainingMs = remainingScanMs();
+							if (projectionRemainingMs <= 0) {
+								timedOut = true;
+								break;
+							}
+							armScanTimer(projectionRemainingMs);
 							let projected: GrepResult;
 							try {
 								projected = await this.#nativeGrep(
@@ -1282,7 +1287,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 										mode: effectiveOutputMode,
 										maxCountPerFile: nativeMaxCountPerFile,
 										signal: scanSignal,
-										timeoutMs: remainingMs,
+										timeoutMs: projectionRemainingMs,
 									},
 									undefined,
 								);

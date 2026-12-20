@@ -616,4 +616,33 @@ describe("GrepTool shared scan deadline", () => {
 		expect(text).not.toContain("needle line 1\n");
 		expect(text).toContain("Showing files 1-20 of 21. Use skip=20 for the next page");
 	});
+
+	it("recomputes remaining deadline after notebook preparation and skips projection when exhausted", async () => {
+		const nbPath = path.join(root, "notes.ipynb");
+		await Bun.write(
+			nbPath,
+			JSON.stringify({
+				cells: [{ cell_type: "code", source: ["needle in notebook\n"], metadata: {}, outputs: [] }],
+				metadata: {},
+				nbformat: 4,
+				nbformat_minor: 5,
+			}),
+		);
+		const ticks = [0, 0, 0, 0, 29_500, 30_000];
+		let tickIdx = 0;
+		const seenTimeouts: Array<number | undefined> = [];
+		const tool = new GrepTool(makeSession(root), {
+			timeoutMs: 30_000,
+			now: () => ticks[Math.min(tickIdx++, ticks.length - 1)]!,
+			nativeGrep: async options => {
+				seenTimeouts.push(options.timeoutMs);
+				return hit("notes.ipynb", 1, "needle in notebook");
+			},
+		});
+		const result = await tool.execute("nb-deadline", { pattern: "needle", path: "." });
+		expect(seenTimeouts).toEqual([30_000]);
+		expect(result.details?.timedOut).toBe(true);
+		expect(result.details?.truncated).toBe(true);
+		expect(textOf(result)).toContain("Grep timed out after 30s");
+	});
 });
