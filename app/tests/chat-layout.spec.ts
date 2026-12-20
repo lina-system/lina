@@ -728,19 +728,23 @@ test.describe("conversation surfaces", () => {
     expect.soft((await page.getByTestId("tab-bar").boundingBox())!.y - paper.y - paper.height).toBeGreaterThanOrEqual(16);
   });
 
-  test("the tablet question clears the waiting bar with the last prepared file in view", async ({ page }) => {
-    await page.setViewportSize({ width: 768, height: 1024 });
-    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
-    const file = page.locator(".agent-talk .prepared-file").last();
-    await expect(file).toBeVisible();
-    await page.evaluate(() => document.fonts.ready);
-    await settledAnimations(page);
-    const bar = (await page.locator(".talk-waiting").boundingBox())!;
-    const question = (await page.locator(".talk-card .item-card.is-question").first().boundingBox())!;
-    expect(question.y - bar.y - bar.height).toBeGreaterThanOrEqual(8);
-    const last = (await file.boundingBox())!;
-    expect(last.y + last.height).toBeLessThanOrEqual((await page.locator(".talk-controls").boundingBox())!.y);
-  });
+  // The personal to-do can fall on either side of yesterday's noon exchange. Both orders must fit.
+  for (const hour of [8, 16]) {
+    test(`the tablet question clears the waiting bar with the last prepared file in view at ${hour}:00`, async ({ page }) => {
+      await page.setViewportSize({ width: 768, height: 1024 });
+      await page.clock.setFixedTime(new Date(2026, 11, 20, hour));
+      await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
+      const file = page.locator(".agent-talk .prepared-file").last();
+      await expect(file).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await settledAnimations(page);
+      const bar = (await page.locator(".talk-waiting").boundingBox())!;
+      const question = (await page.locator(".talk-card .item-card.is-question").first().boundingBox())!;
+      expect(question.y - bar.y - bar.height).toBeGreaterThanOrEqual(8);
+      const last = (await file.boundingBox())!;
+      expect(last.y + last.height).toBeLessThanOrEqual((await page.locator(".talk-controls").boundingBox())!.y);
+    });
+  }
 
   test("the two-line thread heading uses body size and retains its full rename target", async ({ page }) => {
     await gotoSynthetic(page, "#/threads/ag-1/G1");
