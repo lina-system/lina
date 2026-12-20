@@ -93,6 +93,7 @@ hkdf = "0.13.0"
 hmac = "0.13.0"
 httparse = "1.10.1"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+lina-cognition = { path = "../cognition-engine" }
 lina-storage = { path = "../storage" }
 num-bigint = "0.5.1"
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "getrandom"] }

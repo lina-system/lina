@@ -26,6 +26,7 @@ COMPONENT_DOCS = frozenset({
     "agents/README.md",
     "apps/README.md",
     "apps/native/README.md",
+    "cognition-engine/README.md",
     "contracts/README.md",
     "core/README.md",
     "agent-runtime/README.md",

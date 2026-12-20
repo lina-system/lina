@@ -10,7 +10,7 @@ pub mod learn;
 pub(crate) mod mail_period;
 pub mod milestones;
 pub(crate) mod notebook;
-pub mod ontology;
+pub use lina_cognition::ontology;
 pub mod pages;
 pub mod people;
 pub mod readers;

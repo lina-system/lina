@@ -40,7 +40,7 @@
       ]
     },
     "cognition-engine": {
-      "path": null,
+      "path": "cognition-engine",
       "allowed_dependencies": [
         "contracts",
         "agent-runtime"
@@ -60,6 +60,7 @@
         "storage",
         "agent-runtime",
         "agents",
+        "cognition-engine",
         "library"
       ]
     },

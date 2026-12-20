@@ -1235,6 +1235,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lina-cognition"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "lina-core"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1255,6 +1263,7 @@ dependencies = [
  "image",
  "jsonschema",
  "libc",
+ "lina-cognition",
  "lina-core",
  "lina-mock-magpie",
  "lina-storage",

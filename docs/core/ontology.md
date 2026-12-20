@@ -26,7 +26,7 @@ The target design uses PostgreSQL and [Neo4j](#trace-the-impact-of-a-correction-
 
 ## What the existing checks cover
 
-The [reconciliation code](../../core/src/memory/ontology.rs) compares supplied reads. Its [tests](../../core/src/memory/ontology/tests.rs) cover the calculation in isolation. Reading the stores, [retaining prior uses and empty selections](https://github.com/lina-system/lina/issues/1543), and [updating a deadline and reminder](https://github.com/lina-system/lina/issues/1544) require separate integration checks.
+The [reconciliation code](../../cognition-engine/src/ontology.rs) compares supplied reads. Its [tests](../../cognition-engine/src/ontology/tests.rs) cover the calculation in isolation. Reading the stores, [retaining prior uses and empty selections](https://github.com/lina-system/lina/issues/1543), and [updating a deadline and reminder](https://github.com/lina-system/lina/issues/1544) require separate integration checks.
 
 In the proposed design, a [judgment](goals.md#proposed-use-of-judgment-candidates) may put two passages first for comparison. Check the original revision, subject, scope, effective time, and time of recording. Count several summaries of the same passage once. A read receipt alone cannot establish which claim a decision used. If a source is withdrawn, check what independent support remains. Replaying a prior decision must preserve withdrawals and deletions.
 

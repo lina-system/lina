@@ -44,7 +44,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Cognition engine (Moirai)
 
-- **Primary:** [Memory and Brain](core/pages.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
+- **Primary:** [Cognition engine](../cognition-engine/README.md) · [Memory and Brain](core/pages.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
 - [Architecture](ARCHITECTURE.md#cognition-engine-moirai) · [Briefings](core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
 
 ### World engine (Cradle)

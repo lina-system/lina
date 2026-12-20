@@ -17,7 +17,7 @@ def _write(base: Path, rel: str, text: str) -> None:
 
 def _make_valid_repo(tmp: Path) -> None:
     components = []
-    for folder in ("agents", "apps", "apps/native", "contracts", "core", "agent-runtime", "library", "services", "services/helper/macos", "storage"):
+    for folder in ("agents", "apps", "apps/native", "cognition-engine", "contracts", "core", "agent-runtime", "library", "services", "services/helper/macos", "storage"):
         doc = f"{folder}/README.md"
         root = "../" * len(Path(folder).parts)
         _write(tmp, doc, f"# Component\n\n> Architecture: [Core domains]({root}docs/ARCHITECTURE.md#core-domains)\n")
