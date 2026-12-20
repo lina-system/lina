@@ -51,7 +51,7 @@ A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a le
 - Never add destructive `DROP`, `DELETE`, or `TRUNCATE` statements (`scripts/ci/check_migration_data.py`). Reviewed drops must be listed in `REVIEWED_DROPS` in that script; `CASCADE`, `DELETE`, and `TRUNCATE` remain rejected.
 - Migration `0206` moves tables to domain schemas and drops the old schemas (`brain`, `channel`, `reports`, `roster`, `vec`, `work`) once empty. `lina-core migrate` moves `schema_migrations` from `memory` to `public` once before reading it.
 - Migrations `0002`, `0003`, and `0015` grant to `honcho` (dropped by `0204`), and `0016` creates `lina_refiner` (dropped by `0205`). Because PostgreSQL roles are cluster-wide, `lina-core migrate` creates `honcho` without login on fresh stores before `0002`, and `0204`/`0205` drop each role once no other database in the cluster holds grants to it.
-- New migrations must take the next number above `dev` before merging (`scripts/ci/check_migration_numbers.py`). Out-of-order files below the highest applied version are refused.
+- New migrations must take the next number above `main` before merging (`scripts/ci/check_migration_numbers.py`). Out-of-order files below the highest applied version are refused.
 
 ## Backups and integrity checks
 

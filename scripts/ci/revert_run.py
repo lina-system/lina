@@ -1,4 +1,7 @@
-"""Investigate a dev failure and publish a candidate only after one failed retry."""
+"""Investigate a failure on the trunk and publish a candidate only after one failed retry.
+
+The trunk is the repository's default branch, read from the event (main when the event names none).
+"""
 
 from __future__ import annotations
 
@@ -44,6 +47,10 @@ def git(*args: str) -> str:
         "utf-8", errors="surrogateescape")
 
 
+def trunk_of(event: dict) -> str:
+    return (event.get("repository") or {}).get("default_branch") or "main"
+
+
 def candidate(api: Api, repo: str, run: Run) -> Merge:
     tip = git("rev-parse", "HEAD").strip()
     parents = tuple(git("show", "-s", "--format=%P", "HEAD").split())
@@ -52,20 +59,21 @@ def candidate(api: Api, repo: str, run: Run) -> Merge:
         # Include both sides of every rename, without API file limits or path quoting.
         paths = tuple(filter(None, git("diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD").split("\0")))
     pulls = _paged(api, f"repos/{repo}/commits/{tip}/pulls")
-    merged = tuple(pr["number"] for pr in pulls if pr["merged_at"] and pr["base"]["ref"] == "dev"
+    merged = tuple(pr["number"] for pr in pulls if pr["merged_at"] and pr["base"]["ref"] == run["head_branch"]
                    and pr["merge_commit_sha"] == run["head_sha"])
     return Merge(tip, parents, merged, paths)
 
 
 def investigate(api: Api, repo: str, run: Run) -> str:
     merge = candidate(api, repo, run)
-    path = f"repos/{repo}/actions/workflows/ci.yml/runs?branch=dev&event={run['event']}&per_page=100"
+    trunk = run["head_branch"]
+    path = f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event={run['event']}&per_page=100"
     history = api(path)["workflow_runs"]
     if reason := blocker(run, history, merge):
         return reason
     if reason := retry_once(api, repo, run):
         return reason
-    if api(f"repos/{repo}/git/ref/heads/dev")["object"]["sha"] != merge.tip:
+    if api(f"repos/{repo}/git/ref/heads/{trunk}")["object"]["sha"] != merge.tip:
         return MOVED
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         print(f"pull={merge.pulls[0]}", file=output)
@@ -76,25 +84,26 @@ def track(api: Api, repo: str, run: Run) -> int:
     if run["event"] == "schedule":
         _, number = nightly_failure(api, repo, run)
     else:
-        name = f"CI: dev push failed at {run['head_sha'][:12]}"
+        trunk = run["head_branch"]
+        name = f"CI: {trunk} push failed at {run['head_sha'][:12]}"
         _, number = record_failure(api, repo, name,
                                    f"[Failed run]({run['html_url']}/attempts/1) on `{run['head_sha']}`.",
-                                   "Check the failed jobs before merging more changes.", "CI passes on dev.")
+                                   "Check the failed jobs before merging more changes.", f"CI passes on {trunk}.")
     return number
 
 
 def publish(api: Api, repo: str, run: Run) -> None:
     issue, pull = int(os.environ["ISSUE"]), int(os.environ["PULL"])
-    sha = run["head_sha"]
-    branch = f"revert/dev-{sha}"
+    sha, trunk = run["head_sha"], run["head_branch"]
+    branch = f"revert/{trunk}-{sha}"
     root = f"repos/{repo}"
-    if git("rev-parse", "HEAD").strip() != sha or api(f"{root}/git/ref/heads/dev")["object"]["sha"] != sha:
+    if git("rev-parse", "HEAD").strip() != sha or api(f"{root}/git/ref/heads/{trunk}")["object"]["sha"] != sha:
         api(f"{root}/issues/{issue}/comments", method="POST", body={"body": MOVED})
         return
     # At the exact merge tip the complete inverse is its first parent's tree.
     # Create a new ref only. A second run cannot overwrite an existing candidate.
     tree = git("rev-parse", "HEAD^1^{tree}").strip()
-    subject = f"Revert #{pull} after repeated CI failure on dev"
+    subject = f"Revert #{pull} after repeated CI failure on {trunk}"
     commit = api(f"{root}/git/commits", method="POST", body={
         "parents": [sha], "tree": tree,
         "author": {"name": "lina-system[bot]", "email": "370864333+lina-system[bot]@users.noreply.github.com"},
@@ -108,18 +117,19 @@ def publish(api: Api, repo: str, run: Run) -> None:
             f"## Verification\n[Failed run]({url}/attempts/1) and [reproduction]({url}/attempts/2) "
             "failed the same jobs. The revert restores the first parent's tree.")
     pr = api(f"{root}/pulls", method="POST",
-             body={"base": "dev", "head": branch, "title": subject, "body": body, "draft": True})
+             body={"base": trunk, "head": branch, "title": subject, "body": body, "draft": True})
     if pr["base"]["sha"] != sha or pr["head"]["sha"] != commit["sha"]:
         api(f"{root}/pulls/{pr['number']}", method="PATCH", body={"state": "closed"})
         api(f"{root}/issues/{issue}/comments", method="POST", body={"body": MOVED})
         return
-    api(f"{root}/issues/{pr['number']}/labels", method="POST", body={"labels": ["dev-red-fix"]})
+    api(f"{root}/issues/{pr['number']}/labels", method="POST", body={"labels": [f"{trunk}-red-fix"]})
 
 
 def main() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
-    run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["workflow_run"]
-    if run["head_branch"] != "dev" or run["path"] != ".github/workflows/ci.yml":
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    run = event["workflow_run"]
+    if run["head_branch"] != trunk_of(event) or run["path"] != ".github/workflows/ci.yml":
         return
     if sys.argv[1] == "investigate":
         issue = track(_gh, repo, run)

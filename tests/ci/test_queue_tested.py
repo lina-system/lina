@@ -166,8 +166,8 @@ def test_engine_contract_verdict(event, detect, lane, tested, skip):
         assert result.returncode == (0 if expected else 1), (talk, extra)
 
 
-# macOS runners are few (lina#2003): a pull request skips its macOS jobs and its queue entry, the gate before dev,
-# runs them. A dev-red-fix pull request still runs them, so it can show that it fixes dev's red.
+# macOS runners are few (lina#2003): a pull request skips its macOS jobs and its queue entry, the gate before the trunk,
+# runs them. A red-fix pull request still runs them, so it can show that it fixes the trunk's red.
 def test_macos_jobs_run_in_the_queue_and_not_on_the_pull_request():
     assert {"rust-macos", "helper-macos", "engine-native-darwin-arm64"} <= _MACOS_JOBS
     assert not _started("[]", event="pull_request") & _MACOS_JOBS
@@ -219,9 +219,9 @@ def _cache_env(job: dict) -> dict:
 
 
 # A Rust cache saved by a pull request or queue entry sits on a ref no other run reads (lina#2003). Every key such a run
-# reads is saved on dev, by a push or by the nightly run (which alone runs the macOS jobs there), from a job whose Cargo
+# reads is saved on the trunk, by a push or by the nightly run (which alone runs the macOS jobs there), from a job whose Cargo
 # environment (part of the cache key) is the same.
-def test_every_rust_cache_a_queue_entry_reads_is_saved_by_dev_with_its_environment():
+def test_every_rust_cache_a_queue_entry_reads_is_saved_by_the_trunk_with_its_environment():
     queue, push = _started("[]"), _started("[]", event="push") | _started("[]", event="schedule")
     for key, job in _JOBS.items():
         if (cache := _rust_cache(job)) is None:
@@ -233,9 +233,9 @@ def test_every_rust_cache_a_queue_entry_reads_is_saved_by_dev_with_its_environme
                        for name, other in _JOBS.items() if name in push and _rust_cache(other)), key
 
 
-# A push to dev runs no macOS job (lina#2003): the nightly run of dev runs every check, macOS included, and a red one
+# A push to the trunk runs no macOS job (lina#2003): its nightly run runs every check, macOS included, and a red one
 # blocks a release tag (scripts/release/ci_passed.py). It runs the full talk suite instead of its smoke test and the
-# browser task suite only when its files change. The cache-warming jobs only save dev's caches on a push.
+# browser task suite only when its files change. The cache-warming jobs only save the trunk's caches on a push.
 def test_the_nightly_run_uses_full_talk_and_a_push_no_macos_job():
     assert _started("[]", event="schedule") == set(_JOBS) - {
         "browser", "core-talk-smoke", "rust-cache-linux", "rust-cache-contract",

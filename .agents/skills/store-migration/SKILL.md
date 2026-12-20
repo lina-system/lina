@@ -24,11 +24,11 @@ in [docs/store.md](../../../docs/store.md).
 
 ## Commands (run from repository root)
 
-1. Verify numbering, data-loss guards, and retired names against `origin/dev`:
+1. Verify numbering, data-loss guards, and retired names against `origin/main`:
 
 ```sh
-python3 scripts/ci/check_migration_numbers.py --base origin/dev
-python3 scripts/ci/check_migration_data.py --base origin/dev
+python3 scripts/ci/check_migration_numbers.py --base origin/main
+python3 scripts/ci/check_migration_data.py --base origin/main
 python3 scripts/ci/check_old_names.py
 ```
 
@@ -45,15 +45,15 @@ cargo test --locked --package lina-core --test store_rules
 
 ## Before the last push and before enqueueing
 
-Fetch `dev` fresh, run the numbering check against it, then list migration files of queue entries ahead of you. Your number must be above both:
+Fetch `main` fresh, run the numbering check against it, then list migration files of queue entries ahead of you. Your number must be above both:
 
 ```sh
-git fetch origin dev
-python3 scripts/ci/check_migration_numbers.py --base origin/dev
+git fetch origin main
+python3 scripts/ci/check_migration_numbers.py --base origin/main
 gh api graphql -F owner=lina-system -F name=lina -f query='
   query($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
-      mergeQueue(branch: "dev") { entries(first: 50) { nodes { position pullRequest { number
+      mergeQueue(branch: "main") { entries(first: 50) { nodes { position pullRequest { number
         files(first: 100) { nodes { path } } } } } }
     }
   }' --jq '.data.repository.mergeQueue.entries.nodes[]

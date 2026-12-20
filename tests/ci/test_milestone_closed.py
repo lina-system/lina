@@ -12,7 +12,7 @@ sys.path.insert(0, str(SCRIPT.parent))
 
 from milestone_closed import problem
 
-ON_TRUNK = {"dev"}
+ON_TRUNK = {"main"}
 TAGS = {"v0.0.1-alpha.1", "v0.0.1-alpha.1.1"}
 
 
@@ -98,7 +98,7 @@ def test_a_bad_read_fails() -> None:
         assert "not a list of issues" in problem("0.1.0-alpha.1", [], ALPHA_1, ON_TRUNK, TAGS, bad)
 
 
-def run(tmp_path: Path, *args: str, branches: str = "dev\n") -> subprocess.CompletedProcess:
+def run(tmp_path: Path, *args: str, branches: str = "main\n") -> subprocess.CompletedProcess:
     releases = tmp_path / "releases"
     if not releases.exists():
         releases.mkdir()

@@ -383,7 +383,7 @@ None of the three needs a slot count, a size per machine or a manual confirmatio
 
 ## Proof
 
-Each row of the build order lands with its own test, named in its issue. A row is done when its test passes on `dev`.
+Each row of the build order lands with its own test, named in its issue. A row is done when its test passes on `main`.
 
 ## Build order
 

@@ -73,19 +73,20 @@ LINA is developed on one trunk, `main`:
 - A tag `v<version>` is made for a release only. Tags are never moved or deleted: the repository's `release tags`
   ruleset refuses to update or delete any `v*` tag, with no bypass.
 
-Until the switch, the trunk is named `dev`, and the branch then named `main` is an older line that nothing merges
-into. The switch comes after M3.6 closes, on a day with no release and an empty merge queue: it keeps that older line
-as a tag, removes it and renames `dev` to `main`. The next release comes on a later day, once a nightly run on `main`
-is green. The Release workflow and its check accept a release on either name.
+Before the switch the trunk was named `dev`, and the branch then named `main` was an older line that nothing merged
+into. The switch came after M3.6 closed, on a day with no release and an empty merge queue: it kept that older line
+as a tag, removed it and renamed `dev` to `main`. The next release comes on a later day, once a nightly run on `main`
+is green. The Release workflow and its check still accept a commit of either name, so a commit tagged across the
+rename is judged like any other ([CI](ci.md#the-switch-from-dev-to-main)).
 
 ## From a change to the core
 
 A change travels one road, and each step has a gate:
 
 1. **Pull request.** A short-lived branch from an issue ([delivery](delivery.md)). Its CI runs the checks that
-   decide whether it may be enqueued ([required checks](ci.md#required-checks-on-dev-and-main)).
+   decide whether it may be enqueued ([required checks](ci.md#required-checks-on-main)).
 2. **Merge queue.** The queue tests each merge commit before it lands on the trunk, so the trunk only takes commits
-   that passed ([merge queue](ci.md#merge-queue-and-dev-push-split)). A push to the trunk runs the post-merge checks.
+   that passed ([merge queue](ci.md#merge-queue-and-main-push-split)). A push to the trunk runs the post-merge checks.
 3. **Nightly run.** Every night CI runs every check on the trunk, the slow ones a pull request skips included
    ([CI](ci.md); #2014 adds the schedule, and until then a manual run of `ci.yml` on the commit stands in), and the
    Release workflow builds and installs that night's installers ([Nightly builds](#nightly-builds)). A manual run of
@@ -105,7 +106,7 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 
 - The tag is not a release: a development build, a nightly, a candidate, `0.1.0-alpha.0`, an old `0.0.1-alpha` form and
   `1.0.0` or later are never tagged.
-- `v0.1.0-alpha.N`: the tagged commit is not on the trunk (`main`, or `dev` before the switch); N is above 1 and
+- `v0.1.0-alpha.N`: the tagged commit is not on the trunk (`main`, or `dev` for a commit from before the switch); N is above 1 and
   `v0.1.0-alpha.(N-1)` is not tagged; or the `## Epics` table of `docs/releases/0.1.0-alpha.N.md` names no epic, or an
   epic it names is not an issue of milestone `0.1.0`, is not closed, has no `Done: <evidence>` state or was already
   named by an earlier alpha's notes.
