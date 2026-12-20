@@ -1458,3 +1458,562 @@ async fn forget_owner_fact(name: &str, intake: Intake) {
     assert_eq!(cnt!(o, "memory.reads WHERE cardinality(line_spans)=0"), 1);
     assert_eq!(cnt!(o, "goals.goals WHERE state='done'"), 2);
 }
+
+#[tokio::test]
+async fn session_aggregation_rejects_mismatched_row_pairs_and_selects_exclusive_sources() {
+    let mk = |id: i64, session: &str, sources: &[&str], subjects: &[&str]| learn::EvidenceRow {
+        evidence_id: id,
+        kind: "page_change".to_owned(),
+        session_id: session.to_owned(),
+        sources: sources.iter().map(|s| (*s).to_owned()).collect(),
+        subjects: subjects.iter().map(|s| (*s).to_owned()).collect(),
+        summary: format!("row {id}"),
+        goal_id: None,
+        page_slug: None,
+    };
+
+    // Identical multi-row citation sets in opposite row orders must not pair.
+    let mirrored = vec![
+        mk(1, "s1", &["src:a"], &["sub:a"]),
+        mk(2, "s1", &["src:b"], &["sub:b"]),
+        mk(3, "s2", &["src:b"], &["sub:b"]),
+        mk(4, "s2", &["src:a"], &["sub:a"]),
+    ];
+    assert_eq!(learn::independent_pair(&mirrored), None);
+
+    // Subject overlap across separate rows of the two sessions must not pair.
+    let cross_subject = vec![
+        mk(1, "s1", &["src:1"], &["sub:a"]),
+        mk(2, "s1", &["src:2"], &["sub:shared"]),
+        mk(3, "s2", &["src:3"], &["sub:shared"]),
+        mk(4, "s2", &["src:4"], &["sub:b"]),
+    ];
+    assert_eq!(learn::independent_pair(&cross_subject), None);
+
+    // When both sessions share an earlier source and cite exclusive sources later, pick the
+    // exclusive rows so truncation cannot collapse the pair to the shared source.
+    let shared_first = vec![
+        mk(1, "s1", &["src:shared"], &["sub:a"]),
+        mk(2, "s2", &["src:shared"], &["sub:b"]),
+        mk(3, "s1", &["src:only-1"], &["sub:a2"]),
+        mk(4, "s2", &["src:only-2"], &["sub:b2"]),
+    ];
+    assert_eq!(learn::independent_pair(&shared_first), Some((2, 3)));
+
+    let db = db_init("learn_session_agg_db", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+    let magpie = Magpie::start(vec![]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_773_000_000);
+
+    for (key, sess, src, subj) in [
+        ("m1", "s1", "source:file:aaa", "org:alpha"),
+        ("m2", "s1", "source:file:bbb", "org:beta"),
+        ("m3", "s2", "source:file:bbb", "org:beta"),
+        ("m4", "s2", "source:file:aaa", "org:alpha"),
+    ] {
+        assert!(!add_evidence(&s, "alpha", key, sess, &[src], &[subj], key).await);
+    }
+    eq!(cnt!(o, "learning.review_queue"), 0);
+    eq!(
+        learn::step_at(&s, &gateway, &agent, t0).await.unwrap(),
+        StepOutcome::Idle
+    );
+    eq!(magpie.requests().len(), 0);
+}
+
+#[tokio::test]
+async fn truncation_retains_both_sides_of_independent_pair_or_defers_with_zero_calls() {
+    let huge_sources_a: Vec<String> = std::iter::once("src:only-a".to_owned())
+        .chain((0..110).map(|i| format!("source:file:{i:064x}")))
+        .collect();
+    let huge_sources_b: Vec<String> = std::iter::once("src:only-b".to_owned())
+        .chain((200..310).map(|i| format!("source:file:{i:064x}")))
+        .collect();
+
+    // Subcase A: each row alone fits under 12k, together metadata exceeds 12k.
+    // Both sides of the pair must survive truncation with exclusive sources intact.
+    let pair = vec![
+        learn::EvidenceRow {
+            evidence_id: 1,
+            kind: "goal_end".to_owned(),
+            session_id: "s1".to_owned(),
+            sources: huge_sources_a.clone(),
+            subjects: vec!["sub:a".to_owned()],
+            summary: "Alpha summary stays visible".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+        learn::EvidenceRow {
+            evidence_id: 2,
+            kind: "goal_end".to_owned(),
+            session_id: "s2".to_owned(),
+            sources: huge_sources_b.clone(),
+            subjects: vec!["sub:b".to_owned()],
+            summary: "Beta summary stays visible".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+    ];
+    let (input, shown) = learn::build_input("", &pair);
+    assert!(input.chars().count() <= MAX_INPUT_CHARS);
+    eq!(shown.len(), 2);
+    assert!(learn::independent_pair(&shown).is_some());
+    assert!(input.contains("src:only-a"));
+    assert!(input.contains("src:only-b"));
+    assert!(input.contains("Alpha summary stays visible"));
+    assert!(input.contains("Beta summary stays visible"));
+
+    // Subcase B: fixed rules leave no room for both required headers -> return empty shown.
+    let oversized_rules = "R".repeat(MAX_INPUT_CHARS - 20);
+    let (tight_input, tight_shown) = learn::build_input(&oversized_rules, &pair);
+    assert!(tight_input.chars().count() <= MAX_INPUT_CHARS);
+    assert!(tight_shown.is_empty());
+
+    // Subcase C: shared sources appearing on a *different* row of the peer session must not be
+    // treated as exclusive when packing metadata; the truly session-exclusive source stays visible.
+    let shared_sources: Vec<String> = (0..180)
+        .map(|i| format!("source:shared:{i:064x}"))
+        .collect();
+    let mut a_with_shared_first = shared_sources.clone();
+    a_with_shared_first.push("src:only-a".to_owned());
+    let multi_row_peer = vec![
+        learn::EvidenceRow {
+            evidence_id: 1,
+            kind: "goal_end".to_owned(),
+            session_id: "s1".to_owned(),
+            sources: a_with_shared_first,
+            subjects: vec!["sub:a".to_owned()],
+            summary: "Session 1 summary".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+        learn::EvidenceRow {
+            evidence_id: 2,
+            kind: "goal_end".to_owned(),
+            session_id: "s2".to_owned(),
+            sources: vec!["src:only-b".to_owned()],
+            subjects: vec!["sub:b".to_owned()],
+            summary: "Session 2 summary".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+        learn::EvidenceRow {
+            evidence_id: 3,
+            kind: "goal_end".to_owned(),
+            session_id: "s2".to_owned(),
+            sources: shared_sources,
+            subjects: vec!["sub:b2".to_owned()],
+            summary: "Session 2 shared row".to_owned(),
+            goal_id: None,
+            page_slug: None,
+        },
+    ];
+    let (peer_input, peer_shown) = learn::build_input("", &multi_row_peer);
+    assert!(peer_input.chars().count() <= MAX_INPUT_CHARS);
+    eq!(peer_shown.len(), 2);
+    assert!(peer_input.contains("src:only-a"));
+    assert!(peer_input.contains("src:only-b"));
+
+    // End-to-end via step_at: metadata-heavy qualifying pair calls the model once with both rows.
+    let db = db_init("learn_pair_truncation", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+    let magpie = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Both sides retained",
+        None,
+    )]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_774_000_000);
+
+    let a_refs: Vec<&str> = huge_sources_a.iter().map(String::as_str).collect();
+    let b_refs: Vec<&str> = huge_sources_b.iter().map(String::as_str).collect();
+    add_evidence(
+        &s,
+        "alpha",
+        "meta-a",
+        "s1",
+        &a_refs,
+        &["sub:a"],
+        "Alpha summary stays visible",
+    )
+    .await;
+    assert!(
+        add_evidence(
+            &s,
+            "alpha",
+            "meta-b",
+            "s2",
+            &b_refs,
+            &["sub:b"],
+            "Beta summary stays visible",
+        )
+        .await
+    );
+    let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &alpha, t0).await.unwrap() else {
+        panic!("expected bounded pair review to settle");
+    };
+    eq!(rec.status, ReviewStatus::Kept);
+    eq!(rec.evidence_ids.len(), 2);
+    eq!(magpie.requests().len(), 1);
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    assert!(prompt.chars().count() <= MAX_INPUT_CHARS);
+    assert!(prompt.contains("src:only-a"));
+    assert!(prompt.contains("src:only-b"));
+
+    // End-to-end defer: when a required row's single mandatory source cannot fit alongside its peer,
+    // step_at defers with reached_model = false and zero model calls.
+    let unshrinkable_src = format!("source:file:{}", "z".repeat(MAX_INPUT_CHARS));
+    add_evidence(
+        &s,
+        "beta",
+        "huge-a",
+        "bs1",
+        &[unshrinkable_src.as_str()],
+        &["sub:a"],
+        "Too big to fit",
+    )
+    .await;
+    assert!(
+        add_evidence(
+            &s,
+            "beta",
+            "tiny-b",
+            "bs2",
+            &["src:small"],
+            &["sub:b"],
+            "Small peer",
+        )
+        .await
+    );
+    let StepOutcome::Settled(deferred) = learn::step_at(&s, &gateway, &beta, t0).await.unwrap()
+    else {
+        panic!("expected oversized pair to defer");
+    };
+    eq!(deferred.status, ReviewStatus::Deferred);
+    assert!(!deferred.reached_model);
+    assert!(deferred.evidence_ids.is_empty());
+    eq!(magpie.requests().len(), 1);
+    eq!(
+        cnt!(
+            o,
+            "learning.reviews WHERE agent_id = 'beta' AND NOT reached_model AND status = 'deferred'"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn interrupted_attempt_persists_before_call_and_respects_cooldown_on_restart() {
+    let db = db_init("learn_attempt_recovery", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_775_000_000);
+
+    // 1. Interrupt mid-call: attempt and evidence reservation must already be committed.
+    let (release_one, gate_one) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Gated(
+            vec![
+                json!({
+                    "outcome": "kept",
+                    "reason_code": "pattern_kept",
+                    "rationale": "late response after crash",
+                    "finding": null
+                })
+                .to_string(),
+            ],
+            gate_one,
+        ),
+        reply("kept", "pattern_kept", "fresh pair after cooldown", None),
+        reply("kept", "pattern_kept", "beta ordinary success", None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+
+    add_evidence(&s, "alpha", "r1-a", "s1", &["src:1"], &["sub:1"], "E1").await;
+    assert!(add_evidence(&s, "alpha", "r1-b", "s2", &["src:2"], &["sub:2"], "E2").await);
+
+    let s_bg = s.clone();
+    let gw_bg = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let alpha_bg = alpha.clone();
+    let inflight = tokio::spawn(async move { learn::step_at(&s_bg, &gw_bg, &alpha_bg, t0).await });
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while magpie.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first review request arrived");
+
+    // Before the model call finishes, the attempt row and evidence reservation are durable.
+    eq!(
+        cnt!(
+            o,
+            "learning.reviews WHERE agent_id = 'alpha' AND reached_model AND finished_at IS NULL"
+        ),
+        1
+    );
+    eq!(
+        cnt!(
+            o,
+            "learning.evidence WHERE agent_id = 'alpha' AND shown_in_review_id IS NOT NULL"
+        ),
+        2
+    );
+
+    // Abort mid-call to simulate process crash.
+    inflight.abort();
+    let _ = inflight.await;
+    drop(release_one);
+
+    // Restart within the 10-minute lease: idle, zero extra calls.
+    eq!(
+        learn::step_at(&s, &gateway, &alpha, t0 + Duration::from_secs(5 * 60))
+            .await
+            .unwrap(),
+        StepOutcome::Idle
+    );
+    eq!(magpie.requests().len(), 1);
+
+    // Add a fresh independent pair and restart after the 10-minute lease expires.
+    add_evidence(
+        &s,
+        "alpha",
+        "r2-a",
+        "s3",
+        &["src:3"],
+        &["sub:3"],
+        "Fresh E3",
+    )
+    .await;
+    assert!(
+        add_evidence(
+            &s,
+            "alpha",
+            "r2-b",
+            "s4",
+            &["src:4"],
+            &["sub:4"],
+            "Fresh E4"
+        )
+        .await
+    );
+    let after_lease = t0 + Duration::from_secs(11 * 60);
+    let StepOutcome::Settled(recovered) = learn::step_at(&s, &gateway, &alpha, after_lease)
+        .await
+        .unwrap()
+    else {
+        panic!("expected interrupted attempt to settle on recovery");
+    };
+    eq!(recovered.status, ReviewStatus::Failed);
+    eq!(recovered.reason_code, "interrupted");
+    assert!(recovered.reached_model);
+    eq!(recovered.started_at, t0);
+    eq!(magpie.requests().len(), 1);
+
+    // Same evidence is never resent; the new pair waits for the full 6-hour cooldown from t0.
+    eq!(
+        learn::step_at(&s, &gateway, &alpha, after_lease)
+            .await
+            .unwrap(),
+        StepOutcome::Waiting {
+            next_due: t0 + COOLDOWN
+        }
+    );
+    eq!(magpie.requests().len(), 1);
+
+    // Once cooldown expires, only the fresh pair (s3/s4) is sent.
+    let StepOutcome::Settled(next_ok) = learn::step_at(&s, &gateway, &alpha, t0 + COOLDOWN)
+        .await
+        .unwrap()
+    else {
+        panic!("expected fresh pair after cooldown");
+    };
+    eq!(next_ok.status, ReviewStatus::Kept);
+    eq!(magpie.requests().len(), 2);
+    let second_prompt = user_prompt(&magpie.requests()[1].body);
+    assert!(second_prompt.contains("Fresh E3"));
+    assert!(second_prompt.contains("Fresh E4"));
+    assert!(!second_prompt.contains("E1"));
+    assert!(!second_prompt.contains("E2"));
+
+    // 2. Ordinary success path still records exactly one row in learning.reviews.
+    add_evidence(&s, "beta", "b-a", "bs1", &["bsrc:1"], &["bsub:1"], "B1").await;
+    assert!(add_evidence(&s, "beta", "b-b", "bs2", &["bsrc:2"], &["bsub:2"], "B2").await);
+    let StepOutcome::Settled(ok) = learn::step_at(&s, &gateway, &beta, t0).await.unwrap() else {
+        panic!("expected beta ordinary success");
+    };
+    eq!(ok.status, ReviewStatus::Kept);
+    assert!(ok.reached_model);
+    eq!(cnt!(o, "learning.reviews WHERE agent_id = 'beta'"), 1);
+    eq!(
+        cnt!(
+            o,
+            "learning.reviews WHERE agent_id = 'beta' AND finished_at IS NOT NULL"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn pre_call_interrupt_and_inflight_forget_recover_without_resend() {
+    let db = db_init("learn_precall_and_forget_recover", &["alpha", "beta"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_776_000_000);
+    let magpie = Magpie::start(vec![]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+
+    // Pre-call interrupt: attempt and evidence reservation persisted before any model request left.
+    add_evidence(&s, "alpha", "p1", "ps1", &["psrc:1"], &["psub:1"], "P1").await;
+    assert!(add_evidence(&s, "alpha", "p2", "ps2", &["psrc:2"], &["psub:2"], "P2").await);
+    let ev_ids: Vec<i64> = o
+        .query(
+            "SELECT evidence_id FROM learning.evidence WHERE agent_id = 'alpha' ORDER BY evidence_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let review_id = Uuid::new_v4();
+    let claim = Uuid::new_v4();
+    let expired = t0 + Duration::from_secs(10 * 60);
+    let ev_json = json!([
+        {"evidence_id": ev_ids[0], "kind": "page_change", "session_id": "ps1", "sources": ["psrc:1"], "subjects": ["psub:1"], "summary": "P1"},
+        {"evidence_id": ev_ids[1], "kind": "page_change", "session_id": "ps2", "sources": ["psrc:2"], "subjects": ["psub:2"], "summary": "P2"}
+    ]);
+    ex!(
+        o,
+        "INSERT INTO learning.reviews (review_id, agent_id, status, reason_code, evidence, rationale, reached_model, started_at, finished_at)
+         VALUES ($1, 'alpha', 'failed', 'in_progress', $2, '', true, $3, NULL)",
+        review_id,
+        ev_json,
+        t0
+    );
+    ex!(
+        o,
+        "UPDATE learning.evidence SET shown_in_review_id = $1 WHERE agent_id = 'alpha'",
+        review_id
+    );
+    ex!(
+        o,
+        "UPDATE learning.review_queue SET claim = $1, attempt_review_id = $2, due_at = $3 WHERE agent_id = 'alpha'",
+        claim,
+        review_id,
+        expired
+    );
+
+    let after_lease = t0 + Duration::from_secs(11 * 60);
+    let StepOutcome::Settled(recovered) = learn::step_at(&s, &gateway, &alpha, after_lease)
+        .await
+        .unwrap()
+    else {
+        panic!("expected pre-call interrupt to recover");
+    };
+    eq!(recovered.status, ReviewStatus::Failed);
+    eq!(recovered.reason_code, "interrupted");
+    eq!(recovered.started_at, t0);
+    eq!(magpie.requests().len(), 0);
+    // Same reserved evidence is never sent again even after the 6-hour cooldown passes.
+    eq!(
+        learn::step_at(&s, &gateway, &alpha, t0 + COOLDOWN)
+            .await
+            .unwrap(),
+        StepOutcome::Idle
+    );
+    eq!(magpie.requests().len(), 0);
+
+    // Crash after withdrawal: withdraw_reviews rewrote the unfinished attempt; recovery preserves it.
+    let beta_rev = Uuid::new_v4();
+    let beta_claim = Uuid::new_v4();
+    add_evidence(
+        &s,
+        "beta",
+        "f1",
+        "fs1",
+        &["fsrc:1"],
+        &["fsub:1"],
+        "secret-fact",
+    )
+    .await;
+    assert!(add_evidence(&s, "beta", "f2", "fs2", &["fsrc:2"], &["fsub:2"], "Keep me").await);
+    let beta_ids: Vec<i64> = o
+        .query(
+            "SELECT evidence_id FROM learning.evidence WHERE agent_id = 'beta' ORDER BY evidence_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let beta_json = json!([
+        {"evidence_id": beta_ids[0], "kind": "page_change", "session_id": "fs1", "sources": ["fsrc:1"], "subjects": ["fsub:1"], "summary": "secret-fact"},
+        {"evidence_id": beta_ids[1], "kind": "page_change", "session_id": "fs2", "sources": ["fsrc:2"], "subjects": ["fsub:2"], "summary": "Keep me"}
+    ]);
+    ex!(
+        o,
+        "INSERT INTO learning.reviews (review_id, agent_id, status, reason_code, evidence, rationale, reached_model, started_at, finished_at)
+         VALUES ($1, 'beta', 'failed', 'in_progress', $2, '', true, $3, NULL)",
+        beta_rev,
+        beta_json,
+        t0
+    );
+    ex!(
+        o,
+        "UPDATE learning.evidence SET shown_in_review_id = $1 WHERE agent_id = 'beta'",
+        beta_rev
+    );
+    ex!(
+        o,
+        "UPDATE learning.review_queue SET claim = $1, attempt_review_id = $2, due_at = $3 WHERE agent_id = 'beta'",
+        beta_claim,
+        beta_rev,
+        expired
+    );
+    ex!(
+        o,
+        "DELETE FROM learning.evidence WHERE evidence_id = $1",
+        beta_ids[0]
+    );
+    let StepOutcome::Settled(withdrawn) = learn::step_at(&s, &gateway, &beta, after_lease)
+        .await
+        .unwrap()
+    else {
+        panic!("expected withdrawn attempt to recover");
+    };
+    eq!(withdrawn.status, ReviewStatus::Deferred);
+    eq!(withdrawn.reason_code, "evidence_withdrawn");
+    assert!(withdrawn.finding.is_none());
+    eq!(withdrawn.evidence_ids, vec![beta_ids[1]]);
+    eq!(
+        cnt!(
+            o,
+            "learning.reviews WHERE agent_id = 'beta' AND to_jsonb(reviews)::text LIKE '%secret-fact%'"
+        ),
+        0
+    );
+}

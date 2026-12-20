@@ -13,11 +13,11 @@ Candidate evidence is recorded in `learning.evidence` (scoped per agent via `lin
 - **Goal end (`goal_end`):** when an open goal in `goals.goals` transitions to `done` or `stopped`, the `learning.on_goal_end` trigger collects the canonical sources cited in that goal's session (`memory.sources` and `memory.reads`) and its normalized subjects (referenced page slugs, goal area, or goal title).
 - **Extraction page change (`page_change`):** when background extraction (`core/src/memory/refine/extract.rs` and `reads.rs`) writes lines to a Brain page, it records the source session, canonical source key, changed page slug, and extracted fact summary.
 
-A review is queued in `learning.review_queue` (at most one unsettled review per agent) **only** when unshown evidence (`shown_in_review_id IS NULL`) contains two entries that satisfy all three independence conditions:
+A review is queued in `learning.review_queue` (at most one unsettled review per agent) **only** when unshown evidence (`shown_in_review_id IS NULL`), aggregated across all unshown rows belonging to each session, contains two sessions that satisfy all three independence conditions:
 
 1. **Different sessions:** `session_id` values differ.
-2. **Independent sources:** each session cites at least one canonical source key the other never cited.
-3. **Non-overlapping subjects:** their normalized `subjects` arrays are disjoint (`NOT (a.subjects && b.subjects)`).
+2. **Independent sources:** each session's combined source set includes at least one canonical source key the other session never cited.
+3. **Non-overlapping subjects:** their combined normalized `subjects` sets are disjoint.
 
 With only one session, or with sessions that share all sources or overlap in subjects, no review is queued.
 
@@ -33,15 +33,15 @@ Reviews that did not reach the model (`reached_model = false`, such as `deferred
 ### Bounded input and evidence deduplication
 
 - Each review makes **one** one-shot model call without tools through `refine::ask` (`Magpie::complete`), recorded in `public.model_calls` under `purpose = 'learning_review'`.
-- The user input is capped at **12,000 characters** (`MAX_INPUT_CHARS`), with the person's active fixed rules (`memory::briefing::rules`) placed first.
-- Evidence rows included in the review input are stamped with `shown_in_review_id = <review_id>` when the review settles. A database trigger (`learning.lock_shown_evidence`) prevents clearing or reassigning `shown_in_review_id`, so evidence shown to a review is never shown again.
+- The user input is capped at **12,000 characters** (`MAX_INPUT_CHARS`), with the person's active fixed rules (`memory::briefing::rules`) placed first. Budget is reserved for both required independent-pair rows with bounded metadata; if both sides cannot fit, the review defers as `input_budget_exceeded` (`reached_model = false`) with zero model calls.
+- Before releasing the claim transaction and calling the model, the review inserts its attempt row into `learning.reviews` (`reached_model = true`, `reason_code = 'in_progress'`, `finished_at = NULL`), records `attempt_review_id` on `learning.review_queue`, and stamps every included evidence row with `shown_in_review_id = <review_id>`. A database trigger (`learning.lock_shown_evidence`) prevents clearing or reassigning `shown_in_review_id`, so reserved evidence is never shown again. If the process restarts after the claim lease expires, recovery finalizes the unfinished attempt via `learning.finish_review` as `failed` / `interrupted` (preserving `evidence_withdrawn` if withdrawal already fired) while keeping the original `started_at` for cooldown and daily-cap enforcement.
 
 ### Recorded outcomes (`learning.reviews`)
 
 Every review leaves an append-only row in `learning.reviews` (even when nothing was kept):
 
 - `status`: `kept`, `refined`, `deferred`, or `failed`.
-- `reason_code`: machine-readable reason such as `pattern_kept`, `pattern_refined`, `no_reusable_pattern`, `insufficient_sessions`, `rules_changed`, `model_error`, or `invalid_response`.
+- `reason_code`: machine-readable reason such as `pattern_kept`, `pattern_refined`, `no_reusable_pattern`, `insufficient_sessions`, `input_budget_exceeded`, `in_progress`, `interrupted`, `rules_changed`, `evidence_withdrawn`, `model_error`, or `invalid_response`.
 - `evidence`: JSON array snapshot of the evidence rows shown to the review.
 - `rationale`: plain-text explanation of the outcome.
 - `reached_model`: whether the review reached the model gateway.
