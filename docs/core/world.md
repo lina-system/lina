@@ -2,7 +2,7 @@
 
 > Architecture: [World engine (Cradle)](../ARCHITECTURE.md#world-engine-cradle)
 
-> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#world-engine-cradle) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the World Timeline in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the World Timeline remain planned.
+> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#core) places owner and agent identities, initial personas, and settings in the core. [World engine (Cradle)](../ARCHITECTURE.md#world-engine-cradle) owns the simulation clock, shared fictional events, and per-participant observations. [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai) owns private per-agent interpretations. The core currently manages agent settings and folders through `core/src/world`, whose accessors still read the `world` schema. The taste tables (`world.tastes`, `world.taste_evidence`, `world.taste_events`, and `world.taste_voice_measurements`) exist in PostgreSQL, and the core neither writes nor reads them yet. World simulation, shared events, observations, posts, per-agent closeness, mood, inner reflection, and the World Timeline remain planned, with no `world-engine/` package yet.
 
 ## World Timeline and Information Feed
 
@@ -16,9 +16,66 @@ Explore how an experience can bring another to mind, change how the agent unders
 
 The [Information Feed](https://github.com/lina-system/lina/issues/807) combines eligible news from agents for each person, ranked by interest. Test each surface with the other disabled. Reading, sharing, or removing an item on one must leave the other surface's reading position and content intact. [Quoting an item](talk.md#message-destinations) prepares a draft. Check current access before resolving the source again.
 
+## Event ownership, provenance, and readers
+
+World stores fictional events, per-participant observations, and published posts with provenance. Cognition records personal interpretations of permitted observations through the private memory interface in `memory`. The two summary stream kinds of [#1923](https://github.com/lina-system/lina/issues/1923) (`talk` conversations and included outside `room` streams, currently `talk.summaries` and planned to move to `memory` with `summary_inputs` under [#1917](https://github.com/lina-system/lina/issues/1917) and [#1927](https://github.com/lina-system/lina/issues/1927)) stay unchanged. World adds no third summary stream.
+
+Every World record carries a fiction origin set by the server, separate from trust grades. Nothing from a model or an app can mark a fictional record real. A post, a retelling, or an agent's inference is neither a second independent source nor a grant.
+
+### Writers and readers
+
+The table maps each record under [#2184](../development/modules.md#record-ownership) and [#2194](https://github.com/lina-system/lina/issues/2194) to its target owner, current code or schema, sole writer, and permitted readers.
+
+| Record | Target owner (#2184) | Current location | Writer | Permitted readers |
+| --- | --- | --- | --- | --- |
+| Agent identity, initial persona, owner profile, settings | `core` | `core/src/world/agent.rs`, `core/src/world/others.rs`, `core/src/world/folders.rs`; `world.agents`, `world.agent_list`, `world.person` | Core only. Available when simulation is off. A simulated event never creates, removes, or renames an agent. | Core domains through `world::agent` and `world::others`. Callers pass agent facts into `memory`, which has no arrow to `world`. |
+| Shared fictional event (id, time, participants, cause, revision, `made_from`, server-set fiction origin) | `world-engine` (Cradle) | Planned (#2194). No `world-engine/` package yet. | World commits each event once. | World derives participant observations. Core coordinates access and withdrawal. Never exposed directly to another agent outside its own observations. |
+| Per-agent observation (witnessed or heard, source, validity) | `world-engine` (Cradle) | Planned (#2194). | World derives a separate observation for each permitted participant, holding nothing beyond what that participant was allowed to see. | That participant's eligible social requests, same-agent goals as labelled clues, and Cognition through core mediation. |
+| Private encounter outcome (#1635) | `world-engine` (Cradle) | Planned (#2194). | World records only the meeting and permitted outcome as event state. It creates no conversation session, room, or transcript. | Permitted participants' own observations only. |
+| Timeline post (separate record pointing to its event, publish time distinct from event time) | `world-engine` (Cradle) | Planned (#338, #2194). | World publishes separately from the event log. | Owner on the World Timeline. Other agents read only the published part through the Timeline's own published-post read interface. |
+| Personal interpretation and reflection | `cognition-engine` (Moirai) via `memory` | `cognition-engine/` holds `ontology`, `trust`, and `recall`. World interpretation is planned. | Cognition proposes. Core checks source, subject, validity, and access, then records through the private memory interface in `memory`. World never writes `memory`. | The interpreting agent only, through the private memory interface (never `person:owner` or shared agent cards). Never travels to another agent. |
+| Private feeling state (mood, held lines, inner layer raw text) | `cognition-engine` (Moirai) via `memory` (delivery slot owned by #1954) | Planned (#1954). | Derived per agent from permitted observations; never persisted in conversation rows, stored system prompts, or summary inputs. | Eligible social requests of that agent with the person only, assembled per request (#1954). |
+| Summary tree (`talk` and included `room` streams) | `memory` | `talk.summaries` today; planned move to `memory` with `summary_inputs` (#1917, #1923, #1927, #1932). | `memory` summary refiner. | `talk` and `goals` context views. No third stream is added for World. |
+
+### Domain interfaces
+
+Every proposed boundary stays within the existing dependency arrows in `scripts/ci/check_domain_boundaries.py` (`world -> permissions`, `talk -> {goals, memory, world, permissions, channels}`, `goals -> {memory, world, permissions}`, `memory -> {permissions, channels}` plus `talk::records`, and `channels -> {talk, memory, permissions}`) and the acyclic `contracts/module-graph.json`. No new domain dependency and no change to [ARCHITECTURE.md](../ARCHITECTURE.md) are required.
+
+- **Authorized facts supplied to World.** `world` depends only on `permissions`, and `world-engine` imports neither `core`, `agents`, nor `cognition-engine`. The core reads authorized snapshots with source identity and revision from each owning domain's interface and passes them to World. Those sources are `talk::records` for conversation records, `channels` for included outside rooms (planned move from `memory::keep` and `memory.channel_*` under [#1912](https://github.com/lina-system/lina/issues/1912) and [#1915](https://github.com/lina-system/lina/issues/1915)), the `goals` domain interface for permitted aggregate work load without content or private reasons, `world::agent` and `world::others` for identity and settings, and `permissions` for current grants.
+- **Permitted observations supplied to Cognition.** `memory` has no arrow to `world`. The core reads a participant's permitted observation through World's read interface, passes it to Cognition (`cognition-engine`), and validates and records the resulting personal interpretation through the private memory interface in `memory`.
+- **Permitted fictional context supplied to a social conversation.** `talk` depends on `world` and `memory`. For an eligible social request, `talk` reads the agent's permitted World experience through World's read interface, and receives personal interpretations and private feeling state through the private memory interface in `memory` via the per-request slot defined in [#1954](https://github.com/lina-system/lina/issues/1954). None of that private feeling state enters `memory::briefing`, `talk.messages`, `talk.conversations.system_prompt`, or summary inputs. `memory::reads` records turn receipts (`inner` receipts apply only to `app` talk turns).
+- **Same-agent goal recall.** `goals` depends on `world` and `memory`. A goal of the same agent may read only that agent's relevant World experience through World's read interface as labelled clues. It receives no private feeling state.
+- **Published Timeline posts.** Any reader of another agent's post uses only the Timeline's own published-post read interface (#338). No caller reads another agent's private events, raw observations, or originals.
+
+### Reader eligibility
+
+Eligibility is decided by request and reader, never by surface.
+
+| Request and reader | Permitted World input | Excluded |
+| --- | --- | --- |
+| Eligible social request (same agent with the person) | That agent's permitted World experience, labelled with source and fiction origin, plus its private feeling state (mood, held lines, and inner layer) assembled per request (#1954). | Another agent's private events, raw observations, private interpretations, and originals. |
+| Same-agent goal request | That agent's relevant World experience only, as clues labelled with their source. This replaces the earlier blanket exclusion of World content from work. | Private feeling state (mood, held lines, and inner layer raw text). Real-world claims still require current real sources. |
+| Facts, deadlines, intents, permissions, and shared agent cards | None from World-only content. | World-only content never becomes a person fact, real deadline, intent, or permission, and stays out of shared agent cards (`person:owner`, `agent:<id>`, `world.agent_list`). Summaries, stored system prompts, and person refiners exclude private feeling state (#1954). |
+| Another agent | Only the published part of a Timeline post it actually read (through the Timeline's published-post interface) and what it heard within scope. Each becomes that agent's own separate experience with source and validity. | The first agent's private events, private interpretations, originals, private reasons, and any real-world authority. |
+| Worker direct read | Open decision. | How far a worker may read World content directly beyond labelled clues in a goal brief is undecided. |
+
+### Originals, correction, forgetting, and excluded rooms
+
+World records every original it uses by source identity and revision through the owning domain's interface (`talk::records` for conversation messages and `channels` for outside messages and rooms, currently transitioning from `memory.channel_*` under #1915).
+
+When an original changes or is withdrawn, the core coordinates each owning domain's withdrawal interface in the same transaction (`talk::records`, `channels` per #1915, `memory::forget`, and World's withdrawal interface). No new domain dependency is introduced.
+
+- **Corrected message.** Withdraw World events, observations, posts, and dependent interpretations tied to the superseded revision. Recompute affected state from the surviving sources and the new revision only. Reject any stale in-flight result whose expected source revision no longer matches. After a correction, only the independent sources that remain count. Posts, retellings, and inferences built on the corrected original add no independent count.
+- **Forgotten source.** Remove the source link and withdraw every World event, observation, post, and private interpretation built on that source identity and revision. Include what another agent read from a derived Timeline post or heard in a relayed observation. Recompute surviving state from surviving independent sources only, and reject stale results naming the forgotten revision.
+- **Excluded room (`left_out`).** Start withdrawal in `channels` (#1915). Remove that room's originals and withdraw every World record built from them, including what another agent read or heard from it. Recompute affected state from surviving independent sources only, leave other included rooms untouched, and reject stale results naming the excluded room or its revisions.
+
+### Delivery boundary
+
+World makes no delivery of its own. A spoken chance goes to the shared platform dispatcher (`core/src/platform/outgoing.rs`, `public.outgoing`), which enforces the single do-not-disturb setting and pacing policy ([outgoing notifications](goals.md#outgoing-notifications-and-pacing)). Delivery to an outside messenger goes through `channels` ([#1914](https://github.com/lina-system/lina/issues/1914)), which receives released rows from the dispatcher and records each sent message once in `channels`.
+
 ## Agents and settings
 
-- **[Schema](../store.md#schemas).** `world.agents` stores each agent's identity and runtime settings. `world.person` stores the owner profile, including the default keeper agent `lina_agent`. `world.tastes` stores per-agent tastes.
+- **[Schema](../store.md#schemas).** `world.agents` stores each agent's identity and runtime settings. `world.person` stores the owner profile, including the default keeper agent `lina_agent`. `world.tastes`, `world.taste_evidence`, `world.taste_events`, and `world.taste_voice_measurements` exist in PostgreSQL for per-agent tastes, and the core neither writes nor reads them yet.
 - **Configuration (`core/src/world/agent.rs`).** On an owner device, `PATCH /api/lina/agents/{agent}` accepts `display_name`, `color`, `specialty`, `model`, `reasoning_effort`, and `timezone`. It returns the same card as `GET /api/lina/agents`. `GET /api/lina/agents/{agent}` returns the time zone, stored thinking depth, and a read-only relationship line for the owner. The card masks the depth when the agent has no explicit model. The line says when no record exists. The view omits `taste_summary` until a summary is available. Both routes exclude persona, instructions, and memory. `lina-core agent set` also supports `--persona`, `--workdir`, `--role`, and `--mcp-servers`.
 - **Pictures.** The authenticated avatar route reads `assets/avatar.png` or `assets/avatar.jpg` in the agent's private folder. The default agent uses `LINA_HOME/assets`. The server reduces images over 1,000,000 bytes in memory and leaves the original alone. An absent or unreadable picture leaves the agent's initial on its face colour.
 - **Model validation.** When model listings are loaded from the Magpie gateway (`Levels::read`), agent updates validate that the requested model is listed and that `reasoning_effort` is supported for that model.
