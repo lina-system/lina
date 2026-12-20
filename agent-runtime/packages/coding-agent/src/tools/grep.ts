@@ -975,11 +975,6 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 								}))
 							: (multiTargets ?? []);
 						totalTargets = targets.length;
-						const targetBaseSet = new Set(
-							targets.map(target =>
-								router.canHandle(target.basePath) ? target.basePath : path.resolve(target.basePath),
-							),
-						);
 						rangeFilteredInLoop = rangesByAbsPath.size > 0;
 						for (let idx = 0; idx < targets.length; idx++) {
 							const target = targets[idx]!;
@@ -1003,7 +998,6 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 							const targetRanges: LineRange[] = ownRanges ? [...ownRanges] : [];
 							if (!ownRanges && rangesByAbsPath.size > 0) {
 								for (const [rangePath, ranges] of rangesByAbsPath) {
-									if (targetBaseSet.has(rangePath)) continue;
 									if (
 										!router.canHandle(target.basePath) &&
 										!router.canHandle(rangePath) &&

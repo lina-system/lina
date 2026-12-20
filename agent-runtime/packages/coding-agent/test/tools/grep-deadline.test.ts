@@ -595,4 +595,25 @@ describe("GrepTool shared scan deadline", () => {
 		expect(result.details?.files).toContain("a/top-00.txt");
 		expect(text).not.toContain("Match cap (2000)");
 	});
+
+	it("preserves ranged-file encounter order and page placement within an overlapping directory scan", async () => {
+		const rangedPath = path.join(root, "a.txt");
+		await Bun.write(rangedPath, Array.from({ length: 80 }, (_, i) => `needle line ${i + 1}`).join("\n"));
+		for (let i = 0; i < 20; i++) {
+			await Bun.write(path.join(root, `f${String(i).padStart(2, "0")}.txt`), `needle peer ${i}\n`);
+		}
+
+		const [registered] = await createTools(makeSession(root), ["grep"]);
+		const result = (await registered!.execute("ranged-dir-order", {
+			pattern: "needle",
+			path: ".; a.txt:50-60",
+		})) as AgentToolResult<GrepToolDetails>;
+		const files = result.details?.files ?? [];
+		expect(files).toHaveLength(20);
+		expect(files[0]).toBe("a.txt");
+		const text = textOf(result);
+		expect(text).toContain("needle line 50");
+		expect(text).not.toContain("needle line 1\n");
+		expect(text).toContain("Showing files 1-20 of 21. Use skip=20 for the next page");
+	});
 });
