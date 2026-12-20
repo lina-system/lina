@@ -1235,6 +1235,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lina-cognition"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "lina-core"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1255,8 +1263,10 @@ dependencies = [
  "image",
  "jsonschema",
  "libc",
+ "lina-cognition",
  "lina-core",
  "lina-mock-magpie",
+ "lina-storage",
  "num-bigint 0.5.1",
  "p256",
  "pulldown-cmark",
@@ -1289,6 +1299,77 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "lina-node"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "axum",
+ "base16ct",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "httparse",
+ "libc",
+ "lina-core",
+ "p256",
+ "regex",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shlex",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "uuid",
+ "webpki-roots",
+]
+
+[[package]]
+name = "lina-storage"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "deadpool-postgres",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hmac",
+ "regex",
+ "reqwest",
+ "serde",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "lina-telegram"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "base16ct",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "lina-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

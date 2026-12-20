@@ -1,14 +1,14 @@
 # LINA development guide
 
 Start with the [documentation map](docs/README.md) for the design rules and the primary docs for your task.
-Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill for your change.
+Read `agent-runtime/AGENTS.md` before editing under `agent-runtime/`. Open the matching skill for your change.
 
 - Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
 - Top-level docs (manifesto, architecture, roles, workflows): `.agents/skills/top-level-docs/SKILL.md`
 - [Review documentation changes offline](docs/development/docs-viewer.md)
 - PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
 - OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
-- Web app browser verification: `app/.agents/skills/verify-lina-app/SKILL.md`
+- Web app browser verification: `apps/.agents/skills/verify-lina-app/SKILL.md`
 
 **Never give up on the right solution.**
 

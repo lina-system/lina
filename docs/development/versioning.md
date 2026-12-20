@@ -1,7 +1,7 @@
 # Versioning and releases
 
 The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`), the engine archive and the app carry one
-version. The engine (`engine/`) is maintained directly as part of LINA ([docs/core/engine.md](../core/engine.md)); a
+version. The engine (`agent-runtime/`) is maintained directly as part of LINA ([docs/core/engine.md](../core/engine.md)); a
 release archive names it by the release version.
 
 ## Version numbers
@@ -139,7 +139,7 @@ Every release needs the owner's approval. The steps for a release from the trunk
      have an `## Epics` table: one row per epic it ships, `#<issue> <name>` and `Done: <evidence>` (where its exit
      check ran and what it showed). A later release's notes have a `## Milestones` table with that row for its
      milestone.
-   - Set the version in `Cargo.toml`, `Cargo.lock`, `app/package.json` and `app/package-lock.json` to the release.
+   - Set the version in `Cargo.toml`, `Cargo.lock`, `apps/package.json` and `apps/package-lock.json` to the release.
 2. After it merges, audit the commit. Run the pre-release audit
    ([.agents/skills/release-upgrade-safety/SKILL.md](../../.agents/skills/release-upgrade-safety/SKILL.md)) on its
    archives (a manual run of the Release workflow on `main`), the upgrade from the previous release included, and
@@ -190,12 +190,12 @@ nightly is never tagged, gets no release page and is never deployed.
 | Place | What it holds |
 | --- | --- |
 | `Cargo.toml` `[workspace.package] version` | During the alpha the last alpha (`0.1.0-alpha.0` before the first), after it the release `main` builds next; every crate takes it with `version.workspace = true` |
-| `app/package.json` `version` (and `app/package-lock.json`) | The same version; the app build fails when the two differ |
+| `apps/package.json` `version` (and `apps/package-lock.json`) | The same version; the app build fails when the two differ |
 | Git tag | `v` + the release version, on the commit that release is built from |
 | `CHANGELOG.md` heading | `## [<version>] - <date>` |
 
 What reports it, by the rules above:
 
-- `lina-core --version`, `lina-node --version` and `lina-telegram --version` (`crates/lina-core/build.rs`).
-- `GET /api/lina/status/checks`, field `core_version` (`docs/api/platform.yaml`).
-- The app's settings, page 고급, group 버전: the app's own version and the core's (`app/scripts/version.ts`).
+- `lina-core --version`, `lina-node --version` and `lina-telegram --version` (`core/build.rs`).
+- `GET /api/lina/status/checks`, field `core_version` (`contracts/openapi/platform.yaml`).
+- The app's settings, page 고급, group 버전: the app's own version and the core's (`apps/scripts/version.ts`).

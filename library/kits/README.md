@@ -15,7 +15,7 @@ A kit changes only through a pull request. Nothing creates or edits one at runti
 
 ## The manifest
 
-`kits::parse` (`crates/lina-core/src/kits.rs`) reads a manifest from the text the build holds and opens no file. Every key is required and an unknown key is refused, so a kit states what it does not use with an empty value.
+`kits::parse` (`core/src/kits.rs`) reads a manifest from the text the build holds and opens no file. Every key is required and an unknown key is refused, so a kit states what it does not use with an empty value.
 
 ```yaml
 kind: sample
@@ -93,7 +93,7 @@ The same answer applies to a skill another skill calls.
 
 ## The check on this folder
 
-`crates/lina-core/tests/kits.rs` reads every kit folder here and fails when one lacks a part: a manifest that parses, a sample config that is a YAML mapping, a skill folder for each name in the four skill lists, and the file of each `rerun` script. It parses the example above too. `kits::bundled()` holds the manifest of every kit folder here, and the same tests fail when a folder is missing from it, so a new kit adds its manifest there.
+`core/tests/kits.rs` reads every kit folder here and fails when one lacks a part: a manifest that parses, a sample config that is a YAML mapping, a skill folder for each name in the four skill lists, and the file of each `rerun` script. It parses the example above too. `kits::bundled()` holds the manifest of every kit folder here, and the same tests fail when a folder is missing from it, so a new kit adds its manifest there.
 
 The kit tests check relative Markdown links starting with `./` or `../` in skill pages and explicit principle names. They also flag links to skills the same kit never provides. References in ordinary prose can be missed.
 

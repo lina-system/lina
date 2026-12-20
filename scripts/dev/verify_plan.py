@@ -101,7 +101,7 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
         ),
     ),
     "app": (
-        CheckSpec(id="app-test", lane="app", command=("npm", "test"), cwd="app", safe=True),
+        CheckSpec(id="app-test", lane="app", command=("npm", "test"), cwd="apps", safe=True),
     ),
     "core": (
         CheckSpec(id="core-fmt", lane="core", command=("cargo", "fmt", "--check"), cwd=".", safe=True),
@@ -114,7 +114,7 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
         ),
     ),
     "helper": (
-        CheckSpec(id="helper-test", lane="helper", command=("make", "test"), cwd="helper/macos", safe=True),
+        CheckSpec(id="helper-test", lane="helper", command=("make", "test"), cwd="services/helper/macos", safe=True),
     ),
     "library": (
         CheckSpec(
@@ -126,7 +126,7 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
         ),
     ),
     "engine": (
-        CheckSpec(id="engine-check-ts", lane="engine", command=("bun", "run", "check:ts"), cwd="engine", safe=True),
+        CheckSpec(id="engine-check-ts", lane="engine", command=("bun", "run", "check:ts"), cwd="agent-runtime", safe=True),
     ),
 }
 

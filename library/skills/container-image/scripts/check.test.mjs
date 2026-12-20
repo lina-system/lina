@@ -110,7 +110,7 @@ test('an ARG declared only before FROM does not reach the stage, as in docker bu
 });
 
 test('the base slot image recipe holds the base contract', t => {
-  const file = join(here, '../../../../services/slot/Dockerfile');
+  const file = join(here, '../../../../deploy/slot/Dockerfile');
   const out = spawnSync(process.execPath, [join(here, 'check.mjs'), file, '--base'], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stdout + out.stderr);
 });

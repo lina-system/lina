@@ -76,13 +76,14 @@ ARROWS = {
 NODE_API = ("goals::contract", "nodes", "wire", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
             "permissions::keep::remote::Operation", "permissions::keep::remote::Outcome")
-# Shared-platform modules under crates/lina-core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
+# Shared-platform modules under core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
     "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
 }
-SRC = "crates/lina-core/src"
+SRC = "core/src"
+NODE_SRC = "services/node/src"
 ALLOWLIST = ".github/domain-boundary-allowlist.txt"
 RULES = ("use", "read", "write", "call")
 PERMANENT = "# permanent:"
@@ -97,7 +98,11 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     domains = {owner: RustPaths() for owner in DOMAINS}
     for path in sorted(root.rglob("*.rs")):
         rel_src = path.relative_to(root)
-        owner = rel_src.parts[0].removesuffix(".rs")
+        owner = (
+            rel_src.parts[1].removesuffix(".rs")
+            if rel_src.parts[0] == "platform" and len(rel_src.parts) >= 2
+            else rel_src.parts[0].removesuffix(".rs")
+        )
         if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
             continue
         foreign = objects | (owned - PLATFORM.get(owner, set()))
@@ -110,13 +115,30 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
 
         for start, end in reversed(tests):
             code = code[:start] + " " * (end - start) + code[end:]
-        if rel_src.parts[:2] == ("bin", "lina-node"):
-            node.collect(rel, rel_src.relative_to("bin/lina-node"), code)
-        elif owner in DOMAINS:
+        if owner in DOMAINS:
             domains[owner].collect(rel, rel_src, code)
         for offset, text in literals:
             if not in_test(offset):
                 found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), owner, foreign)})
+    node_root = repo / NODE_SRC
+    if node_root.is_dir():
+        for path in sorted(node_root.rglob("*.rs")):
+            rel_src = path.relative_to(node_root)
+            if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
+                continue
+            rel = path.relative_to(repo).as_posix()
+            code, literals = lex(path.read_text(encoding="utf-8"))
+            tests = test_items(code)
+
+            def in_test(offset: int) -> bool:
+                return any(a <= offset < b for a, b in tests)
+
+            for start, end in reversed(tests):
+                code = code[:start] + " " * (end - start) + code[end:]
+            node.collect(rel, rel_src, code)
+            for offset, text in literals:
+                if not in_test(offset):
+                    found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), "node", objects | owned)})
     for rel, target in node.targets("lina_core"):
         if not any(target == p or target.startswith(p + "::") for p in NODE_API):
             found[(rel, "use", "lina_core::" + target)] = 1

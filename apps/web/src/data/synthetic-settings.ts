@@ -1,0 +1,108 @@
+import type { Settings, SettingsAuditLine, SettingsHistory, SettingsModelCheck, SettingsModels, SettingsRevision, SettingsView } from "../../../client/src/api/client";
+import type { SettingsScene } from "../fixtures/synthetic";
+import { ACCESS, BUILTIN_RUNNER, diffSettings, findModel, parseModel, RULE_SIZES, runnerTable } from "../../../client/src/model/settings";
+
+export const currentSettings = (scene: SettingsScene): Settings => scene.revisions[scene.revisions.length - 1];
+
+export function revisionOf(scene: SettingsScene): SettingsRevision {
+  const line = scene.history[scene.history.length - 1];
+  return line ? { id: line.rev, at: line.at, base: line.base, by: line.by } : { id: "r0", at: null, base: null, by: null };
+}
+
+export function settingsView(scene: SettingsScene, at: number): SettingsView {
+  const settings = currentSettings(scene);
+  return {
+    version: 1, at, errors: [], revision: revisionOf(scene), settings, warnings: validate(settings), writable: scene.writable,
+    ...(scene.linaAgent !== undefined ? { lina_agent: scene.linaAgent } : {}),
+    ...(scene.personName !== undefined ? { person_name: scene.personName } : {}),
+    ...(scene.personPicture ? { person_picture: true as const } : {}),
+  };
+}
+
+export const historyView = (scene: SettingsScene, limit: number, at: number): SettingsHistory =>
+  ({ version: 1, at, revisions: scene.history.slice(-Math.max(1, limit)).reverse() });
+
+type ModelState = NonNullable<SettingsModelCheck["state"]>;
+const WARN: Partial<Record<ModelState, (who: string) => string>> = {
+  off: (who) => `${who} 모델이 꺼져 있습니다`,
+  out_of_quota: (who) => `${who} 모델의 쿼터가 다 찼습니다`,
+  no_account: (who) => `${who} 모델을 쓸 계정이 없습니다`,
+};
+const FALLBACK_WHO = "대체";
+const stateOf = (value: string, settings: Settings, scene: SettingsScene): ModelState => {
+  const ref = parseModel(value, settings);
+  return ref ? (findModel(ref, scene.models)?.state ?? "off") : "unknown";
+};
+const usable = (state: ModelState | null) => state === null || state === "ok" || state === "unknown";
+
+function check(who: string, value: string | undefined, fallback: string | null, settings: Settings, scene: SettingsScene): SettingsModelCheck {
+  if (!value) return { model: null, state: null, usable: true, fallback, warning: null };
+  const state = stateOf(value, settings, scene);
+  if (usable(state)) return { model: value, state, usable: true, fallback, warning: null };
+  const tail = who === FALLBACK_WHO ? " · 다음 실행은 원래 모델로 갑니다" : fallback && usable(stateOf(fallback, settings, scene)) ? ` · 다음 실행은 ${fallback}로 갑니다` : " · 대체 모델이 없습니다";
+  return { model: value, state, usable: false, fallback, warning: `${WARN[state]?.(who) ?? who}${tail}` };
+}
+
+const MODELS_DOWN = { source: "magpie", message: "magpie did not answer; the models are the last good list" };
+
+export function modelsView(scene: SettingsScene, at: number): SettingsModels {
+  const settings = currentSettings(scene), fallback = settings.worker?.models?.fallback ?? null;
+  const runners = Object.entries(settings.worker?.runners ?? {}).filter(([, r]) => r.on !== false).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
+  const modes = Object.entries(settings.worker?.models?.defaults ?? {}).map(([mode, value]) => ({ mode, ...check(`${mode} 기본`, value, fallback, settings, scene) }));
+  const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
+  const warnings = [...runners, ...modes, fallbackCheck].map((e) => e.warning).filter((line): line is string => Boolean(line));
+  const down = scene.modelsReadAt !== null;
+  return { version: 1, at: down ? scene.modelsReadAt : at, errors: down ? [MODELS_DOWN] : [], models: structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
+}
+
+const RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
+const PERSON_KEYS = ["cap", "named_cap", "last", "auto", "host"] as const;
+const isCap = (value: unknown) => value === undefined || (Number.isInteger(value) && (value as number) >= 1);
+
+export function validate(settings: Settings): { path: string; message: string }[] {
+  const errors: { path: string; message: string }[] = [], err = (path: string, message: string) => errors.push({ path, message });
+  for (const [name, device] of Object.entries(settings.devices?.nodes ?? {})) {
+    const at = `devices.nodes.${name}`, role = device.role ?? "work";
+    if (!["work", "files", "person"].includes(role)) err(`${at}.role`, "must be work, files or person");
+    if (role === "person") {
+      for (const key of PERSON_KEYS) if (device[key] !== undefined) err(`${at}.${key}`, "a person device takes no work");
+      continue;
+    }
+    if (!device.host) err(`${at}.host`, "is required");
+    for (const key of ["cap", "named_cap"] as const) if (!isCap(device[key])) err(`${at}.${key}`, "must be an integer of 1 or more");
+  }
+  const runners = new Map(runnerTable(settings));
+  for (const [name, runner] of Object.entries(settings.worker?.runners ?? {})) {
+    const at = `worker.runners.${name}`;
+    if (!runner.type) err(`${at}.type`, "is required");
+    if (runner.access !== undefined && !(ACCESS as readonly string[]).includes(runner.access)) err(`${at}.access`, `must be one of ${ACCESS.join(", ")}`);
+  }
+  const chosen = settings.worker?.default_runner;
+  if (chosen !== undefined) {
+    const runner = runners.get(chosen);
+    if (!runner) err("worker.default_runner", `unknown runner '${chosen}'`);
+    else if (runner.on === false) err("worker.default_runner", `runner '${chosen}' is off`);
+  } else if (runners.get(BUILTIN_RUNNER)?.on === false) err("worker.default_runner", `runner '${BUILTIN_RUNNER}' is off`);
+  const names = new Set<string>();
+  (settings.worker?.routing ?? []).forEach((rule, index) => {
+    const at = `worker.routing[${index}]`;
+    if (!RULE_NAME.test(rule.name ?? "")) err(`${at}.name`, "must be letters, digits, - or _");
+    else if (names.has(rule.name)) err(`${at}.name`, `'${rule.name}' is used twice`);
+    names.add(rule.name);
+    if (!runners.has(rule.runner)) err(`${at}.runner`, `unknown runner '${rule.runner}'`);
+    for (const size of rule.when?.size ?? []) if (!(RULE_SIZES as readonly string[]).includes(size)) err(`${at}.when.size`, "must be S, M or L");
+  });
+  return errors;
+}
+
+export const invalidDetail = ([first, ...rest]: readonly { path: string; message: string }[]) =>
+  `${first.path}: ${first.message}${rest.length ? ` (+${rest.length} more)` : ""}`;
+
+export function writeRevision(scene: SettingsScene, next: Settings, by: SettingsAuditLine["by"], at: number, rollbackOf?: string): SettingsAuditLine | null {
+  const changes = diffSettings(currentSettings(scene), next);
+  if (!changes.length) return null;
+  const line: SettingsAuditLine = { rev: `r${scene.revisions.length}`, base: revisionOf(scene).id, at, by, changes, ...(rollbackOf ? { rollback_of: rollbackOf } : {}) };
+  scene.revisions.push(structuredClone(next));
+  scene.history.push(line);
+  return line;
+}

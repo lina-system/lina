@@ -134,12 +134,16 @@ def _has_skipped_dir(parts: tuple[str, ...]) -> bool:
 
 def _is_rust_prod(rel: Path) -> bool:
     parts = rel.parts
-    if len(parts) < 4 or parts[0] != "crates" or parts[2] != "src":
+    if len(parts) >= 3 and parts[0] in ("core", "storage", "cognition-engine") and parts[1] == "src":
+        rest = parts[2:-1]
+    elif len(parts) >= 4 and parts[:2] in (("tests", "mock-gateway"), ("services", "node"), ("services", "telegram")) and parts[2] == "src":
+        rest = parts[3:-1]
+    else:
         return False
     name = rel.name
     if name == "tests.rs" or name.endswith(("_test.rs", "_tests.rs")):
         return False
-    return "tests" not in parts[3:-1]
+    return "tests" not in rest
 
 
 def collect_files(root: Path) -> dict[Scope, list[Path]]:
@@ -151,8 +155,9 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
         "rust_prod": [],
     }
 
-    app_src = root / "app" / "src"
-    if app_src.is_dir():
+    for app_src in (root / "apps" / "web" / "src", root / "apps" / "client" / "src", root / "apps" / "glasses" / "src"):
+        if not app_src.is_dir():
+            continue
         for path in app_src.rglob("*"):
             if path.is_symlink() or not path.is_file():
                 continue
@@ -162,11 +167,11 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             if _is_ts_test(path.name):
                 scoped["ts_test"].append(path)
             elif path.suffix in _TS_EXTS and ".test." not in path.name:
-                if rel.parts[:3] in (("app", "src", "api"), ("app", "src", "kit")):
+                if rel.parts[:4] in (("apps", "client", "src", "api"), ("apps", "web", "src", "kit")):
                     continue
                 scoped["ts_prod"].append(path)
 
-    app_tests = root / "app" / "tests"
+    app_tests = root / "apps" / "web" / "tests"
     if app_tests.is_dir():
         for path in app_tests.rglob("*"):
             if path.is_symlink() or not path.is_file():
@@ -175,7 +180,7 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             if not _has_skipped_dir(rel.parts) and _is_ts_test(path.name):
                 scoped["ts_test"].append(path)
 
-    engine_lina = root / "engine" / "lina"
+    engine_lina = root / "agent-runtime" / "lina"
     if engine_lina.is_dir():
         for path in engine_lina.rglob("*"):
             if path.is_symlink() or not path.is_file():
@@ -183,16 +188,17 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             rel = path.relative_to(root)
             if _has_skipped_dir(rel.parts):
                 continue
-            in_engine_test = rel.parts[:3] == ("engine", "lina", "test")
+            in_engine_test = rel.parts[:3] == ("agent-runtime", "lina", "test")
             if in_engine_test:
                 if _is_ts_test(path.name):
                     scoped["ts_test"].append(path)
             elif path.suffix in _TS_EXTS and ".test." not in path.name:
                 scoped["ts_prod"].append(path)
 
-    crates = root / "crates"
-    if crates.is_dir():
-        for path in crates.rglob("*.rs"):
+    for rs_root in (root / "core", root / "storage", root / "cognition-engine", root / "services" / "node", root / "services" / "telegram", root / "tests" / "mock-gateway"):
+        if not rs_root.is_dir():
+            continue
+        for path in rs_root.rglob("*.rs"):
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(root)

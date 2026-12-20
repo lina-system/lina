@@ -29,48 +29,48 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Core
 
-- **Primary:** [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [External messages](core/channels.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
-- [Architecture](ARCHITECTURE.md#core) · [Goal API](api/goals.yaml) · [Conversation API](api/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
+- **Primary:** [Core module](../core/README.md) · [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [External messages](core/channels.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
+- [Architecture](ARCHITECTURE.md#core) · [Goal API](../contracts/openapi/goals.yaml) · [Conversation API](../contracts/openapi/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
 
 ### Agents
 
-- **Primary:** [Agent roles](AGENT-ROLES.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [Assignments](design/agent-roles-guide.md) · [역할 배정](design/agent-roles-guide.ko.md) · [Request routing](core/kinds.md) · [Routines](core/routines.md)
+- **Primary:** [Agent roles](AGENT-ROLES.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [Agents module](../agents/README.md) · [Assignments](design/agent-roles-guide.md) · [역할 배정](design/agent-roles-guide.ko.md) · [Request routing](core/kinds.md) · [Routines](core/routines.md)
 - [Architecture](ARCHITECTURE.md#agents) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md)
 
 ### Agent runtime (Icarus)
 
-- **Primary:** [Execution protocol](core/engine.md) · [Model selection](core/model-uses.md) · [Runtime workspace](../engine/README.md)
+- **Primary:** [Execution protocol](core/engine.md) · [Model selection](core/model-uses.md) · [Runtime workspace](../agent-runtime/README.md)
 - [Architecture](ARCHITECTURE.md#agent-runtime-icarus) · [Subagents](core/engine.md#subagents) · [Process isolation](core/engine.md#process-isolation-and-lina-entry) · [Test gateway](core/mock.md)
 
 ### Cognition engine (Moirai)
 
-- **Primary:** [Memory and Brain](core/pages.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
+- **Primary:** [Cognition engine](../cognition-engine/README.md) · [Memory and Brain](core/pages.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
 - [Architecture](ARCHITECTURE.md#cognition-engine-moirai) · [Briefings](core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
 
 ### World engine (Cradle)
 
 - **Primary:** [Identity and world simulation](core/world.md)
-- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](api/world.yaml) · [Memory](core/pages.md)
+- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](../contracts/openapi/world.yaml) · [Memory](core/pages.md)
 
 ### Storage (Mnemosyne)
 
-- **Primary:** [Files and backup](core/storage.md) · [Database](store.md)
+- **Primary:** [Storage module](../storage/README.md) · [Files and backup](core/storage.md) · [Database](store.md)
 - [Architecture](ARCHITECTURE.md#storage-mnemosyne) · [Deployment](operations/install.md)
 
 ### Apps
 
-- **Primary:** [Web client](../app/README.md) · [Native clients](../app/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [Views](core/views.md)
+- **Primary:** [Web client](../apps/README.md) · [Native clients](../apps/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [Views](core/views.md)
 - [Architecture](ARCHITECTURE.md#apps) · [Pending questions](core/goals.md#questions-nobody-answers) · [Sending to a goal](core/talk.md#message-destinations)
 
 ### Services
 
-- **Primary:** [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../helper/macos/README.md) · [Bridges](core/channels.md)
-- [Architecture](ARCHITECTURE.md#services) · [Node API](api/platform-node.yaml) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram) · [Screen access](core/README.md#owner-client-gate)
+- **Primary:** [Services module](../services/README.md) · [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../services/helper/macos/README.md) · [Bridges](core/channels.md)
+- [Architecture](ARCHITECTURE.md#services) · [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram) · [Screen access](core/README.md#owner-client-gate)
 
 ### Shared contracts
 
-- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md)
-- [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](api/platform.yaml) · [Permissions](api/permissions.yaml) · [Goals](api/goals.yaml) · [Nodes](api/platform-node.yaml)
+- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Contracts module](../contracts/README.md)
+- [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
 
 ### Library
 
@@ -85,7 +85,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 ## Authority and recovery
 
 - **Primary:** [Grants](core/permissions.md) · [Budgets](core/spend.md) · [Secrets](core/secrets.md) · [Recovery](core/README.md) · [Backup](core/storage.md)
-- [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](api/permissions.yaml) · [Recovery](core/talk.md)
+- [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](../contracts/openapi/permissions.yaml) · [Recovery](core/talk.md)
 
 ## Development and evaluation tools
 

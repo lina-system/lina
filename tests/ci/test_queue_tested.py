@@ -257,7 +257,7 @@ def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_nightly_
 def test_mac_archive_checks_both_unpacked_files_with_the_input_before_verify_arch(tmp_path):
     steps = _JOBS["engine-native-darwin-arm64"]["steps"]
     [check] = [s["run"] for s in steps if s.get("name") == "Check the unpacked worker and engine"]
-    for path in ("target/release/lina-node", "engine/packages/coding-agent/dist/lina-agent-runtime"):
+    for path in ("target/release/lina-node", "agent-runtime/packages/coding-agent/dist/lina-agent-runtime"):
         binary = tmp_path / path
         binary.parent.mkdir(parents=True)
         binary.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "${0##*/} version"\n', encoding="utf-8")
@@ -302,7 +302,7 @@ def test_talk_regressions_fail_the_full_check_even_after_a_green_smoke(event: st
             ["bash", "-e", "-c", 'function scripts/mock-core.sh { [[ "$1" != "$FAIL" ]]; }\njq() { return 0; }\n' + step["run"]],
             cwd=tmp_path, check=False, timeout=10,
             env={**os.environ, "GITHUB_JOB": key, "GITHUB_EVENT_NAME": event,
-                 "RUNNER_TEMP": str(tmp_path), "FAIL": f"app/tests/{script}.mock.json"},
+                 "RUNNER_TEMP": str(tmp_path), "FAIL": f"apps/web/tests/{script}.mock.json"},
         )
         assert result.returncode == int(full or script in {"reload-steer", "attach-reply"}), script
 

@@ -8,7 +8,7 @@ import pytest
 from ruamel.yaml import YAML
 
 _WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "codeql-swift.yml"
-_SWIFT = "helper/macos/app/Sources/HelperApp/main.swift"
+_SWIFT = "services/helper/macos/app/Sources/HelperApp/main.swift"
 
 
 def _workflow() -> dict:
@@ -78,7 +78,7 @@ def test_the_traced_build_compiles_the_helper_package(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     subprocess.run(["bash", root / "scripts/ci/codeql_swift_build.sh"], check=True, cwd=root)
     calls = log.read_text().splitlines() if log.exists() else []
-    package = str(root / "helper/macos/app")
+    package = str(root / "services/helper/macos/app")
     assert calls == [
         f"test --package-path {package} --disable-keychain",
         f"build --package-path {package} -c release --disable-keychain",

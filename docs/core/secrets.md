@@ -2,7 +2,7 @@
 
 > Architecture: [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
 
-Secrets are managed solely by the `permissions` domain (`crates/lina-core/src/permissions/{secrets,redact}.rs`, [ARCHITECTURE.md](../ARCHITECTURE.md#authority-and-recovery)). Startup requires `--secrets <vault>` and `LINA_SECRETS_TOKEN` (under `test-tools`, `LINA_CORE_STAND_IN` selects `StandIn`). When unconfigured, secrets operations refuse cleanly.
+Secrets are managed solely by the `permissions` domain (`core/src/permissions/{secrets,redact}.rs`, [ARCHITECTURE.md](../ARCHITECTURE.md#authority-and-recovery)). Startup requires `--secrets <vault>` and `LINA_SECRETS_TOKEN` (under `test-tools`, `LINA_CORE_STAND_IN` selects `StandIn`). When unconfigured, secrets operations refuse cleanly.
 
 ## Vault invariants and `op` backend
 

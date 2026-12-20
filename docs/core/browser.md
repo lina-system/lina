@@ -2,7 +2,7 @@
 
 `services/browser` is LINA's browser host: a Playwright (Chromium) daemon that serves browser tools to an agent, one isolated run at a time ([Browser host](#browser-host-servicesbrowser)). `tests/browser` is a fixed task suite and scorer for it (#1070, #1078). Each task starts from local fixture pages, gives an agent one instruction, and checks the end state by machine. A capability counts only when its tasks pass. The suite needs no outside site and no real account.
 
-The suite is a Node package of its own: TypeScript that Node 24 runs directly, and `playwright-core` 1.64.1, the Playwright version of the slot image (`services/slot/Dockerfile`). It is not part of `lina-core` or `lina-agent-runtime`.
+The suite is a Node package of its own: TypeScript that Node 24 runs directly, and `playwright-core` 1.64.1, the Playwright version of the slot image (`deploy/slot/Dockerfile`). It is not part of `lina-core` or `lina-agent-runtime`.
 
 ## Capability groups
 

@@ -8,10 +8,10 @@ From the repository root, use Node 24 or later. The build reads this directory a
 
 ```sh
 npm --prefix app run build:prototype
-python3 -m http.server 8080 --bind 127.0.0.1 --directory app/dist-prototype
+python3 -m http.server 8080 --bind 127.0.0.1 --directory apps/dist-prototype
 ```
 
-Open `http://127.0.0.1:8080/#goal/1`. For static hosting, copy only `app/dist-prototype/index.html` to a dedicated demo origin. Hash routes require no server rewrites. The page uses inline scripts and styles and local blob URLs. You can also serve `docs/design/prototype/` directly while editing the source.
+Open `http://127.0.0.1:8080/#goal/1`. For static hosting, copy only `apps/dist-prototype/index.html` to a dedicated demo origin. Hash routes require no server rewrites. The page uses inline scripts and styles and local blob URLs. You can also serve `docs/design/prototype/` directly while editing the source.
 
 All people, conversations, approvals and results are fixtures. The demo never calls the server. Goal drafts and local replies last for the tab session, including reloads where storage is available. Menu and fold preferences use local storage. Other edits reset on reload. Close the tab to discard its conversation session. Keep real work in the authorized app.
 
@@ -35,7 +35,7 @@ For comparison only, `?shareOrder=commenters` puts participants first, `?cardSiz
 
 ## Check a change
 
-After `npm ci` and `npx playwright install chromium webkit` in `app/`, run these commands there. The browser suite uses the normal preview harness and intercepts only the dedicated demo document. The capture script reads the built file and writes the reference images in `shots/`.
+After `npm ci` and `npx playwright install chromium webkit` in `apps/`, run these commands there. The browser suite uses the normal preview harness and intercepts only the dedicated demo document. The capture script reads the built file and writes the reference images in `shots/`.
 
 ```sh
 npm run build
@@ -44,6 +44,6 @@ npm run build:prototype
 node scripts/capture-prototype.mjs
 ```
 
-Run `node docs/design/prototype/check-canon.mjs` from the repository root. It uses Node built-ins and the app token file in this checkout. Run `npm run tokens` in `app/` to regenerate both stylesheets after a [token](../tokens.json) change. Then run `npm run check:design` there.
+Run `node docs/design/prototype/check-canon.mjs` from the repository root. It uses Node built-ins and the app token file in this checkout. Run `npm run tokens` in `apps/` to regenerate both stylesheets after a [token](../tokens.json) change. Then run `npm run check:design` there.
 
 The checker renders desktop and phone routes in memory. It checks action counts, sharing, navigation, Studio revisions, file previews, original PDFs and page hashes, photo reuse and prohibited text. Refresh the corresponding 1280 by 800 and 390 by 844 captures after an approved visual change. Check touch, focus, layout and motion in a browser.

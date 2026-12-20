@@ -5,10 +5,10 @@
 
 The core makes one-shot model calls without tools: one request, one reply, no earlier answer sent back. Work that
 needs tools or several turns runs on the engine (docs/core/engine.md). The core reaches a chat model through one
-gate, `Magpie::complete` in crates/lina-core/src/model/magpie.rs, and its refiners through `refine::ask`.
+gate, `Magpie::complete` in core/src/platform/models/model/magpie.rs, and its refiners through `refine::ask`.
 
-- endpoint: no file outside crates/lina-core/src/model/ names a chat endpoint.
-- tools: no file under crates/lina-core/src/model/ names a tool field or an assistant or tool message.
+- endpoint: no file outside core/src/platform/models/model/ names a chat endpoint.
+- tools: no file under core/src/platform/models/model/ names a tool field or an assistant or tool message.
 - loop: no call of the gate sits in a loop of its own function (`loop`, `while`, `for`, or an iterator's closure),
   where a reply could go back in as the next request. The two reviewers can retry the same immutable request once.
 """
@@ -21,8 +21,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-SRC = "crates/lina-core/src"
-MODEL = f"{SRC}/model/"
+SRC = "core/src"
+MODEL = f"{SRC}/platform/models/model/"
 ENDPOINT = re.compile(r"chat/completions|/v1/messages|/responses\b")
 TOOL_LITERALS = {"tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "assistant", "tool"}
 GATE = re.compile(r"(?P<chat>\.\s*complete\s*\()|\bMagpie\s*::\s*complete\s*\(|"
@@ -32,7 +32,7 @@ HEADER_TOKEN = re.compile(r"\w+|::|->|\S")
 TYPE_PREFIX = re.compile(r"\s*(?:[&*]|'\w+|(?:mut|const|dyn)\b)")
 CLOSURE_LOOP = re.compile(r"\.\s*(?:map|for_each|then|filter_map|flat_map|fold|try_for_each|try_fold)\s*\(")
 FN = re.compile(r"\bfn\s+(\w+)")
-REVIEWERS = {(f"{SRC}/voice.rs", "ask"), (f"{SRC}/grade.rs", "review")}
+REVIEWERS = {(f"{SRC}/application/evaluation/voice.rs", "ask"), (f"{SRC}/application/evaluation/grade.rs", "review")}
 
 
 class Finding(NamedTuple):
@@ -234,7 +234,7 @@ def check_file(rel: str, text: str) -> list[Finding]:
 
 
 WHY = {
-    "endpoint": "a chat model is reached only through Magpie::complete in crates/lina-core/src/model/magpie.rs",
+    "endpoint": "a chat model is reached only through Magpie::complete in core/src/platform/models/model/magpie.rs",
     "tools": "a request of the core carries one system and one user text: no tools, no earlier answer",
     "loop": "a model call of the core is one request, never one of a loop that may send a reply back; "
             "work that needs several turns runs on the engine (docs/core/engine.md)",

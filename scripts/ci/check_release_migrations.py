@@ -20,7 +20,7 @@ from typing import Literal
 
 import check_migration_data
 import check_migration_numbers
-from check_migration_numbers import DIR, GitError, _NAME, _commit, _git
+from check_migration_numbers import DIR, LEGACY_DIRS, GitError, _NAME, _commit, _git
 
 
 @dataclass(frozen=True)
@@ -36,8 +36,8 @@ class Violation:
     tag: str
 
 
-def blobs_at(repo: Path, rev: str) -> tuple[Blob, ...]:
-    out = _git(repo, "ls-tree", "-r", "-z", _commit(repo, rev), "--", DIR)
+def _blobs_in(repo: Path, commit: str, directory: str) -> tuple[Blob, ...]:
+    out = _git(repo, "ls-tree", "-r", "-z", commit, "--", directory)
     blobs: list[Blob] = []
     for entry in out.split("\0"):
         if not entry:
@@ -51,6 +51,18 @@ def blobs_at(repo: Path, rev: str) -> tuple[Blob, ...]:
         if _NAME.fullmatch(path.rsplit("/", 1)[-1]):
             blobs.append(Blob(path=path, oid=parts[2]))
     return tuple(blobs)
+
+
+def blobs_at(repo: Path, rev: str, *, allow_legacy: bool = False) -> tuple[Blob, ...]:
+    commit = _commit(repo, rev)
+    blobs = _blobs_in(repo, commit, DIR)
+    if blobs or not allow_legacy:
+        return blobs
+    for legacy in LEGACY_DIRS:
+        blobs = _blobs_in(repo, commit, legacy)
+        if blobs:
+            return blobs
+    return ()
 
 
 def latest_release_tag(repo: Path, head_commit: str) -> str | None:
@@ -67,14 +79,15 @@ def latest_release_tag(repo: Path, head_commit: str) -> str | None:
 
 
 def judge(tag: str, released: tuple[Blob, ...], current: tuple[Blob, ...]) -> tuple[Violation, ...]:
-    current_by_path = {blob.path: blob.oid for blob in current}
+    current_by_name = {blob.path.rsplit("/", 1)[-1]: blob for blob in current}
     violations: list[Violation] = []
     for blob in sorted(released, key=lambda item: item.path):
-        oid = current_by_path.get(blob.path)
-        if oid is None:
+        name = blob.path.rsplit("/", 1)[-1]
+        match = current_by_name.get(name)
+        if match is None:
             violations.append(Violation("deleted", blob.path, tag))
-        elif oid != blob.oid:
-            violations.append(Violation("modified", blob.path, tag))
+        elif match.oid != blob.oid:
+            violations.append(Violation("modified", match.path, tag))
     return tuple(violations)
 
 
@@ -110,8 +123,8 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        released = blobs_at(repo, tag)
-        current = blobs_at(repo, head_commit)
+        released = blobs_at(repo, tag, allow_legacy=True)
+        current = blobs_at(repo, head_commit, allow_legacy=False)
     except GitError as exc:
         print(f"check_release_migrations: {exc}", file=sys.stderr)
         return 2

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -23,11 +24,17 @@ EXEMPT_SECTIONS = frozenset({
 })
 
 COMPONENT_DOCS = frozenset({
-    "app/README.md",
-    "app/native/README.md",
-    "engine/README.md",
-    "helper/macos/README.md",
+    "agents/README.md",
+    "apps/README.md",
+    "apps/native/README.md",
+    "cognition-engine/README.md",
+    "contracts/README.md",
+    "core/README.md",
+    "agent-runtime/README.md",
     "library/README.md",
+    "services/README.md",
+    "services/helper/macos/README.md",
+    "storage/README.md",
 })
 
 NON_ARCH_DOCS = frozenset({
@@ -55,6 +62,7 @@ TOP_LEVEL_DOCS = (
     "docs/WORKFLOWS.ko.md",
 )
 EXTRA_LINK_CHECKED_DOCS = (
+    "README.md",
     "docs/api/README.md",
     "docs/design/README.md",
     "docs/MANIFESTO.md",
@@ -398,6 +406,7 @@ def check_repo(root: Path) -> list[str]:
         if doc_path.is_file():
             check_links(doc_path, "body", relative_links(doc_path.read_text(encoding="utf-8").splitlines()))
     errors.extend(check_top_level_docs(root))
+    errors.extend(check_root_readme(root))
 
     doc_backlinks: dict[str, set[str]] = {slug: set() for slug in mapped_slugs}
     for rel in sorted(scanned_docs):
@@ -434,6 +443,44 @@ def check_repo(root: Path) -> list[str]:
                 f"`{rel}` declares `> Architecture: ...#{slug}`, but docs/README.md #{slug} does not list it as Primary"
             )
 
+    return errors
+
+
+def check_root_readme(root: Path) -> list[str]:
+    readme = root / "README.md"
+    if not readme.is_file():
+        return []
+    text = readme.read_text(encoding="utf-8")
+    sections = split_sections(text, extract_headings(text))
+    arch_lines = next((lines for h, lines in sections if h is not None and h.level == 2 and h.slug == "architecture"), None)
+    if arch_lines is None:
+        return ["README.md: missing `## Architecture` section"]
+    errors: list[str] = []
+    listed_paths: set[str] = set()
+    for line in arch_lines:
+        stripped = line.strip()
+        if not stripped.startswith("|") or stripped.startswith("| ---"):
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if not cells or cells[0].lower() == "path":
+            continue
+        for raw in re.findall(r"`([^`]+)`", cells[0]):
+            rel = raw.rstrip("/")
+            if not rel:
+                continue
+            listed_paths.add(rel)
+            if not (root / rel).exists():
+                errors.append(f"README.md (## Architecture): listed path `{raw}` does not exist")
+    graph_path = root / "contracts" / "module-graph.json"
+    if graph_path.is_file():
+        graph = json.loads(graph_path.read_text(encoding="utf-8"))
+        for name, entry in sorted(graph.get("modules", {}).items()):
+            mod_path = entry.get("path")
+            if mod_path is not None and mod_path.rstrip("/") not in listed_paths:
+                errors.append(
+                    f"README.md (## Architecture): missing active module path `{mod_path}/` "
+                    f"({name}) from contracts/module-graph.json"
+                )
     return errors
 
 

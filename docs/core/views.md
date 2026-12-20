@@ -2,7 +2,7 @@
 
 > Architecture: [Core](../ARCHITECTURE.md#core) · [Apps](../ARCHITECTURE.md#apps)
 
-A view is a small tool an agent builds for the person from a fixed toolkit and keeps in the Desk: a list to fill in, a choice among files, notes on them, a status filter (`crates/lina-core/src/views.rs`, lina#26). The person opens it in the app and the agent with its `view` tool, and both read and change the same records.
+A view is a small tool an agent builds for the person from a fixed toolkit and keeps in the Desk: a list to fill in, a choice among files, notes on them, a status filter (`core/src/views.rs`, lina#26). The person opens it in the app and the agent with its `view` tool, and both read and change the same records.
 
 ## What is kept, and where
 
@@ -30,11 +30,11 @@ The definition holds no access rule, so putting back an older definition gives n
 - **Another agent** has what the owner allowed it, file by file, until the owner takes it back. Allowed a source, it opens the view as a part: that source, the components that work on it alone, and its actions. The part says what the source's records take and names its files, and it says neither where the source is kept in the Desk nor the name of a source one of its fields points into. It gets neither the definition nor anything of the other sources, and it does not revise, remove or reuse the view. An allowance for the definition's own file lets it read the whole view; it still does not revise it.
 - **An agent allowed nothing of a view** is told the view does not exist, whatever it asks.
 
-`permissions.desk_grants` keeps what an agent is allowed on one Desk file (`crates/lina-core/src/permissions/desk.rs`). A row is one allowance: it names the commit that put the file at its path, so it holds for that file while its content moves on, and not for another file that takes the path, for a moved file, or for a view made from another. Taking it back stamps the row with who and when, and a later allowance is a new row, so the table is also the record of every allowance. The core adds a row for each file it makes for an agent's view. Besides its rows, an agent reads the files of the goals it keeps. `crates/lina-core/src/views/access.rs` puts the two together on every call: the ledger answers for what was allowed, the goals domain answers for who keeps a goal, and the world domain answers whether an agent exists.
+`permissions.desk_grants` keeps what an agent is allowed on one Desk file (`core/src/permissions/desk.rs`). A row is one allowance: it names the commit that put the file at its path, so it holds for that file while its content moves on, and not for another file that takes the path, for a moved file, or for a view made from another. Taking it back stamps the row with who and when, and a later allowance is a new row, so the table is also the record of every allowance. The core adds a row for each file it makes for an agent's view. Besides its rows, an agent reads the files of the goals it keeps. `core/src/views/access.rs` puts the two together on every call: the ledger answers for what was allowed, the goals domain answers for who keeps a goal, and the world domain answers whether an agent exists.
 
 ### The owner allows a file
 
-Three routes (`docs/api/permissions.yaml`), for a file of the inbox or of an area and never of the brain:
+Three routes (`contracts/openapi/permissions.yaml`), for a file of the inbox or of an area and never of the brain:
 
 - `GET /desk/access?repo=&path=` answers who may read or edit the file now, each with `by`: `owner`, `core` (a file the core made for a view of that agent) or `goal` (a result of a goal the agent keeps, which is no allowance). It also names the file that is at the path now (`file`).
 - `POST /desk/access/allow`, from an owner device, allows one agent to `read` or to `edit` one file. The request carries the `file` the screen showed: when another file took the path since, the answer is `409 file_replaced` and nothing is allowed. Asking for what is already in force changes nothing; another reach replaces it.
@@ -44,10 +44,10 @@ Nothing is allowed by itself, and no agent asks for an allowance: the owner does
 
 ## What the conversation shows of a call
 
-A call of `view` shows in the conversation as a step (`ToolStep` in `docs/api/talk.yaml`): `making_a_view` for `make` and `reuse`, `opening_a_view`, `changing_a_view` for `revise` and `edit`, `removing_a_view`. The words beside it are only what the agent itself wrote for the person: the title of the definition it sends, or its `line` for a view made from another. A view's id and its place in the Desk are never shown, and no title is looked up for the step, so a call cannot show the title of a view its agent may not open.
+A call of `view` shows in the conversation as a step (`ToolStep` in `contracts/openapi/talk.yaml`): `making_a_view` for `make` and `reuse`, `opening_a_view`, `changing_a_view` for `revise` and `edit`, `removing_a_view`. The words beside it are only what the agent itself wrote for the person: the title of the definition it sends, or its `line` for a view made from another. A view's id and its place in the Desk are never shown, and no title is looked up for the step, so a call cannot show the title of a view its agent may not open.
 
 ## Calls
 
-- **App** (`docs/api/goals.yaml`): `GET /desk/views`, `GET /desk/view?id=`, and `POST /desk/view/edit` for one change to one records source, from an owner device.
+- **App** (`contracts/openapi/goals.yaml`): `GET /desk/views`, `GET /desk/view?id=`, and `POST /desk/view/edit` for one change to one records source, from an owner device.
 - **Agent**: the `view` tool with `do` of `make`, `open`, `revise`, `edit`, `reuse`, `remove`, and `guide`, which answers how a definition is written. It is offered in an agent's own conversation and not in a goal's session. `make` and `reuse` put a card in the chat that opens the view; a card keeps the title of its time and opens the view as it is now. `reuse` copies layout, fields and actions into a new view whose sources start empty.
-- **Naming a view in a message** (`docs/api/talk.yaml`): a `reference` part with `kind: view` and the view's id, in the conversation of the agent the view belongs to. A goal's item conversation refuses it (`400 view_in_item_talk`).
+- **Naming a view in a message** (`contracts/openapi/talk.yaml`): a `reference` part with `kind: view` and the view's id, in the conversation of the agent the view belongs to. A goal's item conversation refuses it (`400 view_in_item_talk`).

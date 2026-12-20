@@ -34,7 +34,7 @@ LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "e
 
 def _lanes(*on: str) -> dict[str, bool]:
     """The lanes named, plus ``core`` and ``contract``: the Rust tests on Linux and the turns on the real engine
-    run for every path outside app/."""
+    run for every path outside apps/."""
     assert set(on) <= set(LANES)
     return {lane: lane in on or lane in ("core", "contract") for lane in LANES}
 
@@ -51,22 +51,23 @@ GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "library", 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
     "engine wire doc → core + contract": (["docs/core/engine.md"], _lanes()),
-    "embedded base prompt → core + contract + library": (["library/base/how-lina-works.md"], _lanes("library")),
-    "embedded core doc → core + contract": (["crates/lina-core/src/goals/session.md"], _lanes()),
-    "rust core → core + contract": (["crates/lina-core/src/lib.rs"], _lanes()),
-    "core tests → check engine coverage": (["crates/lina-core/src/lib.rs", "crates/lina-core/tests/engine_wire.rs"], _lanes("ci_scripts")),
-    "core targets → check engine coverage": (["crates/lina-core/Cargo.toml"], _lanes("ci_scripts")),
+    "embedded base prompt → core + contract": (["agents/prompts/base/how-lina-works.md"], _lanes()),
+    "embedded core doc → core + contract": (["core/src/goals/session.md"], _lanes()),
+    "rust core → core + contract": (["core/src/lib.rs"], _lanes()),
+    "core tests → check engine coverage": (["core/src/lib.rs", "core/tests/engine_wire.rs"], _lanes("ci_scripts")),
+    "core targets → check engine coverage": (["core/Cargo.toml"], _lanes("ci_scripts")),
     "workspace lock and toolchain": (["Cargo.lock", "rust-toolchain.toml"], _lanes()),
     "lens build version": (["Cargo.toml"], _lanes("glasses")),
-    "lens source": (["app/src/glasses/lens.ts"], _only("app", "talk", "glasses")),
-    "lens config": (["app/vitest.glasses.config.ts"], _only("app", "talk", "glasses")),
+    "lens source": (["apps/glasses/src/lens.ts"], _only("app", "talk", "glasses")),
+    "lens config": (["apps/glasses/vitest.glasses.config.ts"], _only("app", "talk", "glasses")),
     "browser setup": (["scripts/ci/browser-apt.sh"], _lanes("ci_scripts", "browser", "glasses")),
-    "mock model → engine + talk": (["crates/lina-mock-magpie/src/lib.rs"], _lanes("engine", "talk")),
+    "mock model → engine + talk": (["tests/mock-gateway/src/lib.rs"], _lanes("engine", "talk")),
     # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
-    "talk routes → talk": (["crates/lina-core/src/serve/talk.rs", "crates/lina-core/src/talk/history.rs", "scripts/mock-core.sh"],
+    "talk routes → talk": (["core/src/adapters/serve/talk.rs", "core/src/talk/history.rs", "scripts/mock-core.sh"],
                            _lanes("talk")),
-    "store migration → nothing": (["services/store/migrations/0001_memory_messages.sql"], _lanes()),
-    "LINA Helper source → helper": (["helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
+    "store migration → nothing": (["storage/postgres/migrations/0001_memory_messages.sql"], _lanes()),
+    "storage crate → core + contract": (["storage/src/store.rs"], _lanes()),
+    "LINA Helper source → helper": (["services/helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
     "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
     "library check → ci_scripts + library": (["scripts/ci/check_library_tests.py"],
                                              _lanes("ci_scripts", "library")),
@@ -78,12 +79,12 @@ CASES = {
     "other workflow → ci_scripts alone": ([".github/workflows/codex-review-gate.yml"], _only("ci_scripts")),
     "other .github data → ci_scripts alone": ([".github/blob-size-allowlist.txt"], _only("ci_scripts")),
     # The app is its own: no core lane, whatever a path under it is called.
-    "app → app alone": (["app/src/app.tsx", "app/native/app/src/macos.rs"],
+    "app → app alone": (["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"],
                         _lanes("app", "talk") | {"core": False, "contract": False}),
-    "API schema → app too": (["docs/api/goals.yaml"], _lanes("app", "talk", "glasses")),
+    "API schema → app too": (["contracts/openapi/goals.yaml"], _lanes("app", "talk", "glasses")),
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
-    "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
-                                    "engine/Cargo.lock"], _lanes("engine") | {"core": False}),
+    "engine → engine + contract": (["agent-runtime/crates/natives/src/desktop/macos/mod.rs", "agent-runtime/python/x.py",
+                                    "agent-runtime/Cargo.lock"], _lanes("engine") | {"core": False}),
     # The browser task suite is its own Node package: no Rust or engine contract run.
     "browser suite → browser alone": (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"],
                                       _only("browser")),
@@ -109,8 +110,8 @@ def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
 
 
 @pytest.mark.parametrize("paths,ci_scripts", [
-    (["crates/lina-core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
-    (["services/store/migrations/0004_work.sql", "services/store/compose.yaml"], "false"),
+    (["core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
+    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "false"),
     ([".github/workflows/ci.yml"], "true"),
     (["tests/ci/test_classify_changes.py"], "true"),
 ], ids=["rust-only", "store-only", "workflow", "ci-test"])
@@ -124,13 +125,13 @@ def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("paths,core,app", [
-    (["app/src/screens/talk.tsx", "app/native/app/src/macos.rs", "app/package-lock.json"], "false", "true"),
-    (["crates/lina-core/src/lib.rs"], "true", "false"),
+    (["apps/web/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "false", "true"),
+    (["core/src/lib.rs"], "true", "false"),
     (["README.md"], "false", "false"),
     (["docs/core/engine.md"], "true", "false"),
-    (["docs/api/goals.yaml"], "true", "true"),
-    (["docs/api/other.json"], "true", "false"),
-    (["crates/lina-core/src/lib.rs", "app/src/api/goals.generated.ts"], "true", "true"),
+    (["contracts/openapi/goals.yaml"], "true", "true"),
+    (["contracts/openapi/other.json"], "true", "false"),
+    (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
     ([], "true", "true"),
 ], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "both", "empty-diff"])
 def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
@@ -140,10 +141,10 @@ def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app
 
 
 @pytest.mark.parametrize("paths,core,contract", [
-    (["engine/lina/entry.ts"], "false", "true"),
-    (["crates/lina-core/src/wire/session.rs"], "true", "true"),
-    (["crates/lina-core/src/store.rs"], "true", "true"),
-    (["app/src/app.tsx"], "false", "false"),
+    (["agent-runtime/lina/entry.ts"], "false", "true"),
+    (["core/src/adapters/wire/session.rs"], "true", "true"),
+    (["core/src/store.rs"], "true", "true"),
+    (["apps/web/src/app.tsx"], "false", "false"),
     ([], "true", "true"),
 ], ids=["engine-only", "wire", "other-core-file", "app-only", "empty-diff"])
 def test_main_runs_the_engine_contract_for_the_engine_and_for_every_core_change(
@@ -161,8 +162,8 @@ def test_a_browser_suite_path_named_for_macos_starts_no_macos_run(monkeypatch, c
 
 
 def test_an_app_change_starts_no_core_suite(monkeypatch, capsys):
-    """A path under app/ is the app's alone, whatever its name: no Rust on Linux or macOS."""
-    out = _main_output(monkeypatch, capsys, ["app/native/app/src/macos.rs", "app/scripts/keychain.py"])
+    """A path under apps/ is the app's alone, whatever its name: no Rust on Linux or macOS."""
+    out = _main_output(monkeypatch, capsys, ["apps/native/app/src/macos.rs", "apps/scripts/keychain.py"])
     assert "core=false" in out
     assert "macos=false" in out
 
@@ -202,10 +203,10 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path)))
 
     def fake_run(*args, **kwargs):
-        return subprocess.CompletedProcess(args[0], 0, stdout="crates/lina-core/src/lib.rs\nREADME.md\n", stderr="")
+        return subprocess.CompletedProcess(args[0], 0, stdout="core/src/lib.rs\nREADME.md\n", stderr="")
 
     monkeypatch.setattr(_mod.subprocess, "run", fake_run)
-    assert pull_request_changed_files() == ["crates/lina-core/src/lib.rs", "README.md"]
+    assert pull_request_changed_files() == ["core/src/lib.rs", "README.md"]
 
 
 def test_pull_request_changed_files_returns_empty_when_gh_fails(tmp_path, monkeypatch):
@@ -225,7 +226,7 @@ def test_main_recovers_pr_files_instead_of_fail_open(monkeypatch, capsys):
     monkeypatch.setattr(
         _mod,
         "pull_request_changed_files",
-        lambda: ["crates/lina-core/src/lib.rs", "README.md"],
+        lambda: ["core/src/lib.rs", "README.md"],
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
@@ -249,13 +250,13 @@ def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
 
 def test_a_capped_compare_list_classifies_the_pull_request_files(monkeypatch, capsys):
     """The compare API stops at 300 files: a core path past the cap must still start the core."""
-    engine = [f"engine/packages/f{i}.ts" for i in range(300)]
-    monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: [*engine, "crates/lina-core/src/lib.rs"])
+    engine = [f"agent-runtime/packages/f{i}.ts" for i in range(300)]
+    monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: [*engine, "core/src/lib.rs"])
     assert "core=true" in _main_output(monkeypatch, capsys, engine)
 
 
 def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypatch, capsys):
-    engine = [f"engine/packages/f{i}.ts" for i in range(3000)]
+    engine = [f"agent-runtime/packages/f{i}.ts" for i in range(3000)]
     monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: engine)
     out = _main_output(monkeypatch, capsys, engine[:300])
     assert all(f"{lane}=true" in out for lane in LANES)

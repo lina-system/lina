@@ -4,7 +4,7 @@
 
 See the [library authoring guide](LIBRARY-GUIDE.md) ([한국어](LIBRARY-GUIDE.ko.md)) to decide what to add, combine, or test.
 
-`library/` holds LINA's four layers of certified built-in assets admitted through repository review and checks: base rules, playbooks, work kits, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#library)). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
+`library/` holds LINA's certified built-in playbooks, work kits, skills, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#library)); base rules live in [`../agents/prompts/base/`](../agents/prompts/base/). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
 ## Certified workflows
 
@@ -12,11 +12,11 @@ A conversation workflow and a work kit are one category, certified workflows. An
 
 | Path | Contents |
 | --- | --- |
-| [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting scenario, playbook, or work kit. |
+| [`../agents/prompts/base/`](../agents/prompts/base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting scenario, playbook, or work kit. |
 | [`workflows/index.yaml`](workflows/index.yaml), [`workflows/how/`](workflows/how/), [`workflows/what/`](workflows/what/) | The methods and targets a request is sorted by (#522, #537): one table of each key, its wording, and its label pieces, and a file of text for each method and each target. `lina-core` compiles them in at build time; the `kind` tool of a conversation turn names a method (required) and a target (optional) and hands back the composed playbook. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) holding role-scoped skills, worker skills, and the thinking skills translated into `library/workflows/`; sibling links use `../<name>/SKILL.md`. |
 | [`kits/`](kits/) | One folder per kind of work, holding the kit's manifest and sample config ([format](kits/README.md)). A kit's skills and code stay in `skills/`. |
-| [`workers/`](workers/) | The rules of a lead that gives parts to workers, the shape of a worker's result, and the `research` and `browser` worker definitions. |
+| [`../agents/prompts/workers/`](../agents/prompts/workers/) | The rules of a lead that gives parts to workers, the shape of a worker's result, and the `research` and `browser` worker definitions. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
 ## Scenario review
@@ -72,7 +72,7 @@ Before requesting approval to book, verify that the integration permits reservat
 - **Task handoff.** The [contract](../docs/core/goals.md#task-handoff-and-proof) gives the worker the kind of work, purpose, completion condition, numbered proof, outward limits and, for code, repository and base. The core selects the kit by kind (`code`, `research`, `operations`, `other`). The worker picks a procedure. Only `arena`, `swarm` and `interrogate` can be requested explicitly. The session plans independent work together, orders dependencies with `after`, and asks for fresh proof with `replaces` when a result changes. It checks the final version and reports the evidence to the person.
 - **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills. A kit declares what it needs and may do in `kits/<kind>/manifest.yaml`, which the core parses from the text its build holds ([kits/README.md](kits/README.md)).
 - **[Worker package](../docs/core/nodes.md#worker-package).** The node writes the kit outside the checkout. The lead and its subagents can read the listed paths and use the two record tools under the same run claim. The package also carries a table that picks the file edit tool for each model.
-- **Workers by kind of work.** `lina-core` compiles `workers/` in (`crates/lina-core/src/goals/assign.rs`, lina#166). `lead.md` is for the lead's prompt. `research.md` and `browser.md` are agent definitions in the form of a kit's agent page: `name` and `description` in the front matter, the prompt as the body. `result.md` is added once to the prompt of each kind's agent. One prompt serves every model. No model has an addition today: one is written only for a named failure of that model, and its first line says the failure and the run that showed it. No text in `workers/` comes from a public source.
+- **Workers by kind of work.** `lina-core` compiles `agents/prompts/workers/` in (`core/src/goals/assign.rs`, lina#166). `lead.md` is for the lead's prompt. `research.md` and `browser.md` are agent definitions in the form of a kit's agent page: `name` and `description` in the front matter, the prompt as the body. `result.md` is added once to the prompt of each kind's agent. One prompt serves every model. No model has an addition today: one is written only for a named failure of that model, and its first line says the failure and the run that showed it. No text in `agents/prompts/workers/` comes from a public source.
 - **Scenarios.** Official scenario definitions belong to the fourth built-in library layer and are looked up by stable ID when a user selects one or a conversation request matches it, resolving referenced playbook parts and work kits without adding a separate execution path. Personal scenarios live in owner storage alongside custom skills.
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. A conversation agent opens a sibling skill with `skill_view`, and a worker run reads it at its path with `read`. Track steps with `todo`, and search records with `search`/`open` (`lina_recall`/`lina_open` in a worker run).
 - **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.

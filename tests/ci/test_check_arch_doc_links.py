@@ -17,7 +17,7 @@ def _write(base: Path, rel: str, text: str) -> None:
 
 def _make_valid_repo(tmp: Path) -> None:
     components = []
-    for folder in ("app", "app/native", "engine", "helper/macos", "library"):
+    for folder in ("agents", "apps", "apps/native", "cognition-engine", "contracts", "core", "agent-runtime", "library", "services", "services/helper/macos", "storage"):
         doc = f"{folder}/README.md"
         root = "../" * len(Path(folder).parts)
         _write(tmp, doc, f"# Component\n\n> Architecture: [Core domains]({root}docs/ARCHITECTURE.md#core-domains)\n")
@@ -226,8 +226,8 @@ def test_translation_must_keep_heading_positions(tmp_path: Path) -> None:
 def test_unlisted_component_cannot_disappear_from_the_map(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
     index = tmp_path / "docs/README.md"
-    index.write_text(index.read_text().replace(", [app/native/README.md](../app/native/README.md)", ""))
-    assert any("app/native/README.md" in e and "Primary" in e for e in mod.check_repo(tmp_path))
+    index.write_text(index.read_text().replace(", [apps/native/README.md](../apps/native/README.md)", ""))
+    assert any("apps/native/README.md" in e and "Primary" in e for e in mod.check_repo(tmp_path))
 
 
 def test_mapped_doc_body_links_resolve(tmp_path: Path) -> None:
@@ -283,3 +283,34 @@ def test_top_level_hygiene_rules_catch_retired_terms_and_dashes(tmp_path: Path) 
     assert any("루틴" in e for e in errors)
     assert any("LINA Worker" in e for e in errors)
     assert any("em/en dashes" in e for e in errors)
+
+
+def test_root_readme_rejects_missing_directory_row(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    _write(
+        tmp_path,
+        "README.md",
+        "# LINA\n\n## Architecture\n\n| Path | What lives here |\n| --- | --- |\n| `crates/` | old |\n",
+    )
+    errors = mod.check_repo(tmp_path)
+    assert any("README.md (## Architecture): listed path `crates/` does not exist" in e for e in errors), errors
+
+
+def test_root_readme_requires_every_active_module_path(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    (tmp_path / "core").mkdir(exist_ok=True)
+    _write(
+        tmp_path,
+        "contracts/module-graph.json",
+        '{"modules": {"core": {"path": "core"}, "storage": {"path": "storage"}}}\n',
+    )
+    _write(
+        tmp_path,
+        "README.md",
+        "# LINA\n\n## Architecture\n\n| Path | What lives here |\n| --- | --- |\n| `core/` | server |\n",
+    )
+    errors = mod.check_repo(tmp_path)
+    assert any(
+        "README.md (## Architecture): missing active module path `storage/` (storage) from contracts/module-graph.json" in e
+        for e in errors
+    ), errors

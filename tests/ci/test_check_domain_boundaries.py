@@ -19,7 +19,7 @@ CREATE FUNCTION talk.lowest(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;
 
 
 def tree(tmp_path: Path, files: dict[str, str], allowlist: str = "", migrations: dict[str, str] | None = None) -> Path:
-    for rel, text in {**{f"services/store/migrations/{k}": v for k, v in (migrations or {"0001_a.sql": MIGRATION}).items()},
+    for rel, text in {**{f"storage/postgres/migrations/{k}": v for k, v in (migrations or {"0001_a.sql": MIGRATION}).items()},
                       **files, ".github/domain-boundary-allowlist.txt": allowlist}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
@@ -32,8 +32,8 @@ def run(repo: Path, *args: str) -> tuple[int, str]:
     return proc.returncode, proc.stdout + proc.stderr
 
 
-GOALS = "crates/lina-core/src/goals.rs"
-TALK = "crates/lina-core/src/talk/run.rs"
+GOALS = "core/src/goals.rs"
+TALK = "core/src/talk/run.rs"
 
 
 def test_arrows_own_schema_tests_and_prose_pass(tmp_path: Path) -> None:
@@ -46,16 +46,16 @@ def test_arrows_own_schema_tests_and_prose_pass(tmp_path: Path) -> None:
             "#[cfg(test)]\nmod tests {\n    use crate::talk::run;\n"
             '    const Q: &str = "INSERT INTO talk.messages VALUES (1)";\n}\n'
         ),
-        "crates/lina-core/src/goals/tests.rs": "use crate::talk;\n",
+        "core/src/goals/tests.rs": "use crate::talk;\n",
     })
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
 
 def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> None:
-    channels = "crates/lina-core/src/channels/mod.rs"
+    channels = "core/src/channels/mod.rs"
     repo = tree(tmp_path, {
         TALK: 'use crate::channels;\nconst Q: &str = "SELECT id FROM channels.messages";\n',
-        "crates/lina-core/src/memory.rs": "use crate::channels;\n",
+        "core/src/memory.rs": "use crate::channels;\n",
         channels: "use crate::{talk::forget, memory::forget, permissions, world};\n",
         GOALS: "use crate::channels;\n",
     }, migrations={"0001_a.sql": "CREATE SCHEMA channels; CREATE TABLE channels.messages (id bigint);"})
@@ -69,7 +69,7 @@ def test_channels_arrows_allow_calls_but_keep_tables_private(tmp_path: Path) -> 
 
 
 def test_memory_reaches_only_talk_records_and_never_the_table(tmp_path: Path) -> None:
-    memory = "crates/lina-core/src/memory/refine.rs"
+    memory = "core/src/memory/refine.rs"
     repo = tree(tmp_path, {memory: (
         "use crate::talk::{self, records::{self, Turn}, records_old, run};\n"
         "fn f() { crate::talk::records::forget(); }\n"
@@ -174,20 +174,19 @@ def crossings(out: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("file", "source", "finding"), [
-    ("serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
-    ("tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
-    ("other/new.rs", '"SELECT id FROM channels.rooms"', "read channels.rooms"),
-    ("bin/lina-node/main.rs", "lina_core::goals::drive()", "use lina_core::goals::drive"),
-    ("bin/lina-node/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
+    ("core/src/adapters/serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
+    ("core/src/adapters/tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
+    ("core/src/other/new.rs", '"SELECT id FROM channels.rooms"', "read channels.rooms"),
+    ("services/node/src/main.rs", "lina_core::goals::drive()", "use lina_core::goals::drive"),
+    ("services/node/src/job.rs", "use lina_core::goals::{contract, drive as d}", "use lina_core::goals::drive"),
 ])
 def test_crossings_outside_domain_folders_fail(tmp_path: Path, file: str, source: str, finding: str) -> None:
-    path = f"crates/lina-core/src/{file}"
     sql = MIGRATION + "CREATE TABLE goals.goals (id int); CREATE TABLE channels.rooms (id int);"
-    code, out = run(tree(tmp_path, {path: f"fn f() {{ {source}; }}"}, migrations={"0001_a.sql": sql}))
-    assert code == 1 and crossings(out) == [f"{path} {finding}"], out
+    code, out = run(tree(tmp_path, {file: f"fn f() {{ {source}; }}"}, migrations={"0001_a.sql": sql}))
+    assert code == 1 and crossings(out) == [f"{file} {finding}"], out
 
 
-NODE_MAIN = "crates/lina-core/src/bin/lina-node/main.rs"
+NODE_MAIN = "services/node/src/main.rs"
 
 
 @pytest.mark.parametrize(("source", "targets"), [
@@ -234,7 +233,7 @@ def test_node_macro_arguments_check_paths_and_sql_but_ignore_rust_in_strings(tmp
 
 
 def test_node_relative_paths_follow_reexports_across_files(tmp_path: Path) -> None:
-    worker = "crates/lina-core/src/bin/lina-node/worker.rs"
+    worker = "services/node/src/worker.rs"
     repo = tree(tmp_path, {
         NODE_MAIN: "pub use lina_core as api; mod worker;",
         worker: "use super::api as root; fn f() { root::goals::drive(); crate::api::memory::read(); }",
@@ -248,13 +247,13 @@ def test_node_relative_paths_follow_reexports_across_files(tmp_path: Path) -> No
 def test_rust_paths_stop_at_the_other_domains_public_name(tmp_path: Path) -> None:
     repo = tree(tmp_path, {
         GOALS: "use crate as root; use root::talk as chat; fn f() { chat::notice(); }",
-        "crates/lina-core/src/talk.rs": "pub use internal::notice;",
+        "core/src/talk.rs": "pub use internal::notice;",
     })
     assert crossings(run(repo)[1]) == [f"{GOALS} use crate::talk", f"{GOALS} use crate::talk::notice"]
 
 
 def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:
-    repo = tree(tmp_path, {"crates/lina-core/src/bin/lina-node/main.rs": """
+    repo = tree(tmp_path, {"services/node/src/main.rs": """
         use lina_core::{goals::contract::Job, nodes, wire, large_files, permissions::keep::remote::{Inventory, Retention}};
         use lina_core as api;
         use api::goals::contract as jobs;
@@ -284,8 +283,8 @@ def test_conditional_creation_preserves_live_relations_and_their_source(tmp_path
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.v read talk.messages",
-        "services/store/migrations/0002_b.sql:memory.fresh read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.v read talk.messages",
+        "storage/postgres/migrations/0002_b.sql:memory.fresh read talk.messages",
     ], out
 
 
@@ -303,8 +302,8 @@ def test_only_explicit_replacement_changes_an_existing_definition(tmp_path: Path
     """})
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.recreated read goals.todos",
-        "services/store/migrations/0001_a.sql:memory.v read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.recreated read goals.todos",
+        "storage/postgres/migrations/0001_a.sql:memory.v read talk.messages",
     ], out
 
 
@@ -331,9 +330,9 @@ def test_only_live_domain_definitions_crossing_tables_fail(tmp_path: Path) -> No
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
-        "services/store/migrations/0002_b.sql:memory.f read talk.turns",
-        "services/store/migrations/0002_b.sql:memory.v read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.messages",
+        "storage/postgres/migrations/0002_b.sql:memory.f read talk.turns",
+        "storage/postgres/migrations/0002_b.sql:memory.v read talk.messages",
     ], out
 
 
@@ -365,7 +364,7 @@ def test_routine_bodies_report_crossings(tmp_path: Path, declaration: str) -> No
     sql = MIGRATION + "CREATE TABLE talk.turns (id int);" + declaration
     repo = tree(tmp_path, {}, migrations={"0001_a.sql": sql})
     code, out = run(repo)
-    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.turns"], out
+    assert code == 1 and crossings(out) == ["storage/postgres/migrations/0001_a.sql:memory.f read talk.turns"], out
 
 
 def test_atomic_body_stops_before_replacement_and_ignores_quoted_ddl(tmp_path: Path) -> None:
@@ -427,7 +426,7 @@ def test_relation_grammar(tmp_path: Path, schema: str, query: str, rule: str) ->
         CREATE PROCEDURE memory.p() LANGUAGE sql AS $$ {query.format(s=schema)} $$;
     """
     code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
-    expected = [f"services/store/migrations/0001_a.sql:memory.p {rule} talk.messages"] if rule else []
+    expected = [f"storage/postgres/migrations/0001_a.sql:memory.p {rule} talk.messages"] if rule else []
     assert code == int(bool(expected)) and crossings(out) == expected, out
 
 
@@ -449,7 +448,7 @@ def test_relation_cte_shadows_only_unqualified_names(tmp_path: Path, recursive: 
             second AS (SELECT * FROM messages) SELECT * FROM {schema}messages;
     """
     code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
-    expected = ["services/store/migrations/0001_a.sql:memory.v read talk.messages"] if schema else []
+    expected = ["storage/postgres/migrations/0001_a.sql:memory.v read talk.messages"] if schema else []
     assert code == int(bool(schema)) and crossings(out) == expected, out
 
 
@@ -470,7 +469,7 @@ def test_relation_cte_shadows_only_unqualified_names(tmp_path: Path, recursive: 
 def test_relation_types_and_plpgsql(tmp_path: Path, schema: str, definition: str) -> None:
     sql = MIGRATION + "SET search_path TO memory, talk; CREATE " + definition.format(s=schema) + ";"
     code, out = run(tree(tmp_path, {}, migrations={"0001_a.sql": sql}))
-    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.messages"], out
+    assert code == 1 and crossings(out) == ["storage/postgres/migrations/0001_a.sql:memory.f read talk.messages"], out
 
 
 def test_search_path_tracks_unqualified_definitions_in_statement_order(tmp_path: Path) -> None:
@@ -496,9 +495,9 @@ def test_search_path_tracks_unqualified_definitions_in_statement_order(tmp_path:
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:goals.p write talk.messages",
-        "services/store/migrations/0001_a.sql:memory.f read talk.turns",
-        "services/store/migrations/0001_a.sql:memory.history read goals.todos",
+        "storage/postgres/migrations/0001_a.sql:goals.p write talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.turns",
+        "storage/postgres/migrations/0001_a.sql:memory.history read goals.todos",
     ], out
 
 
@@ -521,10 +520,10 @@ def test_search_path_resolves_body_relations_and_routine_overrides(tmp_path: Pat
     """})
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
-        "services/store/migrations/0001_a.sql:memory.g read talk.messages",
-        "services/store/migrations/0001_a.sql:memory.p write goals.todos",
-        "services/store/migrations/0001_a.sql:memory.v read talk.turns",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.g read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.p write goals.todos",
+        "storage/postgres/migrations/0001_a.sql:memory.v read talk.turns",
     ], out
 
 
@@ -547,8 +546,8 @@ def test_local_paths_and_routine_reset_preserve_the_original_lookup(tmp_path: Pa
     """})
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.f read talk.messages",
-        "services/store/migrations/0001_a.sql:world.history read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.f read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:world.history read talk.messages",
     ], out
 
 
@@ -561,7 +560,7 @@ def test_multiword_overloads_keep_independent_bodies(tmp_path: Path) -> None:
             $$ SELECT 1 $$ LANGUAGE sql;
     """})
     code, out = run(repo)
-    assert code == 1 and crossings(out) == ["services/store/migrations/0001_a.sql:memory.f read talk.turns"], out
+    assert code == 1 and crossings(out) == ["storage/postgres/migrations/0001_a.sql:memory.f read talk.turns"], out
 
 
 def test_moved_and_renamed_definitions_use_the_live_owner_and_name(tmp_path: Path) -> None:
@@ -581,13 +580,13 @@ def test_moved_and_renamed_definitions_use_the_live_owner_and_name(tmp_path: Pat
     })
     code, out = run(repo)
     assert code == 1 and crossings(out) == [
-        "services/store/migrations/0001_a.sql:memory.lookup read talk.messages",
-        "services/store/migrations/0001_a.sql:world.history read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:memory.lookup read talk.messages",
+        "storage/postgres/migrations/0001_a.sql:world.history read talk.messages",
     ], out
 
 
 def test_shrink_preserves_unused_permanent_allowances(tmp_path: Path) -> None:
-    permanent = "crates/lina-core/src/store.rs call talk.recover_turns  # permanent: startup recovery\n"
+    permanent = "core/src/store.rs call talk.recover_turns  # permanent: startup recovery\n"
     repo = tree(tmp_path, {}, allowlist=permanent + f"{GOALS} read talk.messages\n")
     assert run(repo, "--shrink")[0] == 0
     assert (repo / ".github/domain-boundary-allowlist.txt").read_text() == permanent
@@ -606,13 +605,13 @@ def test_shrink_preserves_unused_permanent_allowances(tmp_path: Path) -> None:
 ])
 def test_sql_names_any_object_a_migration_gave_a_domain_schema(tmp_path: Path, migration: str, query: str,
                                                                 expected: list[str]) -> None:
-    memory = "crates/lina-core/src/memory.rs"
+    memory = "core/src/memory.rs"
     repo = tree(tmp_path, {memory: f'const Q: &str = "{query}";\n'},
                 migrations={"0001_a.sql": MIGRATION, "0002_b.sql": migration})
     assert crossings(run(repo)[1]) == [f"{memory} {line}" for line in expected]
 
 
-SCHEDULER = "crates/lina-core/src/scheduler/tick.rs"
+SCHEDULER = "core/src/platform/scheduler/tick.rs"
 
 
 def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> None:
@@ -622,14 +621,14 @@ def test_the_scheduler_calls_any_domain_and_owns_its_tables(tmp_path: Path) -> N
             'const A: &str = "INSERT INTO public.fires (id) VALUES (1)";\n'
             'const B: &str = "UPDATE public.routines SET id = 2 FROM public.events";\n'
         ),
-        "crates/lina-core/src/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
+        "core/src/platform/scheduler.rs": 'const C: &str = "SELECT id FROM public.routines";\n',
     })
     assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
 
 
 @pytest.mark.parametrize(("path", "code", "found"), [
     (SCHEDULER, 'const Q: &str = "SELECT id FROM talk.messages";', "read talk.messages"),
-    ("crates/lina-core/src/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
+    ("core/src/platform/scheduler.rs", 'const Q: &str = "DELETE FROM goals.todos";', "write goals.todos"),
     (GOALS, 'const Q: &str = "UPDATE public.routines SET id = 1";', "write public.routines"),
     (TALK, 'const Q: &str = "SELECT id FROM public.fires";', "read public.fires"),
     (GOALS, "use crate::talk::Turn;", "use crate::talk::Turn"),
@@ -639,7 +638,7 @@ def test_direct_access_across_the_scheduler_fails(tmp_path: Path, path: str, cod
     assert code_ == 1 and f"new crossing: {path} {found}" in out, out
 
 
-NODES = "crates/lina-core/src/nodes.rs"
+NODES = "core/src/platform/nodes.rs"
 
 
 def test_the_node_registry_calls_any_domain_and_alone_writes_its_tables(tmp_path: Path) -> None:

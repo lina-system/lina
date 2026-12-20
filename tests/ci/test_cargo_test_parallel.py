@@ -27,7 +27,7 @@ def test_engine_targets_include_nested_gates_but_exclude_whole_targets(tmp_path:
 
 def test_engine_jobs_cover_full_targets_and_feature_gated_cases() -> None:
     root = Path(__file__).resolve().parents[2]
-    core = root / "crates/lina-core"
+    core = root / "core"
     manifest = tomllib.loads((core / "Cargo.toml").read_text())
     full = {t["name"] for t in manifest["test"] if "engine" in t.get("required-features", [])}
     jobs = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text())["jobs"]
@@ -53,8 +53,9 @@ def test_engine_jobs_cover_full_targets_and_feature_gated_cases() -> None:
     assert extra and engine_targets(core)
 
 
-def _artifact(name: str, *, test: bool, executable: str | None, package: str = "lina-core") -> str:
-    return json.dumps({"reason": "compiler-artifact", "manifest_path": f"/repo/crates/{package}/Cargo.toml",
+def _artifact(name: str, *, test: bool, executable: str | None, package: str = "lina-core", manifest_dir: str | None = None) -> str:
+    folder = manifest_dir or ("core" if package == "lina-core" else package)
+    return json.dumps({"reason": "compiler-artifact", "manifest_path": f"/repo/{folder}/Cargo.toml",
                        "target": {"name": name}, "profile": {"test": test}, "executable": executable})
 
 
@@ -64,13 +65,13 @@ def test_every_test_binary_cargo_built_runs_once_from_its_package_folder():
         _artifact("lina-core", test=False, executable="/repo/target/debug/lina-core"),
         _artifact("lina_core", test=True, executable="/repo/target/debug/deps/lina_core-1"),
         _artifact("store", test=True, executable="/repo/target/debug/deps/store-2"),
-        _artifact("entry", test=True, executable="/repo/target/debug/deps/entry-3", package="lina-mock-magpie"),
+        _artifact("entry", test=True, executable="/repo/target/debug/deps/entry-3", package="lina-mock-magpie", manifest_dir="tests/mock-gateway"),
         json.dumps({"reason": "build-finished", "success": True}),
     ]
     assert binaries(messages) == [
-        ("lina-core lina_core", "/repo/target/debug/deps/lina_core-1", "/repo/crates/lina-core"),
-        ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/crates/lina-core"),
-        ("lina-mock-magpie entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-mock-magpie"),
+        ("lina-core lina_core", "/repo/target/debug/deps/lina_core-1", "/repo/core"),
+        ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/core"),
+        ("mock-gateway entry", "/repo/target/debug/deps/entry-3", "/repo/tests/mock-gateway"),
     ]
 
 
@@ -89,8 +90,8 @@ LISTING = "the_listing_of_2000_files_and_200_commits_takes_at_most_half_again_th
 
 
 def test_the_listing_timing_test_runs_alone_after_the_other_binaries():
-    forge = ("lina-core forge", "/repo/target/debug/deps/forge-1", "/repo/crates/lina-core")
-    store = ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/crates/lina-core")
+    forge = ("lina-core forge", "/repo/target/debug/deps/forge-1", "/repo/core")
+    store = ("lina-core store", "/repo/target/debug/deps/store-2", "/repo/core")
     parallel, after = schedule([forge, store])
     assert parallel == [
         (*forge, ["--skip", LISTING]),
@@ -137,7 +138,7 @@ def test_exact_batch_counts_a_sibling_finishing_during_a_child_run() -> None:
 
 
 def test_a_build_without_the_forge_binary_runs_nothing_after_the_batch():
-    entry = ("lina-mock-magpie entry", "/repo/target/debug/deps/entry-3", "/repo/crates/lina-mock-magpie")
+    entry = ("mock-gateway entry", "/repo/target/debug/deps/entry-3", "/repo/tests/mock-gateway")
     parallel, after = schedule([entry])
     assert parallel == [(*entry, [])]
     assert after == []

@@ -2,7 +2,7 @@
 
 > Architecture: [Core](../ARCHITECTURE.md#core) · [Services](../ARCHITECTURE.md#services)
 
-The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `crates/lina-core/src/channels`. The `channels` schema and [channels.yaml](../api/channels.yaml) are empty. [platform.yaml](../api/platform.yaml) still defines the intake and coverage routes.
+The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `core/src/channels`. The `channels` schema and [channels.yaml](../../contracts/openapi/channels.yaml) are empty. [platform.yaml](../../contracts/openapi/platform.yaml) still defines the intake and coverage routes.
 
 Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables. `lina_app` uses `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, and `memory.channel_notices_due(now)` for intake and notices.
 
@@ -22,7 +22,7 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 
 ## LINA Helper readers on macOS
 
-LINA Helper (`helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.db`) directly on the owner's Mac on a 10-minute cadence when policy grants `channels.read`:
+LINA Helper (`services/helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.db`) directly on the owner's Mac on a 10-minute cadence when policy grants `channels.read`:
 
 - **Read-only copy:** Each pass copies the store and its `-wal` and `-shm` siblings into a private `0700` temporary directory, opens only the copy read-only, writes nothing to an app's files, and deletes the temporary copy when the pass ends. No store file leaves the Mac, and Helper never signs in to any account.
 - **KakaoTalk:** The encrypted SQLCipher store is decrypted in memory only. The 32-byte key is derived on that Mac from the Mac's hardware UUID (`IOPlatformUUID`) and the account's user ID (PBKDF2-HMAC-SHA256, 100,000 rounds), wiped from memory after decryption, and never stored, logged, or sent to the core.
@@ -34,7 +34,7 @@ LINA Helper (`helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.
 
 ### Where the readers run and why
 
-The Discord, mail, Slack, and calendar readers (`crates/lina-core/src/memory/readers/`) run as a 10-minute background routine inside `lina-core serve` rather than as a separate daemon beside the core:
+The Discord, mail, Slack, and calendar readers (`core/src/memory/readers/`) run as a 10-minute background routine inside `lina-core serve` rather than as a separate daemon beside the core:
 
 - **Single credential boundary:** only the core holds the install vault (`--secrets` and `LINA_SECRETS_TOKEN`). Running the readers in the core keeps sign-in tokens inside one process and avoids handing vault access or raw secrets to another program.
 - **Single database writer:** only the core holds `LINA_STORE_OWNER_DSN` to write `memory.channel_*` and `memory.channel_passes`. A separate daemon would require either its own owner DSN or new HTTP ingest and pass-reporting endpoints.
@@ -102,7 +102,7 @@ The account comparison and attempt live in memory. A core restart, a change to t
 
 ## Identity linking (`roster`)
 
-- `lina-core roster answer <pair> same|different|later` and `lina-core roster split <channel> <account>`: confirm or split external accounts into owner-approved identities (`crates/lina-core/src/memory/people.rs`). Identity linking always waits for owner confirmation. Triggers keep `memory.pages.roster_person` synced (`owner` / `roster:<n>`).
+- `lina-core roster answer <pair> same|different|later` and `lina-core roster split <channel> <account>`: confirm or split external accounts into owner-approved identities (`core/src/memory/people.rs`). Identity linking always waits for owner confirmation. Triggers keep `memory.pages.roster_person` synced (`owner` / `roster:<n>`).
 
 `memory.channel_extract_next` feeds unread `live` messages from rooms where the owner participated to the extract refiner, which inserts `external`-grade lines with `chan:<id>` sources ([pages.md](pages.md#background-refiners)).
 

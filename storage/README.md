@@ -1,0 +1,24 @@
+# Storage (Mnemosyne)
+
+> Architecture: [Storage (Mnemosyne)](../docs/ARCHITECTURE.md#storage-mnemosyne)
+
+PostgreSQL schema, migrations, bootstrap scripts, object-rename metadata, and the `lina-storage` crate owned by the `storage` product module.
+
+## Contents
+
+- `src/store.rs`: PostgreSQL connection pool, RLS scoping (`scope`/`within`), `OwnerStore`, `CoreLock`, and generic `Store<E>` (zero dependency on `core`).
+- `src/large_files.rs`: S3-compatible and built-in large-file blob store (`LargeFiles`, signed transfers, GC pinning).
+- `postgres/migrations/`: forward-only, immutable SQL migrations (`NNNN_<snake_case>.sql`). Never edit or delete an applied migration.
+- `postgres/compose.yaml`: pinned `pgvector/pgvector` image and container configuration for PostgreSQL.
+- `postgres/initdb/`: first-start initialization scripts creating the roles and database extensions.
+- `postgres/renames.tsv`: map of pre-`0206` store object names to their current domain-scoped names for `data report --before`.
+
+Goal-, node-, and permission-coupled forge/artifact orchestration (`core/src/forge*`, `core/src/artifacts.rs`) and CLI subcommands (`storage backup`, `storage check`) remain in `core` until their domain couplings are decoupled (`docs/development/modules.md`). Operational rules live in [docs/store.md](../docs/store.md) and [docs/core/storage.md](../docs/core/storage.md).
+
+## Verification
+
+- `cargo test --locked -p lina-storage`
+- `python3 scripts/ci/check_release_migrations.py`
+- `python3 scripts/ci/check_migration_numbers.py --base origin/main`
+- `python3 scripts/ci/check_migration_data.py --base origin/main`
+- `python3 scripts/ci/check_domain_boundaries.py`

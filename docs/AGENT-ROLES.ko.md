@@ -100,8 +100,8 @@
 
 ## 현재 확인한 동작과 제안 중인 동작
 
-자문을 구한 쪽과 답한 쪽이 모두 제출할 책임이 있다고 생각하면 같은 파일을 두 번 보낼 수 있습니다. [설계 이슈](https://github.com/lina-system/lina/issues/1257)는 자문과 최종 책임을 구분합니다. 기존 [인계 테스트](../crates/lina-core/tests/goals_suite/handoff.rs)는 지정된 담당에게만 연결된 목표가 하나 열리는지 확인합니다. [진행 점검 테스트](../crates/lina-core/tests/goal_suite/goal_watch.rs)는 지연된 목표가 보여도 다른 에이전트의 대화는 비공개로 유지되는지 확인합니다.
+자문을 구한 쪽과 답한 쪽이 모두 제출할 책임이 있다고 생각하면 같은 파일을 두 번 보낼 수 있습니다. [설계 이슈](https://github.com/lina-system/lina/issues/1257)는 자문과 최종 책임을 구분합니다. 기존 [인계 테스트](../core/tests/goals_suite/handoff.rs)는 지정된 담당에게만 연결된 목표가 하나 열리는지 확인합니다. [진행 점검 테스트](../core/tests/goal_suite/goal_watch.rs)는 지연된 목표가 보여도 다른 에이전트의 대화는 비공개로 유지되는지 확인합니다.
 
-[에이전트 간 질문](core/goals.md#unified-intake)에 보낸 대화가 기록돼 있고 질문이 상대에게 전달되면, 코어는 처음 확정된 답을 원래 대화에 인용문으로 한 번만 넣습니다. 소유자가 목표와 인수할 에이전트를 지정하고 새 담당이 [현재 범위를 수락하면](../crates/lina-core/tests/transfer_general.rs) 같은 목표에서 담당을 바꿀 수 있습니다.
+[에이전트 간 질문](core/goals.md#unified-intake)에 보낸 대화가 기록돼 있고 질문이 상대에게 전달되면, 코어는 처음 확정된 답을 원래 대화에 인용문으로 한 번만 넣습니다. 소유자가 목표와 인수할 에이전트를 지정하고 새 담당이 [현재 범위를 수락하면](../core/tests/transfer_general.rs) 같은 목표에서 담당을 바꿀 수 있습니다.
 
 목표는 이미 각자의 세션에서 진행되고, 소유자는 목표를 멈추고 다시 시작할 수 있습니다. 서브에이전트는 자신을 시작한 턴 안에서 끝납니다. [자문을 모아 하나의 답을 완성하는 과정](https://github.com/lina-system/lina/issues/1258), [인수 후 한 담당이 결과까지 책임지는 과정](https://github.com/lina-system/lina/issues/1259), [독립 답변](https://github.com/lina-system/lina/issues/673)은 별도로 검증해야 합니다. 대화를 이어 가는 동안 서브에이전트가 뒤에서 일하는 것, 에이전트의 [다른 세션의 관련된 과거](https://github.com/lina-system/lina/issues/2161)와 [최근의 중요한 변화](https://github.com/lina-system/lina/issues/2162)를 세션에 가져오는 것, 월드와 인지가 각자 돌아가는 것도 마찬가지입니다. [실무 예시](design/agent-roles-guide.ko.md)에서 확인할 장면을 볼 수 있습니다.

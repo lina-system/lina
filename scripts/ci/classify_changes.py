@@ -7,72 +7,73 @@ import os
 import subprocess
 import sys
 
-_APP, _ENGINE, _BROWSER = "app/", "engine/", "tests/browser/"
+_APP, _ENGINE, _BROWSER = "apps/", "agent-runtime/", "tests/browser/"
 _BROWSER_SETUP = "scripts/ci/browser-apt.sh"
 # The lens reads shared talk text and models. Its simulator uses SyntheticSource and the app fixtures.
-_GLASSES_PATHS = ("app/src/glasses/", "app/src/api/", "app/src/data/", "app/src/model/", "app/src/fixtures/")
+_GLASSES_PATHS = ("apps/glasses/", "apps/client/src/api/", "apps/client/src/data/", "apps/client/src/model/", "apps/web/src/fixtures/", "apps/web/src/data/")
 _GLASSES_FILES = {
-    "app/src/words.ts", "app/src/screens/talk.tsx", "app/src/push.ts", "app/src/activity/lines.ts",
-    "app/src/views/access-model.ts", "app/src/views/view-model.ts",
-    "app/vite.glasses.config.ts", "app/vitest.glasses.config.ts", "app/tsconfig.json",
-    "app/scripts/generate-client.mjs", "app/scripts/version.ts", "Cargo.toml",
-    "app/package.json", "app/package-lock.json", _BROWSER_SETUP,
+    "apps/client/src/words.ts", "apps/web/src/screens/talk.tsx", "apps/web/src/push.ts", "apps/client/src/activity/lines.ts",
+    "apps/client/src/views/access-model.ts", "apps/client/src/views/view-model.ts",
+    "apps/glasses/vite.glasses.config.ts", "apps/glasses/vitest.glasses.config.ts", "apps/tsconfig.json",
+    "apps/scripts/generate-client.mjs", "apps/scripts/version.ts", "Cargo.toml",
+    "apps/package.json", "apps/package-lock.json", _BROWSER_SETUP,
 }
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
-_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "crates/lina-core/tests/", "crates/lina-core/Cargo.toml")
-# The talk routes of the core and what the real-core browser test starts them with (app/tests/core-talk.spec.ts).
-_TALK_PATHS = ("crates/lina-core/src/talk", "crates/lina-core/src/serve/talk", "crates/lina-mock-magpie/", "scripts/mock-core.sh")
-_ENGINE_PATHS = (_ENGINE, "crates/lina-mock-magpie/", *_WIDE_PATHS)
+_CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/", "core/tests/", "core/Cargo.toml")
+# The talk routes of the core and what the real-core browser test starts them with (apps/web/tests/core-talk.spec.ts).
+_TALK_PATHS = ("core/src/talk", "core/src/adapters/serve/talk", "tests/mock-gateway/", "scripts/mock-core.sh")
+_ENGINE_PATHS = (_ENGINE, "tests/mock-gateway/", *_WIDE_PATHS)
 _LIBRARY_PATHS = ("library/", "scripts/ci/check_library_tests.py", *_WIDE_PATHS)
 _CORE_DOCS = frozenset({"docs/core/engine.md"})
 RED_FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 _PLATFORM_PREFIXES = (
-    *_WIDE_PATHS, "helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
-    "crates/lina-core/Cargo.toml", "crates/lina-core/build.rs", "scripts/release/pack_server.sh",
+    *_WIDE_PATHS, "services/helper/", "rust-toolchain.toml", ".cargo/", "Cargo.toml", "Cargo.lock",
+    "core/Cargo.toml", "core/build.rs", "scripts/release/pack_server.sh",
     # Native add-on inputs and the worker package are shared by the platform builds.
-    "engine/Cargo.toml", "engine/Cargo.lock", "engine/rust-toolchain.toml", "engine/.cargo/",
-    "engine/crates/", "engine/packages/natives/", "engine/scripts/bazel-natives.ts",
-    "engine/bun.lock", "engine/package.json", "engine/lina/build.ts", "engine/lina/test/worker-package.test.ts",
-    "engine/packages/coding-agent/scripts/build-binary.ts",
+    "agent-runtime/Cargo.toml", "agent-runtime/Cargo.lock", "agent-runtime/rust-toolchain.toml", "agent-runtime/.cargo/",
+    "agent-runtime/crates/", "agent-runtime/packages/natives/", "agent-runtime/scripts/bazel-natives.ts",
+    "agent-runtime/bun.lock", "agent-runtime/package.json", "agent-runtime/lina/build.ts", "agent-runtime/lina/test/worker-package.test.ts",
+    "agent-runtime/packages/coding-agent/scripts/build-binary.ts",
 )
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
 # macOS: #1843 passed on Linux and turned the trunk's macOS run red only after it merged (lina#1947).
 _PLATFORM_CORE_PATHS = (
-    "crates/lina-core/src/bin/lina-node/",
-    "crates/lina-core/src/goals",
-    "crates/lina-core/src/serve/node",
-    "crates/lina-core/src/nodes",
-    "crates/lina-core/tests/node_suite",
-    "crates/lina-core/tests/goals_suite",
-    "crates/lina-core/tests/goal_suite",
-    "crates/lina-core/tests/lina_node/",
-    "crates/lina-core/src/serve/goal_",
-    "crates/lina-core/src/tools/goal_",
-    "crates/lina-core/src/wire/landlock.rs",
-    "crates/lina-core/src/wire/worker.rs",
-    "crates/lina-core/tests/worker_",
-    "crates/lina-core/src/judge/check.rs",
-    "crates/lina-core/src/judge/tests.rs",
-    "crates/lina-core/src/scheduler/script",
-    "crates/lina-core/tests/engine_local/goal.rs",
-    "crates/lina-core/tests/engine_local/precheck.rs",
+    "services/node/",
+    "services/telegram/",
+    "core/src/goals",
+    "core/src/adapters/serve/node",
+    "core/src/platform/nodes",
+    "core/tests/node_suite",
+    "core/tests/goals_suite",
+    "core/tests/goal_suite",
+    "core/tests/lina_node/",
+    "core/src/adapters/serve/goal_",
+    "core/src/adapters/tools/goal_",
+    "core/src/adapters/wire/landlock.rs",
+    "core/src/adapters/wire/worker.rs",
+    "core/tests/worker_",
+    "core/src/platform/models/judge/check.rs",
+    "core/src/platform/models/judge/tests.rs",
+    "core/src/platform/scheduler/script",
+    "core/tests/engine_local/goal.rs",
+    "core/tests/engine_local/precheck.rs",
     # Keep the other inputs from skipped entries narrow, especially under tests/talk/ (#2071).
-    "crates/lina-core/src/memory/pages/history.rs",
-    "crates/lina-core/src/memory/reembed.rs",
-    "crates/lina-core/src/model/parts.rs",
-    "crates/lina-core/src/serve/oauth.rs",
-    "crates/lina-core/src/tools/skill_view.rs",
-    "crates/lina-core/tests/engine_local/reembed.rs",
-    "crates/lina-core/tests/talk/secrets",
+    "core/src/memory/pages/history.rs",
+    "core/src/memory/reembed.rs",
+    "core/src/platform/models/model/parts.rs",
+    "core/src/adapters/serve/oauth.rs",
+    "core/src/adapters/tools/skill_view.rs",
+    "core/tests/engine_local/reembed.rs",
+    "core/tests/talk/secrets",
 )
 
 
 def _is_plain_doc(path: str) -> bool:
     """Markdown or changelog text that Rust and engine tests never read."""
-    if path in _CORE_DOCS or (path.startswith("docs/api/") and path.endswith(".yaml")):
+    if path in _CORE_DOCS or (path.startswith("contracts/openapi/") and path.endswith(".yaml")):
         return False
     if path.startswith("changelog.d/"):
         return True
@@ -89,10 +90,10 @@ def classify(files: list[str]) -> dict[str, bool]:
     files = [f.strip() for f in files if f.strip()]
     every = not files
     wide = every or any(f.startswith(_WIDE_PATHS) for f in files)
-    schema = any(f.startswith("docs/api/") and f.endswith(".yaml") for f in files)
+    schema = any(f.startswith("contracts/openapi/") and f.endswith(".yaml") for f in files)
     app = every or schema or any(f.startswith((_APP, *_WIDE_PATHS)) for f in files)
     return {
-        "helper": wide or any(f.startswith("helper/") for f in files),
+        "helper": wide or any(f.startswith("services/helper/") for f in files),
         "macos": wide,
         "arm64": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
@@ -116,13 +117,13 @@ def classify(files: list[str]) -> dict[str, bool]:
 def _platform_path(path: str) -> bool:
     if path.startswith((*_PLATFORM_PREFIXES, *_PLATFORM_CORE_PATHS)):
         return True
-    if path.startswith("engine/packages/"):
+    if path.startswith("agent-runtime/packages/"):
         return path.endswith("/package.json") or ("/src/" in path and "worker" in path.rsplit("/", 1)[-1])
     if path.startswith((_APP, _ENGINE, _BROWSER)):
         return False
     name = path.lower()
     return any(t in name for t in _MACOS_NAME_TOKENS) or (
-        path.startswith("crates/") and any(t in name for t in _RUST_PLATFORM_TOKENS)
+        path.startswith("core/") and any(t in name for t in _RUST_PLATFORM_TOKENS)
     )
 
 

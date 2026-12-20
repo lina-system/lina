@@ -5,7 +5,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-const app = path.resolve(process.argv[2] ?? "app");
+const app = path.resolve(process.argv[2] ?? "apps");
 const lock = JSON.parse(readFileSync(path.join(app, "package-lock.json"), "utf8"));
 const NOTICE_FILE = /^(licen[cs]e|copying|notice)(\.|-|$)/i;
 
@@ -37,5 +37,5 @@ if (missing.length) {
 }
 const rule = "-".repeat(78);
 process.stdout.write(
-  `NPM PACKAGE LICENSES\n====================\n\nThe npm packages the LINA app's build can include, from app/package-lock.json, without dev dependencies.\n\n${blocks.map((block) => `${rule}\n${block}`).join("\n")}`,
+  `NPM PACKAGE LICENSES\n====================\n\nThe npm packages the LINA app's build can include, from apps/package-lock.json, without dev dependencies.\n\n${blocks.map((block) => `${rule}\n${block}`).join("\n")}`,
 );

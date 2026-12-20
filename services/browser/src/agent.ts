@@ -23,7 +23,7 @@ export interface ModelSpec {
 }
 
 export interface AgentConfig {
-  /** The engine command, such as `["/opt/lina/lina-agent-runtime"]` or `["bun", "engine/lina/bin.ts"]`. */
+  /** The engine command, such as `["/opt/lina/lina-agent-runtime"]` or `["bun", "agent-runtime/lina/bin.ts"]`. */
   engine: string[];
   /** Holds the engine's state and native add-on, shared by every task. */
   engineHome: string;

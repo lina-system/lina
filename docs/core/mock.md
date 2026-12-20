@@ -1,6 +1,6 @@
 # Mock gateway (`lina-mock-magpie`)
 
-LINA requires a Magpie model gateway to run. `lina-mock-magpie` (`crates/lina-mock-magpie`) stands in for the Magpie gateway during local development and automated tests by serving scripted OpenAI, Anthropic, and Responses SSE streams at `MAGPIE_BASE_URL` (`--play` reads per-request scripts on loopback).
+LINA requires a Magpie model gateway to run. `lina-mock-magpie` (`tests/mock-gateway`) stands in for the Magpie gateway during local development and automated tests by serving scripted OpenAI, Anthropic, and Responses SSE streams at `MAGPIE_BASE_URL` (`--play` reads per-request scripts on loopback).
 
 ## Script steps (`script.json`)
 
@@ -16,7 +16,7 @@ Embeddings (`/embeddings`) return `404` on CLI; engine tests set `LINA_MOCK_MAGP
 
 ## `scripts/mock-core.sh`
 
-Starts a throwaway PostgreSQL (`pgvector`) instance, runs migrations, and launches `lina-mock-magpie` plus `lina-core serve --engine <lina-agent-runtime>` (passing `LINA_CORE_URL`, `LINA_APP_TOKEN` and `LINA_STORE`, the store's socket folder, to an optional wrapped command and cleaning up on exit). The store uses the C locale, so the script starts under any `LANG`. CI runs it for `app/tests/core-talk.spec.ts` ([CI](../development/ci.md)):
+Starts a throwaway PostgreSQL (`pgvector`) instance, runs migrations, and launches `lina-mock-magpie` plus `lina-core serve --engine <lina-agent-runtime>` (passing `LINA_CORE_URL`, `LINA_APP_TOKEN` and `LINA_STORE`, the store's socket folder, to an optional wrapped command and cleaning up on exit). The store uses the C locale, so the script starts under any `LANG`. CI runs it for `apps/web/tests/core-talk.spec.ts` ([CI](../development/ci.md)):
 
 ```sh
 scripts/mock-core.sh -- npm --prefix app run dev

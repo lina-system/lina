@@ -1,4 +1,4 @@
-// The core's quoted `<external-data>` block for outside text (crates/lina-core/src/quoted.rs, `block`), so a page the
+// The core's quoted `<external-data>` block for outside text (core/src/quoted.rs, `block`), so a page the
 // engine read reaches the model as the core would hand it over: marked as data, every line quoted.
 
 const OPEN = "<external-data>";

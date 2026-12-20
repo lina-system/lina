@@ -25,7 +25,7 @@ The planning agent sets the task's `needs`. Each skill can supply `needs` in its
 
 For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` or `gpu_vendor` (`nvidia`, `amd`, or `apple`) values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
 
-If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../api/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
+If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../../contracts/openapi/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
 
 ### Join proposal and fixed limits
 
@@ -115,7 +115,7 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 ## Current implementation
 
-`lina-node` runs `lina-agent-runtime` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../api/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
+`lina-node` runs `lina-agent-runtime` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../../contracts/openapi/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
 
 A joined node can save a completed [undo copy](permissions.md#decision-rows) with `PUT /api/lina/node/kept/{id}`. Send the node token and the lowercase SHA-256 of the body in `x-lina-sha256`. The server records the snapshot ID, digest and size in the decision journal. Keep the local copy until the server returns 204. Retry with identical bytes. The server rejects a replacement and refuses to reopen a pruned copy.
 
@@ -207,7 +207,7 @@ Every `POST /api/lina/node/poll` reports:
 
 ## Runner sign-in
 
-An owner can [request a sign-in](../api/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../api/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`.
+An owner can [request a sign-in](../../contracts/openapi/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../../contracts/openapi/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`.
 
 A whole-device node runs `codex login` or `claude auth login` with the executable it found at startup. Complete the browser prompt on that machine. Unsupported tools, container slots and separate macOS account slots fail without launching a login. The [web callback form](mcp.md#remote-sign-in) handles MCP connections only.
 
@@ -271,7 +271,7 @@ The route returns `403 not_owner_device` for other devices, `404 node_not_found`
 
 ## Sending run activity
 
-The [node API](../api/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count each token once, including any cached tokens already in the input total. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
+The [node API](../../contracts/openapi/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count each token once, including any cached tokens already in the input total. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
 
 | Response | Node action |
 | --- | --- |
@@ -287,7 +287,7 @@ Mask sensitive values before sending rows. Omit raw frames. Send `null` for the 
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
-A tool row with a `pin` (`crates/lina-core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
+A tool row with a `pin` (`core/src/goals/node_tools.rs`, lina#1823) is the exception: the line its `--version` prints must equal the pin. The node never runs its vendor's updater, and at any other version the tool goes to `failing` with kind `version` and the tail `installed <version>, pinned <pin>`, until the installed version matches the pin again.
 
 Every run on a tool other than the engine records the version it started on (lina#1827): when the node starts the run it runs the tool's `--version` once more and sends that line with the run's other versions, and the core keeps it as `tool_version` in the run's `started_runtime`, which the goals API shows on the run. A run whose node sent none, such as one started before this or on an image's own copy of the tool in a container slot, has no `tool_version`: its tool version is unknown, never the one the node offers now.
 
@@ -309,7 +309,7 @@ The package's `edit` table picks the file edit tool by model (`goals::worker::ED
 
 ## Placement, skills, and secrets
 
-- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`, `gpu_vendor` matching, and `os_only` filtering so restricted nodes take only tasks whose joined `needs.os` matches the node's OS) and `free_gpus` (smallest fitting GPU matching `gpu_memory` and `gpu_vendor`, requiring at least one free slot and deducting `gpu_slots`).
+- **Placement.** `machine_can_take` (`core/src/goals/run.rs`) matches task needs (`goals.node_has`, `gpu_vendor` matching, and `os_only` filtering so restricted nodes take only tasks whose joined `needs.os` matches the node's OS) and `free_gpus` (smallest fitting GPU matching `gpu_memory` and `gpu_vendor`, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
 - **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml` and the entry skills of the other kits in `library/kits`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo, which has one line for each step of the playbook: the tool call that ran it, or one of the page's reasons to skip it. A step that delegates is a `task` call, which the run's rules tell apart from a background process: its subagents share the run's folder and limits and end before the call returns.
 - **The research kit.** A task other than code that names `research-report` gets `goals::kit::research`: that entry skill, which opens the worker prompt, and `sourcechk` and `factchk`; another skill the task names is refused. A goal's list of the skills it may name (`skills::goal_index`) holds the entry skill of this kit and of the operations kit although both are marked for no model, so a goal picks a kit by naming it on a task. The owner's config (`library/kits/research/config.sample.yaml` until one is kept in core storage) adds its preferred sources to the prompt and has no key for a host, paid tool, secret name or permission. `goals::kit::research::rerun` reruns the kit's proof on a run's uploads: it refuses a missing `report.md` or `sources.json` and any name that is not a plain relative path, stages the uploads in a private folder, and runs the core's own `sourcechk/scripts/check.mjs` there with no arguments, no environment but `PATH` and a time limit. Its read path serves only the copy each source names under `capture` inside that folder, and never `report.md` or `sources.json` themselves. A missing listed skill fails the assembly. Exit `0` with `passed` passes, `1` with `failed` fails with each claim's reason, `2` with `invalid` refuses (a sources file that cannot be checked, or a report that does not list each source with its [three times](pages.md#source-dates)), and anything else is never a pass. The core's verification pass runs it on each research run the other checks would prove and stores its verdict ([goals.md](goals.md#run-verification-resultmd)).
@@ -320,7 +320,7 @@ The package's `edit` table picks the file edit tool by model (`goals::worker::ED
 
 ## Worker outbound gate
 
-Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate owned by `lina-node` (`crates/lina-core/src/nodes/outbound.rs`, `crates/lina-core/src/bin/lina-node/outbound.rs`).
+Every worker run routes outbound HTTP and HTTPS traffic through a per-run gate owned by `lina-node` (`core/src/nodes/outbound.rs`, `services/node/src/outbound.rs`).
 
 - **Container slots.** Every container slot starts with `--network none`, so direct external connections from inside the container fail. The host runs the gate over a per-run Unix domain socket bind-mounted at `/run/lina-outbound.sock` and bind-mounts the run's ephemeral CA certificate read-only at `/run/lina-outbound-ca.pem`. Inside the container, a POSIX shell wrapper runs `lina-node outbound-bridge` when the mounted binary is runnable in the image, falls back to an inline `python3` or `node` loopback-to-Unix-socket bridge on incompatible libc images, and runs the command directly under `--network none` on minimal offline images.
 - **Whole-device nodes and macOS account slots.** macOS account slots and whole-device runs use the same gate on a per-run host loopback TCP port and pass the proxy and ephemeral CA environment variables (`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`) to the worker process, backed by OS-level egress confinement:
@@ -339,7 +339,7 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 
 ## Current worker tools, confinement, leases, and files
 
-- **Supported tools** (`crates/lina-core/src/goals/node_tools.rs`):
+- **Supported tools** (`core/src/goals/node_tools.rs`):
   - `lina-engine` runs new worker sessions. It is the tool name that runs, settings and node reports store; its program is `lina-agent-runtime`. Previously queued tasks can still name an external coding tool.
   - `claude` (binary `claude`, supports live stdin `notes` via stream-json; a note that carries a person's answer gives its receipt (`answer`) back in the end report's `read` once it is written into the tool's input before its result, see [goals.md](goals.md#the-persons-answers-and-the-runs-they-reach))
   - `codex` (binary `codex`)
@@ -384,7 +384,7 @@ A Linux run starts in a base image, and a task that needs more adds a thin layer
 
 ### Two layers
 
-- **Base layer** (`lina.image.role=base`). One image for each kind of machine: a build image for CPU work, and a GPU image for each GPU vendor. A repository recipe builds it (`services/slot/Dockerfile` for the build image), and every node of an installation holds it at the same digest, so a run gets the same bytes on any node. It keeps POSIX `/bin/sh`, the common command-line tools (`git` among them) and a writable `/etc/passwd`, so a run under any user ID works.
+- **Base layer** (`lina.image.role=base`). One image for each kind of machine: a build image for CPU work, and a GPU image for each GPU vendor. A repository recipe builds it (`deploy/slot/Dockerfile` for the build image), and every node of an installation holds it at the same digest, so a run gets the same bytes on any node. It keeps POSIX `/bin/sh`, the common command-line tools (`git` among them) and a writable `/etc/passwd`, so a run under any user ID works.
 - **Task layer** (`lina.image.role=task`). Built only when a task needs packages the base lacks. Its Dockerfile starts `FROM <base>@sha256:<digest>` and adds only those packages. A task layer never starts from a distribution image.
 
 ### Names and labels
@@ -435,7 +435,7 @@ When the node receives a stop, it sends a `stop` frame. It waits for the engine 
 
 ## Parts of a worker run, by kind of work
 
-A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `agents/prompts/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
 
 The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. A part whose model is not served, or keeps failing for a moment, moves to its kind's fallback once; a quota, a refused sign-in or a refusal of the content moves it nowhere ([Parts](engine.md#parts)).
 

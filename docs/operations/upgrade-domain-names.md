@@ -2,7 +2,7 @@
 
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
 names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`, `0212` and `0220`;
-[services/store/renames.tsv](../../services/store/renames.tsv) maps every store name). The server and its nodes change
+[storage/postgres/renames.tsv](../../storage/postgres/renames.tsv) maps every store name). The server and its nodes change
 together: nothing answers an old name. Follow the upgrade steps in [docs/operations/install.md](install.md#upgrade), and do these
 once with them:
 

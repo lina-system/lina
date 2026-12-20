@@ -24,7 +24,7 @@ python3 scripts/ci/check_release_migrations.py
 python3 scripts/ci/check_old_names.py
 ```
 
-If any released SQL file under `services/store/migrations/` changed, revert it and ship a new
+If any released SQL file under `storage/postgres/migrations/` changed, revert it and ship a new
 forward migration instead.
 
 ### 2. Schema upgrade and rollback readiness
@@ -39,28 +39,28 @@ cargo test --locked --package lina-core --test store_rules
 
 Confirm before tagging:
 
-1. Any renamed store table or column is recorded in `services/store/renames.tsv` so
+1. Any renamed store table or column is recorded in `storage/postgres/renames.tsv` so
    `data report --before` accounts for moved rows.
 2. Any reviewed `DROP` in a new migration is explicitly listed in `REVIEWED_DROPS` in
    `scripts/ci/check_migration_data.py` with no `CASCADE`, `DELETE`, or `TRUNCATE`.
-3. Rollback readiness: PostgreSQL migrations in `services/store/migrations/` are forward-only;
+3. Rollback readiness: PostgreSQL migrations in `storage/postgres/migrations/` are forward-only;
    verify release notes call out taking a database dump before upgrading whenever schema changes
    cannot be served by the previous binary.
 
 ### 3. Version, pinned toolchains, dependencies, and public text
 
-Verify `Cargo.toml`, `app/package.json`, `Cargo.lock`, and `app/package-lock.json` agree on the
+Verify `Cargo.toml`, `apps/package.json`, `Cargo.lock`, and `apps/package-lock.json` agree on the
 release version, `changelog.d/` fragments are folded into `CHANGELOG.md` via
 `scripts/release/fold_changelog.py`, toolchains stay pinned (`rust-toolchain.toml`,
-`engine/rust-toolchain.toml`, `app/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
+`agent-runtime/rust-toolchain.toml`, `apps/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
 `.github/workflows/cargo-deny.yml`) and inherited-source notices are clean, and public text leaks
 no personal data:
 
 ```sh
-node --input-type=module -e 'import { readBuildVersion } from "./app/scripts/version.ts"; console.log(readBuildVersion())'
+node --input-type=module -e 'import { readBuildVersion } from "./apps/scripts/version.ts"; console.log(readBuildVersion())'
 bash scripts/ci/check_rust_toolchain_pin.sh
 python3 scripts/ci/check_ported_notices.py
-node app/scripts/check-personal-data.ts --files README.md CHANGELOG.md
+node apps/scripts/check-personal-data.ts --files README.md CHANGELOG.md
 ```
 
 ### 4. Tag discipline

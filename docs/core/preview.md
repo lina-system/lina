@@ -6,7 +6,7 @@ A run that builds a web app can serve it while it runs, and the owner opens it f
 
 ## Which runs serve one
 
-Only a run whose task asked for it. The goal session sets `needs.preview: true` on a task of its plan when the person asked to look at the task's web result during the run. The flag is the task's own: a skill or a tool that the task uses never turns it on, and a task that leaves it out, or sets it false, gets no port, no variable, no notice and no path to the core. The poll answer carries `preview: true` only for such a run ([platform-node.yaml](../api/platform-node.yaml)), so every other run's answer stays as it was.
+Only a run whose task asked for it. The goal session sets `needs.preview: true` on a task of its plan when the person asked to look at the task's web result during the run. The flag is the task's own: a skill or a tool that the task uses never turns it on, and a task that leaves it out, or sets it false, gets no port, no variable, no notice and no path to the core. The poll answer carries `preview: true` only for such a run ([platform-node.yaml](../../contracts/openapi/platform-node.yaml)), so every other run's answer stays as it was.
 
 ## How a request travels
 

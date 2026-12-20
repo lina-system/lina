@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "description": "Allowed dependency DAG for LINA's ten product modules (docs/ARCHITECTURE.md, #2184).",
+  "invariants": {
+    "agent_runtime_only_contracts": true,
+    "isolated_group": [
+      "agents",
+      "cognition-engine",
+      "world-engine"
+    ]
+  },
+  "modules": {
+    "contracts": {
+      "path": "contracts",
+      "allowed_dependencies": []
+    },
+    "library": {
+      "path": "library",
+      "allowed_dependencies": [
+        "contracts"
+      ]
+    },
+    "storage": {
+      "path": "storage",
+      "allowed_dependencies": [
+        "contracts"
+      ]
+    },
+    "agent-runtime": {
+      "path": "agent-runtime",
+      "allowed_dependencies": [
+        "contracts"
+      ]
+    },
+    "agents": {
+      "path": "agents",
+      "allowed_dependencies": [
+        "contracts",
+        "agent-runtime"
+      ]
+    },
+    "cognition-engine": {
+      "path": "cognition-engine",
+      "allowed_dependencies": [
+        "contracts",
+        "agent-runtime"
+      ]
+    },
+    "world-engine": {
+      "path": null,
+      "allowed_dependencies": [
+        "contracts",
+        "agent-runtime"
+      ]
+    },
+    "core": {
+      "path": "core",
+      "allowed_dependencies": [
+        "contracts",
+        "storage",
+        "agent-runtime",
+        "agents",
+        "cognition-engine",
+        "library"
+      ]
+    },
+    "services": {
+      "path": "services",
+      "allowed_dependencies": [
+        "contracts",
+        "core",
+        "agent-runtime"
+      ]
+    },
+    "apps": {
+      "path": "apps",
+      "allowed_dependencies": [
+        "contracts",
+        "core"
+      ]
+    }
+  }
+}

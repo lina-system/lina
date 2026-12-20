@@ -2,7 +2,7 @@
 
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
-Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [library/base/cards-and-questions.md](../../library/base/cards-and-questions.md); this document covers layout and controls handled by the client.
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [agents/prompts/base/cards-and-questions.md](../../agents/prompts/base/cards-and-questions.md); this document covers layout and controls handled by the client.
 
 ## Card layout
 
@@ -24,7 +24,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - **Single active question.** A chat shows at most one open question card at a time; the next question appears only after the current one ends, and its wait starts then. An open question stays the newest item in the chat.
 - **Kind line.** Above the title: the word for a question, the agent's name, then the goal's title when the question has one. `"k of n"` appears beside it when two or more questions wait for the same goal.
 - **Options.** Render choices as round buttons, each under its image when one is supplied. Put a supported recommendation first in the filled style on an ordinary question. A judgement preselects nothing: every option is plain, and the reason gives the premise and the cost of getting it wrong. The [recommendation policy](../core/goals.md#outgoing-notifications-and-pacing) also excludes approvals, identity checks, handoffs, and checks of an uncertain send. The current notification writer and validator do not enforce all four cases.
-- **An approval in words.** The core turns an approval into words in one place (`crates/lina-core/src/permissions/words.rs`,
+- **An approval in words.** The core turns an approval into words in one place (`core/src/permissions/words.rs`,
   lina#323): what is done (`비밀 정보 공유`), what it is done to (the item's own title, else the command), and what the owner
   judges by (the vault, the addresses, how long a link lasts, the host). It sends them in the approval record (`approval.words`) and
   with an approval in the chat's history. The list of what waits on the owner, the item detail, the glasses and the push
@@ -42,7 +42,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval.
 - **One approval, one call.** When the person taps **Approve**, the core saves the answer, the conversation, a digest of the tool name and arguments, and the card summary together. The approval survives a restart and expires 24 hours after the answer. The core checks the current rules on every retry. The approval covers only the same call and summary in that conversation.
   The core records the retry and spends the approval in one transaction before execution. A later turn can reuse the ID of the matching approval card. The core keeps the card and records the retry separately. If the ID belongs to an executed call or the transaction fails, the retry stays blocked and the approval remains available. Once the transaction commits, another attempt needs a new approval even if the core stops before the call finishes.
-- **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. A different command or target follows the rules as before. An act on the approval floor (`crates/lina-core/src/permissions/floor.rs`) never takes this grant: it asks on its own card right before it runs.
+- **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. A different command or target follows the rules as before. An act on the approval floor (`core/src/permissions/floor.rs`) never takes this grant: it asks on its own card right before it runs.
 
   | Ground | Card codes |
   | --- | --- |

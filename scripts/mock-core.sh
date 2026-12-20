@@ -4,15 +4,15 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-script=$root/crates/lina-mock-magpie/script.example.json
+script=$root/tests/mock-gateway/script.example.json
 [ $# -gt 0 ] && [ "$1" != "--" ] && { script=$1; shift; }
 if [ $# -gt 0 ]; then
     [ "$1" = "--" ] || { echo "usage: scripts/mock-core.sh [script.json] [-- command [args...]]" >&2; exit 2; }
     shift
 fi
 
-engine=${LINA_AGENT_RUNTIME:-$root/engine/packages/coding-agent/dist/lina-agent-runtime}
-[ -x "$engine" ] || { echo "mock-core: no engine at $engine: build it under engine/ or name one with LINA_AGENT_RUNTIME" >&2; exit 2; }
+engine=${LINA_AGENT_RUNTIME:-$root/agent-runtime/packages/coding-agent/dist/lina-agent-runtime}
+[ -x "$engine" ] || { echo "mock-core: no engine at $engine: build it under agent-runtime/ or name one with LINA_AGENT_RUNTIME" >&2; exit 2; }
 
 cargo build --locked --manifest-path "$root/Cargo.toml" --bin lina-core --bin lina-mock-magpie
 target=${CARGO_TARGET_DIR:-$root/target}/debug
@@ -52,7 +52,7 @@ store=1
 LC_ALL=C "$bin/pg_ctl" -w -D "$dir/data" -l "$dir/postgres.log" -o "-c listen_addresses='' -c unix_socket_directories='$dir' -c fsync=off" start >/dev/null
 "$bin/createdb" --host "$dir" --username lina lina
 POSTGRES_USER=lina POSTGRES_DB=lina LINA_APP_PASSWORD=mock \
-    PGHOST="$dir" PATH="$bin:$PATH" sh "$root/services/store/initdb/10-lina-store.sh" >/dev/null
+    PGHOST="$dir" PATH="$bin:$PATH" sh "$root/storage/postgres/initdb/10-lina-store.sh" >/dev/null
 owner="host=$dir user=lina dbname=lina"
 LINA_STORE_OWNER_DSN=$owner "$target/lina-core" migrate >/dev/null
 LINA_STORE_OWNER_DSN=$owner "$target/lina-core" agent set mock --model mock >/dev/null

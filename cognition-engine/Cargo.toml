@@ -1,0 +1,9 @@
+[package]
+name = "lina-cognition"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+uuid = { version = "1.20.0", features = ["serde", "v4"] }

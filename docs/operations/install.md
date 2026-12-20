@@ -5,7 +5,7 @@
 One command installs a LINA server on one Linux machine (x86_64 or arm64) from the newest release, first run included:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
 ```
 
 `main` holds releases, so the script there matches the newest release. You need Docker with its Compose plugin, `git`,
@@ -46,7 +46,7 @@ as flags, and the gateway key in the environment (never as a flag, because flags
 
 ```sh
 export MAGPIE_API_KEY=<key>
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh \
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh \
   | bash -s -- --gateway <gateway url>/v1 --model <provider>/<id> --name <your name>
 ```
 
@@ -61,7 +61,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | --- | --- |
 | `env` | The settings the service reads. Keep it private: it holds the app token, the store passwords, and the gateway key. |
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime` | The binaries of the archive. |
-| `app/` | The web app's build, which `lina-core` serves. |
+| `apps/` | The web app's build, which `lina-core` serves. |
 | `skills/`, `store/`, `licenses/` | The library skills, the store's Compose file and first-start script, and the licence files. |
 | `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional and the core does not make it: run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on. |
 
@@ -119,7 +119,7 @@ upgrade command with automated rollback is tracked in #554.
 
    If an earlier `dev` install kept its bare repositories in `~/lina-server/forge` with `LINA_HOME=~/lina-server/home`,
    pass `--forge "file://$HOME/lina-server/forge/{repo}.git"` for the backup above first. Copy the current release
-   binaries (`lina-core`, `lina-node`, `lina-telegram`, and `lina-agent-runtime`, named `lina-engine` before the rename), `skills/`, and `app/` aside before unpacking
+   binaries (`lina-core`, `lina-node`, `lina-telegram`, and `lina-agent-runtime`, named `lina-engine` before the rename), `skills/`, and `apps/` aside before unpacking
    so you can switch back. Then move the bare repositories from `~/lina-server/forge/` to `~/lina-server/repos/`, move
    persistent state (`agents/`, `mcp.json`, `mcp-tokens/`, `person/`, `artifacts/`, `desk/`) from
    `~/lina-server/home/` into `~/lina-server/`, and update `LINA_HOME=~/lina-server` and
@@ -154,7 +154,7 @@ upgrade command with automated rollback is tracked in #554.
    ```
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
-   tables under `missing`; verify any mismatch against `services/store/migrations/`). A store that `migrate` took past
+   tables under `missing`; verify any mismatch against `storage/postgres/migrations/`). A store that `migrate` took past
    `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
    from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
    `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
@@ -179,7 +179,7 @@ upgrade command with automated rollback is tracked in #554.
    ```
 
    Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
-   release binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
+   release binaries, `skills/`, and `apps/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
    ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-agent-runtime` on each
    node. Then [move memory search to 2,048 dimensions](#move-memory-search-to-2048-dimensions).
@@ -204,7 +204,7 @@ new install sets the same line before its first start: without it, memory search
 3. It is done when it prints `0 rows left` and the index search now uses. No restart is needed.
 
 To go back to the previous release after this migration, stop `lina-server`, put back the previous binaries, `skills/`
-and `app/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
+and `apps/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
 those of sources deleted or changed since, and the name of their model, which the previous release reads. The previous
 release embeds the rows added since in the background. Until it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
 before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).
@@ -222,13 +222,13 @@ nodes, back up the store, compare every table's row count before and after, chec
 ### Moving an older install (`~/lina` and `lina-db`)
 
 Earlier installs (such as `v0.0.1-alpha.1`) used `~/lina` (with `LINA_HOME=~/lina/home` and `~/lina/forge`) and a
-database container and volume named `lina-db` (or `lina-store-pgdata` in `services/store/compose.yaml`), whereas new
+database container and volume named `lina-db` (or `lina-store-pgdata` in `storage/postgres/compose.yaml`), whereas new
 installs use `~/lina-server` and `lina-server-pgdata`. Switching container or volume names without moving data creates
 an empty database. Choose one path:
 
 - **Keep existing paths and volume.** Keep using `~/lina` and attach your existing volume with the same method that
   created it: with `docker run`, keep `-v lina-db:/var/lib/postgresql/data`; if you started the store with
-  `services/store/compose.yaml`, set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point `services/store/compose.yaml`
+  `storage/postgres/compose.yaml`, set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point `storage/postgres/compose.yaml`
   at a `lina-db` volume created by `docker run`, because `compose.yaml` sets `PGDATA=/var/lib/postgresql/data/pgdata`
   and will initialize an empty cluster in that subfolder.
 - **Move to `~/lina-server` and `lina-server-pgdata`.** Stop the old server, run

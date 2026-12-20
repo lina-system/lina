@@ -1,23 +1,23 @@
 ---
 name: store-migration
-description: "Author and verify PostgreSQL schema migrations and upgrade paths in services/store/migrations/ without losing live data or violating RLS and naming checks."
+description: "Author and verify PostgreSQL schema migrations and upgrade paths in storage/postgres/migrations/ without losing live data or violating RLS and naming checks."
 ---
 
 # Store migration
 
-Use this procedure whenever a change adds a migration under `services/store/migrations/`, renames
+Use this procedure whenever a change adds a migration under `storage/postgres/migrations/`, renames
 store objects, or alters PostgreSQL roles or row-level security. Schema layout and role rules live
 in [docs/store.md](../../../docs/store.md).
 
 ## Rules
 
-1. Never edit or delete an applied migration in `services/store/migrations/`.
-2. Name the new file `NNNN_<snake_case>.sql` as [the migrations README](../../../services/store/migrations/README.md) requires.
+1. Never edit or delete an applied migration in `storage/postgres/migrations/`.
+2. Name the new file `NNNN_<snake_case>.sql` as [the migrations README](../../../storage/postgres/migrations/README.md) requires.
 3. Never use `CASCADE`, `DELETE`, or `TRUNCATE` in a migration. If a reviewed `DROP` is required,
    list the migration path in `REVIEWED_DROPS` in `scripts/ci/check_migration_data.py` in the same
    pull request.
 4. Preserve live user data on upgrade: backfill existing rows inside the migration, record object
-   renames in `services/store/renames.tsv` when needed for `data report --before`, and keep
+   renames in `storage/postgres/renames.tsv` when needed for `data report --before`, and keep
    `Store::scoped` vs `Store::shared` RLS boundaries intact.
 5. Never reintroduce retired table, column, route, or program names checked by
    `scripts/ci/check_old_names.py`.
@@ -57,7 +57,7 @@ gh api graphql -F owner=lina-system -F name=lina -f query='
         files(first: 100) { nodes { path } } } } } }
     }
   }' --jq '.data.repository.mergeQueue.entries.nodes[]
-    | {pr: .pullRequest.number, migrations: [.pullRequest.files.nodes[].path | select(startswith("services/store/migrations/"))]}
+    | {pr: .pullRequest.number, migrations: [.pullRequest.files.nodes[].path | select(startswith("storage/postgres/migrations/"))]}
     | select(.migrations | length > 0)'
 ```
 

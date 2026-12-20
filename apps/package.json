@@ -1,0 +1,54 @@
+{
+  "name": "lina-app",
+  "private": true,
+  "license": "LicenseRef-Sustainable-Use-1.0",
+  "version": "0.1.0-alpha.2",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "generate": "node scripts/generate-client.mjs",
+    "dev": "vite --config web/vite.config.ts",
+    "dev:work": "VITE_LINA_MODE=work vite --config web/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:personal": "node scripts/check-personal-data.ts",
+    "tokens": "node scripts/design-tokens.mjs",
+    "check:design": "node scripts/design-tokens.mjs --check && node scripts/check-design-values.mjs && node ../docs/design/prototype/check-canon.mjs",
+    "test": "npm run generate && npm run check:personal && npm run check:design && npm run typecheck && vitest run --config web/vitest.config.ts && node scripts/renamed-field-fails.mjs",
+    "build": "npm run generate && tsc -p tsconfig.json --noEmit && vite build --config web/vite.config.ts",
+    "build:prototype": "node scripts/build-prototype.mjs",
+    "build:work": "npm run generate && tsc -p tsconfig.json --noEmit && VITE_LINA_MODE=work vite build --config web/vite.config.ts --outDir ../dist-work",
+    "preview": "vite preview --config web/vite.config.ts",
+    "preview:work": "vite preview --config web/vite.config.ts --outDir ../dist-work",
+    "build:glasses": "npm run generate && tsc -p tsconfig.json --noEmit && vite build -c glasses/vite.glasses.config.ts",
+    "test:glasses": "vitest run -c glasses/vitest.glasses.config.ts",
+    "capture": "npm run build && playwright test -c web/playwright.config.ts"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16",
+    "docx-preview": "0.4.1",
+    "mermaid": "12.4.1",
+    "pdfjs-dist": "6.5.438",
+    "pptx-preview": "1.0.7",
+    "preact": "11.3.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-simulator": "0.9.5",
+    "@playwright/test": "1.66.0",
+    "@preact/preset-vite": "2.10.6",
+    "@testing-library/preact": "3.2.6",
+    "@types/node": "26.6.12",
+    "jsdom": "30.1.3",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  },
+  "overrides": {
+    "css-what": "8.1.0",
+    "echarts": "6.1.0",
+    "uuid": "11.1.1"
+  }
+}

@@ -124,7 +124,7 @@ def test_allowlist_exempts_exact_paths_only(repo):
 
 def test_the_upstream_engine_tree_is_exempt_and_only_it(repo):
     base = _git(repo, "rev-parse", "HEAD")
-    head = _commit(repo, {"engine/crates/natives/data/model.bin.zst": _binary(LIMIT * 2, 3),
+    head = _commit(repo, {"agent-runtime/crates/natives/data/model.bin.zst": _binary(LIMIT * 2, 3),
                           "engines/model.bin": _binary(LIMIT * 2, 4)})
     assert _offenders(repo, base, head) == [("engines/model.bin", "binary", "A")]
 

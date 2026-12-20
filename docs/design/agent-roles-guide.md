@@ -46,7 +46,7 @@ The [task handoff](../core/goals.md#task-handoff-and-proof) carries the requeste
 
 ## Try changing one fact
 
-The [independent review evaluation](https://github.com/lina-system/lina/issues/1260) asks whether a second opinion improves the decision. These are proposed cases. The [subagent tests](../../crates/lina-core/tests/talk/subagent_rules.rs) already check the limits on a lookup and the approval card for an outward action.
+The [independent review evaluation](https://github.com/lina-system/lina/issues/1260) asks whether a second opinion improves the decision. These are proposed cases. The [subagent tests](../../core/tests/talk/subagent_rules.rs) already check the limits on a lookup and the approval card for an outward action.
 
 | Change | Expected response | Failure to catch |
 |---|---|---|
