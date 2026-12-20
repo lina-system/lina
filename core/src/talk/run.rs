@@ -171,6 +171,12 @@ fn opener_missing(notes: &str, text: &str, heard: &mut Vec<String>) -> bool {
     !take_heard(heard, &full)
 }
 
+/// Defers a World-slot reopen when host tool/approval futures or an existing hold are still settling
+/// against the current runtime, so `c`/`a` reply IDs never cross to a replacement engine.
+fn should_defer_world_reopen(answers_in_flight: bool, holding: bool) -> bool {
+    answers_in_flight || holding
+}
+
 fn preview(command: &str) -> String {
     let masked = redact::file_content(command, true);
     let line = masked.lines().next().unwrap_or_default();
@@ -1487,14 +1493,16 @@ impl<'a> Conversing<'a, '_> {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
         let mut answers: FuturesUnordered<BoxFuture<'_, (Answer, Heard)>> = FuturesUnordered::new();
-        match self.steers(&host.tools).await {
+        let mut init_length = Length::Idle;
+        match self.steers(&host.tools, false, &mut init_length).await {
             Ok(Steered { count, reopened }) => {
                 pending = if reopened { count } else { pending + count };
             }
             Err(failure) => return Ended::Failed(failure),
         }
         let mut retries = Retries::default();
-        let (mut again, mut length) = (None::<Instant>, Length::Idle);
+        let (mut again, mut length, mut held_waiting_for_answers) =
+            (None::<Instant>, init_length, false);
         loop {
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
@@ -1505,7 +1513,7 @@ impl<'a> Conversing<'a, '_> {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
-                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools).await {
+                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
                     Ok(Steered { count, reopened }) if count > 0 => {
                         self.stream.end_drafts(DraftEnd::Steered);
                         pending = if reopened { count } else { pending + count };
@@ -1550,7 +1558,10 @@ impl<'a> Conversing<'a, '_> {
                     match heard {
                         Ok(Some(note)) if course == Course::Running => {
                             let note = Words::from(note);
-                            if !stale_world {
+                            if !stale_world
+                                && !held_waiting_for_answers
+                                && !matches!(length, Length::Holding)
+                            {
                                 self.handle.say(note.clone(), When::Now, None);
                                 pending += 1;
                             }
@@ -1560,6 +1571,13 @@ impl<'a> Conversing<'a, '_> {
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
                     self.deliver(answer, &mut length);
+                    if held_waiting_for_answers && answers.is_empty() {
+                        held_waiting_for_answers = false;
+                        match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
+                            Ok(n) => pending = n,
+                            Err(ended) => return ended,
+                        }
+                    }
                 }
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
@@ -1716,9 +1734,14 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
-                        match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
-                            Ok(n) => pending = n,
-                            Err(ended) => return ended,
+                        if !answers.is_empty() {
+                            held_waiting_for_answers = true;
+                        } else {
+                            held_waiting_for_answers = false;
+                            match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
+                                Ok(n) => pending = n,
+                                Err(ended) => return ended,
+                            }
                         }
                     }
                     Some(Report::End(end)) => return match course {
@@ -2028,7 +2051,12 @@ impl<'a> Conversing<'a, '_> {
         Ok(said)
     }
 
-    async fn steers(&mut self, tools: &Tools) -> Result<Steered, Failure> {
+    async fn steers(
+        &mut self,
+        tools: &Tools,
+        answers_in_flight: bool,
+        length: &mut Length<'_>,
+    ) -> Result<Steered, Failure> {
         if self.turn.routine || self.setup.reset_reply || super::transfer_show::review(self.turn) {
             return Ok(Steered {
                 count: 0,
@@ -2058,6 +2086,17 @@ impl<'a> Conversing<'a, '_> {
         .await?
         {
             self.steered.extend(stored);
+            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.
+            if should_defer_world_reopen(answers_in_flight, matches!(*length, Length::Holding)) {
+                self.handle.hold();
+                if let Length::Covering { kept, .. } = mem::replace(length, Length::Holding) {
+                    self.flush_kept(kept);
+                }
+                return Ok(Steered {
+                    count: 0,
+                    reopened: false,
+                });
+            }
             self.handle.ender().end(End::Reopened);
             while let Some(report) = self.reports.recv().await {
                 if let Report::End(end @ (End::Size | End::Store)) = report {
@@ -2495,7 +2534,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::opener_missing;
+    use super::{opener_missing, should_defer_world_reopen};
 
     #[test]
     fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {
@@ -2505,5 +2544,13 @@ mod tests {
         assert!(opener_missing("head", "hello", &mut persisted));
         let mut unpersisted = vec!["other".to_owned()];
         assert!(opener_missing("head", "hello", &mut unpersisted));
+    }
+
+    #[test]
+    fn world_reopen_defers_while_answers_or_hold_are_active() {
+        assert!(!should_defer_world_reopen(false, false));
+        assert!(should_defer_world_reopen(true, false));
+        assert!(should_defer_world_reopen(false, true));
+        assert!(should_defer_world_reopen(true, true));
     }
 }
